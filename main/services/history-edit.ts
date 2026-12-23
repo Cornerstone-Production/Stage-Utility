@@ -197,6 +197,12 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
 function forgetAll(action: string, ...serviceKeys: string[]): void {
   for (const k of serviceKeys) assertNotLive(k, action);
   assertSaved(action, ...serviceKeys);
+  for (const k of serviceKeys) {
+    const left = attendanceRecorder.taperMinutesLeft(k);
+    if (left !== null) {
+      console.log(`[attendance-recorder] ${scrub(k)}: a History edit ended the taper with ${scrub(left)} min left`);
+    }
+  }
   for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
 }
 

@@ -355,7 +355,9 @@ an archive, and it treats the raw layer differently in each direction:
   deleting one that is still running is split again. The server log has a
   `[history]` line for each refusal, naming which of the four states it was.
   Neither the people count still sampling the room after the service ended nor a
-  baptism session still running refuses an edit.
+  baptism session still running refuses an edit. Editing a service during its
+  taper ends the taper's sampling; the log says so with an `[attendance-recorder]`
+  line.
 - **Nor can one whose record could not be read.** Every edit rewrites the
   record from what it read, so History refuses until the file reads and the
   server restarts.

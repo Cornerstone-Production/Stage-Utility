@@ -188,6 +188,14 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return !this.current.endedAt || inTaper(this.current.endedAt, this.postMs);
   }
 
+  /** Whole minutes (rounded up) of its taper this service has left, or null when
+   *  it is not the record in its taper. */
+  taperMinutesLeft(serviceKey: string): number | null {
+    const c = this.current;
+    if (!c || c.serviceKey !== serviceKey || !c.endedAt || !inTaper(c.endedAt, this.postMs)) return null;
+    return Math.max(1, Math.ceil((Date.parse(c.endedAt) + this.postMs - Date.now()) / 60_000));
+  }
+
   /** Called by the live-poller after each pco:live broadcast. */
   async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
     if (!live || this.busy) return;

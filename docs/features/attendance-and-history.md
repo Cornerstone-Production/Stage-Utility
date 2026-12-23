@@ -971,6 +971,10 @@ Where two services are close enough that one's taper overlaps the next one's
 ramp, the ramp wins — the room is filling for the next service, not emptying
 from the last.
 
+Editing a service in History during its taper ends the taper's sampling: the
+recorder lets go of its copy, and the log says how many minutes were left on an
+`[attendance-recorder]` line.
+
 A service shows up in History as soon as its attendance recording begins — up to
 60 minutes before the scheduled start by default (the arrival-ramp window above)
 — marked "arriving" with a running count of people in the room, and carrying the

@@ -405,7 +405,7 @@ test("after a restart, a merge of a service still running in Planning Center is 
 // samples are not taken, which the edit's own result already stands for.
 test("an edit in the attendance taper goes through, and the taper writes nothing over it", async (t) => {
   useClock(t);
-  captureConsole(t, "log", "warn", "error", "info");
+  const lines = captureConsole(t, "log", "warn", "error", "info");
   t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: 300, occupancy: 250 } }));
   const s = await scene(t);
   await tick(`pOpen${n}`); // a sample, so the record covered a service
@@ -417,6 +417,11 @@ test("an edit in the attendance taper goes through, and the taper writes nothing
   const endedAt = new Date(Date.now() - 30_000).toISOString();
   const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  // The taper (60 minutes by default) closed a minute ago: the edit ends what is left of it.
+  assert.deepEqual(
+    lines.filter((l) => l.startsWith("[attendance-recorder]")),
+    [`[attendance-recorder] ${s.live}: a History edit ended the taper with 59 min left`],
+  );
   const edited = canonicalJson(await attendanceStore.get(s.live));
 
   advance(t, MIN);
@@ -426,4 +431,18 @@ test("an edit in the attendance taper goes through, and the taper writes nothing
   assert.equal(held.persistTimer, null, "a save is queued over the edit");
   assert.equal(canonicalJson(await attendanceStore.get(s.live)), edited);
   assert.equal((await attendanceStore.get(s.live))?.endedAt, endedAt);
+});
+
+test("an edit of a service whose taper is over, or never ran, logs no ended taper", async (t) => {
+  useClock(t);
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: 300, occupancy: 250 } }));
+  const s = await scene(t);
+  await tick(`pOpen${n}`);
+  await stoppedTick();
+  advance(t, 2 * 60 * MIN); // well past the taper
+  assert.notEqual(recordingOpen(s.live), "taper");
+  const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt: new Date(Date.now() - 90 * MIN).toISOString() } });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  assert.deepEqual(lines.filter((l) => l.includes("ended the taper")), []);
 });
