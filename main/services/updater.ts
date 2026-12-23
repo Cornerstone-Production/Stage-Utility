@@ -446,12 +446,17 @@ export class Updater {
    */
   private async recordAttempt(tag: string | null, at: string, checkout: boolean): Promise<UpdateAttempt | null | undefined> {
     if (!checkout) return undefined;
-    const attempt = tag ? { tag, at, from: this.status.currentTag ?? releaseTagOf(this.version()), dismissed: false } : null;
+    // A Try again of the release whose update failed: the pages are still the build of
+    // the release the first attempt started from, whatever this process runs now (after
+    // a restart onto the half-built tree it runs the failed release's code).
+    const retrying = tag !== null && this.getStatus().failedUpdate?.tag === tag;
+    const running = this.status.currentTag ?? releaseTagOf(this.version());
     let previous: UpdateAttempt | null = null;
     try {
       await updateNoticesStore.update((cur) => {
         previous = cur.lastAttempt;
-        return { ...cur, lastAttempt: attempt };
+        const from = retrying && cur.lastAttempt?.tag === tag ? cur.lastAttempt.from : running;
+        return { ...cur, lastAttempt: tag ? { tag, at, from, dismissed: false } : null };
       });
     } catch (err) {
       logUpdateEvent(`did not start the update${tag ? ` to ${tag}` : ""}: could not record which release it installs — ${scrubError(err)}`);

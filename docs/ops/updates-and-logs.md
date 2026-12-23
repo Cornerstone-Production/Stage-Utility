@@ -313,7 +313,8 @@ script writes only once the install and build both succeed, does not name the co
 it runs). The panel then says `v1.32.0 did not finish installing` and `The server
 restarted on v1.32.0 but its build did not finish, so these pages are still
 v1.31.0's. Try again to finish the update.`, which Dismiss does not hide, and offers
-**Try again**.
+**Try again**. A Try again that fails again, after a restart or not, keeps naming the
+release the first attempt started from, until one succeeds.
 
 **Try again**, which **Update now** becomes for the release that failed, runs that
 release again (`[updater] trying v1.32.0 again by hand; it failed at <time>`). It is

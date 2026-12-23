@@ -781,6 +781,31 @@ describe("a checkout after an update that failed", () => {
     assert.equal((await make([], OLD.slice(1)).checkForUpdate()).failedUpdate?.halfInstalled, undefined);
   });
 
+  // Try again from the half-built tree fails again: the pages are still the release the
+  // FIRST attempt left, whatever the process runs now, through every further failure and
+  // restart; one that succeeds clears it.
+  it("names the pages' release right through a second and a third failure, each after a restart, until one succeeds", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(ROOT, "build", ".built-rev"), { force: true });
+    for (const attempt of ["second", "third"]) {
+      await updateNoticesStore.reload(); // a restart onto the moved tree
+      const box = make([], NEW.slice(1));
+      await box.checkForUpdate();
+      await box.applyUpdate(); // Try again, as the notice asks; it fails again
+      await until(() => box.getStatus().phase === "idle", "the poller to read the failure", 5000);
+      const s = await box.checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW);
+      assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, `after the ${attempt} failure the pages were named as the release that failed`);
+    }
+    await updateNoticesStore.reload();
+    const box = make([], NEW.slice(1));
+    await box.checkForUpdate();
+    outcome = "ok";
+    await box.applyUpdate();
+    await until(() => box.getStatus().step === "restarting", "the poller to read the success", 5000);
+    assert.equal(box.getStatus().failedUpdate, undefined, "a Try again that succeeded left the notice");
+  });
+
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     const s = await u.dismissFailedUpdate();
