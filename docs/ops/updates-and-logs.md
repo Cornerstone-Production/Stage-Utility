@@ -336,6 +336,18 @@ run leaves no `build/.built-rev` ([When the reinstall and rebuild are
 skipped](#when-the-reinstall-and-rebuild-are-skipped)). A second failure is reported
 the same way and the release stays offered.
 
+Whether a release is held does not depend on the run's result file: it is derived from
+the record of the attempt, written before anything starts. An attempt with no result
+of its own, no update script running and no finished install of its release (the
+server or the machine stopped before the script reported: a power cut, a kill, a
+stall mark that could not be written) is an update that did not finish: the panel
+says `The update to v1.32.0 did not finish (started <time>); still running v1.31.0.`,
+the schedule does not apply it, and **Try again** is offered. A release that did
+install and lost only its result (running it, built in full) is not shown as failed.
+Before a run starts, the last result is moved aside to `update-result.json.prev`, not
+deleted, so any result there afterwards is that run's; a launch that fails before its
+script starts puts it back.
+
 Which release an update installs is recorded before it starts. One whose record
 cannot be written (a full or read-only data dir) does not start: the reply says
 `Could not record which release this update installs, so it was not started: <why>`

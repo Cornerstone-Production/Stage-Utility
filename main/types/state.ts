@@ -385,6 +385,9 @@ export interface UpdateStatus {
     tag: string;
     failedAt: string;
     dismissed: boolean;
+    /** The run left no result of its own (the server or the machine stopped before it
+     *  reported): it did not finish. `failedAt` is then when it started. */
+    unfinished?: true;
     /** The server restarted onto that release's code while its build had not
      *  finished (build/.built-rev does not name the commit it runs): these pages
      *  are still the build of `pagesFrom`, the release it updated from (null when

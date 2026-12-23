@@ -585,22 +585,23 @@ export function UpdatesPanel({
                   </span>
                 </p>
               ) : null}
-              {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok && !s.failedUpdate?.dismissed ? (
+              {!justUpdated && !updating && (s?.failedUpdate ? !s.failedUpdate.dismissed : s?.lastResult && !s.lastResult.ok) ? (
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
                   <span className="min-w-0 flex-1">
-                    {s.failedUpdate ? (
+                    {s?.failedUpdate ? (
                       <>
-                        The update to <span className="font-mono">{s.failedUpdate.tag}</span> failed
-                        {s.lastResult.finishedAt ? <> (<span className="font-mono">{formatDateTime(s.lastResult.finishedAt)}</span>)</> : null}
+                        The update to <span className="font-mono">{s.failedUpdate.tag}</span> {s.failedUpdate.unfinished ? "did not finish" : "failed"}
+                        {" "}(<>{s.failedUpdate.unfinished ? "started " : ""}<span className="font-mono">{formatDateTime(s.failedUpdate.failedAt)}</span></>)
                         {running !== s.failedUpdate.tag ? <>; still running <span className="font-mono">{running}</span></> : null}.
                       </>
                     ) : (
-                      `Last update failed${s.lastResult.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.`
+                      `Last update failed${s?.lastResult?.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.`
                     )}
-                    {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                    {/* An unfinished run left no result: no reason of its own to show. */}
+                    {!s?.failedUpdate?.unfinished && s?.lastResult?.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
                   </span>
-                  {s.failedUpdate ? (
+                  {s?.failedUpdate ? (
                     <button
                       type="button"
                       onClick={() => void invoke("update:dismissFailed", {}).catch((e: unknown) => reportFailure("updater", "dismiss the failed-update notice", e))}

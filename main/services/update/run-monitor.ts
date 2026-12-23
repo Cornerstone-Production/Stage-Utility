@@ -161,6 +161,29 @@ export class RunMonitor {
     return path.join(getUserDataPath(), "update-result.json");
   }
 
+  private previousResultFile(): string {
+    return `${this.resultFile()}.prev`;
+  }
+
+  /** A launch that threw after prepare() and before its spawn: the last result goes
+   *  back where it was, so the last failure keeps its reason. Returns what failed. */
+  abandon(): string | null {
+    this.watchdog.end();
+    if (fs.existsSync(this.resultFile())) return null;
+    try {
+      fs.renameSync(this.previousResultFile(), this.resultFile());
+      return null;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      return `the last update's result could not be put back: ${scrubError(err)}`;
+    }
+  }
+
+  /** Whether the script the last apply spawned (or one adopted at boot) still runs. */
+  running(): boolean {
+    return this.applyChildAlive();
+  }
+
   private progressFile(): string {
     return path.join(getUserDataPath(), "update-progress.json");
   }
@@ -206,11 +229,20 @@ export class RunMonitor {
     }
   }
 
-  /** Before a spawn: the files the script reports through, and the env keys
-   *  that name them. Stale progress and live log are cleared, so the poller only
-   *  reacts to this run. The last result is cleared by follow(), once the spawn
-   *  has succeeded: it holds the last failure, which names a release the schedule
-   *  must not retry, and a launch that throws before the spawn must keep it. */
+  /**
+   * Before a spawn: the files the script reports through, and the env keys that
+   * name them. Stale progress and live log are cleared, so the poller only reacts
+   * to this run.
+   *
+   * The last result is moved aside (update-result.json.prev), never deleted, and
+   * before the spawn, so that any result there afterwards is this run's: a script
+   * that reports before the server follows it keeps its verdict. A move that fails
+   * throws, and nothing is started: an older result left in place could be read as
+   * this run's. A launch that throws after this puts it back (abandon). Whether the
+   * release is held does not hang on this file: it is derived from the attempt
+   * record (Updater.failedUpdate), so a result that is lost cannot read as "nothing
+   * failed".
+   */
   prepare(target: string | null): Record<string, string> {
     this.target = target;
     this.applyStartedAt = Date.now();
@@ -221,6 +253,13 @@ export class RunMonitor {
     this.holdingNotice = false;
     this.heldNotice = null;
     this.noticeSince = this.applyStartedAt;
+    try {
+      fs.renameSync(this.resultFile(), this.previousResultFile());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new Error(`Could not move the last update's result aside, so this update was not started: ${scrubError(err)}`, { cause: err });
+      }
+    }
     try {
       fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
     } catch {
@@ -240,15 +279,8 @@ export class RunMonitor {
     };
   }
 
-  /** After a spawn: clear the last result (prepare() says why it waits until now),
-   *  hold the script until it exits, and poll what it writes. The script writes its
-   *  result long after this: a fetch and a release check come first. */
+  /** After a spawn: hold the script until it exits, and poll what it writes. */
   follow(child: ReturnType<typeof spawn>): void {
-    try {
-      fs.rmSync(this.resultFile(), { force: true });
-    } catch {
-      /* best-effort: an older result is not this run's (isThisRunsResult) */
-    }
     this.trackApplyChild(child);
     this.startProgressPolling();
   }

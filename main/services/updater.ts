@@ -86,6 +86,33 @@ interface UpdaterDeps extends RunDeps {
   pinned?: PinnedDeps;
 }
 
+/*
+ * UPDATE FAILURE POINTS: what each point of failure in an update on a checkout leaves, on the next boot. The
+ * rule that makes every row true: the hold is derived from the attempt record (written
+ * before anything starts), not from the result file. An attempt with no result of its
+ * own, no script running and no finished install of its release is a failed or
+ * unfinished update of that release (Updater.failedUpdate).
+ *
+ * | Fails                                        | Held, offered with Try again | A release that installed shown as failed |
+ * |----------------------------------------------|------------------------------|------------------------------------------|
+ * | the record's write                           | no run starts; the last failure stays held as it was | no |
+ * | moving the last result aside (prepare)       | no run starts; record put back; held as it was | no |
+ * | plan() or the spawn                          | record and last result put back; held as it was | no |
+ * | either put-back as well                      | held (as unfinished, or by the restored result) | no |
+ * | following the spawned script                 | the run goes on against its record; held if it fails | no |
+ * | the script fails                             | held, with its reason | no |
+ * | the script dies, the server up               | updating until the stall mark; then held | no |
+ * | the stall mark's write                       | held as unfinished (no result is needed) | no |
+ * | the host, before the script reports          | held as unfinished | no |
+ * | the host, after a failed result              | held, with its reason | no |
+ * | the host, after a good result                | not held: it installed | no |
+ * | the host, after the build, before the result | not held: running it, built in full | no |
+ */
+
+/** A launch whose script was spawned and then could not be followed: the attempt
+ *  record stays, since the script runs and reports against it. */
+class SpawnedError extends Error {}
+
 interface CheckStamp {
   at: string | null;
   failure?: { cause: NonNullable<UpdateStatus["checkIncomplete"]>["cause"]; status?: number; text: string };
@@ -326,17 +353,33 @@ export class Updater {
    */
   private failedUpdate(result: UpdateStatus["lastResult"]): UpdateStatus["failedUpdate"] {
     const attempt = updateNoticesStore.peek()?.lastAttempt;
-    if (!attempt || !result || result.ok || !isThisRunsResult(result.finishedAt, Date.parse(attempt.at))) return undefined;
+    if (!attempt) return undefined;
+    // Its own result: anything in the file was written after this run moved the last
+    // one aside (RunMonitor.prepare), so one finished after it started is its.
+    const own = result && isThisRunsResult(result.finishedAt, Date.parse(attempt.at)) ? result : null;
+    if (own?.ok) return undefined;
+    if (!own) {
+      // Still running, or about to: not failed yet.
+      if (this.launching || this.status.phase === "updating" || this.monitor.running()) return undefined;
+      // Installed and running, built in full: only its result was lost.
+      if (releaseTagOf(this.version()) === attempt.tag && this.builtForHead === true) return undefined;
+    }
+    // Every other case is a failed or unfinished update of that release: held from the
+    // schedule and offered with Try again (the UPDATE FAILURE POINTS table, above the class).
     // Running the failed release's code (a restart onto the moved tree) while the
     // last finished build is not of it: the pages are still the release it left.
     const halfInstalled = releaseTagOf(this.version()) === attempt.tag && this.builtForHead === false;
     return {
       tag: attempt.tag,
-      failedAt: result.finishedAt,
+      failedAt: own?.finishedAt ?? attempt.at,
       dismissed: attempt.dismissed,
+      ...(own ? {} : { unfinished: true as const }),
       ...(halfInstalled ? { halfInstalled: { pagesFrom: attempt.from } } : {}),
     };
   }
+
+  /** Between an attempt's record and its spawn: not failed, about to run. */
+  private launching = false;
 
   /** Whether the last finished install and build (build/.built-rev, written by the
    *  update script only once both succeed) is of the commit HEAD names; null when
@@ -484,21 +527,12 @@ export class Updater {
     // A Try again of the release whose update failed keeps that record whole but for
     // its dismissal: its `from`, since the pages are still the build of the release the
     // first attempt started from, whatever this process runs now (after a restart onto
-    // the half-built tree it runs the failed release's code); and its `at`, so the
-    // failure on file stays this record's until the new run writes its own result.
-    //
-    // The invariant every write in a launch keeps: whichever of them fails, what is
-    // left never lets the schedule retry a release whose update failed, and never names
-    // a failure by the wrong release. The writes are this record (failing refuses the
-    // run, nothing changed), the result's clearing (only once the spawn succeeded:
-    // RunMonitor.follow), and the record's put-back when the launch throws
-    // (launchRecorded). A failed put-back of a Try again leaves this same record,
-    // failure and hold intact; of a newer release, it leaves that release recorded and
-    // the older failure unnamed, but the older one is no longer what the schedule
-    // would apply, and the newer one never failed.
+    // the half-built tree it runs the failed release's code); and its `at`.
+    // What every failure point leaves is the UPDATE FAILURE POINTS table, above the class.
     const retrying = tag !== null && this.getStatus().failedUpdate?.tag === tag;
     const running = this.status.currentTag ?? releaseTagOf(this.version());
     let previous: UpdateAttempt | null = null;
+    this.launching = true;
     try {
       await updateNoticesStore.update((cur) => {
         previous = cur.lastAttempt;
@@ -506,6 +540,7 @@ export class Updater {
         return { ...cur, lastAttempt: tag ? { tag, at: same?.at ?? at, from: same ? same.from : running, dismissed: false } : null };
       });
     } catch (err) {
+      this.launching = false;
       logUpdateEvent(`did not start the update${tag ? ` to ${tag}` : ""}: could not record which release it installs — ${scrubError(err)}`);
       throw new Error(`Could not record which release this update installs, so it was not started: ${errorMessage(err)}`, { cause: err });
     }
@@ -518,13 +553,16 @@ export class Updater {
     try {
       return start();
     } catch (err) {
-      if (previous === undefined) throw err;
+      this.launching = false;
+      if (previous === undefined || err instanceof SpawnedError) throw err;
       try {
         await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: previous }));
       } catch (putBack) {
         throw new Error(`${errorMessage(err)} The record of the last update could not be put back either: ${errorMessage(putBack)}`, { cause: putBack });
       }
       throw err;
+    } finally {
+      this.launching = false;
     }
   }
 
@@ -745,9 +783,44 @@ export class Updater {
       logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
+    // Throws when the last result cannot be moved aside: nothing has started.
+    const reporting = this.monitor.prepare(tag);
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = this.spawnPlanned(strategy, reporting, branch, checkout, deferRestart, tag, tagCommit, stepDown);
+    } catch (err) {
+      const lost = this.monitor.abandon();
+      if (lost) logUpdateEvent(lost);
+      throw err;
+    }
+    // Spawned: the script runs whatever happens next, so nothing past here may undo
+    // the attempt record (launchRecorded puts it back only for a throw before this).
+    try {
+      child.unref();
+      this.monitor.follow(child);
+    } catch (err) {
+      throw new SpawnedError(`The update started but could not be followed: ${errorMessage(err)}`, { cause: err });
+    }
+
+    this.status = { ...this.status, phase: "updating", step: "pull" };
+    this.broadcast();
+    return this.getStatus();
+  }
+
+  /** The strategy's command for this run, spawned. Throws before the spawn or from it. */
+  private spawnPlanned(
+    strategy: UpdateStrategy,
+    reporting: Record<string, string>,
+    branch: string,
+    checkout: boolean,
+    deferRestart: boolean,
+    tag: string | null,
+    tagCommit: string,
+    stepDown: string | null,
+  ): ReturnType<typeof spawn> {
     const env = {
       ...process.env,
-      ...this.monitor.prepare(tag),
+      ...reporting,
       STAGE_UPDATE_REPO: REPO_ROOT,
       // The commit GitHub names for the pinned tag; the script refuses a fetched
       // tag anywhere else. Empty means unchecked (see tagCommitFor).
@@ -790,7 +863,7 @@ export class Updater {
       `install kind=${this.kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
     );
     logUpdateEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
-    const child = (this.deps.spawn ?? spawn)(plan.command, plan.args, {
+    return (this.deps.spawn ?? spawn)(plan.command, plan.args, {
       // The strategy's, when it has one. A packaged install must NOT run from
       // the install root: that directory is what the update replaces, and the
       // script dies the moment it is deleted underneath it.
@@ -798,12 +871,6 @@ export class Updater {
       ...UPDATE_SCRIPT_SPAWN,
       env: plan.env,
     });
-    child.unref();
-    this.monitor.follow(child);
-
-    this.status = { ...this.status, phase: "updating", step: "pull" };
-    this.broadcast();
-    return this.getStatus();
   }
 
   /**

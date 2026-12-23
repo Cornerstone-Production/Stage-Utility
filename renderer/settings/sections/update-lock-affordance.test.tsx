@@ -494,6 +494,15 @@ describe("after a failed update", () => {
     assert.equal(button("Try again").disabled, false);
   });
 
+  // The run left no result (the server or the machine stopped first): the attempt is
+  // what is on file, and the panel says it did not finish, with no reason it lacks.
+  test("an update that did not finish says so, and offers Try again", async () => {
+    await mount({ ...failed, lastResult: null, failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false, unfinished: true } });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /The update to v9\.9\.10 did not finish \(started .+\); still running v9\.9\.9\./);
+    assert.equal(button("Try again").disabled, false);
+  });
+
   test("a newer release than the one that failed is an ordinary update", async () => {
     await mount({ ...failed, targetTag: "v9.9.11", releasesBehind: 2 });
     assert.ok(notice());

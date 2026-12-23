@@ -191,14 +191,17 @@ function declare(kind: Kind): void {
 }
 
 function clearRunFiles(): void {
-  for (const f of ["update-track", "update-result.json", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
+  for (const f of ["update-track", "update-result.json", "update-result.json.prev", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
     fs.rmSync(path.join(TMP, f), { force: true });
   }
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
   clearRunFiles();
+  // An earlier cell's attempt with its run files cleared is an unfinished update of
+  // its release (Updater.failedUpdate); each cell starts with none on file.
+  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null }));
 });
 afterEach(() => {
   if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
@@ -620,12 +623,14 @@ describe("a checkout after an update that failed", () => {
   const OLD = "v1.10.0-beta.30";
   const NEW = "v1.10.0-beta.31";
   let head = OLD;
-  let outcome: "fail" | "ok" = "fail";
+  /** "dies": the script stops before it writes anything (killed, a power cut). */
+  let outcome: "fail" | "ok" | "dies" = "fail";
   // The script's verdict lands a moment after it starts, never inside spawn() itself:
   // a real one fetches and checks the release first.
   /** When the next run says it finished, once; a run's own clock otherwise. */
   let finishAt: string | null = null;
   const script = (env: Record<string, string>) => {
+    if (outcome === "dies") return;
     const ok = outcome === "ok";
     const finishedAt = finishAt ?? new Date().toISOString();
     finishAt = null;
@@ -838,6 +843,8 @@ describe("a checkout after an update that failed", () => {
       await assert.rejects(() => u.applyUpdate());
       const s = u.getStatus();
       assert.equal(s.failedUpdate?.tag, NEW, `a launch that threw at ${where} lost the failure`);
+      assert.equal(s.failedUpdate?.unfinished, undefined, `a launch that threw at ${where} lost the failure's reason`);
+      assert.match(s.lastResult?.log ?? "", /npm run build failed$/);
       assert.equal(s.phase, "idle");
       assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
     });
@@ -880,6 +887,38 @@ describe("a checkout after an update that failed", () => {
     assert.equal(s.targetTag, NEW);
     assert.equal(s.failedUpdate?.halfInstalled, undefined, "an unreadable record was taken as an unfinished build");
     assert.equal(lines.filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
+  // The power goes while a Try again runs, before its script has written a result.
+  // After the reboot there is no result of that run at all; what is on file is the
+  // attempt, and an attempt with no result of its own is a failed or unfinished
+  // update of its release: held from the schedule, offered with Try again.
+  it("a power cut during a Try again leaves the release held and offered after the reboot", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    outcome = "dies";
+    await u.applyUpdate();
+    for (const version of [OLD, NEW].map((v) => v.slice(1))) {
+      await updateNoticesStore.reload(); // the reboot
+      const s = await make([], version).checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW, `after a reboot on ${version} the release that never finished was not named`);
+      assert.equal(s.failedUpdate?.unfinished, true);
+      assert.equal(retryHeld({ ...s, targetTag: NEW }), true, `after a reboot on ${version} the schedule could retry it`);
+    }
+  });
+
+  // The other side of that rule: a run that did install and lost only its result (the
+  // power went after the build, before the result was written) is running now, built
+  // in full; it is never shown as failed.
+  it("a run that installed but lost its result is not shown as failed", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(TMP, "update-result.json"), { force: true });
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    await updateNoticesStore.reload();
+    const s = await make([], NEW.slice(1)).checkForUpdate();
+    assert.equal(s.failedUpdate, undefined, "an installed release was shown as failed for want of its result");
   });
 
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
