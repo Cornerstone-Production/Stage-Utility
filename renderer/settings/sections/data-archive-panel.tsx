@@ -67,6 +67,9 @@ interface ImportOutcome {
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true }[];
+  /** Services the stop left unwritten, records included: the retry redoes
+   *  them whole, in the same mode. */
+  stoppedServices?: string[];
   /** Records written as they came although their fields are not what the
    *  store keeps (archive-check.ts), each named on an [archive] log line. */
   recordsFlagged?: { file: string; key: string; reason: string }[];
@@ -204,11 +207,17 @@ export function DataArchivePanel() {
       // Left out because the disk was too slow and the import stopped: nothing
       // is wrong with the disk's space, and importing again brings them in.
       const stopped = (body.rawFilesFailed ?? []).length - failed.length;
+      // A service the stop left unwritten is redone whole only by the mode
+      // that chose it: under Keep mine, one that differs is not written at all.
+      const stoppedServices = body.stoppedServices?.length ?? 0;
+      const sameChoice =
+        stoppedServices > 0 && choice !== "skip" ? ` and choose ${CHOICES.find((c) => c.id === choice)!.label} again` : "";
       const stopNote =
         stopped > 0
-          ? ` ${plural(stopped, failed.length > 0 ? "other raw sample file" : "raw sample file")} ${stopped === 1 ? "was" : "were"} not imported: ` +
-            `the disk was too slow to answer, so the import stopped. Nothing recorded was lost; import the archive again to bring ` +
-            `${stopped === 1 ? "it" : "them"} in.`
+          ? ` ${plural(stopped, failed.length > 0 ? "other raw sample file" : "raw sample file")} ${stopped === 1 ? "was" : "were"} not imported` +
+            (stoppedServices > 0 ? `, nor the records of ${plural(stoppedServices, "service")}` : "") +
+            `: the disk was too slow to answer, so the import stopped. Nothing recorded was lost; import the archive again${sameChoice} to bring ` +
+            `${stopped === 1 && stoppedServices === 0 ? "it" : "them"} in.`
           : "";
       // Said on every outcome: the readings are kept, but History lists a service
       // by its timeline or its attendance, so these would otherwise look lost.

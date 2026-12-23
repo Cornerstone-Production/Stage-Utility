@@ -337,10 +337,12 @@ test("a merge past its deadline while writing the records is not stopped", async
   assert.equal(((await readArchiveRows(tDir, "attendance")) ?? []).length, 3);
 });
 
-// An import stopped by its deadline has written every touched service's record
-// and only some of its raw files. Run again, a service whose record is now the
-// archive's takes the files still missing and leaves the ones it has alone, so
-// the retry brings in exactly what was left out, in every mode.
+// An import stopped by its deadline leaves the records of every service it had
+// raw files left to write for unwritten, so run again in the same mode each
+// such service still differs and is redone whole: its files written before
+// the stop are written again (the same bytes, or merged to the same rows) and
+// the rest come in. A service the stop left with nothing to write keeps its
+// records.
 
 /** An SPL record of `key`, with `items` (the archive's copy has one). */
 const splRecord = (key: string, items: unknown[] = []) =>
@@ -444,11 +446,18 @@ for (const c of [
     const merged = await within(mergeServiceRecords(A, T));
     assert.ok(merged && typeof merged === "object" && "merged" in merged, `an edit after a stopped import failed: ${String(merged)}`);
 
-    // Run again: the record is the archive's now, so only the files missing come in.
+    // The stopped service is in none of the lists of what was imported, and its record waits.
+    assert.deepEqual(stopped.result.stoppedServices, [K]);
+    for (const list of [stopped.result.added, stopped.result.merged, stopped.result.replaced, stopped.result.skipped]) {
+      assert.ok(!list.includes(K), `the stopped service is listed as imported: ${JSON.stringify(stopped.result)}`);
+    }
+
+    // Run again: the record still differs, so the service is redone whole.
     const again = await imported(t, zip, c.mode);
-    assert.deepEqual(again.result.skipped.filter((k) => k === K), [K], "setup: the retry did not find the record already the archive's");
+    assert.deepEqual(again.result.skipped.filter((k) => k === K), [], "the retry found the stopped service's record already written");
+    assert.deepEqual(again.result.stoppedServices, []);
     assert.deepEqual(again.result.rawFilesFailed, []);
-    assert.deepEqual(again.renamed, left, "the retry did not write exactly what was left out");
+    assert.deepEqual([...again.renamed].sort(), all, "the retry did not redo the service's files");
     await sampleArchive.flush();
     const dir = serviceDirPath(K, DATE);
     assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA), ["70"]);
@@ -477,9 +486,18 @@ test("an import stopped in the second of five new services says every later file
   const all = keys.flatMap((k) => FILES_PER_SERVICE.map((f) => path.join(folderOf(k), f))).sort();
   assert.deepEqual(stopped.result.rawFilesFailed.map((f) => f.file).sort(), all.filter((f) => !written.includes(f)));
 
+  // The first service is whole; the second, stopped part-way, and the three
+  // not reached have no records yet.
+  assert.deepEqual(stopped.result.added, [keys[0]]);
+  assert.deepEqual(stopped.result.stoppedServices, keys.slice(1));
+  for (const k of keys) assert.equal(!!(await splHistoryStore.get(k)), k === keys[0], `${k}: record`);
+
   const again = await imported(t, zip, undefined);
   assert.deepEqual(again.result.rawFilesFailed, []);
-  assert.deepEqual([...again.renamed].sort(), all.filter((f) => !written.includes(f)), "the retry did not write exactly what was left out");
+  assert.deepEqual(again.result.added, keys.slice(1));
+  // The second service's file written before the stop is written again, with the same bytes.
+  const redone = all.filter((f) => !f.startsWith(folderOf(keys[0]!) + path.sep));
+  assert.deepEqual([...again.renamed].sort(), redone, "the retry did not redo exactly the services the stop left out");
   await sampleArchive.flush();
   for (const k of keys) {
     const dir = serviceDirPath(k, DATE);
@@ -493,9 +511,8 @@ test("an import stopped in the second of five new services says every later file
 });
 
 // An open service is left out of an import whole (archive-import-open.test.ts),
-// and that holds on a retry too: a service the stop left with its record
-// written and its raw files missing takes those files on the retry only once
-// its recording has stopped.
+// and that holds on a retry too: a service the stop left unwritten is written
+// on the retry only once its recording has stopped.
 test("on the retry after a stopped import, a service now recording is left out, its missing files included", async (t) => {
   captureConsole(t, "log", "warn", "error");
   clock(t);
@@ -524,4 +541,146 @@ test("on the retry after a stopped import, a service now recording is left out, 
   // The other services' missing files came in.
   const others = keys.filter((k) => k !== live).flatMap((k) => FILES_PER_SERVICE.map((f) => path.join(folderOf(k), f)));
   assert.deepEqual(Object.keys(await rawFiles(keys.filter((k) => k !== live))).sort(), others.sort());
+});
+
+// A service that already has its raw files here, imported over and stopped
+// after its first file: the retry leaves no file holding the old copy, and
+// writes nothing twice. Raw files go before records, so the question is
+// whether the stopped service's record waits for them.
+
+/** `key` recorded and archived; then this box's raw files are rewritten with other values. Returns the archive and its raw files. */
+async function archivedThenChanged(key: string) {
+  await splHistoryStore.upsert(splRecord(key, [ITEM]));
+  sampleArchive.recordSpl(ctxOf(key), "i1", "Song", { dbA: 70 });
+  sampleArchive.recordAttendance(ctxOf(key), { attendance: 7, occupancy: 7, rawAttendance: 7 });
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  const theirs = await rawFiles([key]);
+  // Same files, other readings: this box's copy is not the archive's.
+  for (const [rel, bytes] of Object.entries(theirs)) {
+    await fsp.writeFile(path.join(archiveRoot(), rel), bytes.replace(",70\n", ",50\n").replace(",7,7,7\n", ",3,3,3\n"));
+  }
+  const mine = await rawFiles([key]);
+  return { zip, theirs, mine };
+}
+/** The files of `key` by name only, so two keys' folders compare. */
+const byName = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([p, b]) => [path.basename(p), b]));
+
+for (const c of [
+  { name: "replace", mode: "replace" as const, record: (k: string) => splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }])) },
+  // Merging this record with the archive's leaves it equal to the archive's.
+  { name: "merge", mode: "merge" as const, record: (k: string) => splHistoryStore.upsert(splRecord(k)) },
+]) {
+  test(`an import (${c.name}) over raw files already here, stopped after the first: the retry leaves no file as it was and writes nothing twice`, async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    clock(t);
+    // Control: the same import, not stopped.
+    const C = `st1:p-existing-${c.name}-control:t1`;
+    const control = await archivedThenChanged(C);
+    assert.notDeepEqual(control.mine, control.theirs, "setup: the local files are the archive's");
+    await c.record(C);
+    const whole = await imported(t, control.zip, c.mode);
+    assert.deepEqual(whole.result.rawFilesFailed, []);
+    const want = byName(await rawFiles([C]));
+    if (c.mode === "replace") assert.deepEqual(want, byName(control.theirs), "control: a replace did not leave the archive's files");
+    for (const [name, bytes] of Object.entries(want)) {
+      assert.notEqual(bytes, byName(control.mine)[name], `control: ${name} kept this box's copy`);
+    }
+
+    const K = `st1:p-existing-${c.name}:t1`;
+    const { zip, mine } = await archivedThenChanged(K);
+    await c.record(K);
+    const stopped = await imported(t, zip, c.mode, 1);
+    assert.ok(stopped.first, "the hook never fired");
+    const afterStop = byName(await rawFiles([K]));
+    const firstName = path.basename(stopped.first!);
+    const otherNames = FILES_PER_SERVICE.filter((n) => n !== firstName);
+    assert.equal(afterStop[firstName], want[firstName], "setup: the file before the stop was not written");
+    for (const n of otherNames) assert.equal(afterStop[n], byName(mine)[n], `setup: ${n} was written though the import stopped before it`);
+    assert.deepEqual(stopped.result.rawFilesFailed.map((f) => path.basename(f.file)), otherNames, "the stop did not say the files left out");
+
+    const again = await imported(t, zip, c.mode);
+    const seen = `skipped=${JSON.stringify(again.result.skipped)} replaced=${JSON.stringify(again.result.replaced)} merged=${JSON.stringify(again.result.merged)} renamed=${JSON.stringify(again.renamed)} rawFilesFailed=${JSON.stringify(again.result.rawFilesFailed)}`;
+    assert.deepEqual(again.result.rawFilesFailed, [], seen);
+    assert.deepEqual(byName(await rawFiles([K])), want, `the retry left a file other than the unstopped import's: ${seen}`);
+    assert.deepEqual(c.mode === "replace" ? again.result.replaced : again.result.merged, [K], seen);
+    const itemsOf = async (k: string) => ((await splHistoryStore.get(k)) as { items: unknown[] } | null)?.items;
+    assert.deepEqual(await itemsOf(K), await itemsOf(C), "the retry's record is not the unstopped import's");
+
+    // A third run changes nothing: no file written, no row doubled.
+    const third = await imported(t, zip, c.mode);
+    assert.deepEqual(third.renamed, [], "a third run wrote raw files");
+    assert.deepEqual(third.result.skipped.filter((k) => k === K), [K]);
+    assert.deepEqual(byName(await rawFiles([K])), want);
+  });
+}
+
+test("a replace over five services already here, stopped in the second: the retry repairs the second to the fifth", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const keys = [1, 2, 3, 4, 5].map((n) => `st1:p-five-existing:t${n}`);
+  for (const k of keys) {
+    await splHistoryStore.upsert(splRecord(k, [ITEM]));
+    sampleArchive.recordSpl(ctxOf(k), "i1", "Song", { dbA: 70 });
+    sampleArchive.recordAttendance(ctxOf(k), { attendance: 7, occupancy: 7, rawAttendance: 7 });
+  }
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  const theirs = await rawFiles(keys);
+  // Same files, other readings, and another record: this box's copy is not the archive's.
+  for (const [rel, bytes] of Object.entries(theirs)) {
+    await fsp.writeFile(path.join(archiveRoot(), rel), bytes.replace(",70\n", ",50\n").replace(",7,7,7\n", ",3,3,3\n"));
+  }
+  for (const k of keys) await splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }]));
+  const mine = await rawFiles(keys);
+  assert.notDeepEqual(mine, theirs, "setup: this box's files are the archive's");
+
+  const stopped = await imported(t, zip, "replace", 2);
+  assert.ok(stopped.first, "the hook never fired");
+  assert.deepEqual(stopped.result.replaced, [keys[0]]);
+  assert.deepEqual(stopped.result.stoppedServices, keys.slice(1));
+  // Every file of the second to the fifth not written is said.
+  const all = Object.keys(theirs).sort();
+  assert.deepEqual(stopped.result.rawFilesFailed.map((f) => f.file).sort(), all.filter((f) => !f.startsWith(folderOf(keys[0]!)) && f !== stopped.first));
+  for (const k of keys.slice(1)) assert.equal((await splHistoryStore.get(k) as { items: { maxSpl: number }[] }).items[0]!.maxSpl, 60, `${k}: its record was replaced though its files were not`);
+
+  const again = await imported(t, zip, "replace");
+  assert.deepEqual(again.result.rawFilesFailed, []);
+  assert.deepEqual(again.result.replaced, keys.slice(1));
+  assert.deepEqual(await rawFiles(keys), theirs, "the retry left a file as this box had it");
+  for (const k of keys) assert.equal((await splHistoryStore.get(k) as { items: { maxSpl: number }[] }).items[0]!.maxSpl, 70, `${k}: record`);
+
+  const third = await imported(t, zip, "replace");
+  assert.deepEqual(third.renamed, []);
+  assert.deepEqual(await rawFiles(keys), theirs);
+});
+
+// A raw file whose write FAILS is not a stop: the import goes on, the service's
+// records land (History shows it, and the panel says its samples are missing),
+// and it is listed as replaced. Pinned so the stop's rule cannot spread to it.
+test("a replace whose raw write fails still writes the service's records and lists it as replaced", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const K = "st1:p-write-fails:t1";
+  const { zip, mine } = await archivedThenChanged(K);
+  await splHistoryStore.upsert(splRecord(K, [{ ...ITEM, maxSpl: 60 }]));
+  const realRename = fsp.rename;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (path.basename(String(to)) === "spl.csv" && String(to).includes(folderOf(K))) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  let result: Imported;
+  try {
+    result = (await within(importArchive(zip, { mode: "replace" }))) as Imported;
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(Array.isArray(result?.rawFilesFailed), `the import failed: ${String(result)}`);
+  assert.deepEqual(result.rawFilesFailed.map((f) => [path.basename(f.file), f.stopped ?? false]), [["spl.csv", false]]);
+  assert.deepEqual(result.replaced, [K]);
+  assert.deepEqual(result.stoppedServices, []);
+  assert.equal((await splHistoryStore.get(K) as { items: { maxSpl: number }[] }).items[0]!.maxSpl, 70, "the record was not written");
+  assert.equal(byName(await rawFiles([K]))["spl.csv"], byName(mine)["spl.csv"], "setup: the failed file was written");
 });

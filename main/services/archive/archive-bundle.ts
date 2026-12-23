@@ -147,6 +147,10 @@ export interface ImportResult {
    *  its deadline (IMPORT_STOPPED), not because its write failed. Empty on a
    *  clean import. */
   rawFilesFailed: { file: string; reason: string; stopped?: true }[];
+  /** Services it would have added, merged or replaced whose raw files the stop
+   *  left out: their records were not written either, so importing again in
+   *  the same mode redoes each whole. In none of the four lists above. */
+  stoppedServices: string[];
   /**
    * Records and baptism sessions written as they came although their fields
    * are not what the store keeps (archive-check.ts), each with its first such
@@ -801,10 +805,10 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // Raw files. A null dir means the service predates the archive and has none.
   // Merging unions whole rows, counting copies; replacing overwrites the file
   // outright. A service whose record is already the archive's takes only the
-  // files missing here and leaves every file it has alone: a stopped import
-  // wrote the records of the services after it, so this is what brings their
-  // files in on a retry. A service left out because it is recording is in
-  // neither: wantedKeys holds it, so it does not fill either.
+  // files missing here and leaves every file it has alone: a raw write that
+  // failed still wrote its service's records, so this is what brings that file
+  // in on a retry when it is missing. A service left out because it is
+  // recording is in neither: wantedKeys holds it, so it does not fill either.
   const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
   const wantedKeys = new Set(wanted.map((s) => s.serviceKey));
   const touchedKeys = new Set(touched.map((s) => s.serviceKey));
@@ -815,18 +819,27 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // destination is recomputed by serviceDirName, so a crafted manifest cannot
   // walk out of the archive root.
   const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
-  const rawServices = services.filter((s) => s.dir && (touchedKeys.has(s.serviceKey) || fillsOnly(s.serviceKey)));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
   // Entries taken in hand, so a stop can say which were not.
   const attempted = new Set<string>();
+  /** The raw files of `s` this import writes and has not taken in hand. */
+  const notTaken = async (s: ArchiveServiceMeta): Promise<string[]> => {
+    const out: string[] = [];
+    for (const name of namesOf(s)) {
+      if (attempted.has(name)) continue;
+      const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
+      if (dest && (await writes(s.serviceKey, dest))) out.push(dest);
+    }
+    return out;
+  };
   let stopped: HoldStoppedError | null = null;
+  // Services the stop left with raw files to write: their records wait too.
+  const stoppedKeys = new Set<string>();
   for (const s of services) {
     const isTouched = touchedKeys.has(s.serviceKey);
     if (!isTouched && !(s.dir && fillsOnly(s.serviceKey))) continue;
-    // Once stopped, the rest still get their records, as a stop before this
-    // order changed left them; their raw files are listed below.
     if (s.dir && !stopped) {
       const names = namesOf(s);
       const dirName = serviceDirName(s.serviceKey, s.serviceDate);
@@ -888,34 +901,42 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
         continue; // left out: recording
       }
     }
-    if (isTouched) await writeRecords(s);
-  }
-  if (stopped) {
-    // A recording outranked the import: every file it would have written and
-    // had not taken in hand is said, so importing the archive again brings
-    // them in. Records landed.
-    for (const s of rawServices) {
-      if (leftOut.has(s.serviceKey)) continue;
-      for (const name of namesOf(s)) {
-        if (attempted.has(name)) continue;
-        const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
-        if (dest && (await writes(s.serviceKey, dest))) {
+    if (stopped && s.dir && !leftOut.has(s.serviceKey)) {
+      // The stop leaves a service's records unwritten while any raw file it
+      // would write is not: written, they would match the archive's, and the
+      // retry would then take only the files missing here, leaving a file this
+      // machine already had unreplaced or unmerged. Unwritten, the retry finds
+      // the service still differing and redoes it whole in the same mode. Each
+      // such file is said. A write that FAILED is not this: its records land
+      // (above), so History shows the service and the panel says its samples
+      // are missing.
+      const left = await notTaken(s);
+      if (left.length > 0) {
+        // Not reached: a service that is recording now is left out, as it would have been.
+        if (!started.has(s.serviceKey) && leaveOutIfOpen(s)) continue;
+        for (const dest of left) {
           rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message, stopped: true });
         }
+        if (isTouched) stoppedKeys.add(s.serviceKey);
+        continue;
       }
     }
+    if (isTouched) await writeRecords(s);
   }
-  const importedKeys = new Set(touched.map((s) => s.serviceKey).filter((k) => !leftOut.has(k)));
+  const importedKeys = new Set(touched.map((s) => s.serviceKey).filter((k) => !leftOut.has(k) && !stoppedKeys.has(k)));
   const listed = (keep: (k: string) => boolean) =>
-    services.filter((s) => keep(s.serviceKey) && !leftOut.has(s.serviceKey)).map((s) => s.serviceKey);
+    services.filter((s) => keep(s.serviceKey) && !leftOut.has(s.serviceKey) && !stoppedKeys.has(s.serviceKey)).map((s) => s.serviceKey);
   const added = listed(isNew);
   const replaced = listed((k) => !isNew(k) && replace.has(k));
   const merged = listed((k) => !isNew(k) && merge.has(k));
   const skipped = listed((k) => !isNew(k) && !replace.has(k) && !merge.has(k));
   // Sessions dedupe on id, not serviceKey (one service can hold several). Call
   // addSessions once: addSession re-applies the cap per call.
-  // A left-out service's sessions are left out with it.
-  const baptismSessionsAdded = await baptismStore.addSessions(freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "")));
+  // A left-out service's sessions are left out with it, and a stopped one's
+  // come with the retry that writes its records.
+  const baptismSessionsAdded = await baptismStore.addSessions(
+    freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? "")),
+  );
 
   // The boot repair ran before these records were here. Its failure is
   // returned, not thrown: the import itself has landed.
@@ -977,6 +998,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     leftOut: [...leftOut.values()],
     baptismSessionsAdded,
     rawFilesFailed,
+    stoppedServices: [...stoppedKeys],
     recordsFlagged: bundle.flagged,
     samplesLeftOut,
     itemTimeEditsDropped,

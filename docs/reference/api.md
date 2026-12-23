@@ -638,7 +638,9 @@ the services it left out whole because their recording is open, each
 recorder has its record open), `taper` (the people count still samples it after
 it ended) or `baptism` (a baptism session on it is running); see
 [Export and import](../data-archive.md#export-and-import). A left-out service
-is in none of the other four lists.
+is in none of the other four lists. `stoppedServices` lists the services an
+import stopped at its deadline left with raw files unwritten: their records were
+not written either, and they too are in none of the four lists.
 `rawFilesFailed` names archive members it could not write, and
 `itemTimeEditsDropped` names per service any item time corrections whose run
 lost the merge — the local run wins, so the correction describing the run that

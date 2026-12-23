@@ -223,3 +223,26 @@ test("after the import, a service left out because it is recording is named with
   assert.match(text, /Import done\. Left out 1 service that is recording right now; import again after it ends\./);
   assert.doesNotMatch(text, /Nothing changed/);
 });
+
+test("a stopped replace that left services unwritten says to choose Replace mine again", async () => {
+  stubWith(PLAN, {
+    added: [],
+    merged: [],
+    replaced: ["a"],
+    gapsRepaired: [],
+    gapRepairFailed: null,
+    rawFilesFailed: [{ file: "2026-01-11_b/spl.csv", reason: STOPPED_REASON, stopped: true }],
+    stoppedServices: ["b"],
+  });
+  await pickFile();
+  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  await settle();
+  await settle();
+  assert.match(
+    document.body.textContent ?? "",
+    /Import done: replaced 1, but 1 raw sample file was not imported, nor the records of 1 service: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again and choose Replace mine again to bring them in\./,
+  );
+});

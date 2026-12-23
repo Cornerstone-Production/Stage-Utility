@@ -93,12 +93,17 @@ What happens then depends on where the merge or import has got:
   it answers `503`, that it was stopped because the disk was too slow to answer
   and nothing recorded was lost. A stopped merge has changed nothing; run it
   again. A stopped import lists each raw file it did not write, and the Data
-  archive panel says they were left out, not that they failed; import the
-  archive again to bring them in. The `[archive]` line says the same. The
-  retry finds those services' records already the archive's and writes only
-  the raw files still missing, so nothing is written twice. A file this
-  machine already had before the import, and that the stop left unreplaced
-  or unmerged, keeps this machine's copy on the retry.
+  archive panel says they were left out, not that they failed. The `[archive]`
+  line says the same. A service with any raw file left out keeps its records
+  as they were too (`stoppedServices`), so import the archive again with the
+  same choice (the panel says which): the retry finds each such service still
+  differing and redoes it whole, its files written before the stop included,
+  so a file this machine already had is replaced or merged as the first run
+  would have, and no row lands twice. Under **Keep mine** a service that
+  differs is not written, so a stopped Merge or Replace is not finished by it.
+  A raw file whose write *failed* is different: the service's records land,
+  so History shows it, and a retry brings that file in only if it is missing
+  here, not if it is there with this machine's older copy.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
   without leaving the file half-merged, so no row is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
