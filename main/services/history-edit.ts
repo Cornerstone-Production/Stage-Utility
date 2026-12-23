@@ -59,6 +59,19 @@ export class ServiceIsLiveError extends Error {
   }
 }
 
+/**
+ * Thrown for a service whose record is still open with no tick lately (see
+ * assertNotLive): the sentence says why and how it clears. Its own `code` tells
+ * a client this refusal from ServiceIsLiveError's, which reads live on
+ * GET /api/history/live; this one reads not live there.
+ */
+export class RecordingOpenError extends Refused {
+  readonly code = "recording-open";
+  constructor(text: string) {
+    super(text, 409);
+  }
+}
+
 /** Thrown when a recorder is holding a closed record it could not save yet. */
 export class ServiceNotSavedError extends Error {
   readonly status = 409;
@@ -168,7 +181,7 @@ export function assertNotLive(serviceKey: string, action: string): void {
     console.warn(
       `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes (${scrub(state)})`,
     );
-    throw new Refused(text, 409);
+    throw new RecordingOpenError(text);
   }
 }
 

@@ -821,3 +821,34 @@ test("a no-raw-rows 409 shows the server's own sentence and leaves the button en
     restore();
   }
 });
+
+// An open record that no tick has come for is refused with 409 and its own code
+// (recording-open): a refusal with a sentence the operator can act on, not a
+// failure. It is not "started recording again" (the live route reads false for
+// it), and it is not logged to the server as a client failure.
+test("a recording-open 409 shows the server's sentence as a refusal: no 'Rebuild failed', no client log line, button left enabled", async () => {
+  const state: BaptismState = { ...IDLE, serviceKey: "svc-open-record" };
+  const sentence = "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back.";
+  const { view, calls, restore } = await mount(state, [], {
+    live: false,
+    rebuildStatus: 409,
+    rebuildAnswer: { error: sentence, code: "recording-open" },
+  });
+  try {
+    await clickRebuild(view.container);
+    await settle();
+    fireEvent.click(await eventually(() => {
+      const found = findButton(document.body, "Rebuild");
+      assert.ok(found, "the confirm dialog offered no Rebuild button");
+      return found;
+    }));
+    await settle();
+    await settle();
+    await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a toast naming the refusal"));
+    assert.equal(lastToast(), sentence, "a refusal is shown as the server's own sentence");
+    assert.equal(rebuildButton(view.container).disabled, false, "an open-record refusal must not flip the button to 'still recording'");
+    assert.deepEqual(calls.filter((c) => c.url.includes("/api/log/client")), [], "a refusal was logged as a client failure");
+  } finally {
+    restore();
+  }
+});

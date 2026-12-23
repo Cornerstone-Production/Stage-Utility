@@ -234,7 +234,7 @@ test("open, with no tick in 11 minutes: every edit path is refused, says why, lo
 
   for (const p of PATHS) {
     const a = await p.call(s);
-    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: null }, p.name);
+    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: "recording-open" }, p.name);
   }
 
   assert.equal(await snapshot(s), before, "a refused edit changed a record or a raw file");
@@ -284,7 +284,7 @@ for (const { feed, text } of SAID) {
     const s = await scene(t, feed);
     advance(t, 11 * MIN);
     for (const p of PATHS) {
-      assert.deepEqual(await p.call(s), { status: 409, error: text, code: null }, `${feed}: ${p.name}`);
+      assert.deepEqual(await p.call(s), { status: 409, error: text, code: "recording-open" }, `${feed}: ${p.name}`);
     }
     const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
     assert.equal(refusals.length, PATHS.length);
@@ -367,7 +367,7 @@ for (const p of PATHS.filter((x) => x.name !== "baptism-only rebuild")) {
 
     const a = await p.call(s);
     assert.ok(fired, "setup: the awaits the record opens in never ran");
-    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: null }, p.name);
+    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: "recording-open" }, p.name);
     assert.equal(recordingOpen(s.live), "recording", "the edit let go of the open record");
   });
 }

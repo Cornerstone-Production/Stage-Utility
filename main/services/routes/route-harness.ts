@@ -14,7 +14,8 @@ import type * as http from "node:http";
 import { Readable } from "node:stream";
 
 import { Refused } from "../refused.js";
-import { type RouteCtx, replyFailure } from "./context.js";
+import { replyCode, replyMessage, replyStatus } from "../reply-error.js";
+import { type RouteCtx, error } from "./context.js";
 
 /** What a handler wrote back. */
 export interface Captured {
@@ -112,9 +113,10 @@ export async function callRoute(
       method: (opts.method ?? "GET").toUpperCase(),
     });
   } catch (err) {
-    // A Refused is answered by the dispatcher with its own status; any other throw is the test's to see.
+    // A Refused is answered by the dispatcher with its own status and `code` (remote-server.ts); any other throw is the test's to see.
     if (!(err instanceof Refused)) throw err;
-    replyFailure(res, err);
+    const status = replyStatus(err);
+    error(res, replyMessage(err), status, replyCode(err, status));
   }
 
   return captured;

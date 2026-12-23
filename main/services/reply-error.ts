@@ -82,6 +82,32 @@ export function replyStatus(err: unknown, fallback = 500): number {
 }
 
 /**
+ * The machine-readable `code` a thrown error's response carries, alongside
+ * its human sentence — ServiceIsLiveError and NoRawRowsError both declare
+ * one, and a caller cannot tell one 409 refusal from a different one by
+ * status code alone (the Baptisms header's own live-vs-no-raw-rows handling
+ * depends on this exact line: forwarding a 500's own errno by mistake there
+ * would read a plain filesystem failure as "this service is live").
+ *
+ * Only forwarded for a status this server actually recognises (see
+ * replyStatus): an arbitrary failure that maps to the generic 500 can
+ * carry a Node errno of its own (`err.code === "EACCES"`, say) that must
+ * never reach the wire — a caller has no business branching on a code this
+ * server never promised to mean anything.
+ *
+ * EXPORTED beside replyStatus for the same reason: a route test can
+ * assert what a throw's own `code` becomes without writing a second copy of
+ * this rule, and callRoute stops at the route, so the only alternative is a
+ * test that restates the mapping and then agrees with itself.
+ */
+export function replyCode(err: unknown, status: number): string | undefined {
+  // 503 is a data file the server could not read; its code is that errno.
+  if (status === 500 || status === 503) return undefined;
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+/**
  * What to tell the caller about a thrown value.
  *
  * An error that declares its own status (a 409 refusal, the 503 of an unreadable

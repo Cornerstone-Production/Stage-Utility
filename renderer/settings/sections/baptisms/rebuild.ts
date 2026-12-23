@@ -172,6 +172,13 @@ export async function runBaptismRebuild(args: {
       toast.error(STARTED_AGAIN);
       return;
     }
+    if (code === "recording-open") {
+      // Refused with a reason the operator can act on (Planning Center is off or
+      // not answering, no plan is selected, or the feed went quiet), not a
+      // failure: say the server's sentence, leave the button as it was, log nothing.
+      toast.error(errorMessage(e));
+      return;
+    }
     // Not a liveness problem at all — leave the button exactly as it was
     // and say what the server actually refused on.
     toast.error(code === "no-raw-rows" ? errorMessage(e) : `Rebuild failed: ${errorMessage(e)}`);
