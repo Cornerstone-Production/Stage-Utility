@@ -707,6 +707,25 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
     }
   });
 
+  it("a pick of a service type turned off while it was looked up is followed, and Auto's next scan moves off it", async () => {
+    // A decision on record: a pick, like any plan picked by hand, ignores the
+    // allowed list; it is Auto's next scan that keeps to it.
+    const lookup = await pickTypeOne();
+    try {
+      const picking = stageController.setPlan(PICK.id);
+      await within(lookup.asked, "the pick's lookup");
+      await within(stageController.setAllowedServiceTypes(["2"]), "type 1 turned off");
+      await within(Promise.resolve(ctl.reselectInFlight), "the scan the change starts");
+      lookup.release();
+      await within(picking, "the pick");
+      await assertTyped("1", PICK.id, "the pick of a type turned off");
+      await within(stageController.refresh(false), "Auto's next scan");
+      await assertTyped("2", TYPE_TWO_PLAN.id, "Auto's next scan after the pick");
+    } finally {
+      await restoreReads();
+    }
+  });
+
   it("a pick whose save fails is followed and shown, said as failed, and settings.json keeps one whole choice", async (t) => {
     // The type and plan are one write: a failed save leaves settings.json on the
     // scan's type AND plan (a restart follows that pair), while memory and every
