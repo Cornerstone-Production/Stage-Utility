@@ -382,3 +382,144 @@ test("inspect lists the services an import would leave out, with why", async (t)
   // Still listed as differing: under Keep mine it is skipped like any other.
   assert.ok(plan.differingServices.some((s) => s.serviceKey === live.key));
 });
+
+// ── Every service the import would write something of is asked ──
+//
+// The archive's baptism sessions of an open service were added whenever the
+// service was not one the import "wanted": under Keep mine a service that
+// differs, and in every mode one whose records already match. The preview's
+// openServices agrees with the result's leftOut, in each mode, for each way a
+// service can come to be written.
+
+/** A baptism session of `live`, which the archive holds and this box does not. */
+const sessionOf = (live: { key: string; date: string }, id: string) =>
+  ({ id, startedAt: `${live.date}T09:10:00.000Z`, finishedAt: `${live.date}T09:20:00.000Z`, people: [], title: null, serviceTypeId: null, planId: null, serviceKey: live.key }) as never;
+
+/** The archive of the live service as it stands (records retitled "Archived"), with `sessions` in it that this box then drops. */
+async function archiveLive(live: { key: string; date: string }, records: Rec[], sessions: string[] = []): Promise<Uint8Array> {
+  await retitle(records, "Archived");
+  spl(live.key, live.date, 80);
+  people(live.key, live.date, 10);
+  await sampleArchive.flush();
+  for (const id of sessions) await baptismStore.addSession(sessionOf(live, id));
+  const zip = await buildArchive();
+  for (const id of sessions) await baptismStore.deleteSession(id);
+  return zip;
+}
+
+type Shape = "differs" | "differs, with a session" | "identical, with a session" | "identical, missing a raw file" | "new";
+const SHAPES: { shape: Shape; leftOutIn: ("skip" | "merge" | "replace")[] }[] = [
+  { shape: "differs", leftOutIn: ["merge", "replace"] },
+  { shape: "differs, with a session", leftOutIn: ["skip", "merge", "replace"] },
+  { shape: "identical, with a session", leftOutIn: ["skip", "merge", "replace"] },
+  { shape: "identical, missing a raw file", leftOutIn: ["skip", "merge", "replace"] },
+  { shape: "new", leftOutIn: ["skip", "merge", "replace"] },
+];
+
+for (const { shape, leftOutIn } of SHAPES) {
+  test(`an open service (${shape}) is left out under ${leftOutIn.join(", ")}, and the preview agrees in each mode`, async (t) => {
+    captureConsole(t, "log", "warn", "error", "info");
+    const live = await tick(nextPlan());
+    release(t, live.key);
+    const session = `b-shape-${n}`;
+    const zip = await archiveLive(live, recorded(), shape.includes("session") ? [session] : []);
+    if (shape.startsWith("differs")) await retitle(recorded(), "Local");
+    if (shape === "identical, missing a raw file") await fsp.rm(path.join(serviceDirPath(live.key, live.date), "spl.csv"));
+    if (shape === "new") for (const s of STORES) await s.delete(live.key);
+    const before = await snapshot(live.key, live.date);
+
+    const inspected = await callRoute(archiveRoutes, "/api/archive/inspect", { method: "POST", raw: zip });
+    assert.equal(inspected.status, 200, inspected.body);
+    const plan = inspected.json as { openServices: { serviceKey: string; reason: string; inEveryMode: boolean }[] };
+    for (const mode of ["skip", "merge", "replace"] as const) {
+      const out = await importAs(zip, mode);
+      // The preview, filtered as the panel filters it for this choice.
+      const previewed = plan.openServices.filter((o) => o.inEveryMode || mode !== "skip").map((o) => `${o.serviceKey} ${o.reason}`);
+      const expected = leftOutIn.includes(mode) ? [`${live.key} recording`] : [];
+      assert.deepEqual(leftOut(out), expected, `${mode}: the import`);
+      assert.deepEqual(previewed, expected, `${mode}: the preview`);
+      assert.ok(!(await baptismStore.listSessions()).some((x) => x.id === session), `the live service's baptism session was imported under ${mode}`);
+      assert.equal((out as unknown as { baptismSessionsAdded: number }).baptismSessionsAdded, 0, mode);
+      assert.deepEqual(await snapshot(live.key, live.date), before, `${mode}: the live service's raw files or records changed`);
+      if (expected.length > 0) {
+        assert.equal((out.leftOut[0] as unknown as { newBaptismSessions: number }).newBaptismSessions, shape.includes("session") ? 1 : 0);
+        for (const list of [out.added, out.merged, out.replaced, out.skipped]) assert.ok(!list.includes(live.key), `${mode}: ${JSON.stringify(out)}`);
+      } else {
+        assert.ok(out.skipped.includes(live.key), `${mode}: ${JSON.stringify(out)}`);
+      }
+    }
+  });
+}
+
+test("the baptism sessions of a service that is not open are added in every mode, and one with no service as always", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  const records = recorded();
+  for (const r of RECORDERS) r.forget(live.key);
+  release(t, live.key);
+  const keyless = { ...(sessionOf(live, "b-keyless") as object), serviceKey: null, startedAt: `${live.date}T09:30:00.000Z` };
+  await baptismStore.addSession(keyless as never);
+  const zip = await archiveLive(live, records, ["b-closed"]);
+  await baptismStore.deleteSession("b-keyless");
+  await retitle(records, "Local");
+
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    const out = await importAs(zip, mode);
+    assert.deepEqual(leftOut(out), [], mode);
+    assert.equal((out as unknown as { baptismSessionsAdded: number }).baptismSessionsAdded, 2, mode);
+    const ids = (await baptismStore.listSessions()).map((x) => x.id);
+    assert.ok(ids.includes("b-closed") && ids.includes("b-keyless"), `${mode}: ${ids.join()}`);
+    await baptismStore.deleteSession("b-closed");
+    await baptismStore.deleteSession("b-keyless");
+    await retitle(records, "Local");
+  }
+});
+
+// ── A taper that ends between the two reads ──
+
+test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const zip = await archiveTakenMidService(live, "st1:pOther-taper-ends:t1", recorded());
+  (attendanceRecorder as unknown as { finalizeRecord(): void }).finalizeRecord();
+  quiet();
+  for (const r of [splRecorder, serviceTimelineRecorder] as unknown as Recorder[]) r.forget(live.key);
+  assert.ok(attendanceRecorder.taper(), "no taper");
+  // recordingOpen's read (through isSampling) sees the taper; the import's
+  // own read of its times comes a millisecond late and finds it over, as
+  // does every read after that.
+  const real = attendanceRecorder.taper.bind(attendanceRecorder);
+  let over = false;
+  let directReads = 0;
+  t.mock.method(attendanceRecorder, "taper", () => {
+    if (!over && new Error().stack!.includes("isSampling")) return real();
+    over = true;
+    directReads++;
+    return null;
+  });
+
+  const out = await importAs(zip, "replace");
+
+  assert.ok(directReads > 0, "the import never read the taper's times");
+  assert.deepEqual(leftOut(out), []);
+  assert.ok(out.replaced.includes(live.key), JSON.stringify(out));
+});
+
+test("an attendance record sampled with no end is left out as recording, not a failed import", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const zip = await archiveTakenMidService(live, "st1:pOther-no-end:t1", recorded());
+  for (const r of [splRecorder, serviceTimelineRecorder] as unknown as Recorder[]) r.forget(live.key);
+  // An end that is there and empty: no open record, and still sampled.
+  (attendanceRecorder as unknown as { current: { endedAt: string } }).current.endedAt = "";
+  assert.equal(attendanceRecorder.getOpenRecord(), null);
+  assert.ok(attendanceRecorder.isSampling());
+  const before = await snapshot(live.key, live.date);
+
+  const out = await importAs(zip, "replace");
+
+  assert.deepEqual(leftOut(out), [`${live.key} recording`]);
+  assert.deepEqual(await snapshot(live.key, live.date), before);
+});

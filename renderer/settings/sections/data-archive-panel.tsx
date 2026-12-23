@@ -54,9 +54,10 @@ interface ImportPlan {
   newServices: ServiceMeta[];
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
-  /** New or differing services recording now: the new ones are left out in
-   *  any mode, the differing ones under Merge or Replace mine. */
-  openServices?: LeftOut[];
+  /** Services recording now that the import would write something of:
+   *  `inEveryMode` ones are left out whatever the choice, the rest (which
+   *  only differ) under Merge or Replace mine. */
+  openServices?: (LeftOut & { inEveryMode?: boolean })[];
   newBaptismSessions: number;
 }
 
@@ -288,8 +289,9 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  // A service recording now is left out: a new one in any mode, a differing
-  // one when the choice would write it. Not counted as added or changed.
+  // A service recording now is left out: one the server marks inEveryMode
+  // whatever the choice, a differing one when the choice would write it. Not
+  // counted as added or changed.
   const open = pending?.plan.openServices ?? [];
   const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
   const fresh = pending?.plan.newServices.filter((s) => !isOpen(s)).length ?? 0;
@@ -298,7 +300,7 @@ export function DataArchivePanel() {
   const replacing = differing.filter((s) => !isOpen(s));
   const affected = choice === "skip" ? 0 : replacing.length;
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
-  const leftOutNow = open.filter((o) => newKeys.has(o.serviceKey) || choice !== "skip");
+  const leftOutNow = open.filter((o) => o.inEveryMode || choice !== "skip");
   const willChange = fresh + affected;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);

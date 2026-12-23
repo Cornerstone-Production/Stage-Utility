@@ -173,8 +173,8 @@ const OPEN_PLAN = {
   ...PLAN,
   newServices: [{ serviceKey: "c", serviceDate: "2026-01-18", label: "Evening" }],
   openServices: [
-    { serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "recording" },
-    { serviceKey: "c", serviceDate: "2026-01-18", label: "Evening", reason: "baptism" },
+    { serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "recording", inEveryMode: false },
+    { serviceKey: "c", serviceDate: "2026-01-18", label: "Evening", reason: "baptism", inEveryMode: true },
   ],
 };
 
@@ -274,26 +274,33 @@ test("several services left out for different reasons get one sentence per reaso
   );
 });
 
-// A left-out service's baptism sessions are left out with it: the count before
-// the import leaves them out exactly when the chosen mode leaves the service out.
-test("the baptism sessions of a service that would be left out are not counted as added", async () => {
+// A left-out service's baptism sessions are left out with it, and a service
+// with sessions to add is left out in every mode (inEveryMode): the count
+// before the import leaves them out under each choice.
+test("the baptism sessions of a service that would be left out are not counted as added, in any mode", async () => {
   stubWith(
     {
       ...OPEN_PLAN,
+      differingServices: [...PLAN.differingServices, { serviceKey: "d", serviceDate: "2026-01-25", label: null }],
       newBaptismSessions: 5,
       openServices: [
-        { ...OPEN_PLAN.openServices[0], newBaptismSessions: 1 },
+        OPEN_PLAN.openServices[0],
         { ...OPEN_PLAN.openServices[1], newBaptismSessions: 2 },
+        { serviceKey: "d", serviceDate: "2026-01-25", label: null, reason: "recording", newBaptismSessions: 1, inEveryMode: true },
       ],
     },
     { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
   );
   await pickFile();
-  // Keep mine: only the new service (2 sessions) is left out.
-  assert.match(document.body.textContent ?? "", /3 baptism sessions would be added\./);
+  // Keep mine: the new service and the differing one with a session are left out.
+  let text = document.body.textContent ?? "";
+  assert.match(text, /2 baptism sessions would be added\./);
+  assert.match(text, /1 service would be left out: it is recording right now/);
   fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
-  // Replace mine: the differing one recording now (1 session) is left out too.
-  assert.match(document.body.textContent ?? "", /2 baptism sessions would be added\./);
+  // Replace mine: the differing one with no sessions too, which takes none off.
+  text = document.body.textContent ?? "";
+  assert.match(text, /2 baptism sessions would be added\./);
+  assert.match(text, /2 services would be left out: they are recording right now/);
 });
 
 test("a stopped replace that left services unwritten says to choose Replace mine again", async () => {

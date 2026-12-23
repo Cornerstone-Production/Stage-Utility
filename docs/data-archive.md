@@ -157,7 +157,9 @@ names the service and how many files came in.
 **A service that is recording is left out.** An import writes nothing of a
 service whose recording is open on this machine, in any mode, a new service
 included: not its records, raw files or baptism sessions, nor the raw files an
-identical one is missing. Open means a recorder
+identical one is missing. That holds for a service whose only part in the
+import is its baptism sessions, too (one already here and identical, or one
+that differs under **Keep mine**). Open means a recorder
 has its record open, the people count is still sampling it after it ended (the
 emptying-room taper, an hour by default), or a baptism session on it was
 started and not finished. The rest of the archive imports. The screen counts
