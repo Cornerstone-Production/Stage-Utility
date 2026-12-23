@@ -368,6 +368,36 @@ describe("the install-macos.sh --browser launcher, against replies from anything
     });
   });
 
+  // The probe is JSON built in the shell. What it carries from this machine, its
+  // hostname and MAC addresses, is cleaned to clean()'s characters first, so a name
+  // with a quote, a backslash or a newline in it cannot break the JSON or add a field.
+  describe("the probe", () => {
+    const cleaned = (s: string) => s.replace(/[^A-Za-z0-9._:-]/g, "");
+    const probe = (b: Boot) => JSON.parse(b.probes[0]) as { hostname: string; macs: string[]; os: string; id: string };
+
+    for (const [label, name] of [
+      ["a quote, a backslash and a newline", 'a"b\\c\nd'],
+      ["300 characters", "h".repeat(300)],
+      ["a field of its own", 'mac-1","os":"evil'],
+      ["only characters it cannot carry", '"\\\t'],
+    ]) {
+      it(`carries a hostname with ${label} as JSON, cleaned`, () => {
+        const b = boot(stateDir(), [[A_CLAIMED]], { hostname: name });
+        assert.doesNotThrow(() => JSON.parse(b.probes[0]), b.probes[0]);
+        assert.equal(probe(b).hostname, cleaned(name));
+        assert.equal(probe(b).os, "macOS");
+      });
+    }
+
+    it("carries MAC addresses as JSON, cleaned, and leaves out one with nothing left", () => {
+      const ifconfig = ["\tether aa:bb:cc:dd:ee:01", '\tether aa:bb"],"x":["', "\tether \"\"", "\tinet 10.0.0.2"]
+        .map((l) => `printf '%s\\n' '${l.replace(/'/g, "'\\''")}'`).join("\n");
+      const b = boot(stateDir(), [[A_CLAIMED]], { ifconfig });
+      assert.doesNotThrow(() => JSON.parse(b.probes[0]), b.probes[0]);
+      assert.deepEqual(probe(b).macs, ["aa:bb:cc:dd:ee:01", cleaned('aa:bb"],"x":["')]);
+    });
+  });
+
   it("is clean under ShellCheck as written", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
     const file = path.join(TMP, "launcher-check");
     fs.writeFileSync(file, render(MAC, MAC_LAUNCHER, {
@@ -422,6 +452,37 @@ describe("the macOS and Linux launchers hold a discovery reply to the same rules
         },
       });
       assert.equal(r.status === 0, launcherTakes, `${v}: installer exit ${r.status}, launcher ${launcherTakes ? "takes" : "refuses"} it`);
+    }
+  });
+
+  // clean() is what keeps a hostname, a MAC, a device id and a token from ending a
+  // string in a probe or a start page. One text in both, run over the same bytes.
+  it("clean text with the same function, byte by byte, whatever the locale", () => {
+    const fn = (text: string) => {
+      const found = [...text.matchAll(/^clean\(\) \{.*\}$/gm)];
+      assert.equal(found.length, 1, `clean() is defined ${found.length} times`);
+      return found[0][0];
+    };
+    const vars = { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications" };
+    const mac = fn(render(MAC, MAC_LAUNCHER, vars));
+    assert.equal(mac, fn(render(LINUX, LINUX_LAUNCHER, vars)));
+    const samples = [
+      'a"b\\c\nd', "h".repeat(300), "mac-1.local", "aa:bb:cc:dd:ee:01", "x\x01\x7fy", "é-ü x", "</script>",
+    ].map((t) => Buffer.from(t));
+    // A byte that is not UTF-8 in the middle: the Mac's tr, in a UTF-8 locale, stops there.
+    samples.push(Buffer.from([0x61, 0xff, 0x62, 0x22, 0x63]));
+    const files = samples.map((b, i) => {
+      const f = path.join(TMP, `clean-${i}`);
+      fs.writeFileSync(f, b);
+      return f;
+    });
+    const expected = samples.map((b) => Buffer.from([...b].filter((c) => /[A-Za-z0-9._:-]/.test(String.fromCharCode(c)) && c < 0x80)).toString("latin1"));
+    for (const locale of ["C", "en_US.UTF-8", "C.UTF-8"]) {
+      const r = spawnSync(BASH, ["-c", `${mac}\nfor f; do clean "$(cat "$f")"; printf '\\n'; done`, "bash", ...files], {
+        encoding: "latin1", env: { PATH: process.env.PATH ?? "", LC_ALL: locale },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.stdout.split("\n").slice(0, -1), expected, `LC_ALL=${locale}`);
     }
   });
 

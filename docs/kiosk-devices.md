@@ -80,7 +80,9 @@ would not stick while it kept announcing itself.
 
 A screen that is not set up yet shows its own device id, address, hostname, MAC
 and size, large enough to read from across a room. That is how you tell four
-identical Pis apart.
+identical Pis apart. The Linux, Windows and Mac `--browser` agents send a
+hostname of letters, digits, `.`, `:` and `-` only, dropping any other character,
+so one may show shorter than the machine's own name.
 
 ## Installing the Mac output helper
 
