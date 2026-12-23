@@ -210,7 +210,7 @@ and so does a set that does not verify, since a partial set is never attached.
   why the set was not attached, and the jobs to re-run, as for a stable release below:
 
   ```
-  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for 2 payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
+  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for <n> payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
   ```
 
 - **A stable release** is not published. The step stops the job, naming every missing
@@ -476,7 +476,7 @@ now). Nothing was tagged, so nothing is cut twice.
 **The `sign` job failed, or its set does not verify.** The tag is pushed and stays
 with no release, which no server updates to. **Check the release is complete** stops
 the `artifacts` job, naming the missing signatures, why the set was not attached
-(`the sign job left 0 signature(s) for 2 payload(s)`, or `sig-dist/<name>.sig is
+(`the sign job left 0 signature(s) for <n> payload(s)`, where n is the launcher and the manifest plus one per helper zip when the Mac helper is built, or `sig-dist/<name>.sig is
 missing or does not verify against scripts/kiosk/release-signing.pub.pem`) and the jobs
 to re-run ([above](#a-release-is-checked-complete-before-it-is-published)). **Create the
 release with its assets** refuses an unsigned release on its own as well. Fix what
