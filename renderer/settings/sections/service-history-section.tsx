@@ -1451,8 +1451,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
-        // Corrections the merge did not keep: the server logs which; the
-        // operator is told how many, and whose.
+        // Corrections the merge did not keep: the operator is told how many,
+        // whose, and where their times are.
         const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
         const notApplied = count(merged.itemTimeEditsDropped);
         const removed = count(merged.ownItemTimeEditsDropped);
@@ -1463,7 +1463,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         if (removed) {
           lost.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
         }
-        const corrections = lost.length ? `${lost.join(", and ")}; see the log.` : "";
+        // The times they set are on the server log line, so each can be entered again.
+        const corrections = lost.length ? `${lost.join(", and ")}; ${notApplied + removed === 1 ? "its" : "their"} times are in the server log.` : "";
         // Rows a hold kept back were written, but a page that shows them (the
         // Baptisms lane) was not told: the merge is done, that page is stale.
         // That sentence comes first, as the one to act on now; the corrections after it.

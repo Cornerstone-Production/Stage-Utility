@@ -19,6 +19,7 @@ tempDataDir("stage-history-merge-corrections-", { home: true });
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
 const { overlaidTimeline } = await import("./history-item-times.js");
+const { clockOf } = await import("./app-timezone.js");
 
 const T = Date.parse("2026-10-04T14:00:00.000Z");
 const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
@@ -40,6 +41,9 @@ function timeline(key: string, items: ServiceTimelineItem[], edits?: ServiceItem
     ...(edits ? { itemTimeEdits: edits } : {}),
   };
 }
+
+/** A time as a log line shows it: the app zone's clock. */
+const clock = (sec: number) => clockOf(T + sec * 1000);
 
 const edit = (itemId: string, sequence: number, over: Partial<ServiceItemTimeEdit>): ServiceItemTimeEdit => ({
   itemId, sequence, editedAt: iso(4000), ...over,
@@ -114,13 +118,17 @@ describe("a History merge and the item time corrections on the two services", ()
     await seed(target([edit("song", 1, { startedAt: iso(620) })]), source([edit("song", 0, { startedAt: iso(640) })]));
 
     const outcome = await mergeServiceRecords(SRC, TGT);
-    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["song#0"] }], "the reply names it, as the import's does");
+    assert.deepEqual(
+      outcome.itemTimeEditsDropped,
+      [{ serviceKey: TGT, runs: ["song#0"], corrections: [{ run: "song#0", item: "song", startedAt: iso(640) }] }],
+      "the reply names it with its item and the times it set, so it can be put back",
+    );
 
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.deepEqual(tl.itemTimeEdits, [{ itemId: "song", sequence: 1, startedAt: iso(620), editedAt: iso(4000) }]);
     assert.deepEqual(
       notApplied(lines),
-      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied (song#0): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied ("song" song#0: start ${clock(640)}): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
       lines.join("\n"),
     );
   });
@@ -135,7 +143,7 @@ describe("a History merge and the item time corrections on the two services", ()
     assert.equal(tl.itemTimeEdits, undefined);
     assert.deepEqual(
       notApplied(lines),
-      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied (ghost#4): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied ("ghost" ghost#4: end ${clock(700)}): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
       lines.join("\n"),
     );
   });
@@ -246,7 +254,7 @@ describe("a History merge never writes a correction the edit route would refuse"
 
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.equal(tl.itemTimeEdits, undefined, "a start before the merged record begins is not carried");
-    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"], corrections: [{ run: "a#0", item: "a", startedAt: iso(-300) }] }]);
     assert.equal(notApplied(lines).length, 1, lines.join("\n"));
   });
 
@@ -265,7 +273,7 @@ describe("a History merge never writes a correction the edit route would refuse"
 
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.equal(tl.itemTimeEdits, undefined, "the reprise keeps its own times");
-    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"], corrections: [{ run: "a#0", item: "a", startedAt: iso(120) }] }]);
     assert.equal(notApplied(lines).length, 1, lines.join("\n"));
   });
 
@@ -284,7 +292,7 @@ describe("a History merge never writes a correction the edit route would refuse"
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.equal(tl.itemTimeEdits, undefined, "a start before the merged record begins is not written");
     assert.equal(tl.items.length, 2, "the run itself still comes across");
-    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["b#0"] }]);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["b#0"], corrections: [{ run: "b#0", item: "b", startedAt: iso(-300) }] }]);
     assert.equal(notApplied(lines).length, 1, lines.join("\n"));
   });
 
@@ -302,11 +310,11 @@ describe("a History merge never writes a correction the edit route would refuse"
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.equal(tl.endedAt, iso(1800), "precondition: the merge closed the record at the source's end");
     assert.equal(tl.itemTimeEdits, undefined, "a correction past the merged record's end is not written");
-    assert.deepEqual(outcome.ownItemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.deepEqual(outcome.ownItemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"], corrections: [{ run: "a#0", item: "a", endedAt: iso(2700) }] }]);
     assert.deepEqual(outcome.itemTimeEditsDropped, [], "it is not the source's");
     assert.deepEqual(
       lines.filter((l) => l.includes("of this service's own")),
-      [`[history] merge of ${SRC} into ${TGT}: 1 of this service's own item time correction(s) no longer fit the merged record and were removed (a#0); re-enter them in Edit times if they still apply.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 of this service's own item time correction(s) no longer fit the merged record and were removed ("a" a#0: end ${clock(2700)}); re-enter them in Edit times if they still apply.`],
       lines.join("\n"),
     );
   });
@@ -322,10 +330,33 @@ describe("a History merge never writes a correction the edit route would refuse"
 
     assert.deepEqual(outcome.itemTimeEditsDropped, [], "it did not come from the source");
     assert.equal((await serviceTimelineStore.get(TGT))!.itemTimeEdits, undefined);
+    assert.deepEqual(outcome.ownItemTimeEditsDropped, [{ serviceKey: TGT, runs: ["ghost#7"], corrections: [{ run: "ghost#7", item: "ghost", endedAt: iso(700) }] }]);
     assert.deepEqual(
       lines.filter((l) => l.includes("ghost#7")),
-      [`[history] ${TGT}: a merge left 1 item time correction(s) with no run to apply to (ghost#7) — dropped.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 of this service's own item time correction(s) no longer fit the merged record and were removed ("ghost" ghost#7: end ${clock(700)}); re-enter them in Edit times if they still apply.`],
     );
+  });
+});
+
+describe("a merge that removes many corrections", () => {
+  it("names the first five in full on its line and counts the rest; the reply carries every one", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    // Eight corrections of runs the source has and the target does not, each
+    // starting before the merged record does: none can be written.
+    const runs = Array.from({ length: 8 }, (_, i) => run(`item${i}`, i, 700 + i * 60, 740 + i * 60));
+    await seed(
+      timeline(TGT, [run("a", 0, 60, 600)]),
+      { ...timeline(SRC, runs, runs.map((r, i) => edit(r.itemId, i, { startedAt: iso(-300 + i) }))), startedAt: iso(-600) },
+    );
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    assert.equal(outcome.itemTimeEditsDropped[0]!.corrections.length, 8, "every one is in the reply");
+    const said = notApplied(lines);
+    assert.equal(said.length, 1, lines.join("\n"));
+    const named = [0, 1, 2, 3, 4].map((i) => `"item${i}" item${i}#${i}: start ${clock(-300 + i)}`).join("; ");
+    assert.ok(said[0]!.includes(`(${named}; and 3 more)`), said[0]);
+    assert.ok(!said[0]!.includes("item5#5"), "the sixth is counted, not named");
   });
 });
 

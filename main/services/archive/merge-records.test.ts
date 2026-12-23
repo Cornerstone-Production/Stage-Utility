@@ -272,6 +272,18 @@ test("no corrections: nothing kept, nothing dropped, no key written", () => {
   assert.deepEqual(r.droppedItemTimeEdits, []);
 });
 
+test("a correction ending before its run began (a rebuild can leave one) is reported, and the runs still merge", () => {
+  // The shape this fixture held before it was stamped valid: b starts at 20:50
+  // and its correction ends at 20:45.
+  const r = mergeTimelineRecord(
+    { items: [{ itemId: "a", sequence: 0, startedAt: T0 }] },
+    { items: [{ itemId: "b", sequence: 0, startedAt: "2026-09-17T20:50:00.000Z" }], itemTimeEdits: [{ itemId: "b", sequence: 0, endedAt: END2, editedAt: "t" }] },
+  );
+  assert.deepEqual(r.record.items?.map((i) => i.itemId), ["a", "b"], "their run of b still comes in");
+  assert.equal(r.record.itemTimeEdits, undefined);
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["b#0"]);
+});
+
 test("corrections on both sides for different runs: both kept, nothing dropped", () => {
   const r = mergeTimelineRecord(
     { items: [{ itemId: "a", sequence: 0, startedAt: T0 }], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: END1, editedAt: "m" }] },

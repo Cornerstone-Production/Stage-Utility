@@ -426,7 +426,9 @@ an archive, and it treats the raw layer differently in each direction:
   one that names no run in it, or that no longer fits once the merge closes or
   moves its window (an open target ends where the source ended), is removed,
   logged, and counted after the merge as this service's. Enter it again in
-  **Edit times** if it still applies.
+  **Edit times** if it still applies: the `[history]` line names each one the
+  merge did not keep, its item and the times it set (the first five, then how
+  many more), and the merge's reply carries every one.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.

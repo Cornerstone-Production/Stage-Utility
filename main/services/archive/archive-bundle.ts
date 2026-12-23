@@ -13,7 +13,7 @@ import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
-import { NOT_APPLIED_BECAUSE } from "../history-item-times.js";
+import { describeRemoved, NOT_APPLIED_BECAUSE, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -225,7 +225,7 @@ export interface ImportResult {
   /** Item time corrections a MERGE could not keep, per service: a merged run that
    *  loses the clash takes its correction with it. Empty on a clean import and on
    *  every replace. */
-  itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
   /**
    * Imported services whose records a boot-time close had left half-closed,
    * repaired by the boot repair's rule (see repairBootCloseGaps), which ran at
@@ -834,7 +834,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const convertedToRaw = new Set<string>();
   // A correction whose run loses the merge clash is reported per service, not
   // swallowed: it is the operator's work.
-  const itemTimeEditsDropped: { serviceKey: string; runs: string[] }[] = [];
+  const itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[] = [];
   const recordsWritten = new Set<string>();
   const writeRecords = async (s: ArchiveServiceMeta) => {
     if (recordsWritten.has(s.serviceKey)) return; // a key the manifest lists twice
@@ -902,12 +902,13 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       (a, b) => {
         const { record, droppedItemTimeEdits } = mergeTimelineRecord(a as never, b as never);
         if (droppedItemTimeEdits.length) {
-          const runs = droppedItemTimeEdits.map((e) => e.itemId + "#" + String(e.sequence));
-          itemTimeEditsDropped.push({ serviceKey: a.serviceKey, runs });
+          // With the item and the times, so each can be entered again.
+          const corrections = removedCorrections(droppedItemTimeEdits, [...(a.items ?? []), ...(b.items ?? [])]);
+          itemTimeEditsDropped.push({ serviceKey: a.serviceKey, runs: corrections.map((c) => c.run), corrections });
           console.warn(
             `[archive] import into ${scrub(a.serviceKey)}: ` +
               `${scrub(droppedItemTimeEdits.length)} item time correction(s) were not applied ` +
-              `(${scrub(runs.join(", "))}): ${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.`,
+              `(${scrub(describeRemoved(corrections, a.serviceDate))}): ${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.`,
           );
         }
         return record as never;

@@ -108,21 +108,21 @@ describe("what a History merge says when it is done", () => {
     installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] });
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
-    assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied; see the log.']);
+    assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied; its times are in the server log.']);
   });
 
   test("and counts them", async (t) => {
     installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "y#2"] }] });
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
-    assert.deepEqual(said, ['info Merged. 2 time corrections from "Early Service" were not applied; see the log.']);
+    assert.deepEqual(said, ['info Merged. 2 time corrections from "Early Service" were not applied; their times are in the server log.']);
   });
 
   test("a correction of this service's that the merged record no longer fits is named as this service's, not the source's", async (t) => {
     installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] });
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
-    assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; see the log."]);
+    assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; its times are in the server log."]);
   });
 
   test("a reader that could not be told comes first, the corrections after it, in one toast", async (t) => {
@@ -130,7 +130,7 @@ describe("what a History merge says when it is done", () => {
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, [
-      'error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which. Also, 1 time correction from "Early Service" was not applied; see the log.',
+      'error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which. Also, 1 time correction from "Early Service" was not applied; its times are in the server log.',
     ]);
   });
 
@@ -145,7 +145,7 @@ describe("what a History merge says when it is done", () => {
     installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "z#2"] }] });
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
-    assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied, and 2 time corrections on this service no longer fit it and were removed; see the log.']);
+    assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied, and 2 time corrections on this service no longer fit it and were removed; their times are in the server log.']);
   });
 });
 

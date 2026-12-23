@@ -34,6 +34,8 @@ import {
   logCountedNotKept,
   logNotAppliedByMerge,
   logOwnRemovedByMerge,
+  removedCorrections,
+  type RemovedCorrection,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
 } from "./history-item-times.js";
@@ -1356,14 +1358,14 @@ export interface MergeOutcome {
   moved: string[];
   /** True when the raw sample archive was moved (false = no date on one side). */
   archivesMoved: boolean;
-  /** The source's item time corrections the merge did not apply, as
-   *  `itemId#sequence`, under the target's key: the import's field and shape.
-   *  Empty when none. */
-  itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  /** The source's item time corrections the merge did not apply, under the
+   *  target's key: each run as `itemId#sequence`, and each correction with its
+   *  item's title and the times it set (the import's field and shape). Empty when none. */
+  itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
   /** The target's own corrections the merged record could not keep: one that
    *  names no run in it, or one that no longer fits it (the merge closed or
    *  moved its window). Same shape. */
-  ownItemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  ownItemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
   /** Readers that could not be told of rows written once the merge let them
    *  through, as `<folder> (<source>)`, each on an [archive] line. The merge
    *  itself is done; a page showing the service may be out of date until reloaded. */
@@ -1545,6 +1547,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     if (srcTl && tgtTl) {
       // Which target run stands for each source run, before the merge renumbers them.
       const standsFor = pairRuns(tgtTl.items, srcTl.items);
+      const bothRuns = [...tgtTl.items, ...srcTl.items]; // each item's title, for what the merge reports
       const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       // The merged record's window: the target's start, the later end.
       const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
@@ -1553,14 +1556,14 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = endedAt;
       await serviceTimelineStore.upsert(tgtTl);
-      logOrphanedItemTimeEdits(targetKey, "a merge", merged.orphaned);
-      logOwnRemovedByMerge(sourceKey, targetKey, merged.ownRemoved);
-      logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
+      // What it did not keep, with the item and the times, so each can be entered again.
+      const notApplied = removedCorrections(merged.notApplied, bothRuns);
+      const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
+      logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
+      logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
       logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && (standsFor.get(r) ?? r).counted !== r.counted));
-      const runs = (edits: ServiceItemTimeEdit[]) => edits.map((e) => `${e.itemId}#${e.sequence}`);
-      if (merged.notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: runs(merged.notApplied) });
-      const own = [...merged.orphaned, ...merged.ownRemoved];
-      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: runs(own) });
+      if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
+      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");

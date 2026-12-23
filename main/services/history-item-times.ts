@@ -17,6 +17,7 @@
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
+import { clockOf, zonedDateKey } from "./app-timezone.js";
 import { scrub } from "./scrub.js";
 
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
@@ -219,24 +220,71 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
 export const NOT_APPLIED_BECAUSE =
   "the run was gone after the merge, the correction did not fit the run it would land on, or";
 
-/** Report the corrections a History merge did not apply, once per merge. */
-export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notApplied: readonly ServiceItemTimeEdit[]): void {
+/** A correction a merge or an import did not keep, with enough to enter it
+ *  again: its run, the item's title, and the times it set, as stored. */
+export interface RemovedCorrection {
+  run: string;
+  item: string;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+/** The removed corrections as the reply carries them. `items` are the runs of
+ *  both records, read for each item's title (the item id when none names it). */
+export function removedCorrections(
+  edits: readonly { itemId: string; sequence: number; startedAt?: unknown; endedAt?: unknown }[],
+  items: readonly { itemId: string; title?: unknown }[],
+): RemovedCorrection[] {
+  return edits.map((e) => {
+    const title = items.find((i) => i.itemId === e.itemId)?.title;
+    const out: RemovedCorrection = { run: `${e.itemId}#${e.sequence}`, item: typeof title === "string" && title ? title : e.itemId };
+    if (typeof e.startedAt === "string") out.startedAt = e.startedAt;
+    if (typeof e.endedAt === "string") out.endedAt = e.endedAt;
+    return out;
+  });
+}
+
+/** How many removed corrections a log line names in full; the rest it counts
+ *  (they are all in the reply). Five keeps one merge's line to a few hundred
+ *  characters however many it removed. */
+export const REMOVED_NAMED_IN_LOG = 5;
+
+/** The removed corrections for a log line: `"<item>" <run>: start <time>, end
+ *  <time>` each, the time on the app zone's clock with the date in front when it
+ *  is not the service's own day, the first REMOVED_NAMED_IN_LOG of them, then
+ *  how many more. Not scrubbed: the caller scrubs it at the call. */
+export function describeRemoved(list: readonly RemovedCorrection[], serviceDate: string): string {
+  const at = (v: string) => {
+    const ms = Date.parse(v);
+    if (!Number.isFinite(ms)) return v;
+    const day = zonedDateKey(ms);
+    return `${day === serviceDate ? "" : `${day} `}${clockOf(ms)}`;
+  };
+  const one = (c: RemovedCorrection) => {
+    const times = [c.startedAt != null ? `start ${at(c.startedAt)}` : "", c.endedAt != null ? `end ${at(c.endedAt)}` : ""].filter(Boolean);
+    return `"${c.item}" ${c.run}: ${times.join(", ") || "no times"}`;
+  };
+  const more = list.length - REMOVED_NAMED_IN_LOG;
+  return list.slice(0, REMOVED_NAMED_IN_LOG).map(one).join("; ") + (more > 0 ? `; and ${more} more` : "");
+}
+
+/** Report the source's corrections a History merge did not apply, once per merge. */
+export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notApplied: readonly RemovedCorrection[], serviceDate: string): void {
   if (notApplied.length === 0) return;
-  // Joined and scrubbed INSIDE the interpolation, as logOrphanedItemTimeEdits.
   console.warn(
     `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(notApplied.length)} item time correction(s) ` +
-      `were not applied (${scrub(notApplied.map((e) => e.itemId + "#" + String(e.sequence)).join(", "))}): ` +
+      `were not applied (${scrub(describeRemoved(notApplied, serviceDate))}): ` +
       `${scrub(NOT_APPLIED_BECAUSE)} the target has its own correction for it.`,
   );
 }
 
 /** Report the target's own corrections a History merge removed because the
- *  merged record no longer takes them, once per merge. */
-export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, removed: readonly ServiceItemTimeEdit[]): void {
+ *  merged record does not take them (no run in it, or no longer inside it), once per merge. */
+export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, removed: readonly RemovedCorrection[], serviceDate: string): void {
   if (removed.length === 0) return;
   console.warn(
     `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(removed.length)} of this service's own item time ` +
-      `correction(s) no longer fit the merged record and were removed (${scrub(removed.map((e) => e.itemId + "#" + String(e.sequence)).join(", "))}); ` +
+      `correction(s) no longer fit the merged record and were removed (${scrub(describeRemoved(removed, serviceDate))}); ` +
       "re-enter them in Edit times if they still apply.",
   );
 }

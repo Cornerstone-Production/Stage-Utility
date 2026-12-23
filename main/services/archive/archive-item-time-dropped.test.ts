@@ -14,9 +14,14 @@ tempDataDir("archive-item-time-dropped-");
 
 const { buildArchive, importArchive } = await import("./archive-bundle.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
+const { clockOf } = await import("../app-timezone.js");
+const { rebuildTimelineRecord } = await import("./rebuild.js");
+const { correctionFits } = await import("./merge-records.js");
 
 const DATE = "2026-11-08";
 const at = (hm: string) => `${DATE}T${hm}:00.000Z`;
+/** A stamp as a log line shows it: the app zone's clock. */
+const clock = (hm: string) => clockOf(Date.parse(at(hm)));
 
 type Edit = { itemId: string; sequence: number; endedAt: string; editedAt: string };
 const edit = (itemId: string, sequence: number, end: string, editedAt = "e"): Edit => ({ itemId, sequence, endedAt: at(end), editedAt });
@@ -67,11 +72,11 @@ test("a correction that lost to this box's different one for the run is reported
   const id = "so\nng";
   const zip = await importOver(key, [edit(id, 0, "09:25", "theirs")], [edit(id, 0, "09:20", "mine")], id);
   const res = await importArchive(zip, { mode: "merge" });
-  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: [`${id}#0`] }]);
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: [`${id}#0`], corrections: [{ run: `${id}#0`, item: "Song", endedAt: at("09:25") }] }]);
   const logged = droppedLines(lines);
   assert.equal(logged.length, 1, lines.join("\n"));
   assert.ok(
-    logged[0]!.includes("1 item time correction(s) were not applied (so\\nng#0): the run was gone after the merge, the correction did not fit the run it would land on, or this machine has its own correction for it."),
+    logged[0]!.includes(`1 item time correction(s) were not applied ("Song" so\\nng#0: end ${clock("09:25")}): the run was gone after the merge, the correction did not fit the run it would land on, or this machine has its own correction for it.`),
     logged[0],
   );
   assert.ok(!logged[0]!.includes("\n"), "the label from the archive is scrubbed");
@@ -83,9 +88,9 @@ test("a correction whose run exists on neither side is reported dropped", async 
   const key = "st1:p1:norun";
   const zip = await importOver(key, [edit("song", 7, "09:25")], [edit("song", 0, "09:25")]);
   const res = await importArchive(zip, { mode: "merge" });
-  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#7"] }]);
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#7"], corrections: [{ run: "song#7", item: "Song", endedAt: at("09:25") }] }]);
   assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
-  assert.ok(droppedLines(lines)[0]!.includes("(song#7)"), lines.join("\n"));
+  assert.ok(droppedLines(lines)[0]!.includes(`("Song" song#7: end ${clock("09:25")})`), lines.join("\n"));
 });
 
 // ── A correction only the archive has ──
@@ -137,7 +142,7 @@ test("the archive's correction of a reprise this box recorded only as the item's
     { items: [run("song", 0, "09:10", "09:15")], edits: [] },
   );
   assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined, "this box's Song keeps its own times");
-  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"] }]);
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"], corrections: [{ run: "song#0", item: "song", endedAt: at("09:44") }] }]);
   assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
 });
 
@@ -150,6 +155,53 @@ test("the archive's correction that would leave this box's run ending before it 
     { items: [run("song", 0, "09:10", "09:30")], edits: [] },
   );
   assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined);
-  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"] }]);
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"], corrections: [{ run: "song#0", item: "song", startedAt: at("09:35") }] }]);
+  assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
+});
+
+// ── A shape a real install can hold ──
+//
+// The timeline recorder stamps a run's start from Planning Center's go-live;
+// the raw events.csv row for it is stamped when the sound-level recorder saw
+// the change (spl-recorder.ts, sample-archive.ts recordEvent), which can be
+// minutes later. A correction made against the recorded start, then a Rebuild
+// from raw, leaves a correction that ends before its rebuilt run begins:
+// carryItemTimeEdits moves corrections onto rebuilt runs without judging them.
+// Such a record in an archive must not cost the rest of its service.
+
+test("an archive record a rebuild left with a correction ending before its run merges whole, and names that correction", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:rebuilt";
+  const theirs = rebuildTimelineRecord(
+    {
+      ...timeline(key, [{ itemId: "song", sequence: 0, endedAt: at("09:12"), editedAt: "theirs" }]),
+      items: [
+        { itemId: "song", sequence: 0, title: "Song", plannedLengthSec: 300, startedAt: at("09:10"), endedAt: at("09:30"), actualDurationSec: 1200 },
+        { itemId: "talk", sequence: 1, title: "Talk", plannedLengthSec: 900, startedAt: at("09:30"), endedAt: at("09:50"), actualDurationSec: 1200 },
+      ],
+    } as never,
+    [
+      { kind: "item", at: at("09:13"), detail: "Song", itemId: "song" },
+      { kind: "item", at: at("09:30"), detail: "Talk", itemId: "talk" },
+    ] as never,
+  );
+  const song = theirs.items.find((i) => i.itemId === "song")!;
+  assert.equal(song.startedAt, at("09:13"), "precondition: the rebuild took the row's stamp");
+  assert.equal(correctionFits(song, theirs.itemTimeEdits![0]!), false, "precondition: the correction now ends before its run");
+
+  await serviceTimelineStore.upsert(theirs);
+  const zip = await buildArchive();
+  // This box restarted during the song: it recorded the talk only.
+  await serviceTimelineStore.upsert({
+    ...timeline(key, [], "Edited here"),
+    items: [{ itemId: "talk", sequence: 0, title: "Talk", startedAt: at("09:30"), endedAt: at("09:50") }],
+  } as never);
+  const res = await importArchive(zip, { mode: "merge" });
+
+  assert.deepEqual(res.merged, [key], "the service is merged, not refused or skipped");
+  const rec = (await serviceTimelineStore.get(key))!;
+  assert.deepEqual(rec.items.map((i) => i.itemId), ["song", "talk"], "the archive's run comes in with the rest");
+  assert.equal(rec.itemTimeEdits, undefined, "the correction the record cannot hold is left out");
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"], corrections: [{ run: "song#0", item: "Song", endedAt: at("09:12") }] }]);
   assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
 });
