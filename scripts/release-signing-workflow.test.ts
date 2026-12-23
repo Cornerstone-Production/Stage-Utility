@@ -313,7 +313,7 @@ describe("release.yml", () => {
   /** A step's shell, run in `tree` in a jail (git and openssl for real) with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
     installSigner();
-    return runJailed(step.run!, { cwd: tree, env: { V: "1.2.3", RUNNER_TEMP: tmp, TMPDIR: tmp, ...env }, name: step.name ?? stepId(step), noBuild: true, real: ["git", "openssl"] });
+    return runJailed(step.run!, { cwd: tree, env: { V: "1.2.3", RUNNER_TEMP: tmp, TMPDIR: tmp, ...env }, name: step.name ?? stepId(step), noBuild: true, linked: ["git", "openssl"] });
   }
 
   /** The manifest script where the checkout has it. */
@@ -463,7 +463,7 @@ describe("release.yml", () => {
       const env = { GH_TOKEN: "x", V: version, LAST: "v1.2.2", STABLE: "v1.2.0", PRE: pre, LATEST: "true", RUNNER_TEMP: tmp, COMMIT: commit };
       // Each step in a jail: the choose with git and openssl, the check with the real node
       // (scripts/release-assets.ts), the create with gh and node (the notes) stood in for.
-      const chosen = runJailed(choose!.run!, { cwd: tree, env, name: choose!.name!, noBuild: true, real: ["git", "openssl"] });
+      const chosen = runJailed(choose!.run!, { cwd: tree, env, name: choose!.name!, noBuild: true, linked: ["git", "openssl"] });
       assert.equal(chosen.status, 0, chosen.out);
       // The tree has no helper build script.
       const checked = runJailed(check!.run!, {
@@ -471,9 +471,9 @@ describe("release.yml", () => {
         env: { V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64" },
         name: check!.name!,
         noBuild: true,
-        real: ["node"],
+        linked: ["node"],
       });
-      const r = runJailed(script, { cwd: tree, env, name: create!.name!, noBuild: true, real: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
+      const r = runJailed(script, { cwd: tree, env, name: create!.name!, noBuild: true, linked: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
       const args = r.calls.filter((c) => c[0] === "gh").flatMap((c) => c.slice(1));
       return {
         status: r.status,
@@ -563,7 +563,7 @@ describe("release.yml", () => {
     sigOf("release-commit.txt", manifestOf());
     const marker = path.join(tmp, "release-unsigned");
     const chose = (commit: string) => {
-      const r = runJailed(choose!.run!, { cwd: tree, env: { V: "1.2.3", COMMIT: commit, RUNNER_TEMP: tmp }, name: choose!.name!, noBuild: true, real: ["git", "openssl"] });
+      const r = runJailed(choose!.run!, { cwd: tree, env: { V: "1.2.3", COMMIT: commit, RUNNER_TEMP: tmp }, name: choose!.name!, noBuild: true, linked: ["git", "openssl"] });
       assert.equal(r.status, 0, r.out);
       return fs.readFileSync(path.join(tmp, "release-assets"), "utf8").split("\n").filter(Boolean);
     };
@@ -656,7 +656,7 @@ globalThis.fetch = async (input) => {
 `,
     );
     // node and git for real (release-first-signed.ts asks git for the tag); GitHub through the fetch stub.
-    const r = runJailed(step!.run!, { cwd: tree, env: { V: version, TMPDIR: tmp, NODE_OPTIONS: `--import=${stub}` }, name: step!.name!, noBuild: true, real: ["git", "node"] });
+    const r = runJailed(step!.run!, { cwd: tree, env: { V: version, TMPDIR: tmp, NODE_OPTIONS: `--import=${stub}` }, name: step!.name!, noBuild: true, linked: ["git", "node"] });
     return { status: r.status, out: r.out };
   }
   const REFUSED = /^::error title=First signed release::(.+)$/m;

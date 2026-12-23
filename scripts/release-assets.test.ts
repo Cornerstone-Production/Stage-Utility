@@ -109,7 +109,7 @@ describe("the release workflow's completeness check, on a release published alre
         env: { V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
         name: step.name!,
         noBuild: true,
-        real: ["node"],
+        linked: ["node"],
         stubs: { gh: `cat ${JSON.stringify(path.join(dir, "present"))}` },
       });
       return { status: r.status, out: r.out };

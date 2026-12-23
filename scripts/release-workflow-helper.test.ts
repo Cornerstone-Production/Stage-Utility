@@ -447,7 +447,7 @@ describe("the helper's download reaches the release", () => {
     assert.ok(create?.run, "no create step");
     assert.ok(choose?.run, "no step chooses the assets");
     const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-create-"));
-    const jail = new StepJail({ real: ["git", "openssl"], stubs: { gh, node: "exit 0" } });
+    const jail = new StepJail({ linked: ["git", "openssl"], stubs: { gh, node: "exit 0" } });
     try {
       fs.mkdirSync(path.join(tree, "dist"));
       for (const n of ["stage-utility-1.2.3-linux-x64.tar.gz", "stage-utility-1.2.3-darwin-arm64.tar.gz"]) fs.writeFileSync(path.join(tree, "dist", n), "x");
@@ -589,7 +589,7 @@ describe("the helper's download reaches the release", () => {
         env: { ARCHES: String(artifacts.env?.["ARCHES"]), V: "1.2.3", PRE: pre, RELEASE_RESULT: result, GATE_RESULT: gate, PUBLISHED: "false", RUNNER_TEMP: tree },
         name: check.name!,
         noBuild: true,
-        real: ["node"],
+        linked: ["node"],
       });
       return { status: r.status, out: r.out };
     } finally {
@@ -842,7 +842,7 @@ describe("a stable release is Latest only when it is the newest", () => {
         cwd: path.join(HERE, ".."),
         name: step.name!,
         noBuild: true,
-        real: ["jq", "node"],
+        linked: ["jq", "node"],
         stubs: { gh },
         env: { GH_LOG: log, PAGES: dir, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "owner/repo", V: version, ...(fail ? { FAIL: "1" } : {}) },
       });

@@ -95,11 +95,13 @@ export class StepJail {
   private readonly log: string;
 
   /**
-   * @param real tools the step may run for real (recorded), beyond the plumbing
+   * @param real tools the step may run for real, recorded, beyond the plumbing
+   * @param linked tools the step may run for real, not recorded (a recording wrapper is a
+   *   bash start per call): for a test that does not read their calls
    * @param stubs tools stood in for: name -> shell body, run with the call's arguments
    * @param recordPlumbing record the plumbing's calls too
    */
-  constructor({ real = [], stubs = {}, recordPlumbing = false }: { real?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean } = {}) {
+  constructor({ real = [], linked = [], stubs = {}, recordPlumbing = false }: { real?: string[]; linked?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean } = {}) {
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-step-jail-"));
     this.bin = path.join(this.dir, "bin");
     this.log = path.join(this.dir, "calls");
@@ -109,12 +111,12 @@ export class StepJail {
     fs.writeFileSync(this.log, "");
     // The status loops wait between attempts; a test does not.
     const all: Record<string, string> = { sleep: "exit 0", ...stubs };
-    for (const name of [...PLUMBING, ...real]) {
-      if (name in all) continue;
-      const plumbing = PLUMBING.includes(name) && !real.includes(name);
+    for (const name of [...PLUMBING, ...real, ...linked]) {
+      if (name in all || fs.existsSync(path.join(this.bin, name))) continue;
+      const plumbing = PLUMBING.includes(name) && !real.includes(name) && !linked.includes(name);
       const tool = which(name, plumbing ? ["/usr/bin", "/bin"] : []);
       assert.ok(tool, `${name} is not installed, so a step cannot be run with it`);
-      if (plumbing && !recordPlumbing) fs.symlinkSync(tool, path.join(this.bin, name));
+      if ((plumbing && !recordPlumbing) || linked.includes(name)) fs.symlinkSync(tool, path.join(this.bin, name));
       else this.write(path.join(this.bin, name), name, `exec ${JSON.stringify(tool)} "$@"`);
     }
     for (const [name, body] of Object.entries(all)) this.write(path.join(this.bin, name), name, body);
@@ -313,9 +315,9 @@ export function assertNoEscapes(script: string, { name, noBuild = false }: { nam
 /** One step's shell in a jail of its own (StepJail.run), which is gone afterwards; with every call it made. */
 export function runJailed(
   script: string,
-  { real, stubs, recordPlumbing, ...opts }: { cwd: string; env?: Record<string, string>; name?: string; noBuild?: boolean; real?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean },
+  { real, linked, stubs, recordPlumbing, ...opts }: { cwd: string; env?: Record<string, string>; name?: string; noBuild?: boolean; real?: string[]; linked?: string[]; stubs?: Record<string, string>; recordPlumbing?: boolean },
 ): ReturnType<StepJail["run"]> & { calls: Call[] } {
-  const jail = new StepJail({ real, stubs, recordPlumbing });
+  const jail = new StepJail({ real, linked, stubs, recordPlumbing });
   try {
     return { ...jail.run(script, opts), calls: jail.calls() };
   } finally {

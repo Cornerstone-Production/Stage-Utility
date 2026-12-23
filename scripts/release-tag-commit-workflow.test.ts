@@ -191,7 +191,7 @@ describe("the create step publishes only a tag still where the release job pushe
     signedSet(tree, KEY, tagged);
     onOrigin(origin, tree);
     const script = create.run.replaceAll("/tmp/notes.md", path.join(dir, "notes.md"));
-    const jail = new StepJail({ real: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
+    const jail = new StepJail({ linked: ["git"], stubs: { gh: "exit 0", node: "exit 0" } });
     try {
       const r = jail.run(script, { cwd: tree, env: { GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) }, name: create.name!, noBuild: true });
       const gh = jail.calls().filter((c) => c[0] === "gh");
