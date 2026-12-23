@@ -63,20 +63,64 @@ export function escapeControl(text: string): string {
 
 /** Where a URL's authority ends: the path, the query, the fragment, or a space. */
 const AUTHORITY_END = new Set(["/", "?", "#", " ", "\t", "\n", "\r", "\f", "\v"]);
+const SPACE = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
+/** What may follow a host: the end of the authority, or the quote or bracket around a URL. */
+const AFTER_HOST = new Set([...AUTHORITY_END, "'", '"', ")", ">", "]", ",", ";"]);
+
+/** A user name's characters (RFC 3986 unreserved, and %-escapes): a word that holds
+ *  anything else before its `:` or `@` (`,`, `=`, `/`, `?`) is not a user name. */
+function isUserChar(c: string): boolean {
+  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "-" || c === "." || c === "_" || c === "~" || c === "%";
+}
+function isHostChar(c: string): boolean {
+  return isUserChar(c) && c !== "%";
+}
+
+/** Whether a host (a name, or an IPv6 literal in brackets), an optional port and then
+ *  the end of the authority start at `i`. Where it stopped, negated when it is not one. */
+function hostAt(text: string, i: number): number {
+  let j = i;
+  if (text[j] === "[") {
+    while (j < text.length && text[j] !== "]" && text[j] !== "@" && !SPACE.has(text[j]!)) j++;
+    if (text[j] !== "]") return -j - 1;
+    j++;
+  } else {
+    while (j < text.length && isHostChar(text[j]!)) j++;
+    if (j === i) return -j - 1;
+  }
+  if (text[j] === ":") {
+    const port = ++j;
+    while (j < text.length && text[j]! >= "0" && text[j]! <= "9") j++;
+    if (j === port) return -j - 1;
+  }
+  return j === text.length || AFTER_HOST.has(text[j]!) ? j : -j - 1;
+}
 
 /**
- * `text` with the user and password taken out of every URL in it: after each `//`, up
- * to the last `@` before the authority ends (`/`, `?`, `#` or a space), so a password
- * holding `@`, a quote or brackets goes whole, a token as `x-access-token:…@`
- * included; `scheme://host` stays. git's own `git@host:` form has no `//` and stays. A
- * failed `git fetch` prints its remote's URL, credential and all, and that text
- * reaches replies (replyText), the console (scrub) and /log (log-buffer.ts).
+ * `text` with the user and password taken out of every URL in it. After each `//`:
+ *
+ * - the user name runs to the first `:` or `@`, and holds only unreserved characters
+ *   (`https://example.com,contact=ops@example.org` names no user, and stays whole);
+ * - an `@` before the authority ends (`/`, `?`, `#` or a space) ends the userinfo at the
+ *   last such `@`, so a password holding `@`, a quote or brackets goes whole;
+ * - with none there, a password holding a raw `/`, `?` or `#` (`https://u:p?ss@host/`)
+ *   runs on to the last `@` before a space that a host follows, when what comes after
+ *   the user's `:` is not a port. That `@` can be one in the query instead
+ *   (`https://u:p?x@h/?q=a@b` loses `h/?q=a@` too): more is taken, never less.
+ *
+ * What it cannot find: a password holding a space (the part after the space reads as
+ * an address), a user name holding a character outside the unreserved set, and a
+ * password of digits followed by a raw `/`, `?` or `#` (it reads as a port). git's own
+ * `git@host:` form has no `//` and stays. A failed `git fetch` prints its remote's URL,
+ * credential and all, and that text reaches replies (replyText), the console (scrub)
+ * and /log (log-buffer.ts).
  *
  * One forward pass, no regular expression: outside text reaches this unbounded (a
  * request's path and Host header are logged), and a word boundary before a repeated
- * class made the regex this replaced quadratic, ten seconds for 200 KB. Each
- * character is looked at at most twice. No lookbehind either: this module reaches the
- * stage display's bundle, which old panel browsers must parse.
+ * class made the regex this replaced quadratic, ten seconds for 200 KB. A host is read
+ * after each `@` only up to the next character that cannot be in one, an `@` included,
+ * so each character is looked at a bounded number of times. No lookbehind either: this
+ * module reaches the stage display's bundle, which old panel browsers must parse.
  */
 export function withoutUserinfo(text: string): string {
   let at = text.indexOf("//");
@@ -85,16 +129,57 @@ export function withoutUserinfo(text: string): string {
   let kept = 0;
   while (at !== -1) {
     const start = at + 2;
-    let end = start;
-    let lastAt = -1;
-    for (; end < text.length && !AUTHORITY_END.has(text[end]!); end++) if (text[end] === "@") lastAt = end;
-    if (lastAt !== -1) {
-      out += text.slice(kept, start);
-      kept = lastAt + 1;
+    let i = start;
+    while (i < text.length && isUserChar(text[i]!)) i++;
+    let next = i;
+    const named = i > start && (text[i] === ":" || text[i] === "@");
+    let ends = -1;
+    if (named) {
+      // The last `@` before the authority ends.
+      let end = i;
+      for (; end < text.length && !AUTHORITY_END.has(text[end]!); end++) if (text[end] === "@") ends = end;
+      next = end;
+      // None: a raw `/`, `?` or `#` in a password, unless what follows the `:` is a port.
+      if (ends === -1 && text[i] === ":" && end < text.length && !SPACE.has(text[end]!)) {
+        let digits = i + 1;
+        while (digits < end && text[digits]! >= "0" && text[digits]! <= "9") digits++;
+        if (digits < end) {
+          for (let k = end; k < text.length && !SPACE.has(text[k]!); ) {
+            if (text[k] !== "@") {
+              k++;
+              continue;
+            }
+            const host = hostAt(text, k + 1);
+            if (host >= 0) ends = k;
+            k = host >= 0 ? host : -host - 1;
+            next = k;
+          }
+        }
+      }
     }
-    at = text.indexOf("//", end);
+    if (ends !== -1) {
+      out += text.slice(kept, start);
+      kept = ends + 1;
+      next = Math.max(next, ends + 1);
+    }
+    at = text.indexOf("//", Math.max(next, start));
   }
   return kept === 0 ? text : out + text.slice(kept);
+}
+
+/**
+ * withoutUserinfo of at most `keep` characters of `text`: never run on unbounded input,
+ * and never cut first, which could sever a credential from the `@` that marks it. A URL
+ * whose userinfo runs past the bound has its `@` cut off with the rest, so when the text
+ * was bounded, a URL still open at its end loses what follows its `//`.
+ */
+export function withoutUserinfoBounded(text: string, keep: number): string {
+  if (text.length <= keep) return withoutUserinfo(text);
+  const scrubbed = withoutUserinfo(text.slice(0, keep));
+  const open = scrubbed.lastIndexOf("//");
+  if (open === -1) return scrubbed;
+  for (let i = open + 2; i < scrubbed.length; i++) if (SPACE.has(scrubbed[i]!)) return scrubbed;
+  return scrubbed.slice(0, open + 2);
 }
 
 /**
@@ -141,7 +226,7 @@ export function scrub(value: unknown, max = MAX): string {
 
   // Scrubbed on a bounded prefix, then cut: never on unbounded input, and never cut
   // first, which could sever a credential from the `@` that marks it.
-  const escaped = escapeControl(withoutUserinfo(text.length > max + SCRUB_MARGIN ? text.slice(0, max + SCRUB_MARGIN) : text))
+  const escaped = escapeControl(withoutUserinfoBounded(text, max + SCRUB_MARGIN))
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape

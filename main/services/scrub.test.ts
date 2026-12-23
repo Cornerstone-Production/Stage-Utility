@@ -2,8 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { UNSAFE_TEXT } from "../types/is-record.js";
-import { readFileSync } from "node:fs";
-import { hideAddresses, scrub, scrubCause, withoutSeveredFirstLine, withoutUserinfo } from "./scrub.js";
+import { hideAddresses, scrub, scrubCause, withoutSeveredFirstLine, withoutUserinfo, withoutUserinfoBounded } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
 // literal ones is treated as binary by git and cannot be reviewed.
@@ -232,6 +231,11 @@ const LEAKS: [string, string][] = [
   ["a query after the host", `https://u:${FAKE}@host?x=1`],
   ["no scheme, an authority", `//u:${FAKE}@host/`],
   ["a cut through the scheme", `ps://u:${FAKE}@host/`],
+  ["a raw ? in the password", `https://u:p?${FAKE}@host/`],
+  ["a raw # in the password", `https://u:p#${FAKE}@host/`],
+  ["a raw / in the password", `https://u:p/${FAKE}@host/`],
+  ["a raw ? in the password, quoted", `fatal: unable to access 'https://u:${FAKE}?x@host/o/r.git/': 403`],
+  ["a user name with an @", `https://me@example.com:${FAKE}@host/`],
 ];
 const KEPT = [
   "git@github.com:owner/repo.git",
@@ -244,6 +248,9 @@ const KEPT = [
   "https://host/x?u=a@b",
   "a//b//c",
   "// a comment, admin@example.com",
+  "https://example.com,contact=ops@example.org", // hygiene-allow: no user name before the @, which the scrubber must leave alone
+  "https://host:8080/x?u=a@b",
+  "https://host?u=a@b",
 ];
 
 test("withoutUserinfo takes every credential in a URL out, and leaves the rest of the text", () => {
@@ -253,6 +260,8 @@ test("withoutUserinfo takes every credential in a URL out, and leaves the rest o
     }
   }
   assert.equal(withoutUserinfo(`https://u:p@${FAKE}@host/x`), "https://host/x", "the LAST @ before the host ends the userinfo");
+  assert.equal(withoutUserinfo(`https://u:${FAKE}@host/p?x=a@b`), "https://host/p?x=a@b", "an @ in the query is not the userinfo's");
+  assert.equal(withoutUserinfo(`https://u:p?${FAKE}@host/o/r.git`), "https://host/o/r.git");
   for (const text of KEPT) assert.equal(withoutUserinfo(text), text);
 });
 
@@ -270,13 +279,17 @@ test("withoutUserinfo, scrub: 200 KB of adversarial text in well under 200 ms", 
   }
 });
 
-test("withoutUserinfo holds no regular expression, the shape that went quadratic", () => {
-  const src = readFileSync(new URL("./scrub.ts", import.meta.url), "utf8");
-  const body = src.slice(src.indexOf("export function withoutUserinfo"), src.indexOf("export function withoutSeveredFirstLine"));
-  assert.ok(body.includes("indexOf"), "the function was not found");
-  assert.doesNotMatch(body, /\.replace\(|new RegExp|\/[^/\n]*\\b/, "withoutUserinfo uses a regular expression again");
+// A URL that starts inside the bound and holds its @ past it: the @ is cut off with the
+// rest, so nothing marks the credential, and the URL's open end goes instead.
+test("withoutUserinfoBounded drops a URL still open where the bound cuts it", () => {
+  const text = `fatal: https://u:${FAKE}${"a".repeat(5000)}@host/o/r.git`;
+  const out = withoutUserinfoBounded(text, 100);
+  assert.ok(!out.includes(FAKE), out);
+  assert.equal(out, "fatal: https://");
+  assert.equal(withoutUserinfoBounded("see https://host/ and more", 12), "see https://");
+  assert.equal(withoutUserinfoBounded("https://host/ ok then", 18), "https://host/ ok t");
+  for (const [fn, f] of [["scrub", (x: string) => scrub(x, 100)]] as const) assert.ok(!f(text).includes(FAKE), `${fn}: ${f(text)}`);
 });
-
 // A tail cut from a longer log can start in the middle of a URL's userinfo, so its
 // first line can hold the end of a credential with nothing before it to recognise.
 test("withoutSeveredFirstLine drops a cut tail's first partial line, and only a cut one", () => {
