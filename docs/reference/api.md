@@ -642,6 +642,9 @@ and `gapRepairFailed` is why it could not run or save, else `null`.
 reconcile closes an orphan with, unless a recorder on this server is writing
 that service; `openCloseFailed` is why the close could not finish, else `null`,
 and the next start closes what is left.
+`splOnlyServices` names imported services that, as they now stand here, hold
+sound-level readings and no timeline or attendance record, so History does not
+list them; the readings are kept.
 `recordsFlagged` lists records and baptism sessions stored as they came
 although a field is not what the store keeps, each `{file, key, reason}`, and
 `samplesLeftOut` the attendance samples a merge left out because they were not
