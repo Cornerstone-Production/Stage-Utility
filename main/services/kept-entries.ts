@@ -3,10 +3,16 @@
 // and the restore that carries them (restore-check.ts restoreKept). No Node
 // imports: the restore checks reach the renderer's bundle.
 
-import { cutText } from "../types/is-record.js";
+import { cutText, isRecord } from "../types/is-record.js";
 
 /** Why an entry is one no reader can use, or null when it reads. */
 export type EntryProblem = (entry: unknown) => string | null;
+
+/** The first test of most stores' EntryProblem: an entry is an object with a
+ *  text id, else "not an object" or "no id". */
+export function idProblem(entry: unknown): string | null {
+  return !isRecord(entry) ? "not an object" : typeof entry.id !== "string" ? "no id" : null;
+}
 
 /** An entry a store sets aside: its place in the list, itself, and why. */
 export interface KeptEntry {

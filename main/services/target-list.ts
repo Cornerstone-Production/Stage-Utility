@@ -12,6 +12,7 @@ import { Refused } from "./refused.js";
 import { inRange, type Range } from "./clamp.js";
 import { firstFreeNumbered } from "./first-free.js";
 import { fitOneLine, isOneLine, isRecord, storedOr } from "../types/is-record.js";
+import { idProblem } from "./kept-entries.js";
 
 /** The longest target name: one line, as a saved layout's or a group's name is. */
 export const TARGET_NAME_MAX = 80;
@@ -84,10 +85,7 @@ export function newTargetName(given: string | undefined, label: string, existing
  * The store keeps such an entry aside (keepUnreadableEntries).
  */
 export function storedTargetProblem(entry: unknown): string | null {
-  if (!isRecord(entry)) return "not an object";
-  if (typeof entry.id !== "string") return "no id";
-  if (!isRecord(entry.config)) return "no config";
-  return null;
+  return idProblem(entry) ?? (isRecord((entry as Record<string, unknown>).config) ? null : "no config");
 }
 
 /** A target read from its store, not connected yet: the row it starts as in memory. */

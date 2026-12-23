@@ -8,12 +8,13 @@ import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
 import { isDisplayKind, isLayoutRev, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
 import { DataStore, keepUnreadableEntries } from "./data-store.js";
-import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { fitOneLine, isOneLine } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { asArray, checked, fitRestoredName, restoredAround, type RestoreSay } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
+import { idProblem } from "./kept-entries.js";
 
 /**
  * A restored views.json, read through the legacy-field adoption a load applies,
@@ -160,7 +161,7 @@ function isViewEntry(v: unknown): boolean {
 
 /** Why an entry of views.json is not one a reader can take as a view, or null. */
 function viewProblem(v: unknown): string | null {
-  return !isRecord(v) ? "not an object" : typeof v.id !== "string" ? "no id" : null;
+  return idProblem(v);
 }
 
 /**

@@ -74,6 +74,7 @@ import {
   normalizeBaseUrl,
   normalizeCaptionColor,
 } from "./settings-rules.js";
+import { idProblem } from "./kept-entries.js";
 
 type KeyCheck = (value: unknown, key: string, leaveOut?: (sentence: string) => void) => unknown;
 
@@ -81,7 +82,7 @@ type KeyCheck = (value: unknown, key: string, leaveOut?: (sentence: string) => v
  *  its text id, so settings-store keeps one without it aside, and a restore takes
  *  it as it is (restoreKept). */
 export function screenProblem(o: unknown): string | null {
-  return !isRecord(o) ? "not an object" : typeof o.id !== "string" ? "no id" : null;
+  return idProblem(o);
 }
 
 /** Only `fields` of `o`, as the routes copy only the fields they know. */

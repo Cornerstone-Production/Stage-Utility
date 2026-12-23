@@ -8,8 +8,9 @@ import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import { asArray, asObject, checked, optional, refuse, required, restoreKept, restoredAround, uniqueIds } from "./restore-check.js";
-import { fitOneLine, isRecord } from "../types/is-record.js";
+import { fitOneLine } from "../types/is-record.js";
 import { isCooldown } from "./rule-steps.js";
+import { idProblem } from "./kept-entries.js";
 
 /**
  * A restored rules file: each rule shaped the way POST /api/automation/rules
@@ -34,7 +35,7 @@ const FILE = "automation-rules.json";
 /** Why an entry of the rules file is not a rule, or null: one with no text id is
  *  not a rule anything can find, run or edit, so its store keeps it aside. */
 function ruleProblem(r: unknown): string | null {
-  return !isRecord(r) ? "not an object" : typeof r.id !== "string" ? "no id" : null;
+  return idProblem(r);
 }
 
 const rulesRestoreCheck = checked(async (raw, leaveOut) => {
