@@ -220,6 +220,23 @@ describe("the track-switch permission", () => {
     refusesOlder(spawned[2]);
   });
 
+  // The git strategy drops stepDown unless checkout is set, so the env checks above stay
+  // green if applyUpdate hands it the tag. Asked of the strategy's own input instead.
+  it("is never handed to the strategy by applyUpdate, only by the track switch", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const u = updater([]);
+    const strategy = (u as unknown as { strategy: { plan: (o: { stepDown: string | null; checkout: boolean }) => unknown } }).strategy;
+    const asked = t.mock.method(strategy, "plan");
+    await u.checkForUpdate();
+    await u.applyUpdate({ deferRestart: true });
+    await ended(u);
+    await u.applyUpdate();
+    await ended(u);
+    await u.switchTrack("main");
+    await ended(u);
+    assert.deepEqual(asked.mock.calls.map((c) => [c.arguments[0].checkout, c.arguments[0].stepDown]), [[false, null], [false, null], [true, STABLE]]);
+  });
+
   it("never rides a retry of the failed switch", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     const spawned: Env[] = [];
