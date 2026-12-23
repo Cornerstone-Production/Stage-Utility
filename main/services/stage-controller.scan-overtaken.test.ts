@@ -14,7 +14,7 @@
 // settings.json holds.
 
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { within } from "./fixtures/within.js";
@@ -205,14 +205,84 @@ for (const starter of starters) {
 }
 
 describe("auto mode's rollover from an ended plan", () => {
-  it("still leaves a plan picked by hand while it ran", async () => {
+  // The rollover is the one scan started by the live tick: the followed plan
+  // ended over an hour ago, so it reads that end first, then scans.
+  const rollover = ctl as unknown as {
+    maybeAutoAdvance: () => Promise<void>;
+    autoAdvancedFromPlanId: string | null;
+    rolloverRetry: unknown;
+  };
+  const OVER = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+  async function followEnded(): Promise<void> {
     await inAuto();
-    const { scan } = await scanOut(() => stageController.selectGlobalNextPlan({ from: HELD.id }));
-    await manualPick(PICK.id);
-    releaseTypes();
-    await within(scan, "the scan");
-    await assertFollows(PICK.id, "manual", "the rollover");
+    rollover.autoAdvancedFromPlanId = null;
+    rollover.rolloverRetry = null;
+  }
+  afterEach(() => {
+    live.getServiceEnd = async () => null;
   });
+
+  it("does not roll over a plan picked by hand while the ended plan's end was read", async () => {
+    // What the rollover's own plan check was for: the operator picks before its
+    // scan begins. The rollover stops at once, and no scan starts.
+    await followEnded();
+    // Answered at once: a scan that wrongly starts lands, and shows.
+    pco.listServiceTypes = async () => [{ id: "1", name: "Sunday" }];
+    const endRead = gate();
+    live.getServiceEnd = async () => {
+      endRead.ask();
+      await endRead.wait;
+      return OVER;
+    };
+    const advancing = rollover.maybeAutoAdvance();
+    await within(endRead.asked, "the ended plan's end");
+    await within(stageController.setPlan(PICK.id), "the pick, in Auto");
+    endRead.release();
+    await within(advancing, "the rollover");
+    await assertFollows(PICK.id, "auto", "a pick while the rollover read the end");
+    assert.deepEqual(lines.filter((l) => l.includes("selectGlobalNextPlan — scanning")), [], "a scan started after the pick");
+  });
+
+  for (const first of ["the hourly scan", "the rollover"] as const) {
+    it(`follows the rollover (newer) over an older hourly scan when ${first} lands first`, async () => {
+      await followEnded();
+      live.getServiceEnd = async (_type: string, planId: string) => (planId === HELD.id ? OVER : null);
+      let typeReads = 0;
+      let bothAsked!: () => void;
+      const asked = new Promise<void>((r) => (bothAsked = r));
+      pco.listServiceTypes = async () => {
+        if (++typeReads === 2) bothAsked();
+        return [{ id: "1", name: "Sunday" }];
+      };
+      // The hourly scan reads first and saw NEXT; the rollover, PICK.
+      const reads = [gate(), gate()];
+      let n = 0;
+      pco.listUpcomingPlans = async () => {
+        const i = n++;
+        const g = reads[i];
+        if (g) {
+          g.ask();
+          await g.wait;
+        }
+        return i === 0 ? [NEXT] : [PICK];
+      };
+      try {
+        const hourly = stageController.refresh(false);
+        const advancing = rollover.maybeAutoAdvance();
+        await within(asked, "both scans");
+        await within(Promise.all([reads[0]!.asked, reads[1]!.asked]), "both scans' plan reads");
+        const order = first === "the hourly scan" ? [0, 1] : [1, 0];
+        const done: Promise<unknown>[] = [hourly, advancing];
+        reads[order[0]!]!.release();
+        await within(done[order[0]!]!, "the first to land");
+        reads[order[1]!]!.release();
+        await within(done[order[1]!]!, "the second to land");
+        await assertFollows(PICK.id, "auto", `the rollover and an older hourly scan, ${first} first`);
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
 });
 
 // ── Scans that overlap one another ──────────────────────────────────────

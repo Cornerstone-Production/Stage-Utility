@@ -2504,7 +2504,7 @@ export class StageController {
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
     this.autoAdvancedFromPlanId = planId;
-    await this.selectGlobalNextPlan({ from: planId }).catch((err) =>
+    await this.selectGlobalNextPlan().catch((err) =>
       console.error("[stage-controller] auto rollover error:", scrubError(err)),
     );
     // Auto mode turned off while it scanned: nothing was applied, and the rollover
@@ -2681,22 +2681,18 @@ export class StageController {
    * The scan reads Planning Center for seconds (12.7 s measured on a large
    * account), and a newer scan, an operator's pick or a mode change can land
    * meanwhile: it takes a turn as it starts, and applies nothing once anything
-   * that started after it has applied, or auto mode is off (planTurns). `from`
-   * is the plan an auto rollover is moving off, read before the scan began:
-   * the scan applies nothing if the plan moved before then.
+   * that started after it has applied, or auto mode is off (planTurns). The
+   * rollover starts one too: a pick while it read the ended plan's end has
+   * already stopped it (maybeAutoAdvance), and one after it began is a choice
+   * that started after the scan.
    */
-  async selectGlobalNextPlan(opts: { surfaceHold?: boolean; from?: string } = {}): Promise<StageState> {
+  async selectGlobalNextPlan(opts: { surfaceHold?: boolean } = {}): Promise<StageState> {
     const acct = pcoHttp.account();
     const turn = ++this.planTurns;
-    const from = opts.from !== undefined ? opts.from : this.state.planId;
-    const what = `plan scan from plan ${from ?? "none"}`;
+    const what = `plan scan from plan ${this.state.planId ?? "none"}`;
     const overtaken = (): boolean => {
       if (this.state.planMode !== "auto") {
         console.log(`[stage-controller] ${scrub(what)} dropped: auto mode was turned off while Planning Center was read`);
-        return true;
-      }
-      if (opts.from !== undefined && turn > this.applied.scan && this.state.planId !== opts.from) {
-        console.log(`[stage-controller] ${scrub(what)} dropped: the plan moved to ${scrub(this.state.planId ?? "none")} before the rollover's scan began`);
         return true;
       }
       return this.planTurnSuperseded(turn, "scan", what);
