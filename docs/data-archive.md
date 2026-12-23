@@ -357,13 +357,15 @@ an archive, and it treats the raw layer differently in each direction:
   read. Rebuilding the record from `events.csv` re-derives the raw run and the
   correction goes straight back on top, so a rebuild cannot undo an edit. Reset
   removes the overlay and the row reads what the recorder saw.
-- **Merging two recordings keeps every correction only one of them has.** Where
-  both recorded the same run of an item, the merge keeps the target's run, and a
-  correction either service made to it stays on it. When both corrected that run
-  differently, the target keeps its own, and a `[history]` line names the
-  source's as not applied. A correction made against the source's run is kept
-  as it is on the target's, even where it no longer fits the target's own
-  recording; Reset on the row clears it.
+- **Merging two recordings keeps a correction only one of them has.** Where
+  both recorded the same run of an item (its nth run in each), the merge keeps
+  the target's run. A correction the source made to it moves onto the target's
+  run when the two runs are the same moment (their recorded spans overlap; a
+  run with no end reaches past every later moment) and it still leaves the run
+  ending after it starts there. When both corrected that run, the same times
+  are kept once, and different ones keep the target's. A correction the merge
+  does not apply (its run is gone, it does not fit the run it would land on, or
+  the target has its own) is named on a `[history]` line.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.

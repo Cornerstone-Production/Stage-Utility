@@ -524,9 +524,10 @@ Two things to know:
   not after the start or either time falls outside the recording's own window.
   Neighbouring items are not moved. A merge carries each correction onto its
   item's new place, a source's correction of a run the target also recorded
-  onto the target's run. Where both corrected that run differently the
-  target's stays, and the source's is dropped and named on a `[history]` line,
-  as is one whose run is in neither record.
+  onto the target's run when the two runs overlap in time and the correction
+  still ends after it starts there (see
+  [Editing a recording in History](../data-archive.md#editing-a-recording-in-history)).
+  One it does not apply is named on a `[history]` line.
 - **Deleting a recording keeps its raw samples.** The
   [data archive](../data-archive.md) is the source of truth the records are
   derived from; removing it is a separate, irreversible decision. A merge does

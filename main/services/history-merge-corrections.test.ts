@@ -46,7 +46,7 @@ const edit = (itemId: string, sequence: number, over: Partial<ServiceItemTimeEdi
 });
 
 /** The `[history]` lines that say a correction was not applied. */
-const notApplied = (lines: string[]) => lines.filter((l) => l.includes("item time correction(s) with no run to apply to"));
+const notApplied = (lines: string[]) => lines.filter((l) => l.startsWith("[history]") && l.includes("item time correction(s)"));
 
 async function seed(target: ServiceTimeline, source: ServiceTimeline): Promise<void> {
   await serviceTimelineStore.upsert(target);
@@ -185,16 +185,46 @@ describe("a History merge and the item time corrections on the two services", ()
     assert.deepEqual(notApplied(lines), [], lines.join("\n"));
   });
 
-  it("carries a start-only correction even where it falls after the target run's own end", async () => {
-    // Made against the source's run, it lands on the target's recorded stamps.
-    // Kept rather than dropped: the source record is deleted after the merge,
-    // and Reset on the row puts the target's recording back.
-    await seed(target(), source([edit("song", 0, { startedAt: iso(950) })]));
+  it("does not carry a correction made on the source's reprise onto the target's first run of the item", async (t) => {
+    // The target recorded the Song and, after the talk, its reprise; the source
+    // (the tail of a mis-split service) recorded only the reprise and corrected
+    // its end. Its nth run is the reprise, the target's nth is the FIRST Song:
+    // carried there, the first Song would read 10:00 to 47:30 and run over the
+    // talk and the reprise.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("song", 0, 600, 900), run("talk", 1, 900, 2000), run("song", 2, 2000, 2300)]),
+      timeline(SRC, [run("song", 0, 2005, 2300), run("outro", 1, 2300, 2500)], [edit("song", 0, { endedAt: iso(2250) })]),
+    );
 
     await mergeServiceRecords(SRC, TGT);
 
     const tl = (await serviceTimelineStore.get(TGT))!;
-    assert.deepEqual(tl.itemTimeEdits, [{ itemId: "song", sequence: 1, startedAt: iso(950), editedAt: iso(4000) }]);
+    assert.equal(tl.itemTimeEdits, undefined, "the correction belongs to a run that is not the same moment as the one it would land on");
+    const first = overlaidTimeline(tl).items[0]!;
+    assert.deepEqual([first.startedAt, first.endedAt], [iso(600), iso(900)], "the first Song keeps its own times");
+    assert.equal(notApplied(lines).length, 1, lines.join("\n"));
+    assert.match(notApplied(lines)[0]!, /song#0/);
+  });
+
+  it("does not carry a correction that would leave the target's run ending before it starts", async (t) => {
+    // Valid on the source's run (605 to 1000), a start at 950 is after the
+    // target's run of it ends (900). The edit route refuses that span; a merge
+    // must not write it by the back door.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("welcome", 0, 0, 300), run("song", 1, 600, 900), run("talk", 2, 900, 1500)]),
+      timeline(SRC, [run("song", 0, 605, 1000)], [edit("song", 0, { startedAt: iso(950) })]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.equal(tl.itemTimeEdits, undefined);
+    const song = overlaidTimeline(tl).items.find((i) => i.itemId === "song")!;
+    assert.deepEqual([song.startedAt, song.endedAt, song.actualDurationSec], [iso(600), iso(900), 300]);
+    assert.equal(notApplied(lines).length, 1, lines.join("\n"));
+    assert.match(notApplied(lines)[0]!, /song#0/);
   });
 });
 

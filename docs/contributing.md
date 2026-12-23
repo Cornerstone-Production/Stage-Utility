@@ -730,6 +730,7 @@ code: the module exists and exports every name in its Call column.
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
+| `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); does a correction leave its run a span (the edit route, a window clamp and a merge)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
@@ -748,7 +749,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, each subclass hands a base constructor, with every other reference listed, and every reference to a function or method, wherever it is called from) | `scanSource`, `SourceProgram`, `sourceFiles` |
 | `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
 | `main/services/history-edit.ts` | Is a service's recording open, so nothing may write over its records or raw files (an open record, the attendance taper, a baptism session not finished)? | `recordingOpen` |
-| `main/services/history-item-times.ts` | An operator's edits to one recorded item: its time corrections as the record is read, carried through a merge or a rebuild | `overlaidTimeline`, `bindItemTimeEdits` with `rekeyItemTimeEdits` (a merge), `carryItemTimeEdits` (a rebuild) |
+| `main/services/history-item-times.ts` | An item time correction as the record is read, and carried through a rebuild | `overlaidTimeline`, `carryItemTimeEdits` (a rebuild) |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |

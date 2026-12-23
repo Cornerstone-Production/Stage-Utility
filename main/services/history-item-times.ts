@@ -15,7 +15,7 @@
 //     an edit is a statement about the summary, and Reset puts the summary back.
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
-import { pairRuns } from "./archive/merge-records.js";
+import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
 import { scrub } from "./scrub.js";
 
@@ -100,78 +100,6 @@ export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
 
-/** Two corrections that set the same times. When each was made is not part of it. */
-function sameCorrection(a: ServiceItemTimeEdit, b: ServiceItemTimeEdit): boolean {
-  return a.startedAt === b.startedAt && a.endedAt === b.endedAt;
-}
-
-/**
- * Bind each record's edits to the ITEM OBJECTS they describe, before anything
- * renumbers them.
- *
- * `mergeServiceRecords` re-sorts the combined items by start time and assigns
- * `sequence = i`, so an edit keyed by (itemId, sequence) points at a different
- * row afterwards — the operator's correction would still be in the record and
- * silently land on the wrong item. `mergeItemRuns` returns the same object
- * references it was given, so object identity is the one handle that survives
- * the renumber.
- *
- * `kept` is the record whose runs the merge keeps (the target); `incoming` the
- * one merged into it. A run both recorded is the same itemId's nth run in each,
- * and the merge keeps `kept`'s, so an incoming correction of it is bound to
- * `kept`'s run: kept when that run has none, one copy when it has the same, and
- * returned unbound when it has a different one (the target's own wins). Of two
- * corrections of one run in one record the last wins, as in overlaidTimeline;
- * the earlier is superseded, not unbound.
- */
-export function bindItemTimeEdits(kept: ServiceTimeline, incoming?: ServiceTimeline): BoundItemTimeEdits {
-  const unbound: ServiceItemTimeEdit[] = [];
-  const own = (rec: ServiceTimeline) => {
-    const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
-    for (const edit of rec.itemTimeEdits ?? []) {
-      const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      if (item) byItem.set(item, edit);
-      else unbound.push(edit);
-    }
-    return byItem;
-  };
-  const byItem = own(kept);
-  if (!incoming) return { byItem, unbound };
-
-  const counterparts = pairRuns(kept.items, incoming.items);
-  for (const [item, edit] of own(incoming)) {
-    const counterpart = counterparts.get(item);
-    const onto = counterpart ?? item; // no counterpart: the merge adds this run, and its correction rides along
-    const there = byItem.get(onto);
-    if (!there) byItem.set(onto, edit);
-    else if (!sameCorrection(there, edit)) unbound.push(edit);
-  }
-  return { byItem, unbound };
-}
-
-/** Edits bound to item objects, and those not bound: their run was not in their
- *  own record, or the kept record's run has a different correction. */
-export interface BoundItemTimeEdits {
-  byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
-  unbound: ServiceItemTimeEdit[];
-}
-
-/** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
- *  item did not survive the merge, or that never bound, is returned orphaned
- *  for the caller to log as not applied. */
-export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
-  const edits: ServiceItemTimeEdit[] = [];
-  const landed = new Set<ServiceItemTimeEdit>();
-  for (const item of items) {
-    const edit = bound.byItem.get(item);
-    if (!edit) continue;
-    edits.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
-    landed.add(edit);
-  }
-  const orphaned = [...bound.unbound, ...[...bound.byItem.values()].filter((e) => !landed.has(e))];
-  return { edits, orphaned };
-}
-
 /** The result of carrying edits onto a freshly derived item list. */
 export interface CarriedItemTimeEdits {
   /** Edits re-keyed onto the runs they belong to, in the new numbering. */
@@ -185,7 +113,7 @@ export interface CarriedItemTimeEdits {
  * Carry edits from `prior` onto items derived fresh, pairing by RUN.
  *
  * Object identity is no help here: a rebuild from `events.csv` constructs new
- * item objects, so `bindItemTimeEdits` has nothing to bind to. The pairing is
+ * item objects, so a merge's binding (mergeRunsKeepingCorrections) has nothing to bind to. The pairing is
  * the Nth run of an itemId to the Nth run of that itemId — exactly the rule
  * `rebuildTimelineRecord` already uses to carry the recorder's own `counted`
  * observation, and `rebuildSplRecord` to carry `itemType`.
@@ -275,12 +203,9 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
     const next: ServiceItemTimeEdit = { ...edit };
     if (next.startedAt != null) next.startedAt = clamp(next.startedAt);
     if (next.endedAt != null) next.endedAt = clamp(next.endedAt);
-    const effStart = Date.parse(next.startedAt ?? item.startedAt);
     // An edit that sets only a start still ends where the item itself ended, so
     // a start the clamp pulled onto or past that end is as collapsed as any.
-    const effEnd = Date.parse(next.endedAt ?? item.endedAt ?? "");
-    const hasEnd = next.endedAt != null || Number.isFinite(effEnd);
-    if (hasEnd && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
+    if (!correctionFits(item, next)) {
       orphaned.push(edit); // the clamp collapsed it; a zero or negative span is not a correction
       continue;
     }

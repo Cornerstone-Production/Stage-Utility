@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
+import { carryPrimaryReading, correctionFits, mergeRunsInTimeOrder, mergeRunsKeepingCorrections } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
@@ -28,12 +28,10 @@ import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
 import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.js";
 import {
-  bindItemTimeEdits,
   broadcastTimeline,
   clampItemTimeEdits,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
-  rekeyItemTimeEdits,
 } from "./history-item-times.js";
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
@@ -516,7 +514,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   const effStart = startedAt ?? item.startedAt;
   const effEnd = endedAt ?? item.endedAt;
   // Strictly after. Clear the override to say the item did not happen.
-  if (effEnd != null && Date.parse(effEnd) <= Date.parse(effStart)) {
+  if (!correctionFits(item, { startedAt, endedAt })) {
     refuseItemTimes(serviceKey, run, "The end has to come after the start.");
   }
   // Inside the recording's window. Fix the window first.
@@ -1465,15 +1463,13 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       serviceTimelineStore.get(targetKey),
     ]);
     if (srcTl && tgtTl) {
-      // Edits are keyed by (itemId, sequence), so bind them to item objects before renumbering.
-      const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
-      tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
-      const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
-      if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
+      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl);
+      tgtTl.items = merged.items;
+      if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       await serviceTimelineStore.upsert(tgtTl);
-      logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
+      logOrphanedItemTimeEdits(targetKey, "a merge", merged.notApplied);
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");
