@@ -163,7 +163,9 @@ function updaterFor(
 function statusOf(u: InstanceType<typeof Updater>): Record<string, unknown> {
   const { lastCheckedAt: _at, selfRecovers, ...rest } = u.getStatus() as unknown as Record<string, unknown>;
   assert.equal(typeof selfRecovers, "boolean");
-  return rest;
+  // When the check that could not be completed began is the clock's, not the cell's.
+  const incomplete = rest.checkIncomplete as Record<string, unknown> | undefined;
+  return incomplete ? { ...rest, checkIncomplete: { ...incomplete, since: "<since>" } } : rest;
 }
 
 /** What an apply did: its refusal, or what it spawned and said. */
@@ -255,6 +257,8 @@ const PACKAGED_UNKNOWN_TRACK = {
   restartPending: false,
   lastResult: null,
   error: "Could not tell which update track this install follows, so there is nothing to compare against. Reinstall with the documented installer.",
+  // With no track there is nothing to check against: a check that cannot be completed.
+  checkIncomplete: { cause: "check", lastCompleteAt: null, since: "<since>" },
   trackSource: "unknown",
 };
 
@@ -619,6 +623,21 @@ describe("a packaged install while GitHub's releases cannot be read", () => {
     assert.ok(during.checkIncomplete);
     up = true;
     assert.equal((await u.checkForUpdate()).checkIncomplete, undefined);
+  });
+
+  it("says a failed release check once per stretch, not once per check", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    declare("tarball");
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => {
+        throw new Error("Release check failed: GitHub answered 503");
+      },
+      version: () => "1.10.0-beta.30",
+    });
+    for (let i = 0; i < 3; i++) await u.checkForUpdate();
+    assert.deepEqual(lines.filter((l) => /the release check failed/.test(l)), [], "each failed check said so again");
+    assert.equal(lines.filter((l) => /^\[updater\] cannot check for updates/.test(l)).length, 1);
   });
 });
 

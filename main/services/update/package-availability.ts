@@ -12,7 +12,7 @@ import { errorMessage } from "../errors.js";
 import { compareTags, parseTag, releaseTagOf } from "../release-tags.js";
 import { OutageLog } from "../repeat-log.js";
 import { replyText } from "../reply-error.js";
-import { scrub, scrubCause } from "../scrub.js";
+import { scrub } from "../scrub.js";
 import { logUpdateEvent } from "../update-log.js";
 import { detectTrack } from "./detect-track.js";
 import { FORMULA } from "./homebrew-strategy.js";
@@ -155,8 +155,8 @@ export class PackagedCheck {
       const releases = await fetchReleases();
       return { fields: { ...fields, ...packagedUpdateStatus(releases, track, version, await this.installable(track)) }, error: null };
     } catch (err) {
-      // As a failed `git fetch` on a checkout: report it, keep the last numbers.
-      console.warn(`[updater] the release check failed: ${scrubCause(errorMessage(err))}`);
+      // As a failed `git fetch` on a checkout: report it, keep the last numbers. The
+      // Updater says so on [updater] once per stretch (noteCheck), not once per check.
       return { fields, error: replyText(errorMessage(err)) };
     }
   }

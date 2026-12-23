@@ -441,6 +441,9 @@ export class Updater {
       found = checkout
         ? { fields: await this.checkout.check({ fetchReleases: () => this.fetchReleases(stamp), fetchReleaseByTag: (tag) => this.fetchReleaseByTag(stamp, tag) }), error: null }
         : await this.packaged.check(this.version(), () => this.fetchReleases(stamp));
+      // A packaged check reports its failures rather than throwing them: one that is not
+      // a read of GitHub (already noted) still makes this a check that was not completed.
+      if (found.error && !stamp.failure) stamp.failure = { cause: "check", text: found.error };
       this.builtForHead = checkout ? await this.readBuiltForHead() : null;
     } catch (err) {
       // Said by noteCheck, once per stretch of checks that cannot be completed, with why.
