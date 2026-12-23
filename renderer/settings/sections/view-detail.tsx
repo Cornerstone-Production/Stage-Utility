@@ -266,13 +266,11 @@ export function ViewDetail({
           </div>
         </>
 ) : view.kind === "custom" ? null : view.kind === "script" ? (
-        <>
-          <p className="text-caption2 text-fg-muted">
-            The ServiceCue view renders the active plan's rundown — the same table as the ServiceCue
-            pages, following whichever plan the app is set to. A layout with Max SPL in its columns
-            shows each item's loudest reading.
-          </p>
-        </>
+        <p className="text-caption2 text-fg-muted">
+          The ServiceCue view renders the active plan's rundown — the same table as the ServiceCue
+          pages, following whichever plan the app is set to. A layout with Max SPL in its columns
+          shows each item's loudest reading.
+        </p>
       ) : view.kind === "calendar" ? (
         <>
           <Separator />
