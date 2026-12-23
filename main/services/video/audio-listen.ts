@@ -10,8 +10,15 @@
 
 import type { AudioConversion, FeedAudioStatus } from "../../types/video.js";
 import { audioSourceUrlProblem } from "./audio-input.js";
-import { normalizeCodecName } from "./codec-name.js";
 import { FEED_ID_PATTERN, LISTEN_SUFFIX, isReservedFeedId } from "./feed-id.js";
+
+// MediaMTX spells codecs "MPEG-4 Audio", "M-JPEG",
+// "Opus"; every comparison here drops everything but letters and digits so a
+// spelling change ("MJPEG") still counts.
+
+export function normalizeCodecName(codec: string): string {
+  return codec.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
 
 /** The relay path a converter publishes to for feed `id`. */
 export function listenPathName(id: string): string {

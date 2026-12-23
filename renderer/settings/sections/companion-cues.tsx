@@ -25,9 +25,6 @@
 //                                    rule never reconciled, and names the status
 //   cue-access-download.test.tsx     that the Download YAML anchor carries an
 //                                    href and a `download` attribute at all
-//
-// This list said "the IMPORT dialog is the exception", singular, while three
-// more grew beside it.
 
 import { errorMessage } from "@main/services/errors";
 import { defaultStateVariable } from "@main/services/cue-pairs";
@@ -94,6 +91,14 @@ export interface CompanionButton {
    */
   stateSource?: InferredStateSource | null;
 }
+
+/** A copy of `s` with `k` added or removed. */
+const withKey = (s: ReadonlySet<string>, k: string, on: boolean): Set<string> => {
+  const next = new Set(s);
+  if (on) next.add(k);
+  else next.delete(k);
+  return next;
+};
 
 /**
  * The press action's params for a picked button, with the identity the reconcile
@@ -930,13 +935,9 @@ export function ImportPairsDialog({
       const o = offers.get(place(at));
       if (!o) return;
       if ("pair" in o) {
-        const next = new Set(chosen);
-        if (!next.delete(key(o.pair))) next.add(key(o.pair));
-        setPicked(next);
+        setPicked(withKey(chosen, key(o.pair), !chosen.has(key(o.pair))));
       } else {
-        const next = new Set(pickedButtons);
-        if (!next.delete(buttonKey(o.single))) next.add(buttonKey(o.single));
-        setPickedButtons(next);
+        setPickedButtons(withKey(pickedButtons, buttonKey(o.single), !pickedButtons.has(buttonKey(o.single))));
       }
     },
     tick: {
@@ -955,12 +956,7 @@ export function ImportPairsDialog({
       key={key(p)}
       pair={p}
       checked={chosen.has(key(p))}
-      onCheckedChange={(v) => {
-        const next = new Set(chosen);
-        if (v) next.add(key(p));
-        else next.delete(key(p));
-        setPicked(next);
-      }}
+      onCheckedChange={(v) => setPicked(withKey(chosen, key(p), v))}
       hasCustomVariables={customVariables.length > 0}
       stateVariable={stateVarFor(p)}
       options={optionsFor(p.stateSource)}
@@ -975,12 +971,7 @@ export function ImportPairsDialog({
         key={buttonKey(b)}
         button={b}
         checked={pickedButtons.has(buttonKey(b))}
-        onCheckedChange={(v) => {
-          const next = new Set(pickedButtons);
-          if (v) next.add(buttonKey(b));
-          else next.delete(buttonKey(b));
-          setPickedButtons(next);
-        }}
+        onCheckedChange={(v) => setPickedButtons(withKey(pickedButtons, buttonKey(b), v))}
         hasCustomVariables={customVariables.length > 0}
         toggleVariable={chosenVar}
         slug={chosenVar ? toggleSlug(b) : null}
@@ -994,7 +985,7 @@ export function ImportPairsDialog({
           // with the footer still reading "Import 3 pairs" and
           // the button imported as nothing at all. Clearing it
           // does not untick: unticking is the checkbox's job.
-          if (v) setPickedButtons(new Set(pickedButtons).add(buttonKey(b)));
+          if (v) setPickedButtons(withKey(pickedButtons, buttonKey(b), true));
         }}
       />
     );

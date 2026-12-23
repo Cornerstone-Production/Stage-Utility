@@ -17,6 +17,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("inbound-integration-");
 
 const { enabledFor, INTEGRATION_DESCRIPTORS } = await import("./integration-manager.js");
+const { hasEnableSwitch } = await import("../types/integrations.js");
 
 const byId = (id: string) => {
   const d = INTEGRATION_DESCRIPTORS.find((x) => x.id === id);
@@ -54,5 +55,32 @@ describe("whether an integration is on at load", () => {
     assert.equal(enabledFor(byId("obs"), { obs: false }), false);
     assert.equal(enabledFor(byId("obs"), { obs: true }), true);
     assert.equal(enabledFor(byId("obs"), undefined), false);
+  });
+});
+
+describe("which integrations have no switch of their own", () => {
+  test("the inbound one, and the three whose connections or targets each carry one", () => {
+    // EXACT and sorted. The card, the dialog and setEnabled's refusal all ask
+    // hasEnableSwitch, so an id here has no switch anywhere: a new one must be
+    // added on purpose.
+    assert.deepEqual(
+      INTEGRATION_DESCRIPTORS.filter((d) => !hasEnableSwitch(d)).map((d) => d.id).sort(),
+      [
+        "companion",
+        "osc",
+        "rosstalk",
+        "wireless",
+      ],
+    );
+  });
+
+  test("a list-switched one never takes its stored value, either way", () => {
+    // The row follows its list once the list is read (list-enabled-rows.test.ts
+    // boots the real managers). A stored value is an old switch that gated
+    // nothing, so it is no evidence of anything running.
+    for (const id of ["wireless", "osc", "rosstalk"]) {
+      assert.equal(enabledFor(byId(id), { [id]: true }), false, `${id} took a stored true`);
+      assert.equal(enabledFor(byId(id), { [id]: false }), false, `${id} took a stored false`);
+    }
   });
 });

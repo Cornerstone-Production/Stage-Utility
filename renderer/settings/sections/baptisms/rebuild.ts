@@ -13,6 +13,8 @@ import { fmtDate } from "../../../main/use-baptism-state";
 import type { LiveCheck, LiveStatus } from "./use-service-live";
 import { logFailure } from "../../../lib/report-failure";
 
+const STARTED_AGAIN = "This service started recording again — rebuild once it ends";
+
 /**
  * What a baptism-only rebuild did, in a sentence — the same "say what
  * changed" discipline describeRebuild uses for History's whole-service one,
@@ -135,7 +137,7 @@ export async function runBaptismRebuild(args: {
   // — "failed" or a slow "not live" are not reasons to hold back a POST the
   // server will refuse on its own if it has to.
   if ((await args.liveCheck.recheck()) === "live") {
-    toast.error("This service started recording again — rebuild once it ends");
+    toast.error(STARTED_AGAIN);
     return;
   }
   try {
@@ -167,17 +169,12 @@ export async function runBaptismRebuild(args: {
       // POST landing. Reflect that without waiting for yet another round
       // trip, rather than the generic failure message.
       args.liveCheck.markLive();
-      toast.error("This service started recording again — rebuild once it ends");
+      toast.error(STARTED_AGAIN);
       return;
     }
-    if (code === "no-raw-rows") {
-      // Not a liveness problem at all — leave the button exactly as it was
-      // and say what the server actually refused on.
-      toast.error(errorMessage(e));
-      logFailure("baptism", "rebuild", e);
-      return;
-    }
-    toast.error(`Rebuild failed: ${errorMessage(e)}`);
+    // Not a liveness problem at all — leave the button exactly as it was
+    // and say what the server actually refused on.
+    toast.error(code === "no-raw-rows" ? errorMessage(e) : `Rebuild failed: ${errorMessage(e)}`);
     logFailure("baptism", "rebuild", e);
   }
 }

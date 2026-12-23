@@ -237,25 +237,25 @@ export interface TidySource {
  * so, until that copy is moved away.
  */
 export async function tidyStagePlotFiles(store: TidySource, now = Date.now()): Promise<TidyResult> {
-  let result: TidyResult | null = null;
-  let doc: StagePlotsDoc | null = null;
+  let doc: StagePlotsDoc;
   // Read first: reading a damaged file is what moves it aside and empties the
   // document, so the checks below must come after it, not before.
   try {
     doc = await store.get();
   } catch (err) {
-    result = { skipped: `the stage plots could not be read: ${errorMessage(err)}` };
+    return saidTidy({ skipped: `the stage plots could not be read: ${errorMessage(err)}` });
   }
-  if (!result && store.loadedFromCorrupt) {
-    result = { skipped: "stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart" };
+  if (store.loadedFromCorrupt) {
+    return saidTidy({ skipped: "stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart" });
   }
-  if (!result) {
-    const quarantined = await quarantinedStores().catch((err: unknown) => [`(the data folder could not be listed: ${errorMessage(err)})`]);
-    if (quarantined.length > 0) {
-      result = { skipped: `${quarantined.join(", ")} holds what a damaged stageplots.json was; restore from it, then move it out of the data folder` };
-    }
+  const quarantined = await quarantinedStores().catch((err: unknown) => [`(the data folder could not be listed: ${errorMessage(err)})`]);
+  if (quarantined.length > 0) {
+    return saidTidy({ skipped: `${quarantined.join(", ")} holds what a damaged stageplots.json was; restore from it, then move it out of the data folder` });
   }
-  result ??= await removeUnreferenced(doc!, now);
+  return saidTidy(await removeUnreferenced(doc, now));
+}
+
+function saidTidy(result: TidyResult): TidyResult {
   if ("skipped" in result) console.warn(`[stageplots] tidy skipped, nothing deleted: ${scrub(result.skipped, 600)}`);
   else {
     if (result.removed > 0) console.log(`[stageplots] removed ${scrub(result.removed)} background file(s) nothing uses`);

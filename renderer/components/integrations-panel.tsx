@@ -1,5 +1,6 @@
 import { isMask } from "@main/services/mask";
 import type { IntegrationId } from "@main/services/integration-ids";
+import { hasEnableSwitch } from "@main/types/integrations";
 import { AppLink } from "../app/app-link";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import { useStageState } from "../main/use-stage-state";
@@ -351,11 +352,11 @@ function IntegrationTile({
         >
           {descriptor.label}
         </span>
-        {/* No switch for an integration that dials US. There was one, and
-            nothing was gated on it: turning Companion off left the module
-            connecting and controlling the app exactly as before, while the
-            row said it was disabled. */}
-        {!descriptor.inbound && (
+        {/* No switch where it would gate nothing: an integration that dials US
+            (turning Companion off left the module controlling the app while the
+            row said it was disabled), or one whose connections or targets each
+            carry their own (the row is on while any one is). */}
+        {hasEnableSwitch(descriptor) && (
           <Switch
             checked={state.enabled}
             disabled={toggling}
@@ -816,7 +817,7 @@ export function IntegrationDialog({
                 message={state.message}
                 inbound={descriptor.inbound}
               />
-              {!descriptor.inbound && (
+              {hasEnableSwitch(descriptor) && (
                 <Switch
                   checked={state.enabled}
                   disabled={toggling}

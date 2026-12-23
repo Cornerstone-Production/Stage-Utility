@@ -111,3 +111,26 @@ describe("badge boxes keep the floor the text has", () => {
     assert.match(channel, /min-width\s*:\s*max\(\d+(?:\.\d+)?rem\s*,/, `channel min-width has no rem floor: ${channel}`);
   });
 });
+
+describe("a label-only slot and the position line", () => {
+  const STATIC = { kind: "static", label: "Pastor mic", color: "#336699" } as const;
+
+  test("a static link shows its label as the name, over its own colour", () => {
+    const html = markup({ link: STATIC, displayName: null });
+    assert.match(html, /Pastor mic/);
+    assert.match(tagWith(html, "#336699"), /background-color:\s*#336699/i);
+    assert.doesNotMatch(html, /data-slot-position/);
+  });
+
+  test("a name set on the slot wins over the static label", () => {
+    const html = markup({ link: STATIC, displayName: "Alex Example" });
+    assert.match(html, /Alex Example/);
+    assert.doesNotMatch(html, /Pastor mic/);
+  });
+
+  test("the position line shows for a pco position link and not for a person or static link", () => {
+    assert.match(markup(), /data-slot-position/);
+    assert.doesNotMatch(markup({ link: { kind: "pco", matchBy: "person", personId: "p1" } }), /data-slot-position/);
+    assert.doesNotMatch(markup({ link: STATIC }), /data-slot-position/);
+  });
+});

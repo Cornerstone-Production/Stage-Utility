@@ -247,16 +247,14 @@ export class RelaySupervisor extends EventEmitter {
     try {
       const leftover = this.leftoverCheckedByCaller ? null : await this.stopLeftover(binary);
       if (leftover?.kind === "would-not-stop") {
-        const result = this.bookkeepingOutage.fail("relay-leftover-kill", leftover.error, Date.now());
-        if (result.log) {
+        this.bookkeepingOutage.fail("relay-leftover-kill", leftover.error, Date.now(), (note) =>
           console.warn(
             `[video] a relay left over from the last run (pid ${leftover.pid}) would not stop: ` +
-              `${leftover.error}${result.note} — it may still be holding the relay's ports`,
-          );
-        }
+              `${leftover.error}${note} — it may still be holding the relay's ports`,
+          ),
+        );
       } else if (leftover) {
-        const result = this.bookkeepingOutage.ok("relay-leftover-kill", Date.now());
-        if (result.log) console.log(`[video] the relay left over from the last run is gone${result.note}`);
+        this.bookkeepingOutage.ok("relay-leftover-kill", Date.now(), (note) => console.log(`[video] the relay left over from the last run is gone${note}`));
       }
       // A stop() that raced ahead of stopLeftover()'s await already set state
       // "off", and a start() after it began a run of its own: this one is over.
@@ -326,17 +324,17 @@ export class RelaySupervisor extends EventEmitter {
     try {
       found = await running();
     } catch (err) {
-      const result = this.bookkeepingOutage.fail("relay-leftover-check", errorMessage(err), Date.now());
-      if (result.log) {
+      this.bookkeepingOutage.fail("relay-leftover-check", errorMessage(err), Date.now(), (note) =>
         console.warn(
           `[video] could not tell whether a relay left over from the last run (pid ${pid}) is still running: ` +
-            `${scrubCause(errorMessage(err))}; trying again at the next start${result.note}`,
-        );
-      }
+            `${scrubCause(errorMessage(err))}; trying again at the next start${note}`,
+        ),
+      );
       return { kind: "none" };
     }
-    const checked = this.bookkeepingOutage.ok("relay-leftover-check", Date.now());
-    if (checked.log) console.log(`[video] the check for a relay left over from the last run is working again${checked.note}`);
+    this.bookkeepingOutage.ok("relay-leftover-check", Date.now(), (note) =>
+      console.log(`[video] the check for a relay left over from the last run is working again${note}`),
+    );
     if (!found) return { kind: "none" };
     // After a signal, a lookup that fails is read as still running: waited
     // out, then escalated, never reported as stopped.
@@ -363,13 +361,13 @@ export class RelaySupervisor extends EventEmitter {
    *  every one is worth a line: once per outage of that operation, and once
    *  more when it works again (pidfileWorks). */
   private reportPidfileTrouble(op: PidfileOp, err: unknown): void {
-    const result = this.bookkeepingOutage.fail(`relay-pidfile-${op}`, errorMessage(err), Date.now());
-    if (result.log) console.warn(`[video] could not ${op} relay.pid: ${scrubCause(errorMessage(err))}${result.note}`);
+    this.bookkeepingOutage.fail(`relay-pidfile-${op}`, errorMessage(err), Date.now(), (note) =>
+      console.warn(`[video] could not ${op} relay.pid: ${scrubCause(errorMessage(err))}${note}`),
+    );
   }
 
   private pidfileWorks(op: PidfileOp): void {
-    const result = this.bookkeepingOutage.ok(`relay-pidfile-${op}`, Date.now());
-    if (result.log) console.log(`[video] relay.pid can be ${PIDFILE_DONE[op]} again${result.note}`);
+    this.bookkeepingOutage.ok(`relay-pidfile-${op}`, Date.now(), (note) => console.log(`[video] relay.pid can be ${PIDFILE_DONE[op]} again${note}`));
   }
 
   private writePidFile(pid: number | undefined): void {
@@ -438,8 +436,7 @@ export class RelaySupervisor extends EventEmitter {
   private armHealthyTimer(): void {
     this.healthyTimer = setTimeout(() => {
       this.attempt = 0;
-      const result = this.outage.ok("relay", Date.now());
-      if (result.log) console.log(`[video] relay recovered${result.note}`);
+      this.outage.ok("relay", Date.now(), (note) => console.log(`[video] relay recovered${note}`));
     }, HEALTHY_AFTER_MS);
   }
 
@@ -478,11 +475,10 @@ export class RelaySupervisor extends EventEmitter {
     this.setStatus({ state: "failing", reason, retryAt: Date.now() + delay, neverStarted: spawnError !== undefined });
     this.emit("exit", code, lastError);
 
-    const result = this.outage.fail("relay", reason, Date.now());
-    if (result.log) {
+    this.outage.fail("relay", reason, Date.now(), (note) => {
       const what = spawnError ? spawnError : lastError ? `${how}: ${lastError}` : how;
-      console.warn(`[video] relay ${what}; restarting in ${delay / 1000} s${result.note}`);
-    }
+      console.warn(`[video] relay ${what}; restarting in ${delay / 1000} s${note}`);
+    });
     this.restartTimer = armTimeout(() => void this.respawn(), delay);
   }
 

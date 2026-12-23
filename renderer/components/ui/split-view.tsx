@@ -56,8 +56,7 @@ interface SplitViewProps {
  * is the operator's most reliable exit from a console with no chrome.
  *
  * Do not reintroduce it. The reasoning above is the whole of it; the measured
- * write-up is docs/research/2026-08-30-console-chrome-free.md,
- * which arrives with PR #385 and is not in this branch's tree yet.
+ * write-up is docs/research/2026-08-30-console-chrome-free.md.
  *
  * The sidebar subtree is wrapped in a SidebarChromeProvider so its items render
  * icon-only + tooltip when railed and close the drawer on selection (mobile).

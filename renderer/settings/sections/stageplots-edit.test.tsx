@@ -873,6 +873,25 @@ describe("/stageplots/edit", () => {
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1", "PATCH /api/stageplots/plots/p-1"], "the same fade, let go again, was never sent");
   });
 
+  test("a fade changed elsewhere is what the slider shows, and what counts as sent", async () => {
+    await mount();
+    const letGoAt = async (value: string) => {
+      const slider = screen.getByLabelText("Fade") as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(slider, { target: { value } });
+        fireEvent.pointerUp(slider);
+      });
+      await settle();
+    };
+    await letGoAt("70");
+    DOC.plots[0].bgFade = 0.2;
+    await act(async () => broadcast());
+    await settle();
+    assert.equal((screen.getByLabelText("Fade") as HTMLInputElement).value, "20", "the slider kept the fade this browser sent");
+    await letGoAt("70");
+    assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1", "PATCH /api/stageplots/plots/p-1"], "70 was taken for already sent after another browser changed it");
+  });
+
   test("choosing another background saves the plot", async () => {
     await mount();
     await act(async () => {

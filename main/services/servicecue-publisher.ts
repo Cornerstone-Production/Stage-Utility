@@ -45,10 +45,10 @@ import { plural } from "./plural.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { Ticker } from "./ticker.js";
+import { hash16 } from "./image-files.js";
 import {
   brandingAssetName,
   countUpcoming,
-  docHash,
   landingTypeIds,
   landingTypes,
   liveFingerprint,
@@ -82,7 +82,7 @@ import type {
   UpcomingPlansDTO,
 } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
-import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
+import type { DropResult, PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
 import { armTimeout, backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
@@ -141,10 +141,6 @@ export const DEFAULT_TIMINGS: PublisherTimings = {
   requestTimeoutMs: PUBLISH_REQUEST_TIMEOUT_MS,
 };
 
-// Re-exported for servicecue-deployer.ts, which still imports it from here; the
-// formula itself is timers.ts's.
-export { backoffMs };
-
 // ── What the publisher reads ─────────────────────────────────────────────────
 
 /**
@@ -193,9 +189,6 @@ interface Target {
   origin: PublishOrigin;
   token: string;
 }
-
-/** Whether the old page was asked to forget its copy, and said it would. */
-export type DropResult = { ok: true } | { ok: false; message: string };
 
 type CycleOutcome = "done" | "skip";
 
@@ -785,7 +778,7 @@ export class ServiceCuePublisher {
 
   /** Put a document, unless its text is what the page already has. */
   private async put(run: Run, key: string, text: string): Promise<boolean> {
-    const hash = docHash(text);
+    const hash = hash16(text);
     const already = () => run.sent.get(key) === hash || run.refused.get(key) === hash;
     const r = await this.send(run, `doc:${key}`, (c) => c.putDoc(key, text), already);
     if (r === UNCHANGED) return true;
@@ -1213,7 +1206,7 @@ export class ServiceCuePublisher {
     if (channel !== "stage:state-changed" && !this.ready(run)) return;
     if (channel === "stage:state-changed") await this.syncAssets(run);
     const data = this.frameData(run, channel);
-    const hash = docHash(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
+    const hash = hash16(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
     const already = () => run.sent.get(doc) === hash || run.refused.get(doc) === hash;
     const r = await this.send(run, `frame:${channel}`, (c) => c.postFrame(channel, data), already);
     if (r === UNCHANGED) return;

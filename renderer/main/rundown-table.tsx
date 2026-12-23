@@ -13,6 +13,9 @@ import { contentBox, observeResize } from "../lib/use-element-size";
 // behavior, section-header rows, live-item highlight, and auto-scroll live in
 // one place. Callers supply the column spec; this owns the row structure.
 
+const tintStyle = (tint: string | null) =>
+  tint ? { background: washFor(tint), boxShadow: `inset 3px 0 0 0 ${stripeFor(tint)}` } : undefined;
+
 /** SERVICE START / END headers get a stronger band than ordinary section rows.
  *  Mirrors the server-side detection in pco-plan-markers (kept loose on purpose). */
 export function rundownHeaderKind(title: string): "start" | "end" | null {
@@ -326,10 +329,7 @@ export function RundownTable({
               key={it.id}
               ref={isCurrent ? (currentRef as unknown as React.Ref<HTMLDivElement>) : undefined}
               className={`flex flex-col gap-0.5 border-b border-line px-3 py-2 ${isCurrent ? "bg-live-9/10" : ""}`}
-              style={rowTint ? {
-                background: washFor(rowTint),
-                boxShadow: `inset 3px 0 0 0 ${stripeFor(rowTint)}`,
-              } : undefined}
+              style={tintStyle(rowTint)}
             >
               {shownColumns.map((c) => {
                 const body = c.render(it, { isCurrent, shape });
@@ -405,10 +405,7 @@ export function RundownTable({
               // Stripe carries the hue at full strength (legible at distance); the
               // wash groups the row without lifting the background into the text.
               // PCO's palette is authored for a white table, so both are needed.
-              style={rowTint ? {
-                background: washFor(rowTint),
-                boxShadow: `inset 3px 0 0 0 ${stripeFor(rowTint)}`,
-              } : undefined}
+              style={tintStyle(rowTint)}
             >
               {shownColumns.map((c) => (
                 <td

@@ -13,7 +13,6 @@ import {
   brandingAssetName,
   countUpcoming,
   datePassed,
-  docHash,
   landingTypeIds,
   landingTypes,
   liveFingerprint,
@@ -211,11 +210,5 @@ describe("the logo and the fingerprints", () => {
       [42, null],
     ];
     for (const [logo, name] of cases) assert.equal(brandingAssetName(logo), name, String(logo));
-  });
-
-  it("fingerprints a text the same way every time, and differently for another", () => {
-    assert.equal(docHash("a"), docHash("a"));
-    assert.notEqual(docHash("a"), docHash("b"));
-    assert.match(docHash("a"), /^[0-9a-f]{16}$/);
   });
 });

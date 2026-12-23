@@ -65,10 +65,7 @@ function fmtDay(day: string): string {
 /**
  * A row's surface, now that the list is a CARD.
  *
- * Recessed, not another `su-card`. The rows carried the page's own card
- * treatment while they sat flat on the page, which was right then — the one
- * column an operator reads down should not be the only thing not on a surface.
- * Inside a card, a card inside a card flattens the nesting instead, and the
+ * Recessed, not another `su-card`. Inside a card, a card inside a card flattens the nesting instead, and the
  * recessed fill is what the Stat tiles and the time editor already use for the
  * same reason. Both row shapes — the normal one and the arrival-only one — read
  * it, so they cannot drift apart.
@@ -265,10 +262,7 @@ function baptismLeftAloneBreakdown(d: NonNullable<RebuildOutcome["baptismDetail"
  * into the SAME outer `left` array normal legs push their own bare noun
  * into — so the sentence's own "left alone: ..." clause is built once, not
  * assembled from two different mechanisms that can each produce their own.
- * A second, NESTED "left alone:" clause welded onto baptism's own `done`
- * entry used to read "left alone: 1 baptism sessions; left alone: 1 (1
- * newer in the store)" whenever another leg was ALSO left alone in the same
- * rebuild — this is what stopped that. `full` is neither written nor left
+ * `full` is neither written nor left
  * alone — those new sessions were never added at all, so it gets its own
  * clause, mentioned only when it is nonzero.
  */
@@ -289,8 +283,6 @@ export function describeRebuild(out: RebuildOutcome): string {
       // the whole leg sitting untouched.
       if (leftTotal > 0) left.push(`${leftTotal} baptism sessions (${leftText})`);
     } else {
-      // Nothing was written at all — the whole leg is left alone, the same
-      // shape every other leg's own left-alone entry already has.
       left.push(leftTotal > 0 ? `baptism sessions (${leftText})` : "baptism sessions");
     }
   }
@@ -333,7 +325,7 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
   if (o.avg != null) L.push(`Avg item overrun ${fmtDelta(o.avg)} (${o.over} of ${o.total} over)`);
   L.push("", "RUNDOWN");
   tl.items.forEach((it, i) => {
-    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? (it.actualDurationSec as number) - (it.plannedLengthSec as number) : null;
+    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? it.actualDurationSec - it.plannedLengthSec : null;
     L.push(`${i + 1}. ${it.title || "—"}  plan ${fmtDur(it.plannedLengthSec)}  actual ${it.endedAt == null ? "(live)" : fmtDur(it.actualDurationSec)}${d != null ? `  ${fmtDelta(d)}` : ""}`);
   });
   if (att) {
@@ -342,8 +334,7 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
     // function was written to fix — the arrival ramp and the emptying-room
     // taper are both long and both near-empty, so the mean lands BELOW the
     // recorded low. On one recorded service the pasted report said "Avg in-room
-    // 781" for a service whose Lowest was 933, under a card reading 1,164. The
-    // card was fixed and this copy drifted on.
+    // 781" for a service whose Lowest was 933, under a card reading 1,164.
     const avgOcc = averageOccupancy(att);
     L.push("", "ATTENDANCE");
     // Attendance is people in the room; entries is how many came in during the
@@ -745,15 +736,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
 
   // While a service is still recording — the open detail OR any row in the day
   // list — tick every second so the live "Actual"/"running" durations count up
-  // between attendance/timeline broadcasts. (The Overview trend includes the
-  // recording service; its computed stats stay over finished ones.)
+  // between attendance/timeline broadcasts.
   // One row per service occurrence — the union of timeline records and any
   // attendance record with no timeline record of the same serviceKey (the
   // arrival ramp, recorded before the first PCO item goes live). See
   // HistoryRow above. Everything the day list, the calendar and the service-type
-  // picker are built from; the Overview's computed averages are NOT — those stay
-  // on `computeOverview(list, attList, …)` below, over settled timeline records
-  // only, exactly as before this change.
+  // picker are built from.
   const rows = useMemo<HistoryRow[]>(() => {
     const tlKeys = new Set((list ?? []).map((t) => t.serviceKey));
     const tlRows: HistoryRow[] = (list ?? []).map((t) => ({
@@ -882,9 +870,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * until then the copy the list already holds — the same overlaid record,
    * from the same store.
    *
-   * Only the read's answer used to count, so a click on a slow connection left
-   * the list on screen until the read landed, and the page then jumped to the
-   * service. Opening from the list's copy draws the page on the click; the read
+   * Opening from the list's copy draws the page on the click; the read
    * still replaces it, which is what keeps a live service's record current.
    */
   const detail = fetchedDetail ?? selectedRow?.timeline ?? null;
@@ -1008,10 +994,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // shared with baptism-operator.tsx's identical need: see its own comment
   // for why a replayed push and an unrelated one are both ignored.
   //
-  // A failure is not a baptism-free month. This used to `.catch(() =>
-  // setBaptisms([]))`, the exact lie the OTHER three loads on this page were
-  // already fixed not to tell — a down fetch and a genuine zero read
-  // identically, silently, on every row. Failed through the same
+  // A failure is not a baptism-free month. Failed through the same
   // useFailedReads pair the page's other loads use, so the list says so
   // once, and a service's own Baptisms card says its read failed.
   useEffect(() => {
@@ -1043,13 +1026,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // navigate to any of them. Nothing on this page scopes to one type any more:
   // the Overview card did, and the Trends card answers the per-type question
   // better, with a line each instead of a picker.
-  const filtered = rows;
-
   const days = useMemo(() => {
     const set = new Set<string>();
-    for (const s of filtered) set.add(s.serviceDate);
+    for (const s of rows) set.add(s.serviceDate);
     return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
-  }, [filtered]);
+  }, [rows]);
 
   // Follow the newest day until the operator picks one; also re-select when the
   // filter drops the current day. FOLLOW, not select-once: the timeline list and
@@ -1093,14 +1074,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * the unit an operator actually reads. Picking a day now scrolls to its
    * group and rings it rather than hiding the other fifteen services.
    *
-   * `filtered` is already newest-first, so the groups come out newest-first and
+   * `rows` is already newest-first, so the groups come out newest-first and
    * so do the services within each one.
    */
   const monthGroups = useMemo(() => {
     const month = viewMonth ?? day?.slice(0, 7) ?? null;
     if (!month) return [];
     const byDay = new Map<string, HistoryRow[]>();
-    for (const s of filtered) {
+    for (const s of rows) {
       if (!s.serviceDate.startsWith(`${month}-`)) continue;
       const list = byDay.get(s.serviceDate);
       if (list) list.push(s);
@@ -1109,7 +1090,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     return [...byDay.entries()]
       .sort(([a], [b]) => (a < b ? 1 : -1))
       .map(([date, services]) => ({ date, services }));
-  }, [filtered, viewMonth, day]);
+  }, [rows, viewMonth, day]);
 
   /** Every service in the visible month, flat — the header's count, and what
    *  the per-row SPL fetch below asks for. */
@@ -1163,12 +1144,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     });
   }, [monthKeys, reloadKey]);
 
-  // Per-day service counts for the calendar (respects the type filter).
+  // Per-day service counts for the calendar.
   const dateCounts = useMemo(() => {
     const m = new Map<string, number>();
-    for (const s of filtered) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
+    for (const s of rows) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
     return m;
-  }, [filtered]);
+  }, [rows]);
 
 
   async function deleteService(key: string, title: string) {
@@ -1410,10 +1391,6 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       try {
         const out = await invoke<RebuildOutcome>("history:rebuild", { serviceKey: det.serviceKey });
         setReloadKey((k) => k + 1);
-        // Names what was LEFT ALONE as well as what was derived. A count on its
-        // own read as an achievement even for a record the raw layer had
-        // nothing for, which is exactly how a rebuild that changed nothing
-        // reported "Rebuilt: 12 items".
         const msg = describeRebuild(out);
         if (out.failed.length) toast.error(msg);
         else toast.success(msg);
@@ -1686,11 +1663,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-fill/40 p-3">
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               Start
-              <input type="time" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editStart} onChange={(e) => setEditStart(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               End
-              <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editEnd} onChange={(e) => setEditEnd(e.target.value)} />
             </label>
             <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>
@@ -1716,9 +1693,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         <SectionCard id="history-rundown" title="Rundown">
         {/* The app's type scale, not the table's own: 10px uppercase headers
             over 13px rows, every number mono and tabular so the columns line up
-            down the page. The marks — live, not counted, edited — and the two
-            row buttons were each on a bespoke 10px; they are on the scale's
-            11px caption now. Nothing about what the table DOES changed. */}
+            down the page. */}
         <div className="@container flex flex-col overflow-hidden rounded-lg border border-line">
           <div
             data-testid="rundown-header"
@@ -1746,7 +1721,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               // Keyed by sequence too: a plan item can run twice in one record
               // (reprised, or a second service caught before the split), and a
               // duplicate React key drops the second row's state onto the first.
-              <div key={`${it.itemId}:${it.sequence}`} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
+              <div key={rowKey(it)} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
                 {editingTimes && (
                   <Tooltip
                     label={counted ? "Counted in the service timers — click to exclude" : "Excluded from the service timers — click to include"}
@@ -1806,25 +1781,25 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                         the hover text is the one an operator actually reads.
                         Clearing ONE field is how a single override is dropped
                         without touching the other — Reset drops both. */}
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Started — ${it.title || "item"}`}
                       placeholder="clear to use the recorded start"
                       title="Clear this field to go back to the recorded start"
                       value={draft.start}
                       onChange={(e) => setDraft(it, { start: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Ended — ${it.title || "item"}`}
                       placeholder="clear to use the recorded end"
                       title="Clear this field to go back to the recorded end"
                       value={draft.end}
                       onChange={(e) => setDraft(it, { end: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
                   </>
                 ) : (
@@ -1957,9 +1932,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }
 
   // ── Detail: opened, with nothing to draw yet — a service still arriving,
-  // whose attendance is all it has, or one the list does not hold. The list
-  // used to stay on screen here until a read landed, and the page then jumped
-  // to the service. A key nothing answers for still falls through to the list.
+  // whose attendance is all it has, or one the list does not hold. A key
+  // nothing answers for still falls through to the list.
   if (selectedKey && (reading("record") || reading("attendance"))) {
     return <ServiceLoading onBack={() => setSelectedKey(null)} />;
   }
@@ -2054,9 +2028,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               id={dayGroupId(group.date)}
               data-day-group={group.date}
               // The SELECTED day's group is ringed, which is what clicking a
-              // calendar cell now does — with a scroll to it. It used to filter
-              // the list down to that day, which meant paging the calendar to
-              // read a month with the month right there beside it.
+              // calendar cell now does — with a scroll to it.
               className={cn(
                 "flex scroll-mt-4 flex-col gap-2 rounded-xl",
                 // 12px of air between the ring and what it rings; at 8px the day
@@ -2270,7 +2242,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
  * The Export builder, behind a button in the Recorded services header.
  *
  * Unchanged in what it does — a date range, a set of sheets, and a download of
- * the same `/api/history/export.xlsx`. It was a full-width disclosure of its
+ * the same `/api/history/export`. It was a full-width disclosure of its
  * own above the calendar, which gave a thing done twice a year the width of
  * the page and put it between the trends and the services. Beside the list it
  * exports is where it belongs.
@@ -2462,6 +2434,21 @@ function ServiceLoading({ onBack }: { onBack: () => void }) {
       <Skeleton className="h-[320px] w-full" />
       <span className="sr-only">Loading this service</span>
     </div>
+  );
+}
+
+/** A time-of-day field. `compact` is the per-item size in the rundown table. */
+function TimeField({ compact, className, ...rest }: React.ComponentProps<"input"> & { compact?: boolean }) {
+  return (
+    <input
+      type="time"
+      className={cn(
+        "rounded-md border border-line-strong bg-field font-mono tabular-nums text-fg",
+        compact ? "px-1.5 py-0.5 text-caption2" : "px-2 py-1 text-caption1",
+        className,
+      )}
+      {...rest}
+    />
   );
 }
 

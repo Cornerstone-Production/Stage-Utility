@@ -337,7 +337,7 @@ export function VenuePlots({ id, name, notes, plots, defaultPlotId, resolved, pl
   // plan's plot is selected again rather than hidden behind an old pick.
   const [picked, setPicked] = useState<{ venueId: string; plotId: string; over: string | null } | null>(null);
   const pick = picked && picked.over === (resolved.plot?.id ?? null) ? picked : null;
-  const selected = selectedPlot({ id, defaultPlotId } as Parameters<typeof selectedPlot>[0], plots, pick, resolved.plot?.id);
+  const selected = selectedPlot({ id, defaultPlotId }, plots, pick, resolved.plot?.id);
   const background = selected ? backgroundOf(selected) : null;
   const told = useLatestRef(onShown);
   const shownId = selected?.id ?? null;

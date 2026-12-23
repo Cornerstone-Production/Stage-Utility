@@ -15,13 +15,11 @@ import { HOME_VIEW_ID } from "@main/services/home-view";
 
 import { ObjectContent, boxStyle, statusCtx, useLayoutData } from "../../main/layout-renderer";
 import type { LayoutRenderCtx } from "../../main/layout-renderer";
-import { COLUMNS, SIZES, sizeOf } from "./home-cards";
+import { COLUMNS, SIZES, cardLabel, sizeOf } from "./home-cards";
 import { boxesForPage, rowsNeeded, type Box } from "./home-placement";
 import { useSlideOnMove } from "../../lib/use-slide-on-move";
 import { useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
 import { useCoarsePointer } from "../../lib/use-media-query";
-import { LAYOUT_OBJECTS } from "../../main/layout-objects";
-import { displayType } from "../../main/timer-config";
 import { ExpandableTile } from "./expanded/expandable-tile";
 import { HomeEditing } from "./home-editing";
 
@@ -295,7 +293,7 @@ export function HomeCardCell({
       {isCoarse && onCardContextMenu && (
         <button
           type="button"
-          aria-label={`${LAYOUT_OBJECTS[displayType(card.config) as keyof typeof LAYOUT_OBJECTS]?.label ?? card.config.type} options`}
+          aria-label={`${cardLabel(card)} options`}
           className="absolute right-1 top-1 z-[1] grid size-11 shrink-0 place-items-center rounded-md text-fg-subtle opacity-80 hover:bg-fill-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={(e) => {
             e.stopPropagation();

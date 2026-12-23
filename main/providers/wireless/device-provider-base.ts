@@ -227,7 +227,9 @@ export abstract class DeviceProviderBase {
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
-    this.intervals.set(name, armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` }));
+    const timer = armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` });
+    timer.unref(); // a meter poll is never what keeps the process alive; the link's socket is
+    this.intervals.set(name, timer);
   }
 
   /**
