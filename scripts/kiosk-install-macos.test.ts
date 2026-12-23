@@ -1812,6 +1812,40 @@ describe("the device identity survives a re-run", () => {
     assert.equal(fs.statSync(path.join(state(), "token")).mode & 0o777, 0o640);
   });
 
+  // With nobody logged in the state folder stays root's and the token 0640 root:admin.
+  // What that leaves working differs by mode, and the installer says which.
+  describe("with nobody logged in, says when to run it again", () => {
+    const said = async (mode: string, chrome: boolean) => {
+      if (chrome) fs.mkdirSync(path.join(scratch, "Applications", "Google Chrome.app"), { recursive: true });
+      fs.mkdirSync(state(), { recursive: true });
+      fs.writeFileSync(path.join(state(), "device-id"), "aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb\n");
+      fs.writeFileSync(path.join(state(), "token"), "0123456789abcdef");
+      const r = await sh(`. "${SCRIPT}"; DRY=0; MODE=${mode}; CONSOLE_USER=""; write_state`, {
+        STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, ...makeShims().env,
+      });
+      assert.equal(r.status, 0, r.err);
+      return r.out.split("\n").filter((l) => l.startsWith("    ") && !l.includes("device id")).map((l) => l.trim());
+    };
+    it("the helper: when the account that logs in first is not an administrator", async () => {
+      assert.deepEqual(await said("helper", true), [
+        "no console user yet: the token is readable by administrators. If the account",
+        "that logs in first is not one, re-run this installer after it has.",
+      ]);
+    });
+    it("a Chrome kiosk: always, since Chrome's profile is in the folder only root can write", async () => {
+      assert.deepEqual(await said("browser", true), [
+        `no console user yet: Chrome keeps its profile in ${state()}, which only root can`,
+        "write until then. Run this installer again while the kiosk account is logged in.",
+      ]);
+    });
+    it("a Safari kiosk: when the kiosk account is not an administrator", async () => {
+      assert.deepEqual(await said("browser", false), [
+        "no console user yet: the token is readable by administrators. If the kiosk account",
+        "is not one, run this installer again while it is logged in.",
+      ]);
+    });
+  });
+
   it("makes one on a first run and keeps that one on the second", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
     assert.equal((await run()).status, 0);
     const first = fs.readFileSync(path.join(state(), "device-id"), "utf8");
