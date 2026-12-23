@@ -19,7 +19,7 @@ import { captureConsole } from "../fixtures/capture-console.js";
 tempDataDir("archive-hold-deadline-", { home: true });
 
 const { sampleArchive, holdLimits, HoldStoppedError, MERGE_STOPPED } = await import("./sample-archive.js");
-const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
+const { archiveRoot, serviceDirName, serviceDirPath } = await import("./archive-paths.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 const { parseRows } = await import("../csv.js");
 const { attendanceStore } = await import("../attendance-store.js");
@@ -290,62 +290,157 @@ test("a merge past its deadline while writing the records is not stopped", async
   assert.equal(((await readArchiveRows(tDir, "attendance")) ?? []).length, 3);
 });
 
-test("an import past a service's deadline stops between its files, says which it did not write, and History edits are accepted after", async (t) => {
-  captureConsole(t, "log", "warn", "error");
-  clock(t);
-  const K = "st1:pD:t1";
-  const kctx = ctxOf(K);
-  const dir = serviceDirPath(K, DATE);
-  const spl = (planTitle: string) =>
-    ({ serviceKey: K, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
-      serviceDate: DATE, serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: null,
-      startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items: [] }) as never;
-  await splHistoryStore.upsert(spl("Plan"));
-  sampleArchive.recordSpl(kctx, "i1", "Song", { dbA: 70 });
-  sampleArchive.recordAttendance(kctx, { attendance: 7, occupancy: 7, rawAttendance: 7 });
+// An import stopped by its deadline has written every touched service's record
+// and only some of its raw files. Run again, a service whose record is now the
+// archive's takes the files still missing and leaves the ones it has alone, so
+// the retry brings in exactly what was left out, in every mode.
+
+/** An SPL record of `key`, with `items` (the archive's copy has one). */
+const splRecord = (key: string, items: unknown[] = []) =>
+  ({ serviceKey: key, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle: "Plan", seriesTitle: null,
+    serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: null, meterId: null, metricKey: null,
+    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items }) as never;
+const ITEM = { itemId: "i1", title: "Song", sequence: 0, metrics: {}, maxSpl: 70, sampleCount: 1, startedAt: `${DATE}T09:10:00.000Z`, endedAt: `${DATE}T09:20:00.000Z` };
+
+/** Each key recorded (a record and two raw files) and archived; then this box loses the raw files. */
+async function archived(keys: string[]) {
+  for (const k of keys) {
+    await splHistoryStore.upsert(splRecord(k, [ITEM]));
+    sampleArchive.recordSpl(ctxOf(k), "i1", "Song", { dbA: 70 });
+    sampleArchive.recordAttendance(ctxOf(k), { attendance: 7, occupancy: 7, rawAttendance: 7 });
+  }
   await sampleArchive.flush();
   const zip = await buildArchive();
-  await fsp.rm(dir, { recursive: true, force: true }); // this box lost its raw files
-  await splHistoryStore.upsert(spl("Plan (edited)"));
+  for (const k of keys) await fsp.rm(serviceDirPath(k, DATE), { recursive: true, force: true });
+  return zip;
+}
 
-  // The service's first file takes as long as its whole deadline.
+type Imported = Awaited<ReturnType<typeof importArchive>>;
+
+/**
+ * Import `zip`. Every rename into a raw folder is listed; with `stopIn`, the
+ * first file written into the `stopIn`th folder takes the service's whole deadline.
+ */
+async function imported(t: TestContext, zip: Uint8Array, mode: "merge" | "replace" | undefined, stopIn = 0) {
   const realRename = fsp.rename;
+  const renamed: string[] = [];
+  const folders: string[] = [];
   let first: string | null = null;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
-    if (first === null && String(to).startsWith(dir + path.sep)) {
-      first = path.basename(String(to));
-      mock.timers.tick(holdLimits.importServiceMs);
+    const rel = path.relative(archiveRoot(), String(to));
+    if (!rel.startsWith("..") && rel.includes(path.sep)) {
+      renamed.push(rel);
+      const folder = rel.split(path.sep)[0]!;
+      if (!folders.includes(folder)) folders.push(folder);
+      if (first === null && folders.length === stopIn) {
+        first = rel;
+        mock.timers.tick(holdLimits.importServiceMs);
+      }
     }
     return (realRename as any)(from, to);
   };
   syncBuiltinESMExports();
-  t.after(() => {
+  const restore = () => {
     (fsp as any).rename = realRename;
     syncBuiltinESMExports();
-  });
-  const result = (await within(importArchive(zip, { mode: "merge" }))) as Awaited<ReturnType<typeof importArchive>>;
-  (fsp as any).rename = realRename;
-  syncBuiltinESMExports();
-  assert.ok(first, "the hook never fired");
-  assert.ok(Array.isArray(result?.rawFilesFailed), `the import failed: ${String(result)}`);
-  const notImported = result.rawFilesFailed.map((f) => path.basename(f.file)).sort();
-  assert.ok(notImported.length > 0 && !notImported.includes(first), `the files left out were not said: ${notImported.join(", ")}`);
-  for (const f of result.rawFilesFailed) {
-    assert.equal(f.reason, IMPORT_STOPPED);
-    assert.equal(f.stopped, true, "a file left out by the stop is not marked as one");
+  };
+  t.after(restore);
+  try {
+    const result = (await within(importArchive(zip, mode ? { mode } : {}), 30_000)) as Imported;
+    assert.ok(Array.isArray(result?.rawFilesFailed), `the import failed: ${String(result)}`);
+    return { result, renamed, first: first as string | null };
+  } finally {
+    restore();
   }
-  assert.ok((await fsp.readdir(dir)).includes(first), "the file written before the stop is not there");
+}
 
-  // A stopped import has ended: History edits go through.
-  const { A, T } = await pair("after-import");
-  const merged = await within(mergeServiceRecords(A, T));
-  assert.ok(merged && typeof merged === "object" && "merged" in merged, `an edit after a stopped import failed: ${String(merged)}`);
+/** Every raw file of these keys, by path under the archive root, with its bytes. */
+async function rawFiles(keys: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const k of keys) {
+    const dir = serviceDirPath(k, DATE);
+    for (const name of (await fsp.readdir(dir).catch(() => [] as string[])).sort()) {
+      out[path.join(folderOf(k), name)] = await fsp.readFile(path.join(dir, name), "utf8");
+    }
+  }
+  return out;
+}
 
-  // Run again: what it left out comes in.
-  await splHistoryStore.upsert(spl("Plan (edited twice)"));
-  const again = (await within(importArchive(zip, { mode: "merge" }))) as Awaited<ReturnType<typeof importArchive>>;
-  assert.deepEqual(again.rawFilesFailed, []);
+const FILES_PER_SERVICE = ["attendance.csv", "spl.csv"];
+
+for (const c of [
+  // This box has the service with less in it: the merge makes its record the archive's.
+  { name: "merge", mode: "merge" as const, before: (k: string) => splHistoryStore.upsert(splRecord(k)) },
+  { name: "replace", mode: "replace" as const, before: (k: string) => splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }])) },
+  { name: "new-service", mode: undefined, before: (k: string) => splHistoryStore.delete(k) },
+]) {
+  test(`an import (${c.name}) stopped at a service's deadline says what it left out; run again it brings exactly that in, and a third run changes nothing`, async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    clock(t);
+    const K = `st1:p-${c.name}:t1`;
+    const zip = await archived([K]);
+    await c.before(K);
+
+    const stopped = await imported(t, zip, c.mode, 1);
+    assert.ok(stopped.first, "the hook never fired");
+    const left = stopped.result.rawFilesFailed.map((f) => f.file).sort();
+    const all = FILES_PER_SERVICE.map((f) => path.join(folderOf(K), f));
+    assert.deepEqual(left, all.filter((f) => f !== stopped.first), "the files left out were not said");
+    for (const f of stopped.result.rawFilesFailed) {
+      assert.equal(f.reason, IMPORT_STOPPED);
+      assert.equal(f.stopped, true, "a file left out by the stop is not marked as one");
+    }
+    assert.deepEqual(Object.keys(await rawFiles([K])), [stopped.first], "the file written before the stop is not there");
+
+    // A stopped import has ended: History edits go through.
+    const { A, T } = await pair(`after-${c.name}`);
+    const merged = await within(mergeServiceRecords(A, T));
+    assert.ok(merged && typeof merged === "object" && "merged" in merged, `an edit after a stopped import failed: ${String(merged)}`);
+
+    // Run again: the record is the archive's now, so only the files missing come in.
+    const again = await imported(t, zip, c.mode);
+    assert.deepEqual(again.result.skipped.filter((k) => k === K), [K], "setup: the retry did not find the record already the archive's");
+    assert.deepEqual(again.result.rawFilesFailed, []);
+    assert.deepEqual(again.renamed, left, "the retry did not write exactly what was left out");
+    await sampleArchive.flush();
+    const dir = serviceDirPath(K, DATE);
+    assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA), ["70"]);
+    assert.deepEqual(((await readArchiveRows(dir, "attendance")) ?? []).map((r) => r.attendance), ["7"]);
+
+    // Once more: nothing is written and nothing changes.
+    const before = await rawFiles([K]);
+    const third = await imported(t, zip, c.mode);
+    assert.deepEqual(third.renamed, [], "a third run wrote raw files");
+    assert.deepEqual(third.result.rawFilesFailed, []);
+    assert.deepEqual(await rawFiles([K]), before);
+  });
+}
+
+test("an import stopped in the second of five new services says every later file; run again it brings in all of them once", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const keys = [1, 2, 3, 4, 5].map((n) => `st1:p-five:t${n}`);
+  const zip = await archived(keys);
+  for (const k of keys) await splHistoryStore.delete(k); // a restore to a fresh box
+
+  const stopped = await imported(t, zip, undefined, 2);
+  assert.ok(stopped.first, "the hook never fired");
+  const written = Object.keys(await rawFiles(keys));
+  assert.equal(written.length, FILES_PER_SERVICE.length + 1, `setup: the stop did not land in the second service: ${written.join(", ")}`);
+  const all = keys.flatMap((k) => FILES_PER_SERVICE.map((f) => path.join(folderOf(k), f))).sort();
+  assert.deepEqual(stopped.result.rawFilesFailed.map((f) => f.file).sort(), all.filter((f) => !written.includes(f)));
+
+  const again = await imported(t, zip, undefined);
+  assert.deepEqual(again.result.rawFilesFailed, []);
+  assert.deepEqual([...again.renamed].sort(), all.filter((f) => !written.includes(f)), "the retry did not write exactly what was left out");
   await sampleArchive.flush();
-  assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA), ["70"]);
-  assert.deepEqual(((await readArchiveRows(dir, "attendance")) ?? []).map((r) => r.attendance), ["7"]);
+  for (const k of keys) {
+    const dir = serviceDirPath(k, DATE);
+    assert.deepEqual(((await readArchiveRows(dir, "spl")) ?? []).map((r) => r.dbA), ["70"], `${k}: spl`);
+    assert.deepEqual(((await readArchiveRows(dir, "attendance")) ?? []).map((r) => r.attendance), ["7"], `${k}: attendance`);
+  }
+  const before = await rawFiles(keys);
+  const third = await imported(t, zip, undefined);
+  assert.deepEqual(third.renamed, []);
+  assert.deepEqual(await rawFiles(keys), before);
 });

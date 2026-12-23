@@ -51,6 +51,7 @@ import {
   type Flagged,
 } from "./archive-check.js";
 import { atomicWrite } from "../write-queue.js";
+import { fileExists } from "../file-exists.js";
 import { HoldStoppedError, holdLimits, sampleArchive } from "./sample-archive.js";
 import { asArchiveImport, assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
@@ -536,13 +537,13 @@ export const IMPORT_STOPPED =
   "Not imported: the disk was too slow to answer, so the import stopped before this file. " +
   "Nothing recorded was lost; import the archive again to bring this file in.";
 
-/** Where a bundle's raw entry lands, or null for a name that must not be written. */
-function rawDestination(name: string, dirName: string): string | null {
+/** Where a bundle's raw entry lands, or null for a name that must not be written (said unless `quiet`). */
+function rawDestination(name: string, dirName: string, quiet = false): string | null {
   // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
   // after records were written), '.' writes a file where the service dir belongs.
   const leaf = path.basename(name);
   if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
-    console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
+    if (!quiet) console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
     return null;
   }
   const dest = path.join(archiveRoot(), dirName, leaf);
@@ -721,37 +722,56 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   );
 
   // Raw files. A null dir means the service predates the archive and has none.
-  // Merging unions whole rows, counting copies; replacing overwrites the file outright.
+  // Merging unions whole rows, counting copies; replacing overwrites the file
+  // outright. A service whose record is already the archive's takes only the
+  // files missing here and leaves every file it has alone: a stopped import
+  // wrote the records first, so this is what brings its files in on a retry.
   const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
+  const fillsOnly = (key: string) => !touchedKeys.has(key) && !contentDiffers(key);
+  /** Whether this import writes `dest`: the same test for the write and for what a stop left out. */
+  const writes = async (key: string, dest: string) => touchedKeys.has(key) || (fillsOnly(key) && !(await fileExists(dest)));
+  // s.dir is the manifest's claim: used only to match entry names; the
+  // destination is recomputed by serviceDirName, so a crafted manifest cannot
+  // walk out of the archive root.
+  const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
+  const rawServices = services.filter((s) => s.dir && (touchedKeys.has(s.serviceKey) || fillsOnly(s.serviceKey)));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
   // Entries taken in hand, so a stop can say which were not.
   const attempted = new Set<string>();
   let stopped: HoldStoppedError | null = null;
-  for (const s of touched) {
-    if (!s.dir) continue;
-    // s.dir is the manifest's claim: used only to match entry names; the
-    // destination is recomputed by serviceDirName, so a crafted manifest cannot
-    // walk out of the archive root.
-    const prefix = `archive/${s.dir}/`;
+  for (const s of rawServices) {
+    const names = namesOf(s);
     const dirName = serviceDirName(s.serviceKey, s.serviceDate);
+    if (fillsOnly(s.serviceKey)) {
+      // Held only when something is missing: a normal import of a service already here holds nothing.
+      let missing = false;
+      for (const name of names) {
+        const dest = rawDestination(name, dirName, true);
+        if (dest && (await writes(s.serviceKey, dest))) missing = true;
+      }
+      if (!missing) continue;
+    }
+    let filled = 0;
     try {
       await sampleArchive.withHold(
         [dirName],
         async () => {
-          for (const name of files.names()) {
-            if (!name.startsWith(prefix)) continue;
+          for (const name of names) {
             const dest = rawDestination(name, dirName);
             if (!dest) {
               attempted.add(name);
               continue;
             }
+            // Asked again under the hold: nothing can write the folder now.
+            if (!(await writes(s.serviceKey, dest))) continue;
             // From the read of the file here to its rename, a row let in would be written over.
             sampleArchive.beginWrite(dest);
             attempted.add(name);
             try {
               await importRawFile(files, name, dest, merge.has(s.serviceKey));
+              if (fillsOnly(s.serviceKey)) filled++;
             } catch (err) {
               // Raw-file failures are returned, not thrown: records already landed.
               const reason = replyText(errorMessage(err));
@@ -770,18 +790,26 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       if (!(err instanceof HoldStoppedError)) throw err;
       stopped = err;
       break;
+    } finally {
+      if (filled > 0) {
+        console.log(
+          `[archive] import: brought in ${scrub(filled)} raw file(s) of ${scrub(s.serviceKey)} that were missing here; ` +
+            "its record was already the archive's, and the files it had were left as they are.",
+        );
+      }
     }
   }
   if (stopped) {
-    // A recording outranked the import: every file it had not taken in hand is
-    // said, so importing the archive again brings them in. Records already landed.
-    for (const s of touched) {
-      if (!s.dir) continue;
-      const prefix = `archive/${s.dir}/`;
-      for (const name of files.names()) {
-        if (!name.startsWith(prefix) || attempted.has(name)) continue;
+    // A recording outranked the import: every file it would have written and
+    // had not taken in hand is said, so importing the archive again brings
+    // them in. Records already landed.
+    for (const s of rawServices) {
+      for (const name of namesOf(s)) {
+        if (attempted.has(name)) continue;
         const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
-        if (dest) rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message, stopped: true });
+        if (dest && (await writes(s.serviceKey, dest))) {
+          rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message, stopped: true });
+        }
       }
     }
   }

@@ -92,7 +92,11 @@ What happens then depends on where the merge or import has got:
   and nothing recorded was lost. A stopped merge has changed nothing; run it
   again. A stopped import lists each raw file it did not write, and the Data
   archive panel says they were left out, not that they failed; import the
-  archive again to bring them in. The `[archive]` line says the same.
+  archive again to bring them in. The `[archive]` line says the same. The
+  retry finds those services' records already the archive's and writes only
+  the raw files still missing, so nothing is written twice. A file this
+  machine already had before the import, and that the stop left unreplaced
+  or unmerged, keeps this machine's copy on the retry.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
   without leaving the file half-merged, so no row is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
@@ -139,7 +143,9 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown. An import waits for a History edit or merge already in progress.
+count shown. A service already here and identical takes only the raw files this
+machine does not have, and leaves every file it has as it is; an `[archive]` line
+names the service and how many files came in. An import waits for a History edit or merge already in progress.
 While it runs, from the upload to the end, a History edit or merge, a Baptisms
 **Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
 when it finishes." rather than waiting behind it.
