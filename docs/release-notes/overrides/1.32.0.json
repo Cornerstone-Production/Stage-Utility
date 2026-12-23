@@ -18,5 +18,10 @@
     "commit": "f44b38d5e",
     "betaOnly": true,
     "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
+  },
+  {
+    "commit": "03162f9fd",
+    "betaOnly": false,
+    "reason": "Its isCheckout part fixes v1.31.x too: a git failure other than \"not a git repository\" read the checkout as a packaged install. The rest of the commit is to this cycle's fail-closed schedule; the commit carries the trailer by mistake."
   }
 ]

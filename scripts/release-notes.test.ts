@@ -759,6 +759,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+      "fix(updater): a git error is not a packaged install, and an offline checkout can still update",
       "fix(updater): a restart onto an unfinished build says the pages are the old release's",
     ]);
   });
