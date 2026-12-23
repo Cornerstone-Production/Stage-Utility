@@ -16,7 +16,10 @@
 //         or service type that started after it has applied; one that fails or
 //         does nothing applies nothing;
 //   R5    a pick is a plan of the type followed when it started;
-//   a service type in Auto lands with its nearest plan, in Manual with none;
+//   an operation is as old as the operator's action or the timer that started
+//   it, and so is a scan it causes (Auto pressed, the rollover begun);
+//   a service type lands with its nearest plan when Auto is on as it applies,
+//   else with none, and its plans not answering never loses the type;
 //   Next plan steps from the plan followed when it started.
 // What each operation asks for is worked out from the plan data and the reads'
 // answers; when it decides is the release of its last read. The screens must
@@ -30,8 +33,11 @@
 //       failure was said;
 //   (c) the last frame sent is it; no frame showed a plan, names or rows under
 //       another service type;
-//   (d) the rows and roster held were read for exactly that pair, and a board
-//       edited under it holds a read made after the edit was saved;
+//   (d) per key (each board, the roster): when a read for that pair landed
+//       since the pair was last written, the newest such success is held (a
+//       failed read wins nothing); when every one failed, it keeps what it
+//       showed, never another type's rows or another plan's roster; and a
+//       board edited under it holds a read made after the edit was saved;
 //   (e) every pair is written in the same synchronous run as the turn check
 //       that let it through, and never without one;
 //   (f) a save of several boards puts each board that names no plan under the
@@ -40,9 +46,11 @@
 // Operations: picks of 2001 (past, type 1), 2002 and 2003 (type 1), 3001 and
 // 3002 (type 2); Next plan; a service type picked by hand (1, 2, or 3, which
 // has no plans); mode Auto and Manual; the hourly refresh, Refresh now and the
-// rollover (scans in Auto); a slot edit; a save of several boards. Planning
-// Center reads may fail; a settings save may fail; in some schedules no type
-// has any plans, so a scan clears to no plan.
+// rollover (scans in Auto); a slot edit; a save of several boards, one board
+// naming a plan Planning Center is asked about first. Planning Center reads,
+// roster and board reads and a settings save may fail; in some schedules no
+// type has any plans, so a scan clears to no plan. Below the seeded run, the
+// schedules worked out on paper, each with its pair written as a literal.
 //
 // The seeds are the fixed list SEEDS below. A failure prints the seed and its
 // schedule. To replay one seed alone, with its schedule printed:
@@ -145,7 +153,11 @@ let writes: Pair[] = [];
 let armed: { turn: number; by: string } | null = null;
 let readSeq = 0;
 let edits: { board: string; pair: string; after: number }[] = [];
-let r4: string[] = [];
+let r4: { board: string; pair: string }[] = [];
+/** Reads made to fail by label, for the scripted schedules; the seeded ones fail at random. */
+let failing = new Set<string>();
+/** Every roster and board read that landed with an answer: what it was for, and how many pairs had been written by then. */
+let landed: { what: string; pair: string; afterWrites: number; seq: number }[] = [];
 const readFor = new WeakMap<object, string>();
 
 const LOOKUPS = /^(types|upcoming |recent |end )/;
@@ -153,24 +165,27 @@ const LOOKUPS = /^(types|upcoming |recent |end )/;
 function held<T>(label: string, value: () => T, fails = false): Promise<T> {
   const op = opOf.getStore() ?? -1;
   return new Promise<T>((resolve, reject) => {
-    pool.push({
+    const entry: Pending = {
       op,
       label,
       fails,
       decides: LOOKUPS.test(label) || label === "mode save",
       go: () => {
-        events.push({ kind: "release", op, label, fails });
-        if (fails) return reject(new Error("Planning Center answered 503"));
+        events.push({ kind: "release", op, label, fails: entry.fails });
+        if (entry.fails) return reject(new Error("Planning Center answered 503"));
         try {
           resolve(value());
         } catch (err) {
           reject(err);
         }
       },
-    });
+    };
+    pool.push(entry);
   });
 }
-const pcoRead = <T>(label: string, value: () => T): Promise<T> => held(label, value, random() < 0.06);
+/** A read that may fail: by name in a scripted schedule, at random in a seeded one. */
+const mayFail = (label: string): boolean => failing.has(label) || random() < 0.06;
+const pcoRead = <T>(label: string, value: () => T): Promise<T> => held(label, value, mayFail(label));
 const tagOf = (v: unknown): string => readFor.get(v as object) ?? "empty";
 const rowsHeld = (): string[] => [...ctl.rawSlotsByBoard.values()].map(tagOf);
 
@@ -189,27 +204,39 @@ before(async () => {
   pco.listUpcomingPlans = (t: string) => pcoRead(`upcoming ${t}`, () => upcoming[t] ?? []);
   pco.listRecentPlans = (t: string) => pcoRead(`recent ${t}`, () => RECENT[t] ?? []);
   pco.listTeamMembers = (t: string, p: string) =>
-    held(`roster ${t}:${p}`, () => [{ id: `m${t}:${p}`, name: "Person A", personId: null, photoUrl: null, teamPositionName: null, teamName: null, status: "C", notes: null }]);
+    held(
+      `roster ${t}:${p}`,
+      () => {
+        landed.push({ what: "roster", pair: `${t}:${p}`, afterWrites: writes.length, seq: 0 });
+        return [{ id: `m${t}:${p}`, name: "Person A", personId: null, photoUrl: null, teamPositionName: null, teamName: null, status: "C", notes: null }];
+      },
+      mayFail(`roster ${t}:${p}`),
+    );
   live.getServiceEnd = (_t: string, p: string) => held(`end ${p}`, () => (p === HELD.id && rolloverOn ? "2026-12-20T10:00:00Z" : null));
   live.getLive = async () => {
     throw new Error("not read in this test");
   };
-  const board = (t: string | null, p: string | null) => {
+  const board = (b: string, t: string | null, p: string | null) => {
     const n = ++readSeq;
-    return held(`boards ${t}:${p}`, () => {
-      const rows: unknown[] = [];
-      readFor.set(rows, `${t}:${p}#${n}`);
-      return rows;
-    });
+    return held(
+      `boards ${t}:${p}`,
+      () => {
+        const rows: unknown[] = [];
+        readFor.set(rows, `${t}:${p}#${n}`);
+        landed.push({ what: b, pair: `${t}:${p}`, afterWrites: writes.length, seq: n });
+        return rows;
+      },
+      mayFail(`boards ${t}:${p}`),
+    );
   };
-  slots.resolve = (_b: string, t: string | null, p: string | null) => board(t, p);
-  slots.adoptDefaultInto = (_b: string, t: string | null, p: string | null) => board(t, p);
+  slots.resolve = (b: string, t: string | null, p: string | null) => board(b, t, p);
+  slots.adoptDefaultInto = (b: string, t: string | null, p: string | null) => board(b, t, p);
   slots.saveMany = (ws: { boardId: string; target: { kind: string; serviceTypeId: string; planId?: string } }[]) => {
     const op = opOf.getStore() ?? -1;
     for (const w of ws) {
       const pair = `${w.target.serviceTypeId}:${w.target.kind === "plan" ? w.target.planId : null}`;
       edits.push({ board: w.boardId, pair, after: readSeq });
-      if (opNames[op] === "save boards") r4.push(pair);
+      if (opNames[op] === "save boards") r4.push({ board: w.boardId, pair });
     }
     return held("slots save", () => undefined);
   };
@@ -286,11 +313,15 @@ const OPS: Record<string, () => Promise<unknown>> = {
   },
   "slot edit": () => stageController.setViewSlots(slotsView(), []),
   "save boards": () => {
+    // One board names plan 2003, which is checked with Planning Center first;
+    // the rest name no plan, and go under the pair followed when the save arrived.
     const arrived = name({ t: ctl.state.serviceTypeId, p: ctl.state.planId });
+    const [named, ...rest] = shownBoards();
     const from = r4.length;
-    return stageController.saveBoards(shownBoards().map((boardId) => ({ boardId, slots: [] }))).then((v) => {
-      const mine = r4.slice(from);
-      if (mine.some((x) => x !== arrived)) safety.push(`(f) boards naming no plan were saved under ${mine.join(",")}, the save arrived while ${arrived} was followed`);
+    const entries = [{ boardId: named!, slots: [], target: { kind: "plan" as const, planId: "2003", serviceTypeId: "1" } }, ...rest.map((boardId) => ({ boardId, slots: [] }))];
+    return stageController.saveBoards(entries).then((v) => {
+      const mine = r4.slice(from).filter((x) => x.board !== named);
+      if (mine.some((x) => x.pair !== arrived)) safety.push(`(f) boards naming no plan were saved under ${mine.map((x) => x.pair).join(",")}, the save arrived while ${arrived} was followed`);
       return v;
     });
   },
@@ -413,16 +444,17 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
         if (next) decide("choice", start, { t: t0, p: next.id });
       };
     } else if (opName.startsWith("type ")) {
+      // The type the operator asked for, with its nearest plan when Auto is on
+      // as it applies, else none; its plans not answering never loses the type.
       const t = opName.slice(5);
       m.expect = "types";
-      m.on = (label, fails) => {
+      m.on = (_types, fails) => {
         if (fails) return done(m);
-        if (label === "types" && mode === "auto") {
-          m.expect = `upcoming ${t}`;
-          return;
-        }
-        done(m);
-        decide("choice", start, { t, p: label === "types" ? null : (upcoming[t]![0]?.id ?? null) });
+        m.expect = `upcoming ${t}`;
+        m.on = (_plans, plansFailed) => {
+          done(m);
+          decide("choice", start, { t, p: mode === "auto" && !plansFailed ? (upcoming[t]![0]?.id ?? null) : null });
+        };
       };
     } else if (opName.startsWith("mode ")) {
       const want = opName === "mode Auto" ? "auto" : "manual";
@@ -431,7 +463,8 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
       m.on = () => {
         applied.push({ start, kind: "mode" });
         done(m);
-        if (want === "auto") scan(m, ++starts);
+        // The scan Auto starts is as old as the press of Auto.
+        if (want === "auto") scan(m, start);
       };
     } else if (opName === "hourly refresh" || opName === "Refresh now") {
       if (mode === "auto") scan(m, start);
@@ -442,7 +475,19 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
         m.expect = `end ${p0}`;
         m.on = () => {
           done(m);
-          if (pair.p === p0 && p0 === HELD.id) scan(m, ++starts);
+          // The rollover's scan is as old as the rollover.
+          if (pair.p === p0 && p0 === HELD.id) scan(m, start);
+        };
+      }
+    } else if (opName === "save boards") {
+      // The board naming plan 2003 is checked with Planning Center first,
+      // unless 2003 is the plan followed. Nothing here changes the pair.
+      if (pair.p !== "2003") {
+        m.expect = "upcoming 1";
+        m.on = (_label, fails) => {
+          if (fails || upcoming["1"]!.some((x) => x.id === "2003")) return done(m);
+          m.expect = "recent 1";
+          m.on = () => done(m);
         };
       }
     }
@@ -484,6 +529,8 @@ async function runSeed(seed: number): Promise<string[]> {
   frames = [];
   writes = [];
   edits = [];
+  landed = [];
+  failing = new Set();
   r4 = [];
   armed = null;
   saveFailed = false;
@@ -492,6 +539,7 @@ async function runSeed(seed: number): Promise<string[]> {
   const mode = random() < 0.5 ? "auto" : "manual";
   ctl.state = { ...ctl.state, serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates, planMode: mode, allowedServiceTypeIds: [] };
   ctl.teamMembers = [{ id: `m1:${HELD.id}` }];
+  (ctl as unknown as { teamMembersKey: string | null }).teamMembersKey = `1:${HELD.id}`;
   for (const b of [...ctl.rawSlotsByBoard.keys()]) {
     const rows: unknown[] = [];
     readFor.set(rows, `1:${HELD.id}#0`);
@@ -562,13 +610,21 @@ async function runSeed(seed: number): Promise<string[]> {
     if (f.names.some((n) => !n.startsWith(`m${f.t}:`))) broke.push(`(c) a frame of type ${f.t} showed names ${f.names.join(",")}`);
     if (f.rows.some((r) => r !== "empty" && r.split(":")[0] !== f.t)) broke.push(`(c) a frame of type ${f.t} showed rows read for ${f.rows.join(",")}`);
   }
-  // (d), by pair, once every read has landed.
-  const rows = rowsHeld().filter((r) => r.split("#")[0] !== name(pair));
-  if (rows.length > 0) broke.push(`(d) the rows held were read for ${rowsHeld().join(", ")} while ${name(pair)} is followed`);
-  const roster = ctl.teamMembers.map((m) => m.id).filter((n) => n !== `m${name(pair)}`);
-  if (roster.length > 0) broke.push(`(d) the roster held is ${roster.join(", ")} while ${name(pair)} is followed`);
+  // (d), by pair, once every read has landed. A key (a board, the roster)
+  // holds a read for the final pair whenever one landed since that pair was
+  // last written; when every such read failed, it keeps what it showed, which
+  // is never another type's (a board) or another plan's (the roster).
+  const lastWrite = writes.map(name).lastIndexOf(name(pair)) + 1;
+  const goodFor = (what: string): boolean => landed.some((l) => l.what === what && l.pair === name(pair) && l.afterWrites >= lastWrite);
+  for (const [b, v] of ctl.rawSlotsByBoard) {
+    const tag = tagOf(v).split("#")[0]!;
+    if (goodFor(b) ? tag !== name(pair) : tag !== "empty" && tag.split(":")[0] !== pair.t) broke.push(`(d) board ${b} holds rows read for ${tag} while ${name(pair)} is followed`);
+  }
+  const roster = ctl.teamMembers.map((m) => m.id);
+  if (goodFor("roster") ? roster.join() !== `m${name(pair)}` : roster.some((n) => n !== `m${name(pair)}`)) broke.push(`(d) the roster held is [${roster.join(", ")}] while ${name(pair)} is followed`);
   for (const e of edits) {
-    if (e.pair !== name(pair)) continue;
+    // Only when a read of that board made after the save landed: one that failed keeps what it showed.
+    if (e.pair !== name(pair) || !landed.some((l) => l.what === e.board && l.pair === e.pair && l.seq > e.after)) continue;
     const seq = Number(tagOf(ctl.rawSlotsByBoard.get(e.board)).split("#")[1] ?? 0);
     if (ctl.rawSlotsByBoard.has(e.board) && seq <= e.after) broke.push(`(d) board ${e.board} holds a read made before its edit was saved`);
   }
@@ -595,4 +651,118 @@ it("every seeded interleaving ends on the pair the rules name, and keeps it whol
     [],
     `${failures.join("\n\n")}\n\nReplay one seed: PLAN_INTERLEAVING_SEED=<seed> node scripts/run-tests.ts main/services/stage-controller.plan-interleavings.test.ts`,
   );
+});
+
+// ── Schedules worked out on paper ───────────────────────────────────────
+//
+// Each written as the scheduler would run it, with the pair the rules name as
+// a literal, not from the model: a check that cannot share a mistake with it.
+
+function scripted(mode: "auto" | "manual"): void {
+  random = () => 0.99; // nothing fails but what `failing` names
+  pool = [];
+  schedule = [];
+  events = [];
+  opNames = [];
+  safety = [];
+  frames = [];
+  writes = [];
+  edits = [];
+  landed = [];
+  failing = new Set();
+  saveFailed = false;
+  rolloverOn = false;
+  upcoming = WEEK;
+  ctl.state = { ...ctl.state, serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates, planMode: mode, allowedServiceTypeIds: [] };
+  ctl.teamMembers = [{ id: `m1:${HELD.id}` }];
+  (ctl as unknown as { teamMembersKey: string | null }).teamMembersKey = `1:${HELD.id}`;
+  disk = { t: "1", p: HELD.id };
+  ctl.lastBroadcastSig = null;
+}
+function start(n: string): Promise<unknown> {
+  const op = opNames.push(n) - 1;
+  events.push({ kind: "start", op });
+  return opOf.run(op, () => OPS[n]!());
+}
+async function release(label: string, opName?: string): Promise<void> {
+  const i = pool.findIndex((p) => p.label === label && (opName === undefined || opNames[p.op] === opName));
+  assert.ok(i >= 0, `nothing pending: ${label}${opName ? ` of ${opName}` : ""}; pending: ${pool.map((p) => `${opNames[p.op]}: ${p.label}`).join(", ")}`);
+  pool.splice(i, 1)[0]!.go();
+  await settle();
+}
+async function drain(): Promise<void> {
+  for (let i = 0; i < 300 && pool.length > 0; i++) {
+    pool.shift()!.go();
+    await settle();
+  }
+}
+const followedNow = (): string => name({ t: ctl.state.serviceTypeId, p: ctl.state.planId });
+
+it("on paper (N1): in Auto, a service type whose plans cannot be read is still followed, with no plan, and the failure is handed back", async () => {
+  scripted("auto");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    failing.add("upcoming 2");
+    const choosing = start("type 2").then(() => null, (err: unknown) => err);
+    await settle();
+    await drain();
+    const err = await choosing;
+    assert.match(String((err as Error)?.message), /503/, "the plan read's failure was not handed back");
+  });
+  assert.equal(followedNow(), "2:null", "the type asked for was lost with its plan read");
+  assert.equal(name(disk), "2:null");
+});
+
+it("on paper (N3a): a pick made after Auto was pressed is not replaced by Auto's own scan", async () => {
+  scripted("manual");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const auto = start("mode Auto");
+    await settle();
+    const pick = start("pick 2003");
+    await settle();
+    await release("mode save"); // Auto applies; its scan starts reading
+    await release("upcoming 1", "pick 2003"); // the pick applies
+    await drain(); // the scan lands
+    await Promise.all([auto, pick.catch(() => null)]);
+    await Promise.resolve(ctl.reselectInFlight);
+    await settle();
+  });
+  assert.equal(followedNow(), "1:2003", "the scan of the earlier press of Auto replaced the later pick");
+});
+
+it("on paper (N4a): a pick made after the rollover began is not replaced by the rollover's scan", async () => {
+  scripted("auto");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const rolling = start("rollover");
+    await settle();
+    const pick = start("pick 2003");
+    await settle();
+    await release("end 2001"); // ended over an hour ago: the rollover's scan starts reading
+    await release("upcoming 1", "pick 2003"); // the pick applies
+    await drain(); // the scan lands
+    await Promise.all([rolling, pick.catch(() => null)]);
+    await settle();
+  });
+  assert.equal(followedNow(), "1:2003", "the rollover's scan replaced a pick made after the rollover began");
+});
+
+it("on paper (R6): a newer roster read that fails does not keep an older good one off the screen", async () => {
+  scripted("manual");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const pick = start("pick 2002");
+    await settle();
+    await release("upcoming 1");
+    await release("save"); // the pick's roster read is out
+    const older = pool.find((p) => p.label === "roster 1:2002")!;
+    const refresh = start("Refresh now"); // Manual: its own, newer roster read of 2002
+    await settle();
+    const newer = pool.find((p) => p.label === "roster 1:2002" && p !== older)!;
+    newer.fails = true;
+    pool.splice(pool.indexOf(newer), 1)[0]!.go();
+    await settle();
+    pool.splice(pool.indexOf(older), 1)[0]!.go();
+    await settle();
+    await drain();
+    await Promise.all([pick.catch(() => null), refresh.catch(() => null)]);
+  });
+  assert.deepEqual(ctl.teamMembers.map((m) => m.id), ["m1:2002"], "the good roster read was kept off by a newer one that failed");
 });
