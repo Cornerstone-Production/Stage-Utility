@@ -462,3 +462,32 @@ test("a failed write of a file that was not here gets only the import-again advi
   assert.match(text, /Check disk space, then import again — keep the file\./);
   assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
 });
+
+// Keep mine writes over a file that was here only for a service new to this
+// machine's records (a raw folder left behind); a failed write there keeps
+// this machine's copy, and the retry, finding the records identical, fills
+// only missing files.
+for (const keptHere of [true, false]) {
+  test(`a failed write under Keep mine ${keptHere ? "over a file that was here says it keeps its own copy" : "of a file that was not here gets only the import-again advice"}`, async () => {
+    stubWith(
+      { ...PLAN, newServices: [{ serviceKey: "n", serviceDate: "2026-02-01", label: null }] },
+      {
+        added: ["n"],
+        merged: [],
+        replaced: [],
+        gapsRepaired: [],
+        gapRepairFailed: null,
+        rawFilesFailed: [{ file: "2026-02-01_n/spl.csv", reason: "no space left on the disk", ...(keptHere ? { keptHere: true } : {}) }],
+      },
+    );
+    await pickFile();
+    fireEvent.click(screen.getByRole("button", { name: "Add 1" }));
+    await settle();
+    await settle();
+    assert.deepEqual(imports, ["skip"]);
+    const text = document.body.textContent ?? "";
+    const sentence = /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./;
+    if (keptHere) assert.match(text, sentence);
+    else assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
+  });
+}
