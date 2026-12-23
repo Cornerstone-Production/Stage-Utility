@@ -353,6 +353,14 @@ the file as they are: entry 2 (id "…", "Lectern"): no config
 
 Fix the entry in the file, or remove it, and restart.
 
+A backup carries the file as it is, the kept entry included, and a restore of it
+applies that store's rule to the entry. For OSC, RossTalk and wireless targets,
+rules, video feeds and accepted host names the restore is refused, naming the
+file and the entry (`the OSC targets entry 2's config must be an object`), and
+nothing is written; fix the entry on this server and take a new backup, or fix it
+in the backup. Saved colours and followed teams restore without it, said on a
+`[config-snapshot]` line. A restore never fills in a missing `config`.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may

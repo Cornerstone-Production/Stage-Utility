@@ -72,6 +72,7 @@ describe("views.json entries that are not views", () => {
 });
 
 describe("a list store's entries no reader can use", () => {
+  const restoreOf = new Map<string, Awaited<ReturnType<NonNullable<ReturnType<typeof restoreCheckFor>>>>>();
   const stores = {
     "automation-rules.json": async () => {
       const { automationStore } = await import("./automation-store.js");
@@ -101,6 +102,7 @@ describe("a list store's entries no reader can use", () => {
       assert.match(said[0]!, /entry 2: (not an object|not text); entry 3: (no id|not text); entry 4/);
       await store.save(read);
       assert.deepEqual(onDisk(file).slice(1), [null, {}, missing], "a save dropped or rewrote what it could not read");
+      restoreOf.set(file, await restoreCheckFor(file)!(onDisk(file)));
     });
   }
 
@@ -121,8 +123,27 @@ describe("a list store's entries no reader can use", () => {
       assert.equal(said.length, 1, lines.join("\n"));
       await store.save(read as never);
       assert.deepEqual(onDisk(file)[field], [good, null, {}, missing], "a save dropped or rewrote what it could not read");
+      restoreOf.set(file, await restoreCheckFor(file)!(onDisk(file)));
     });
   }
+
+  // A backup carries the file as it is, kept entries and all, and a restore of
+  // it applies that store's own rule to them. Sorted, one per line.
+  const RESTORED = [
+    "automation-rules.json: refused",
+    "host-names.json: refused",
+    "osc-targets.json: refused",
+    "rosstalk-targets.json: refused",
+    "saved-colors.json: restored without them",
+    "scores-favourites.json: restored without them",
+    "video-feeds.json: refused",
+    "wireless-connections.json: refused",
+  ];
+  test("a backup of a file holding them restores by its store's rule", () => {
+    const seen = [...restoreOf].map(([file, r]) => `${file}: ${r.ok ? "restored without them" : "refused"}`).sort();
+    assert.deepEqual(seen, RESTORED);
+    for (const [file, r] of restoreOf) if (r.ok) assert.ok(r.value !== null && JSON.stringify(r.value).length < JSON.stringify(onDisk(file)).length, `${file} restored them`);
+  });
 
   test("a kept entry goes back at the place it held, or at the end once the list is shorter", () => {
     const keep = keepUnreadableEntries<string>("x.json", "x", (e) => (typeof e === "string" ? null : "not text"));

@@ -231,13 +231,14 @@ export function libraryEntries(raw: unknown, what: string, noun: string, body: (
 }
 
 /** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
- *  `enabled`, an object `config`. A name or config text past what a route takes
- *  (fitTargetEntry, with the list's `configRules`) is fitted or dropped and said
- *  on `area`'s line, never refused. */
+ *  `enabled`, an object `config`. One with no config is refused, not filled in: its
+ *  store could not use it (storedTargetProblem), and an empty one points nowhere. A
+ *  name or config text past what a route takes (fitTargetEntry, with the list's
+ *  `configRules`) is fitted or dropped and said on `area`'s line, never refused. */
 export function targetEntries(raw: unknown, what: string, area: string, configRules: Record<string, ConfigFieldRule> = {}): Record<string, unknown>[] {
   return namedEntries(raw, what).map((t, i) => {
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
-    asObject(t.config ?? {}, `${what} entry ${i + 1}'s config`);
+    asObject(t.config, `${what} entry ${i + 1}'s config`);
     return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome));
   });
 }

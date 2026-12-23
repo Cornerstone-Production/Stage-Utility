@@ -42,7 +42,7 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [],
     targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES).map((c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
-      const entry = { ...rest, config: splitConfig((c.config ?? {}) as Record<string, unknown>).safe };
+      const entry = { ...rest, config: splitConfig(c.config as Record<string, unknown>).safe };
       if (tlsPin === undefined) return entry;
       const pin = pinFromStored(tlsPin);
       return { ...entry, tlsPin: pin ? toStoredPin(pin) : tlsPin };

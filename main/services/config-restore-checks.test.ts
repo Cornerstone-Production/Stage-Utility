@@ -236,6 +236,21 @@ describe("config restore checks", () => {
     assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
   });
 
+  // Its store keeps such an entry aside and its manager never uses it, so a
+  // restore that took it would install a target that points nowhere; one that
+  // filled in `config: {}` did that silently. Refused, as `null` and `{}` are.
+  for (const file of ["osc-targets.json", "rosstalk-targets.json", "wireless-connections.json"] as const) {
+    test(`refuses ${file} holding an entry with no config, naming it, and writes nothing`, async () => {
+      const good = (GOOD[file] as Record<string, unknown>[])[0]!;
+      const { config: _config, ...noConfig }: Record<string, unknown> = { ...good, id: "no-config" };
+      const before = await snapshotDir();
+      const err = await configSnapshot.apply(bundleOf({ [file]: [good, noConfig] })).then(() => null, (e: unknown) => e);
+      assert.ok(err instanceof RestoreRefusedError, `expected a refusal, got ${String(err)}`);
+      assert.match(err.message, new RegExp(`${file.replace(".", "\\.")}: the .* entry 2's config must be an object`));
+      assert.deepEqual(await snapshotDir(), before, "a refused restore changed a file");
+    });
+  }
+
   test("restores a wireless connection whose remembered certificate cannot be read, as it is", async () => {
     // Unreadable means nothing is sent until the operator trusts one, so it is
     // safe to restore, and a backup of a box holding one must not be refused.
