@@ -534,15 +534,18 @@ export class Updater {
     // first attempt started from, whatever this process runs now (after a restart onto
     // the half-built tree it runs the failed release's code); and its `at`.
     // What every failure point leaves is the UPDATE FAILURE POINTS table, above the class.
-    const retrying = tag !== null && this.getStatus().failedUpdate?.tag === tag;
-    const running = this.status.currentTag ?? releaseTagOf(this.version());
+    const failed = this.getStatus().failedUpdate;
+    const retrying = tag !== null && failed?.tag === tag;
+    // What the pages really are: the build a half-built restart left (whichever release
+    // is tried now, this one or a newer one), else what this process runs.
+    const pages = failed?.halfInstalled?.pagesFrom ?? this.status.currentTag ?? releaseTagOf(this.version());
     let previous: UpdateAttempt | null = null;
     this.launching = true;
     try {
       await updateNoticesStore.update((cur) => {
         previous = cur.lastAttempt;
         const same = retrying && cur.lastAttempt?.tag === tag ? cur.lastAttempt : null;
-        return { ...cur, lastAttempt: tag ? { tag, at: same?.at ?? at, from: same ? same.from : running, dismissed: false } : null };
+        return { ...cur, lastAttempt: tag ? { tag, at: same?.at ?? at, from: failed?.halfInstalled ? pages : same ? same.from : pages, dismissed: false } : null };
       });
     } catch (err) {
       this.launching = false;

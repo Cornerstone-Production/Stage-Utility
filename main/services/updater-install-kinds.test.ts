@@ -75,7 +75,7 @@ const RELEASES = parseReleases([
 
 /** git as a clean checkout on beta, one release behind; `dirty` makes status
  *  answer, `noTags` makes the tag listing fail, `offline` the fetch. */
-function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () => "v1.10.0-beta.30") {
+function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () => "v1.10.0-beta.30", tags = () => ["v1.10.0-beta.31", "v1.10.0-beta.30"]) {
   return async (args: string[]): Promise<string> => {
     const a = args.join(" ");
     if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
@@ -83,7 +83,7 @@ function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () 
     if (a === "rev-parse --show-toplevel") return APP_ROOT;
     if (a === "rev-parse --abbrev-ref HEAD") return "beta";
     if (a.startsWith("fetch")) return "";
-    if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
+    if (a.startsWith("tag --list")) return tags().join("\n");
     if (a.startsWith("describe")) return head();
     if (a === "rev-parse --short HEAD") return "abc1234";
     if (a === "rev-parse HEAD") return "f".repeat(40);
@@ -140,11 +140,11 @@ const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<d
 
 function updaterFor(
   checkout: boolean,
-  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES> } = {},
+  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; tags?: () => string[]; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES> } = {},
 ) {
   const spawned = opts.spawned ?? [];
   return new Updater({
-    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true, opts.head) : noRepoGit,
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true, opts.head, opts.tags) : noRepoGit,
     fetchReleases: opts.releases ?? (async () => RELEASES),
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
@@ -635,7 +635,7 @@ describe("a checkout after an update that failed", () => {
     const finishedAt = finishAt ?? new Date().toISOString();
     finishAt = null;
     setTimeout(() => {
-      if (!ok) head = NEW; // the move happens before the build that fails
+      if (!ok) head = env.STAGE_UPDATE_TAG || NEW; // the move happens before the build that fails
       fs.writeFileSync(
         env.STAGE_UPDATE_RESULT,
         JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build\n[update] npm run build failed" }),
@@ -934,6 +934,27 @@ describe("a checkout after an update that failed", () => {
     const served = u.getStatus().lastResult?.log ?? "";
     assert.ok(!served.includes("TOKEN_123"), "a cut tail's first partial line, the end of a credential, was served");
     assert.match(served, /git fetch failed \(offline\?\)$/);
+  });
+
+  // vNEW fails and the server restarts on its code, the pages still vOLD's. A newer
+  // vNEWER is then tried and fails too: the pages are still vOLD's, not the release
+  // the process happened to run when vNEWER was tried.
+  it("names the pages' release right when a different, newer release fails after a half-built restart", async (t: TestContext) => {
+    const NEWER = "v1.10.0-beta.32";
+    await failedOnce(t);
+    fs.rmSync(path.join(ROOT, "build", ".built-rev"), { force: true });
+    const releases = async () => parseReleases([{ tag_name: NEWER, name: NEWER, draft: false, published_at: "2026-08-14T00:00:00Z" }, ...RELEASES.map((r) => ({ tag_name: r.tag, name: r.tag, draft: false, published_at: "2026-08-13T00:00:00Z" }))]);
+    const tags = () => [NEWER, NEW, OLD];
+    const at = (version: string) => updaterFor(true, { head: () => head, tags, version, onSpawn: script, releases });
+    await updateNoticesStore.reload(); // restart on vNEW's code
+    const onNew = at(NEW.slice(1));
+    assert.equal((await onNew.checkForUpdate()).targetTag, NEWER);
+    await onNew.applyUpdate(); // vNEWER, which fails too
+    await until(() => onNew.getStatus().phase === "idle", "the poller to read the failure", 5000);
+    await updateNoticesStore.reload(); // restart on vNEWER's code
+    const s = await at(NEWER.slice(1)).checkForUpdate();
+    assert.equal(s.failedUpdate?.tag, NEWER);
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, "the pages were named as the release the process ran when the newer one was tried");
   });
 
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
