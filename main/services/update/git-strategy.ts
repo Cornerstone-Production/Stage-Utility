@@ -71,6 +71,8 @@ interface CheckoutIo {
   fetchReleases(): Promise<ReleaseInfo[]>;
   /** The version this process started with (app-version.ts pkgVersion). */
   running(): string;
+  /** The release the last update this server started set out to install, or null. */
+  attempted(): string | null;
 }
 
 /**
@@ -120,10 +122,18 @@ export class CheckoutCheck {
     // Only a tag the releases list has confirmed is offered: a tag exists before its
     // release is published, and a release run that cannot sign publishes none. While
     // the list cannot be read, the tags it confirmed last time stand, so nothing new
-    // is offered and nothing offered is taken back. What runs is never new, and the
-    // tag HEAD names was reached only through its release's verified signed manifest,
-    // so a failed update's release stays offered for Try again.
-    const tags = allTags.filter((t) => this.published.has(t) || t === headTag || t === currentTag);
+    // is offered and nothing offered is taken back. What runs is never new.
+    //
+    // One more is offered: the tag HEAD names when it is the release the last update
+    // this server started set out to install, so a failed run's release keeps its Try
+    // again through an outage or after a restart. That is what lets HEAD sit on a tag
+    // the list does not name, not proof the tag is published: a hand `git pull` or a
+    // hand run with STAGE_UPDATE_ALLOW_UNSIGNED moves HEAD too, and is not offered.
+    // What protects the install is the update itself: scripts/update-gate.ts and
+    // scripts/verify-release.ts refuse a release without a verified signed manifest
+    // on every apply. The schedule never applies it either (retryHeld).
+    const attempted = this.io.attempted();
+    const tags = allTags.filter((t) => this.published.has(t) || t === currentTag || (t === headTag && t === attempted));
     const target = tagBased ? latestOnTrack(tags, branch) : null;
     const targetRef = target ? target.tag : tagBased ? currentRef : upstream;
     const latestSha = await git(["rev-parse", "--short", targetRef]);

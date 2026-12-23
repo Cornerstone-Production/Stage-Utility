@@ -77,6 +77,7 @@ describe("CheckoutCheck, after an update that failed once it had moved the check
   const check = (running: string) =>
     new CheckoutCheck({
       running: () => running,
+      attempted: () => null,
       git: async (args) => {
         const a = args.join(" ");
         if (a === "rev-parse --abbrev-ref HEAD") return "main";
@@ -121,6 +122,7 @@ describe("CheckoutCheck, on a checkout past the newest release", () => {
   const check = (past: number, describe = "v2.0.0") =>
     new CheckoutCheck({
       running: () => describe.slice(1),
+      attempted: () => null,
       git: async (args) => {
         const a = args.join(" ");
         if (a === "rev-parse --abbrev-ref HEAD") return "main";

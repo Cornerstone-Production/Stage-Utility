@@ -97,6 +97,7 @@ export class Updater {
       git: (args, timeoutMs) => this.git(args, timeoutMs),
       fetchReleases: () => this.fetchReleases(),
       running: () => this.version(),
+      attempted: () => updateNoticesStore.peek()?.lastAttempt?.tag ?? null,
     });
     this.packaged = new PackagedCheck(this.kind, {
       fetchReleases: () => this.fetchReleases(),

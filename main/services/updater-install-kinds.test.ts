@@ -61,6 +61,7 @@ const { TarballStrategy } = await import("./update/tarball-strategy.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
 const { retryHeld } = await import("./update/availability.js");
 const { clockWithDayOf } = await import("./app-timezone.js");
+const { autoApplyDecision } = await import("./auto-apply-gate.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -738,6 +739,25 @@ describe("a checkout after an update that failed", () => {
     await assert.rejects(() => u.applyUpdate(), /still running/);
     assert.deepEqual((await updateNoticesStore.load()).lastAttempt, before, "a run that never started replaced the record of the last failure");
     assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+  });
+
+  // HEAD is on the release the failed run moved it to, and GitHub answers without
+  // naming it (pulled, or never published): Try again is the operator's, and the
+  // schedule must not aim at it.
+  it("HEAD on an unconfirmed release after a failed update: Try again offered, the schedule does nothing", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let listed = RELEASES;
+    const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => listed });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    listed = RELEASES.filter((r) => r.tag !== NEW);
+    const s = await u.checkForUpdate();
+    assert.equal(s.releasesUnreadable, undefined);
+    assert.equal(s.targetTag, NEW, "Try again lost its release");
+    assert.equal(retryHeld(s), true);
+    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: retryHeld(s), releasesUnread: false, now: { weekday: 0, hour: 3 } });
+    assert.deepEqual(decision, { apply: false, why: "failed" }, "the schedule would apply a release the list does not name");
   });
 
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {

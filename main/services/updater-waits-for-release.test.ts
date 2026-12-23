@@ -77,6 +77,15 @@ describe("a checkout waits for a tag's release to be published", () => {
     assert.equal(none.releasesBehind, 0, "offered a tag from an empty list");
   });
 
+  it("does not offer a tag HEAD was moved to by hand when the list does not name it", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    // A hand `git pull` (or a hand run with the override) left HEAD on v1.28.0, which
+    // the list does not name; no update this server started went there.
+    const u = new Updater({ git: fakeGit(["v1.28.0", "v1.27.0", "v1.26.0"], "beta", "v1.28.0"), fetchReleases: async () => [release("v1.27.0"), release("v1.26.0")], version: () => "1.26.0" });
+    const s = await u.checkForUpdate();
+    assert.equal(s.targetTag, "v1.27.0", "offered a tag only a hand pull reached");
+  });
+
   it("offers no tag the list does not name, and never the branch tip in its place", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     // The published release is not among this checkout's tags.
