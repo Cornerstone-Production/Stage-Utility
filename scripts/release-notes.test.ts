@@ -755,9 +755,16 @@ describe("the overrides in docs/release-notes/overrides", () => {
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
       "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+      "fix(server): a backup of a server holding entries it keeps aside restores, with them as they are",
+      "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
+      "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
+    ]);
+    assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)), [
+      "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
     ]);
   });
 

@@ -8,5 +8,30 @@
     "commit": "4d1905bcd",
     "betaOnly": false,
     "reason": "The failed-write message after a Merge promised that importing again repairs the file on v1.31.1 too; the commit carries the trailer by mistake. A later commit on the same branch shows its sentence only for a failed write over a file that was here (keptHere)."
+  },
+  {
+    "commit": "aa3f02eb9",
+    "betaOnly": true,
+    "reason": "Its paths are reachable only through the stores this cycle put on keepUnreadableEntries; on v1.31.1 the one keep store, views.json, is always read at start before any save."
+  },
+  {
+    "commit": "ce0d23bb4",
+    "betaOnly": false,
+    "reason": "An embed or external feed with no usable address stopped every start on v1.31.1 too, and a pull feed with no username broke the Video feeds page there."
+  },
+  {
+    "commit": "ee83ad14b",
+    "betaOnly": false,
+    "reason": "On v1.31.1 an osc-targets.json or automation-rules.json holding a null entry loaded with it skipped, and its own backup was refused for it."
+  },
+  {
+    "commit": "3569cd95e",
+    "betaOnly": false,
+    "reason": "On v1.31.1 views.json already kept entries that are not views aside, so one whose every view had no id read as empty and the first-run path replaced the screens."
+  },
+  {
+    "commit": "65f692261",
+    "omit": true,
+    "reason": "ee83ad14b on the same branch replaced its refusal with restoring the entry kept aside; its subject no longer describes what ships."
   }
 ]
