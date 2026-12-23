@@ -106,7 +106,13 @@ interface UpdaterDeps extends RunDeps {
  * | the host, before the script reports          | held as unfinished | no |
  * | the host, after a failed result              | held, with its reason | no |
  * | the host, after a good result                | not held: it installed | no |
- * | the host, after the build, before the result | not held: running it, built in full | no |
+ * | the host, after build/.built-rev, before the result | not held: the reboot runs it, built in full | no |
+ * | the host, after the build, before build/.built-rev | held as unfinished: the record of a finished build is what says it installed | no |
+ * | the build, then a restart onto the moved tree | held: running its code is no install without its finished build | no |
+ * | a later run that names no release (a track switch whose tags cannot be read) | held: the record is untouched, and the attempt's result is the one that run moved aside | no |
+ * | the first check after a restart, offline     | held until a check completes; the build record is read before the network | no |
+ * | the record's file, found corrupt             | held until an update started here records a release, a restart included (recordLost) | no |
+ * | the clock, stepped back during the run       | held with its reason: the file's result is the latest run's by the record (lastRunAt), not by its time | no |
  */
 
 /** A launch whose script was spawned and then could not be followed: the attempt
