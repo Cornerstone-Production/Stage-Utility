@@ -7,6 +7,9 @@
 // Run on a mocked clock (Date and setTimeout), so a deadline passes when the
 // test ticks it, never in real time. fs is real and wrapped only to hold the
 // work at a chosen call; a promise that must settle is polled with setImmediate.
+// That wait is on real fs work the mocked clock does not drive, so it cannot
+// move onto the clock: its bound (within) is a hang detector only, 30 s so a
+// loaded machine cannot turn it red. stillPending's 40 ms can only err toward passing.
 
 import { strict as assert } from "node:assert";
 import { test, mock, type TestContext } from "node:test";
@@ -38,7 +41,7 @@ const att = (key: string, n: number) => sampleArchive.recordAttendance(ctxOf(key
 
 const late = Symbol("late");
 /** What `p` settles with, polled for up to `ms` of real time; `late` if it has not. */
-async function within<T>(p: Promise<T>, ms = 3_000): Promise<T | unknown> {
+async function within<T>(p: Promise<T>, ms = 30_000): Promise<T | unknown> {
   let done = false;
   let out: unknown;
   p.then(
@@ -390,7 +393,7 @@ async function imported(t: TestContext, zip: Uint8Array, mode: "merge" | "replac
   };
   t.after(restore);
   try {
-    const result = (await within(importArchive(zip, mode ? { mode } : {}), 30_000)) as Imported;
+    const result = (await within(importArchive(zip, mode ? { mode } : {}))) as Imported;
     assert.ok(Array.isArray(result?.rawFilesFailed), `the import failed: ${String(result)}`);
     return { result, renamed, first: first as string | null };
   } finally {

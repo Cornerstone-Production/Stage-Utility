@@ -184,8 +184,10 @@ describe("a recorder tick while a History merge is running", () => {
     await tick("2026-10-18T22:00:10.000Z", occ, "song");
     await tick("2026-10-18T22:00:45.000Z", occ, "song");
     mock.timers.tick(61_000);
-    // The write is real file I/O, so wait in real time for it to land.
-    const deadline = performance.now() + 5_000;
+    // The write is real file I/O, which the mocked clock does not drive, so wait
+    // in real time for it to land: 15 s, inside the test's 20 s, so load cannot
+    // turn a slow write red; it is a hang detector, not a measure.
+    const deadline = performance.now() + 15_000;
     while (!done(await rec.store.get(key)) && performance.now() < deadline) await settle();
     return rec.store.get(key);
   }
