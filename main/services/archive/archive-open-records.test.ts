@@ -101,7 +101,9 @@ test("an imported open record is closed at its last witness, not left live", asy
   }
 });
 
-test("an imported open record a recorder here is writing stays open", async (t) => {
+// A recorder here writing that service has its import left out whole
+// (archive-import-open.test.ts), so the close never sees it.
+test("an open record a recorder here is writing, with no tick lately, is left out rather than closed", async (t) => {
   captureConsole(t, "log", "warn", "error");
   const key = "st1:p1:live";
   const zip = await archiveOfOpen(key);
@@ -118,10 +120,11 @@ test("an imported open record a recorder here is writing stays open", async (t) 
   });
 
   const res = await importArchive(zip);
-  assert.deepEqual(res.added, [key]);
+  assert.deepEqual(res.added, []);
+  assert.deepEqual(res.leftOut.map((s) => `${s.serviceKey} ${s.reason}`), [`${key} recording`]);
   assert.deepEqual(res.openRecordsClosed, []);
   for (const store of [serviceTimelineStore, attendanceStore, splHistoryStore]) {
-    assert.equal((await store.get(key))!.endedAt, null);
+    assert.equal(await store.get(key), null);
   }
 });
 

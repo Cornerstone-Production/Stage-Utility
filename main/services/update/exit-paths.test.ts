@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { SourceProgram, sourceFiles as shippedFiles } from "../fixtures/ast-scan.js";
+import { SourceProgram, scanSource, sourceFiles as shippedFiles } from "../fixtures/ast-scan.js";
 
 // Every way this process can end, enumerated.
 //
@@ -36,10 +36,10 @@ const REPO = path.join(HERE, "..", "..", "..");
  * me, or am I expecting it to bring me back?"
  */
 const ALLOWED_DIRECT_EXITS: Record<string, string> = {
+  "main/services/shutdown.ts":
+    "SIGTERM/SIGINT shutdown (server.ts registers it) — the service manager is stopping us on purpose, so a kickstart would fight it",
   "main/services/update/relaunch.ts":
     "inside exitForRestart itself — the sanctioned exit, which spawns the kickstart first",
-  "server.ts":
-    "SIGTERM/SIGINT shutdown — the service manager is stopping us on purpose, so a kickstart would fight it",
 };
 
 /** Every shipped .ts under main/, plus server.ts. Tests excluded. */
@@ -55,6 +55,14 @@ function sourceFiles(): string[] {
   walk(path.join(REPO, "main"));
   return out;
 }
+
+/** Where `file` calls `name`, parsed: a comment or a string naming the call is not one. */
+const callsTo = (file: string, name: string, text?: string) =>
+  scanSource(file, (n) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name, text);
+
+/** server.ts's calls to exitOnSignals that are statements of the module itself, run as it loads. */
+const signalRegistrations = (text?: string) =>
+  callsTo("server.ts", "exitOnSignals", text).filter(({ node }) => ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent));
 
 describe("process exit paths", () => {
   it("only the two sanctioned files end the process directly", () => {
@@ -73,6 +81,31 @@ describe("process exit paths", () => {
       "a file ends the process directly without being listed in ALLOWED_DIRECT_EXITS — " +
         "route it through exitForRestart(), or add it with the reason it is exempt",
     );
+  });
+
+  it("server.ts ends a SIGTERM or SIGINT through exitOnSignals, which writes what the archive holds", () => {
+    // shutdown.test.ts runs exitOnSignals under a real signal; this ties it to
+    // the entry point, which no test can boot. Parsed, so the call in a comment
+    // or a string does not count: shown on the file itself with the call commented out.
+    const text = fs.readFileSync(path.join(REPO, "server.ts"), "utf8");
+    const found = signalRegistrations(text);
+    assert.equal(found.length, 1, "server.ts must register its shutdown with exitOnSignals(), once, as it loads");
+    const call = found[0]!.node.parent;
+    const commented = text.slice(0, call.getStart()) + "/* " + text.slice(call.getStart(), call.getEnd()) + " */" + text.slice(call.getEnd());
+    assert.equal(signalRegistrations(commented).length, 0, "a commented-out call was counted");
+  });
+
+  it("every restart path goes through exitForRestart", () => {
+    // The three sites that expect something to bring the process back. Each must
+    // call it — parsed as a call, so an import, a comment or a string does not satisfy this.
+    const callers = [
+      "main/services/routes/system-routes.ts", // operator restart + config restore
+      "main/services/updater.ts", // restart after an applied update
+      "server.ts", // uncaughtException
+    ];
+    for (const rel of callers) {
+      assert.ok(callsTo(rel, "exitForRestart").length > 0, `${rel} must restart through exitForRestart()`);
+    }
   });
 });
 

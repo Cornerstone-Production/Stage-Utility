@@ -225,6 +225,48 @@ export interface NewRecordContext {
   startedAt: string;
 }
 
+/** Keys a History merge is working on, for as long as it runs, and when it
+ *  stops holding a recording of each back (`until`, a Date.now() time). In memory only. */
+const merging = new Map<string, { until: number; said: boolean }>();
+
+/** The keys marked now, sorted. Read by tests: a merge that is refused marks none. */
+export function mergingKeys(): string[] {
+  return [...merging.keys()].sort();
+}
+
+/**
+ * Run a History merge with its keys marked. The merge forgets both in every
+ * recorder first, but an establish clears what was forgotten when it begins:
+ * one beginning mid-merge found the source still stored, resumed it and saved
+ * it back after the merge removed it. An establish of a marked key is
+ * dropped and read again on the next tick (see clearForgotten). Merges run one
+ * at a time (history-edit's queue), so one map is enough.
+ *
+ * Until `until`, the merge's own deadline. A merge still marking a key after
+ * it is stuck on the disk past the point it can stop, and a recording comes
+ * first: from then an establish of that key goes ahead, and the merge changes
+ * none of that service's records after (see history-edit's mergeHeld).
+ */
+export async function whileMerging<R>(keys: string[], fn: () => Promise<R>, until = Infinity): Promise<R> {
+  for (const k of keys) merging.set(k, { until, said: false });
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) merging.delete(k);
+  }
+}
+
+/** A key a merge has held back past its deadline: an establish of it goes ahead, said once per merge. */
+function mergeGivesWay(key: string): void {
+  const m = merging.get(key);
+  if (!m || Date.now() < m.until || m.said) return;
+  m.said = true;
+  console.warn(
+    `[archive] a recording started on ${scrub(key)}, which a History merge stuck on the disk has not finished with; ` +
+      "it records, and the merge changes none of that service's records from here.",
+  );
+}
+
 export abstract class ServiceRecorder<T extends ServiceRecord> {
   /** The record being written, or the last one written. Not nulled on close —
    *  the attendance taper and every resume path read it after the service ends. */
@@ -286,7 +328,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    *  a delete landing while a held copy or a stored record is being resumed is
    *  caught here, and so is not mistaken for a retry that saved a held copy
    *  (both take it out of `unsaved`). Cleared on every establish, so it holds
-   *  only what was forgotten since the last one. */
+   *  only what was forgotten since the last one, and the keys a merge is
+   *  working on (clearForgotten). */
   private forgotten = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** When persistNow last said the open record's save failed; 0 once one lands. */
@@ -328,6 +371,16 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    */
   protected async resumeRecord(existing: T): Promise<T> {
     return existing;
+  }
+
+  /** Begin an establish with nothing forgotten but what a merge in progress
+   *  is working on: those keys stay forgotten, so this establish drops one
+   *  rather than resuming the record the merge is about to remove. Not past
+   *  the merge's deadline (whileMerging): a recording comes first. */
+  private clearForgotten(): void {
+    this.forgotten.clear();
+    const now = Date.now();
+    for (const [k, m] of merging) if (now < m.until) this.forgotten.add(k);
   }
 
   /** Called once a record has just been established or resumed. */
@@ -857,7 +910,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     ) {
       // Cleared here rather than below, so a History delete of that record
       // during the lookup is still seen after the resume (see forgotten).
-      this.forgotten.clear();
+      this.clearForgotten();
       lookedBack = true;
       const there = this.unsaved.has(back.key) || (await this.store.get(back.key)) != null;
       if (gen !== this.generation) return; // forgotten while we waited
@@ -881,10 +934,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     if (place.kind === "held") return;
     const { key, serviceTypeId, planId, date } = place;
     const serviceTimeId = live.serviceTimeId;
+    mergeGivesWay(key);
 
     // Only one establish runs at a time (each recorder's busy latch), so what
     // was forgotten before this one began cannot matter to it.
-    if (!lookedBack) this.forgotten.clear();
+    if (!lookedBack) this.clearForgotten();
 
     // Key changed → finalize + persist the outgoing record, then publish it on
     // this recorder's own channel — see publishClosed's doc above. Closed where

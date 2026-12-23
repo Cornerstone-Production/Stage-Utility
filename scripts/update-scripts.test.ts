@@ -892,6 +892,17 @@ for (const [script, available] of SCRIPT_LIST) {
       refused({ ...next, release: { manifest: (_tag, commit) => `${OLDER_SIGNED} ${commit}\n` } }, new RegExp(`the signed manifest names '${esc(OLDER_SIGNED)} [0-9a-f]{40}', not ${esc(NEXT)} at`));
     });
 
+    // A body that is no manifest, whose signature does not verify: whatever is in the way
+    // of GitHub. Refused all the same, saying how much came back and how it starts.
+    for (const [label, body, came] of [
+      ["an empty manifest", "", "0 bytes"],
+      ["an HTML page for its manifest", "<!DOCTYPE html><html><body>Bad gateway</body></html>\n", "53 bytes, starts '??DOCTYPE html??html??body?Bad gateway?/...'"],
+    ] as const) {
+      test(`a release served ${label} is refused`, () => {
+        refused({ ...next, release: { manifest: () => body, signed: "other bytes" } }, new RegExp(`\\[update\\] release-commit\\.txt for ${esc(NEXT)} came back empty or unreadable ${esc(`(${came})`)} ${refusing}`));
+      });
+    }
+
     test("a release with no signature is refused", () => {
       refused({ ...next, release: { missing: "release-commit.txt.sig" } }, new RegExp(`could not download release-commit\\.txt\\.sig for ${esc(NEXT)} \\(HTTP 404\\) ${refusing}`));
     });

@@ -104,20 +104,22 @@ class BaptismStore {
     });
   }
 
-  /** Restore merge: uncapped, existing ids win, so re-import is idempotent and never evicts the operator's history. */
-  async addSessions(sessions: BaptismSession[]): Promise<number> {
+  /** Restore merge: uncapped, existing ids win, so re-import is idempotent and never evicts the operator's history.
+   *  Answers how many were added; `onAdded` is handed those sessions, as the write found them. */
+  async addSessions(sessions: BaptismSession[], onAdded?: (added: BaptismSession[]) => void): Promise<number> {
     if (sessions.length === 0) return 0;
-    let added = 0;
+    let added: BaptismSession[] = [];
     await this.store.update((file) => {
       const have = new Set(file.sessions.map((s) => s.id));
       const fresh = sessions.filter((s) => !have.has(s.id));
-      added = fresh.length;
+      added = fresh;
       const merged = [...fresh, ...file.sessions].sort((a, b) =>
         (b.startedAt ?? "").localeCompare(a.startedAt ?? ""),
       );
       return { ...file, sessions: merged };
     });
-    return added;
+    onAdded?.(added);
+    return added.length;
   }
 
   /**
