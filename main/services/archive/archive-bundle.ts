@@ -1035,13 +1035,22 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // A left-out service's sessions are left out with it, and a stopped one's
   // come with the retry that writes its records.
   const sessionsToAdd = freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? ""));
-  const baptismSessionsAdded = await baptismStore.addSessions(sessionsToAdd);
+  // What the write added, not what was asked: a session recorded here since the plan is not added again.
+  let sessionsAdded: BaptismSession[] = [];
+  const baptismSessionsAdded = await baptismStore.addSessions(sessionsToAdd, (added) => (sessionsAdded = added));
   // One line per import: the services left out are each named above, with why.
   const sessionsLeftOut = [...leftOut.values()].reduce((n, o) => n + o.newBaptismSessions, 0);
   if (baptismSessionsAdded > 0) {
-    const ofServices = new Set(sessionsToAdd.map((x) => x.serviceKey ?? "")).size;
+    const keyed = sessionsAdded.filter((x) => x.serviceKey);
+    const services = `of ${scrub(new Set(keyed.map((x) => x.serviceKey)).size)} service(s)`;
+    const keyless = sessionsAdded.length - keyed.length;
+    // A session with no service key is not called a service.
+    const what =
+      keyless === 0
+        ? ` ${services}`
+        : `: ${[keyed.length > 0 && `${scrub(keyed.length)} ${services}`, `${scrub(keyless)} with no service`].filter(Boolean).join(", ")}`;
     console.log(
-      `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s) of ${scrub(ofServices)} service(s)` +
+      `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s)${scrub(what)}` +
         (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services whose recording is open (each named above).` : "."),
     );
   }

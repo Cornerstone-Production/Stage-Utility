@@ -677,6 +677,50 @@ test("an import that adds baptism sessions says so on one [archive] line, with t
   await baptismStore.deleteSession("b-log-2");
 });
 
+test("the sessions line counts only the sessions added, and does not call a session with no service a service", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const a = { key: "st1:pLogA:t1", date: "2026-10-05" };
+  const b = { key: "st1:pLogB:t1", date: "2026-10-06" };
+  const other = "st1:pLogOther:t1";
+  await splHistoryStore.upsert(closedSpl(a.key, a.date, "A") as never);
+  await splHistoryStore.upsert(closedSpl(b.key, b.date, "B") as never);
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Archived") as never);
+  spl(other, OTHER_DATE, 60);
+  await sampleArchive.flush();
+  const keyless = { ...(sessionOf(a, "b-cnt-keyless") as object), serviceKey: null, startedAt: `${a.date}T09:50:00.000Z` };
+  const sessions = [sessionOf(a, "b-cnt-a"), sessionOf(b, "b-cnt-b"), keyless as never];
+  for (const x of sessions) await baptismStore.addSession(x);
+  const zip = await buildArchive();
+  for (const x of sessions) await baptismStore.deleteSession((x as unknown as { id: string }).id);
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Local") as never);
+
+  // While the other service's file is written, B's session is recorded here:
+  // planned as fresh, it is already here by the time the sessions are added.
+  const otherDir = serviceDirPath(other, OTHER_DATE);
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to).startsWith(otherDir + path.sep)) {
+      fired = true;
+      await baptismStore.addSession(sessionOf(b, "b-cnt-b"));
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await importAs(zip, "replace");
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, "the hook never fired");
+  assert.deepEqual(
+    lines.filter((l) => l.includes("baptism session(s)")),
+    ["[archive] import: added 2 baptism session(s): 1 of 1 service(s), 1 with no service."],
+  );
+  for (const id of ["b-cnt-a", "b-cnt-b", "b-cnt-keyless"]) await baptismStore.deleteSession(id);
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
