@@ -187,7 +187,18 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    */
   isSampling(): boolean {
     if (!this.current) return false;
-    return !this.current.endedAt || inTaper(this.current.endedAt, this.postMs);
+    return !this.current.endedAt || this.taper() !== null;
+  }
+
+  /**
+   * The post-service taper in progress, if any: which service, when it ended,
+   * and when the count stops sampling it (ISO). Read from the same fields as
+   * isSampling, so the two cannot disagree.
+   */
+  taper(): { serviceKey: string; endedAt: string; until: string } | null {
+    const c = this.current;
+    if (!c?.endedAt || !inTaper(c.endedAt, this.postMs)) return null;
+    return { serviceKey: c.serviceKey, endedAt: c.endedAt, until: new Date(Date.parse(c.endedAt) + this.postMs).toISOString() };
   }
 
   /** Called by the live-poller after each read, with the plan it was read for. */

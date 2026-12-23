@@ -93,12 +93,26 @@ What happens then depends on where the merge or import has got:
   it answers `503`, that it was stopped because the disk was too slow to answer
   and nothing recorded was lost. A stopped merge has changed nothing; run it
   again. A stopped import lists each raw file it did not write, and the Data
-  archive panel says they were left out, not that they failed; import the
-  archive again to bring them in. The `[archive]` line says the same. The
-  retry finds those services' records already the archive's and writes only
-  the raw files still missing, so nothing is written twice. A file this
-  machine already had before the import, and that the stop left unreplaced
-  or unmerged, keeps this machine's copy on the retry.
+  archive panel says they were left out, not that they failed. The `[archive]`
+  line says the same. A service with any raw file left out keeps its records
+  as they were too (`stoppedServices`), so import the archive again with the
+  same choice (the panel says which): the retry finds each such service still
+  differing and redoes it whole, its files written before the stop included,
+  so a file this machine already had is replaced or merged as the first run
+  would have, and no row lands twice. Under **Keep mine** a service that
+  differs is not written, so a stopped Merge or Replace is not finished by it.
+  A raw file whose write *failed* is different: the service's records land,
+  so History shows it, and a retry brings that file in only if it is missing
+  here, not if it is there with this machine's older copy. The result marks a
+  failed write over a file that was here (`keptHere`), and only then does the
+  panel say more than to import again: under **Merge** the records land
+  merged while that file holds this machine's rows only, so **Rebuild from
+  raw** for the service would drop the archive's rows from its record (a
+  Merge retry merges the file again only while the merged record still
+  differs from the archive's); under the other two choices it says the file
+  keeps this machine's copy. Choosing the file again after a stop lists
+  each service it left unwritten as the first time did, new or recorded
+  differently.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
   without leaving the file half-merged, so no row is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
@@ -147,7 +161,31 @@ decision, and it is one choice for the whole import:
 The choice applies only to services that actually differ, so the result matches the
 count shown. A service already here and identical takes only the raw files this
 machine does not have, and leaves every file it has as it is; an `[archive]` line
-names the service and how many files came in. An import waits for a History edit or merge already in progress.
+names the service and how many files came in. Choosing the file counts such
+services ("2 services here are missing raw files; importing brings them in."),
+so the import is offered for them alone, and the result says whose files it
+brought in (`filled`).
+
+**A service that is recording is left out.** An import writes nothing of a
+service whose recording is open on this machine, in any mode, a new service
+included: not its records, raw files or baptism sessions, nor the raw files an
+identical one is missing. That holds for a service whose only part in the
+import is its baptism sessions, too (one already here and identical, or one
+that differs under **Keep mine**). Open means a recorder
+has its record open, the people count is still sampling it after it ended (the
+emptying-room taper, an hour by default), or a baptism session on it was
+started and not finished. The rest of the archive imports. The screen counts
+such services when the file is chosen, and again in the result, saying why in
+plain words (for the taper, when the service ended and when the count stops),
+and leaves their baptism sessions out of the count it would add; the result
+lists each with why (`leftOut`), and an `[archive]` line names it and says the
+same. One more `[archive]` line counts the baptism sessions an import added, and
+those it left out with such a service. Import the archive again once it has stopped. A service that starts recording while an
+import runs is left out the same way, unless the import had already begun
+writing it: its rows then wait for its raw files and are written after them
+(above).
+
+An import waits for a History edit or merge already in progress.
 While it runs, from the upload to the end, a History edit or merge, a Baptisms
 **Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
 when it finishes." rather than waiting behind it.
@@ -216,8 +254,8 @@ for a source recorded under another metric, on a `[history-edit]` line.
 A record exported while its service was still recording arrives open. The import
 closes it as the server closes an orphan at startup: at the last moment its own
 stamps or an in-service people count show the service running, never at the time
-of the import. A service a recorder on this server is writing is left open. Each
-close is a `[history]` line.
+of the import. One a recorder on this server began writing after the import
+reached it is left open. Each close is a `[history]` line.
 
 History lists a service by its timeline or its attendance record, so a service that
 arrives with sound-level readings and neither is kept but does not appear there. The

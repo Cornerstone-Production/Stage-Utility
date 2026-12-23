@@ -23,6 +23,8 @@ import { strToU8, zipSync } from "fflate";
 
 import { getUserDataPath } from "../app-paths.js";
 import { attendanceStore } from "../attendance-store.js";
+import { attendanceRecorder } from "../attendance-recorder.js";
+import { clockOf, zonedDateKey } from "../app-timezone.js";
 import { baptismStore } from "../baptism-store.js";
 import { serviceTimelineStore } from "../service-timeline-store.js";
 import { splHistoryStore } from "../spl-history-store.js";
@@ -53,7 +55,14 @@ import {
 import { atomicWrite } from "../write-queue.js";
 import { fileExists } from "../file-exists.js";
 import { HoldStoppedError, holdLimits, sampleArchive } from "./sample-archive.js";
-import { asArchiveImport, assertSaved, heldByRecorder, oneArchiveWriteAtATime } from "../history-edit.js";
+import {
+  asArchiveImport,
+  assertSaved,
+  heldByRecorder,
+  oneArchiveWriteAtATime,
+  recordingOpen,
+  type RecordingOpen,
+} from "../history-edit.js";
 import { closeOpenRecords, repairArrivedRecords } from "../reconcile-records.js";
 import { encodeRow, parseRows } from "../csv.js";
 import {
@@ -97,7 +106,78 @@ export interface ImportPlan {
   identicalServices: ArchiveServiceMeta[];
   /** Here already but the two copies disagree — the only case worth asking about. */
   differingServices: ArchiveServiceMeta[];
+  /** Services whose recording is open now and of which an import would write
+   *  something: each as in the import's `leftOut`. `inEveryMode` is true for
+   *  one left out whatever the choice (a new service, one with baptism
+   *  sessions this machine lacks, or an identical one missing a raw file here);
+   *  false for one that only differs, left out under merge or replace. */
+  openServices: (LeftOutService & { inEveryMode: boolean })[];
+  /** Identical services, not open, missing a raw file here that the archive
+   *  holds (a raw write that failed): an import in any mode brings each in. */
+  identicalMissingFiles: number;
   newBaptismSessions: number;
+}
+
+/**
+ * A service an import left out because its recording is open (recordingOpen):
+ * none of its records, raw files or baptism sessions were written.
+ * `newBaptismSessions` counts the archive's sessions of it this machine does
+ * not have, which are left out with it. A taper carries when the service ended
+ * and when the people count stops sampling it (ISO), so the panel can say when
+ * to import again.
+ */
+export type LeftOutService = {
+  serviceKey: string;
+  serviceDate: string;
+  label: string | null;
+  newBaptismSessions: number;
+} & ({ reason: Exclude<RecordingOpen, "taper"> } | { reason: "taper"; endedAt: string; countingUntil: string });
+
+/** `s` as a left-out entry if its recording is open now (recordingOpen), else null. Synchronous: no await between the check and a hold. */
+function openEntry(s: ArchiveServiceMeta, newBaptismSessions: number): LeftOutService | null {
+  const reason = recordingOpen(s.serviceKey);
+  if (!reason) return null;
+  const base = { serviceKey: s.serviceKey, serviceDate: s.serviceDate, label: s.label ?? null, newBaptismSessions };
+  if (reason !== "taper") return { ...base, reason };
+  const taper = attendanceRecorder.taper();
+  if (taper?.serviceKey === s.serviceKey) return { ...base, reason, endedAt: taper.endedAt, countingUntil: taper.until };
+  // Sampling, but no taper to name: the taper ended in the millisecond between
+  // the two reads, or the attendance record is sampled with no end at all.
+  // Asked again, the first is no longer open (or open for another reason), and
+  // the second is a recording by another name. Never thrown: earlier services
+  // may already be written.
+  const again = recordingOpen(s.serviceKey);
+  if (!again) return null;
+  return { ...base, reason: again === "taper" ? "recording" : again };
+}
+
+/**
+ * The services the archive's fresh baptism sessions belong to: the manifest's
+ * entry, or for a key it does not list, one named from the session. A session
+ * with no serviceKey belongs to none and is added as it always was.
+ */
+function sessionServices(sessions: BaptismSession[], services: ArchiveServiceMeta[]): ArchiveServiceMeta[] {
+  const byKey = new Map(services.map((s) => [s.serviceKey, s]));
+  const out = new Map<string, ArchiveServiceMeta>();
+  for (const x of sessions) {
+    const key = x.serviceKey;
+    if (!key || out.has(key)) continue;
+    const ms = Date.parse(x.startedAt);
+    out.set(key, byKey.get(key) ?? { serviceKey: key, serviceDate: Number.isFinite(ms) ? zonedDateKey(ms) : "", label: x.title ?? null, dir: null });
+  }
+  return [...out.values()];
+}
+
+/** Whether the archive holds a raw file of `s` this machine does not have: what an identical service takes. */
+async function lacksARawFile(files: Bundle["files"], s: ArchiveServiceMeta): Promise<boolean> {
+  if (!s.dir) return false;
+  const dirName = serviceDirName(s.serviceKey, s.serviceDate);
+  for (const name of files.names()) {
+    if (!name.startsWith(`archive/${s.dir}/`)) continue;
+    const dest = rawDestination(name, dirName, true);
+    if (dest && !(await fileExists(dest))) return true;
+  }
+  return false;
 }
 
 /** What to do with a service this box already has.
@@ -112,13 +192,22 @@ export interface ImportResult {
   skipped: string[];
   merged: string[];
   replaced: string[];
+  /** Services it would have written something of (records, raw files or
+   *  baptism sessions), left out because their recording is open. In none of
+   *  the four lists above. */
+  leftOut: LeftOutService[];
   baptismSessionsAdded: number;
   /** Raw archive files this import could not write, with the reason: a failure
-   *  here must not abort an import whose summary records are applied, nor be
+   *  here must not abort the import, which goes on to the records, nor be
    *  invisible. `stopped` marks a file left out because the import stopped at
-   *  its deadline (IMPORT_STOPPED), not because its write failed. Empty on a
-   *  clean import. */
-  rawFilesFailed: { file: string; reason: string; stopped?: true }[];
+   *  its deadline (IMPORT_STOPPED), not because its write failed. `keptHere`
+   *  marks a failed write over a file this machine already had, which keeps
+   *  its own copy; one without it is missing here. Empty on a clean import. */
+  rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Services it would have added, merged or replaced whose raw files the stop
+   *  left out: their records were not written either, so importing again in
+   *  the same mode redoes each whole. In none of the four lists above. */
+  stoppedServices: string[];
   /**
    * Records and baptism sessions written as they came although their fields
    * are not what the store keeps (archive-check.ts), each with its first such
@@ -154,6 +243,10 @@ export interface ImportResult {
    * service does not appear in History, so the import says so.
    */
   splOnlyServices: string[];
+  /** Services already here and identical whose missing raw files this import
+   *  brought in (identicalMissingFiles in the preview). In none of added,
+   *  merged or replaced: their records were not written. */
+  filled: string[];
 }
 
 /** serviceKey → date + a human label, for everything this box knows about. The three
@@ -506,13 +599,42 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
 
   const present = services.filter((s) => local.has(s.serviceKey));
   const localIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
+  const freshSessions = bundle.sessions.filter((s) => !localIds.has(s.id));
+  const freshOf = (key: string) => freshSessions.filter((x) => x.serviceKey === key).length;
+  // Every service the import would write something of, asked as the import
+  // asks: its records, raw files or baptism sessions.
+  const openServices: ImportPlan["openServices"] = [];
+  const asked = new Set<string>();
+  for (const s of [...services, ...sessionServices(freshSessions, services)]) {
+    if (asked.has(s.serviceKey)) continue;
+    asked.add(s.serviceKey);
+    const sessions = freshOf(s.serviceKey);
+    const entry = openEntry(s, sessions);
+    if (!entry) continue;
+    const isNew = !local.has(s.serviceKey);
+    const differing = !isNew && differs(s.serviceKey);
+    const inEveryMode = isNew || sessions > 0 || (!differing && (await lacksARawFile(bundle.files, s)));
+    if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
+  }
+  // An open one is in openServices already, as left out.
+  // A Set: a manifest may list a service twice, and the import fills it once.
+  const missingFiles = new Set<string>();
+  for (const s of present) {
+    const open = openServices.some((o) => o.serviceKey === s.serviceKey);
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) missingFiles.add(s.serviceKey);
+  }
+  const identicalMissingFiles = missingFiles.size;
 
   return {
     manifest,
     newServices: services.filter((s) => !local.has(s.serviceKey)),
     identicalServices: present.filter((s) => !differs(s.serviceKey)),
     differingServices: present.filter((s) => differs(s.serviceKey)),
-    newBaptismSessions: bundle.sessions.filter((s) => !localIds.has(s.id)).length,
+    openServices,
+    identicalMissingFiles,
+    // Counting those of an open service: whether it is left out depends on the
+    // mode, so the panel takes each one's newBaptismSessions off.
+    newBaptismSessions: freshSessions.length,
   };
 }
 
@@ -537,8 +659,25 @@ export const IMPORT_STOPPED =
   "Not imported: the disk was too slow to answer, so the import stopped before this file. " +
   "Nothing recorded was lost; import the archive again to bring this file in.";
 
+/** What the [archive] line says of a service left out, and when to import again; times in the app's zone. */
+function leftOutBecause(s: LeftOutService): string {
+  switch (s.reason) {
+    case "recording":
+      return "it is recording right now, so none of it was imported; import the archive again after it ends.";
+    case "baptism":
+      return "a baptism session for it is in progress, so none of it was imported; import the archive again after the session is finished.";
+    case "taper":
+      return (
+        `it ended at ${clockOf(Date.parse(s.endedAt))} and is still counting attendance until ${clockOf(Date.parse(s.countingUntil))}, ` +
+        "so none of it was imported; import the archive again after that."
+      );
+  }
+}
+
 /** Where a bundle's raw entry lands, or null for a name that must not be written (said unless `quiet`). */
 function rawDestination(name: string, dirName: string, quiet = false): string | null {
+  // A zip's own directory entry (`archive/<dir>/`) is structure, not a file.
+  if (name.endsWith("/")) return null;
   // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
   // after records were written), '.' writes a file where the service dir belongs.
   const leaf = path.basename(name);
@@ -600,20 +739,35 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
 
   const services = manifest.services;
   const isNew = (k: string) => !local.has(k);
-  const touched = services.filter((s) => isNew(s.serviceKey) || replace.has(s.serviceKey) || merge.has(s.serviceKey));
-  const touchedKeys = new Set(touched.map((s) => s.serviceKey));
-  // A recorder's retry would write its held copy back over what lands here.
-  assertSaved("imported over", ...touchedKeys);
-
-  const added = services.filter((s) => isNew(s.serviceKey)).map((s) => s.serviceKey);
-  const replaced = services.filter((s) => !isNew(s.serviceKey) && replace.has(s.serviceKey)).map((s) => s.serviceKey);
-  const merged = services.filter((s) => !isNew(s.serviceKey) && merge.has(s.serviceKey)).map((s) => s.serviceKey);
-  const skipped = services
-    .filter((s) => !isNew(s.serviceKey) && !replace.has(s.serviceKey) && !merge.has(s.serviceKey))
-    .map((s) => s.serviceKey);
+  const wanted = services.filter((s) => isNew(s.serviceKey) || replace.has(s.serviceKey) || merge.has(s.serviceKey));
 
   const localBaptismIds = new Set((await baptismStore.listSessions()).map((s) => s.id));
   const freshSessions = bundle.sessions.filter((s) => !localBaptismIds.has(s.id));
+
+  // A recording in progress is not written over, in any mode: its recorder
+  // saves its own copy over the record, and a replaced raw file loses every row
+  // recorded since the archive was taken. Such a service is left out whole,
+  // and said: its records, its raw files and its baptism sessions. Checked
+  // now, so it neither refuses the rest of the archive nor is counted, and
+  // again as each service's turn comes (admit, below), and before the sessions.
+  const leftOut = new Map<string, LeftOutService>();
+  const leaveOutIfOpen = (s: ArchiveServiceMeta): boolean => {
+    if (leftOut.has(s.serviceKey)) return true;
+    const entry = openEntry(s, freshSessions.filter((x) => x.serviceKey === s.serviceKey).length);
+    if (!entry) return false;
+    leftOut.set(s.serviceKey, entry);
+    console.warn(`[archive] import: left out ${scrub(s.serviceKey)} (${scrub(s.serviceDate)}): ${scrub(leftOutBecause(entry))}`);
+    return true;
+  };
+  const touched = wanted.filter((s) => !leaveOutIfOpen(s));
+  // A service the import writes only the baptism sessions of (one that is
+  // identical, or differs under Keep mine) is asked too, whatever the mode.
+  const withSessions = sessionServices(freshSessions, services);
+  const wantedKeys = new Set(wanted.map((s) => s.serviceKey));
+  for (const s of withSessions) if (!wantedKeys.has(s.serviceKey)) leaveOutIfOpen(s);
+  // A recorder's retry would write its held copy back over what lands here.
+  assertSaved("imported over", ...new Set(touched.map((s) => s.serviceKey)));
+
   // Sessions are added last: a refusal there would come after everything else
   // was written.
   const baptismRefused = freshSessions.length > 0 ? baptismStore.refusingSaves() : null;
@@ -625,205 +779,288 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const samplesLeftOut: { serviceKey: string; count: number }[] = [];
 
   // ── Write phase: everything below is known-good. ──
+  // One service at a time, its raw files and then its records.
+  //
+  // The last moment a service can be left out is right before its first
+  // write: its hold, or with no raw files its first record. From then on it is
+  // written whole; a recording that opens after the hold is taken waits in it
+  // (sampleArchive.withHold), and the hold is taken in the same tick as this
+  // check. Raw files go first for that reason: a recording that opens between
+  // the hold's release and the records lands its rows regardless, where one
+  // that opened between the records and a later hold lost its rows to the
+  // replace. What such a recorder saves over the record is still rebuilt from
+  // those rows (Rebuild from raw).
+  const started = new Set<string>();
+  const admit = (s: ArchiveServiceMeta): boolean => {
+    if (started.has(s.serviceKey)) return true;
+    if (leaveOutIfOpen(s)) return false;
+    started.add(s.serviceKey);
+    return true;
+  };
+
   // A merged service fills its gaps from the archive; a new or replaced one takes
   // the archive's record wholesale. See merge-records.ts for what "fill" means.
-  const write = async <T extends { serviceKey: string }>(
-    incoming: T[],
+  const writeRecord = async <T extends { serviceKey: string }>(
+    s: ArchiveServiceMeta,
+    theirs: T | undefined,
     get: (k: string) => Promise<T | null>,
     upsert: (r: T) => Promise<void>,
     mergeOne: (mine: T, theirs: T) => T,
   ) => {
-    for (const r of incoming) {
-      if (!touchedKeys.has(r.serviceKey)) continue;
-      if (!merge.has(r.serviceKey)) {
-        await upsert(r);
-        continue;
-      }
-      const mine = await get(r.serviceKey);
-      await upsert(mine ? mergeOne(mine, r) : r);
-    }
+    if (!theirs) return;
+    const mine = merge.has(s.serviceKey) ? await get(s.serviceKey) : null;
+    if (!admit(s)) return;
+    await upsert(mine ? mergeOne(mine, theirs) : theirs);
   };
-
-  await write(
-    spl,
-    (k) => splHistoryStore.get(k),
-    (r) => splHistoryStore.upsert(r),
-    (a, b) => {
-      const { record, withoutPrimaryReading } = mergeSplRecord(a as never, b as never);
-      if (withoutPrimaryReading > 0) {
-        console.warn(
-          `[archive] import into ${scrub((a as { serviceKey: string }).serviceKey)}: ${scrub(withoutPrimaryReading)} item(s) ` +
-            `from the archive never read ${scrub(record.metricKey)}, this record's primary metric; their own readings are kept by name.`,
-        );
-      }
-      return record as never;
-    },
-  );
+  const splOf = new Map(spl.map((r) => [r.serviceKey, r]));
+  const attendanceOf = new Map(attendance.map((r) => [r.serviceKey, r]));
+  const timelineOf = new Map(timeline.map((r) => [r.serviceKey, r]));
   // Said once the record is saved: a save that fails changed nothing.
   const convertedToRaw = new Set<string>();
-  await write(
-    attendance,
-    (k) => attendanceStore.get(k),
-    async (r) => {
-      await attendanceStore.upsert(r);
-      if (convertedToRaw.has(r.serviceKey)) {
-        console.log(
-          `[archive] import into ${scrub(r.serviceKey)}: attendance converted to raw counts to join a recording with no start count; ` +
-            "its figures now read as the day's running total.",
-        );
-      }
-    },
-    (a, b) => {
-      const { record, frames, implausible, skippedSamples, convertedToRaw: toRaw } = mergeAttendanceRecord(a as never, b as never);
-      const key = (a as { serviceKey: string }).serviceKey;
-      if (toRaw) convertedToRaw.add(key);
-      // Either way the series were joined unshifted, so the curve may step where
-      // they meet. "implausible": a baseline is wrong.
-      if (frames === "implausible") {
-        console.warn(
-          `[archive] import into ${scrub(key)}: merged the attendance without aligning it, because ` +
-            `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
-        );
-      }
-      // "unknown": a baseline that is not a number.
-      if (frames === "unknown") {
-        console.warn(
-          `[archive] import into ${scrub(key)}: one side's attendance baseline is not a number, ` +
-            "so the two recordings were merged without aligning them.",
-        );
-      }
-      if (skippedSamples > 0) {
-        samplesLeftOut.push({ serviceKey: key, count: skippedSamples });
-        console.warn(`[archive] import into ${scrub(key)}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
-      }
-      return record as never;
-    },
-  );
   // A correction whose run loses the merge clash is reported per service, not
   // swallowed: it is the operator's work.
   const itemTimeEditsDropped: { serviceKey: string; runs: string[] }[] = [];
-  await write(
-    timeline,
-    (k) => serviceTimelineStore.get(k),
-    (r) => serviceTimelineStore.upsert(r),
-    (a, b) => {
-      const { record, droppedItemTimeEdits } = mergeTimelineRecord(a as never, b as never);
-      if (droppedItemTimeEdits.length) {
-        const runs = droppedItemTimeEdits.map((e) => e.itemId + "#" + String(e.sequence));
-        itemTimeEditsDropped.push({ serviceKey: (a as { serviceKey: string }).serviceKey, runs });
-        console.warn(
-          `[archive] import into ${scrub((a as { serviceKey: string }).serviceKey)}: ` +
-            `${scrub(droppedItemTimeEdits.length)} item time correction(s) had no run left to apply ` +
-            `to after the merge (${scrub(runs.join(", "))}) — dropped.`,
-        );
-      }
-      return record as never;
-    },
-  );
+  const recordsWritten = new Set<string>();
+  const writeRecords = async (s: ArchiveServiceMeta) => {
+    if (recordsWritten.has(s.serviceKey)) return; // a key the manifest lists twice
+    recordsWritten.add(s.serviceKey);
+    await writeRecord(
+      s,
+      splOf.get(s.serviceKey),
+      (k) => splHistoryStore.get(k),
+      (r) => splHistoryStore.upsert(r),
+      (a, b) => {
+        const { record, withoutPrimaryReading } = mergeSplRecord(a as never, b as never);
+        if (withoutPrimaryReading > 0) {
+          console.warn(
+            `[archive] import into ${scrub(a.serviceKey)}: ${scrub(withoutPrimaryReading)} item(s) ` +
+              `from the archive never read ${scrub(record.metricKey)}, this record's primary metric; their own readings are kept by name.`,
+          );
+        }
+        return record as never;
+      },
+    );
+    await writeRecord(
+      s,
+      attendanceOf.get(s.serviceKey),
+      (k) => attendanceStore.get(k),
+      async (r) => {
+        await attendanceStore.upsert(r);
+        if (convertedToRaw.has(r.serviceKey)) {
+          console.log(
+            `[archive] import into ${scrub(r.serviceKey)}: attendance converted to raw counts to join a recording with no start count; ` +
+              "its figures now read as the day's running total.",
+          );
+        }
+      },
+      (a, b) => {
+        const { record, frames, implausible, skippedSamples, convertedToRaw: toRaw } = mergeAttendanceRecord(a as never, b as never);
+        const key = a.serviceKey;
+        if (toRaw) convertedToRaw.add(key);
+        // Either way the series were joined unshifted, so the curve may step where
+        // they meet. "implausible": a baseline is wrong.
+        if (frames === "implausible") {
+          console.warn(
+            `[archive] import into ${scrub(key)}: merged the attendance without aligning it, because ` +
+              `${scrub(implausible ?? "the two baselines cannot both be right")}.`,
+          );
+        }
+        // "unknown": a baseline that is not a number.
+        if (frames === "unknown") {
+          console.warn(
+            `[archive] import into ${scrub(key)}: one side's attendance baseline is not a number, ` +
+              "so the two recordings were merged without aligning them.",
+          );
+        }
+        if (skippedSamples > 0) {
+          samplesLeftOut.push({ serviceKey: key, count: skippedSamples });
+          console.warn(`[archive] import into ${scrub(key)}: left out ${scrub(skippedSamples)} attendance sample(s) that were not readings.`);
+        }
+        return record as never;
+      },
+    );
+    await writeRecord(
+      s,
+      timelineOf.get(s.serviceKey),
+      (k) => serviceTimelineStore.get(k),
+      (r) => serviceTimelineStore.upsert(r),
+      (a, b) => {
+        const { record, droppedItemTimeEdits } = mergeTimelineRecord(a as never, b as never);
+        if (droppedItemTimeEdits.length) {
+          const runs = droppedItemTimeEdits.map((e) => e.itemId + "#" + String(e.sequence));
+          itemTimeEditsDropped.push({ serviceKey: a.serviceKey, runs });
+          console.warn(
+            `[archive] import into ${scrub(a.serviceKey)}: ` +
+              `${scrub(droppedItemTimeEdits.length)} item time correction(s) had no run left to apply ` +
+              `to after the merge (${scrub(runs.join(", "))}) — dropped.`,
+          );
+        }
+        return record as never;
+      },
+    );
+  };
 
   // Raw files. A null dir means the service predates the archive and has none.
   // Merging unions whole rows, counting copies; replacing overwrites the file
   // outright. A service whose record is already the archive's takes only the
-  // files missing here and leaves every file it has alone: a stopped import
-  // wrote the records first, so this is what brings its files in on a retry.
+  // files missing here and leaves every file it has alone: a raw write that
+  // failed still wrote its service's records, so this is what brings that file
+  // in on a retry when it is missing. A service left out because it is
+  // recording fills nothing: admit refuses it.
   const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
-  const fillsOnly = (key: string) => !touchedKeys.has(key) && !contentDiffers(key);
+  const touchedKeys = new Set(touched.map((s) => s.serviceKey));
+  const fillsOnly = (key: string) => !wantedKeys.has(key) && !contentDiffers(key);
   /** Whether this import writes `dest`: the same test for the write and for what a stop left out. */
   const writes = async (key: string, dest: string) => touchedKeys.has(key) || (fillsOnly(key) && !(await fileExists(dest)));
   // s.dir is the manifest's claim: used only to match entry names; the
   // destination is recomputed by serviceDirName, so a crafted manifest cannot
   // walk out of the archive root.
   const namesOf = (s: (typeof services)[number]) => [...files.names()].filter((name) => name.startsWith(`archive/${s.dir}/`));
-  const rawServices = services.filter((s) => s.dir && (touchedKeys.has(s.serviceKey) || fillsOnly(s.serviceKey)));
   // Each service's folder is held while its files are written: a row the
   // recorder appended between the read of a file below and its write was
   // written over. One at a time, so a folder is held for its own files only.
   // Entries taken in hand, so a stop can say which were not.
   const attempted = new Set<string>();
+  /** The raw files of `s` this import writes and has not taken in hand. */
+  const notTaken = async (s: ArchiveServiceMeta): Promise<string[]> => {
+    const out: string[] = [];
+    for (const name of namesOf(s)) {
+      if (attempted.has(name)) continue;
+      const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
+      if (dest && (await writes(s.serviceKey, dest))) out.push(dest);
+    }
+    return out;
+  };
   let stopped: HoldStoppedError | null = null;
-  for (const s of rawServices) {
-    const names = namesOf(s);
-    const dirName = serviceDirName(s.serviceKey, s.serviceDate);
-    if (fillsOnly(s.serviceKey)) {
+  /** Identical services whose missing raw files were brought in. */
+  const filledKeys: string[] = [];
+  // Services the stop left with raw files to write: their records wait too.
+  const stoppedKeys = new Set<string>();
+  for (const s of services) {
+    const isTouched = touchedKeys.has(s.serviceKey);
+    if (!isTouched && !(s.dir && fillsOnly(s.serviceKey))) continue;
+    if (s.dir && !stopped) {
+      const names = namesOf(s);
+      const dirName = serviceDirName(s.serviceKey, s.serviceDate);
       // Held only when something is missing: a normal import of a service already here holds nothing.
-      let missing = false;
-      for (const name of names) {
-        const dest = rawDestination(name, dirName, true);
-        if (dest && (await writes(s.serviceKey, dest))) missing = true;
-      }
-      if (!missing) continue;
-    }
-    let filled = 0;
-    try {
-      await sampleArchive.withHold(
-        [dirName],
-        async () => {
-          for (const name of names) {
-            const dest = rawDestination(name, dirName);
-            if (!dest) {
-              attempted.add(name);
-              continue;
-            }
-            // Asked again under the hold: nothing can write the folder now.
-            if (!(await writes(s.serviceKey, dest))) continue;
-            // From the read of the file here to its rename, a row let in would be written over.
-            sampleArchive.beginWrite(dest);
-            attempted.add(name);
-            try {
-              await importRawFile(files, name, dest, merge.has(s.serviceKey));
-              if (fillsOnly(s.serviceKey)) filled++;
-            } catch (err) {
-              // Raw-file failures are returned, not thrown: records already landed.
-              const reason = replyText(errorMessage(err));
-              // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
-              // format string (a `%s` would consume the reason).
-              console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-              rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
-            } finally {
-              sampleArchive.endWrite();
-            }
+      const missing = isTouched || (await lacksARawFile(files, s));
+      // No await between the open check and withHold, which takes the hold before its first.
+      if (missing && admit(s)) {
+        let filled = 0;
+        try {
+          await sampleArchive.withHold(
+            [dirName],
+            async () => {
+              for (const name of names) {
+                const dest = rawDestination(name, dirName);
+                if (!dest) {
+                  attempted.add(name);
+                  continue;
+                }
+                // Asked again under the hold: nothing can write the folder now.
+                if (!(await writes(s.serviceKey, dest))) continue;
+                // From the read of the file here to its rename, a row let in would be written over.
+                sampleArchive.beginWrite(dest);
+                attempted.add(name);
+                // Under the hold: a write that fails leaves this file as it was (atomicWrite).
+                const keptHere = await fileExists(dest);
+                try {
+                  await importRawFile(files, name, dest, merge.has(s.serviceKey));
+                  if (!isTouched) filled++;
+                } catch (err) {
+                  // Raw-file failures are returned, not thrown: the import goes on to the records.
+                  const reason = replyText(errorMessage(err));
+                  // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
+                  // format string (a `%s` would consume the reason).
+                  console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
+                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
+                } finally {
+                  sampleArchive.endWrite();
+                }
+              }
+            },
+            { stoppedMessage: IMPORT_STOPPED, startBy: Date.now() + holdLimits.importServiceMs },
+          );
+        } catch (err) {
+          if (!(err instanceof HoldStoppedError)) throw err;
+          stopped = err;
+        } finally {
+          if (filled > 0) {
+            filledKeys.push(s.serviceKey);
+            console.log(
+              `[archive] import: brought in ${scrub(filled)} raw file(s) of ${scrub(s.serviceKey)} that were missing here; ` +
+                "its record was already the archive's, and the files it had were left as they are.",
+            );
           }
-        },
-        { stoppedMessage: IMPORT_STOPPED, startBy: Date.now() + holdLimits.importServiceMs },
-      );
-    } catch (err) {
-      if (!(err instanceof HoldStoppedError)) throw err;
-      stopped = err;
-      break;
-    } finally {
-      if (filled > 0) {
-        console.log(
-          `[archive] import: brought in ${scrub(filled)} raw file(s) of ${scrub(s.serviceKey)} that were missing here; ` +
-            "its record was already the archive's, and the files it had were left as they are.",
-        );
+        }
+      } else if (missing) {
+        continue; // left out: recording
       }
     }
-  }
-  if (stopped) {
-    // A recording outranked the import: every file it would have written and
-    // had not taken in hand is said, so importing the archive again brings
-    // them in. Records already landed.
-    for (const s of rawServices) {
-      for (const name of namesOf(s)) {
-        if (attempted.has(name)) continue;
-        const dest = rawDestination(name, serviceDirName(s.serviceKey, s.serviceDate));
-        if (dest && (await writes(s.serviceKey, dest))) {
+    if (stopped && s.dir && !leftOut.has(s.serviceKey)) {
+      // The stop leaves a service's records unwritten while any raw file it
+      // would write is not: written, they would match the archive's, and the
+      // retry would then take only the files missing here, leaving a file this
+      // machine already had unreplaced or unmerged. Unwritten, the retry finds
+      // the service still differing and redoes it whole in the same mode. Each
+      // such file is said. A write that FAILED is not this: its records land
+      // (above), so History shows the service and the panel says its samples
+      // are missing.
+      const left = await notTaken(s);
+      if (left.length > 0) {
+        // Not reached: a service that is recording now is left out, as it would have been.
+        if (!started.has(s.serviceKey) && leaveOutIfOpen(s)) continue;
+        for (const dest of left) {
           rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason: stopped.message, stopped: true });
         }
+        if (isTouched) stoppedKeys.add(s.serviceKey);
+        continue;
       }
     }
+    if (isTouched) await writeRecords(s);
   }
-
+  // A service whose recording opened since the plan, and that this import has
+  // not begun writing, is left out now, sessions and all; one it began
+  // writing is written whole. No await from here to addSessions' first.
+  for (const s of withSessions) if (!started.has(s.serviceKey) && !stoppedKeys.has(s.serviceKey)) leaveOutIfOpen(s);
+  const importedKeys = new Set(touched.map((s) => s.serviceKey).filter((k) => !leftOut.has(k) && !stoppedKeys.has(k)));
+  const listed = (keep: (k: string) => boolean) =>
+    services.filter((s) => keep(s.serviceKey) && !leftOut.has(s.serviceKey) && !stoppedKeys.has(s.serviceKey)).map((s) => s.serviceKey);
+  const added = listed(isNew);
+  const replaced = listed((k) => !isNew(k) && replace.has(k));
+  const merged = listed((k) => !isNew(k) && merge.has(k));
+  const skipped = listed((k) => !isNew(k) && !replace.has(k) && !merge.has(k));
   // Sessions dedupe on id, not serviceKey (one service can hold several). Call
   // addSessions once: addSession re-applies the cap per call.
-  const baptismSessionsAdded = await baptismStore.addSessions(freshSessions);
+  // A left-out service's sessions are left out with it, and a stopped one's
+  // come with the retry that writes its records.
+  const sessionsToAdd = freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? ""));
+  // What the write added, not what was asked: a session recorded here since the plan is not added again.
+  let sessionsAdded: BaptismSession[] = [];
+  const baptismSessionsAdded = await baptismStore.addSessions(sessionsToAdd, (added) => (sessionsAdded = added));
+  // One line per import: the services left out are each named above, with why.
+  const sessionsLeftOut = [...leftOut.values()].reduce((n, o) => n + o.newBaptismSessions, 0);
+  if (baptismSessionsAdded > 0) {
+    const keyed = sessionsAdded.filter((x) => x.serviceKey);
+    const services = `of ${scrub(new Set(keyed.map((x) => x.serviceKey)).size)} service(s)`;
+    const keyless = sessionsAdded.length - keyed.length;
+    // A session with no service key is not called a service.
+    const what =
+      keyless === 0
+        ? ` ${services}`
+        : `: ${[keyed.length > 0 && `${scrub(keyed.length)} ${services}`, `${scrub(keyless)} with no service`].filter(Boolean).join(", ")}`;
+    console.log(
+      `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s)${scrub(what)}` +
+        (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services whose recording is open (each named above).` : "."),
+    );
+  }
 
   // The boot repair ran before these records were here. Its failure is
   // returned, not thrown: the import itself has landed.
   let gapsRepaired: string[] = [];
   let gapRepairFailed: string | null = null;
   try {
-    const repair = await repairArrivedRecords(touchedKeys);
+    const repair = await repairArrivedRecords(importedKeys);
     gapsRepaired = repair.repaired;
     if (repair.waiting) gapRepairFailed = repair.waiting;
     else if (repair.failed.length) gapRepairFailed = `could not save ${repair.failed.length} repaired record(s)`;
@@ -838,7 +1075,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const openRecordsClosed = new Set<string>();
   let openCloseFailed: string | null = null;
   try {
-    const { closed, failed } = await closeOpenRecords({ only: touchedKeys, held: heldByRecorder });
+    const { closed, failed } = await closeOpenRecords({ only: importedKeys, held: heldByRecorder });
     for (const c of closed) {
       openRecordsClosed.add(c.serviceKey);
       console.log(
@@ -862,7 +1099,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const withAttendance = new Set((await attendanceStore.list()).map((r) => r.serviceKey));
   const splOnlyServices = (await splHistoryStore.list())
     .map((r) => r.serviceKey)
-    .filter((k) => touchedKeys.has(k) && !withTimeline.has(k) && !withAttendance.has(k));
+    .filter((k) => importedKeys.has(k) && !withTimeline.has(k) && !withAttendance.has(k));
   if (splOnlyServices.length > 0) {
     console.log(
       `[archive] import: ${scrub(splOnlyServices.length)} service(s) hold sound-level readings only, ` +
@@ -875,8 +1112,10 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     skipped,
     merged,
     replaced,
+    leftOut: [...leftOut.values()],
     baptismSessionsAdded,
     rawFilesFailed,
+    stoppedServices: [...stoppedKeys],
     recordsFlagged: bundle.flagged,
     samplesLeftOut,
     itemTimeEditsDropped,
@@ -886,5 +1125,6 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     openRecordsClosed: [...openRecordsClosed],
     openCloseFailed: openCloseFailed && replyText(openCloseFailed),
     splOnlyServices,
+    filled: filledKeys,
   };
 }
