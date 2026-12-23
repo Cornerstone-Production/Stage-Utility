@@ -353,7 +353,8 @@ the good entries in use and the bad one:
 - **left out** of the page, the panel and everything that sends,
 - **named once** on `/log` under the store's tag, with the file, its place in the
   list, its id and name when it has them, and what is wrong with it (said again
-  only when the file holds a different set),
+  only when the file holds a different set). Its content is never shown, on any
+  line or in any reply: it may hold anything, a password included,
 - **kept in the file as it is**, at the place it held. Every save of that list
   writes it back, so nothing is lost until you fix or delete it by hand.
 
@@ -375,9 +376,11 @@ and the restore names it on a notice that stays until it is read, apart from the
 red list of what a restore left out (`osc-targets.json: kept as it is, and read
 by nothing until it is fixed or removed: entry 2 …`): the restored server skips,
 names and keeps it exactly as this one does. A restore never fills in a missing
-`config`, and an entry bad in a way its store does not keep aside (a target
-whose name is not text, a rule whose trigger is not an object) still refuses
-the restore, naming it.
+`config`. It drops a credential from a kept wireless connection or video feed,
+as it drops every credential a backup carries, since those files never hold one.
+An entry bad in a way its store does not keep aside (a target whose name is not
+text, a rule whose trigger is not an object) still refuses the restore, naming
+it.
 
 ### When an integration does not start
 

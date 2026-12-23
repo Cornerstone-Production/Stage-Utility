@@ -62,8 +62,13 @@ export function restoredAround(area: string, what: string, value: unknown, outco
   }
 }
 
+/** Passed as a value a line must not show: a kept entry, which may hold
+ *  anything, a password included. It is named by place, id and name instead. */
+export const NOT_SHOWN = Symbol("not shown");
+
 /** A bad field's value as a restore line shows it: "was <its JSON, cut>", or "is missing". */
 export function heldText(value: unknown): string {
+  if (value === NOT_SHOWN) return "(content not shown)";
   let shown: string;
   try {
     shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
@@ -262,14 +267,18 @@ export function restoreKept(
   problem: EntryProblem,
   keptAsIs: (sentence: string) => void,
   check: (entry: unknown, i: number) => unknown,
+  withoutCredentials?: (entry: unknown) => unknown,
 ): unknown[] {
   const kept = unreadIn(list, problem);
   if (kept.length > 0 && !checkingOnDisk) {
-    for (const k of kept) restoredAround(area, `${file} entry ${k.at + 1}`, k.entry, `kept as it is; nothing reads it (${k.why})`);
+    // Named by place, id and name, never shown: it may hold anything.
+    for (const k of kept) restoredAround(area, `${file} ${describeKept([k])}`, NOT_SHOWN, "kept as it is; nothing reads it");
     keptAsIs(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
   }
   const at = new Set(kept.map((k) => k.at));
-  return list.map((entry, i) => (at.has(i) ? entry : check(entry, i)));
+  // A store that keeps credentials out of its file (`withoutCredentials`) gets a
+  // kept entry with them dropped, as a restore drops every credential it carries.
+  return list.map((entry, i) => (!at.has(i) ? check(entry, i) : withoutCredentials ? withoutCredentials(entry) : entry));
 }
 
 /** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
@@ -286,12 +295,13 @@ export function targetEntries(
   file: string,
   keptAsIs: (sentence: string) => void,
   each: (t: Record<string, unknown>, i: number) => unknown = (t) => t,
+  withoutCredentials?: (entry: unknown) => unknown,
 ): unknown[] {
   const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, keptAsIs, (entry, i) => {
     const t = asObject(entry, `${what} entry ${i + 1}`);
     required(t.name, "string", `${what} entry ${i + 1}'s name`);
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
     return each(fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome)), i);
-  });
+  }, withoutCredentials);
   return list;
 }

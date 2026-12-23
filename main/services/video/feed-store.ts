@@ -54,6 +54,11 @@ const restoreCheck = checked((raw, _leaveOut, kept) => {
     // kind that takes none left out): the address becomes part of a command line.
     const { audioConversion: _conversion, audioSourceUrl: _audioUrl, ...rest } = stored;
     return { ...rest, name: parsed.name, source: parsed.source, ...audioFieldsOf(parsed) };
+  }, (entry) => {
+    // A kept feed with its password dropped, as a valid one's is: never in the file.
+    if (!isRecord(entry)) return entry;
+    const { password: _password, ...rest } = entry;
+    return rest;
   });
   if (feeds.length > MAX_FEEDS) restoredAround("video", "the video feeds", `${feeds.length} feeds`, `more than ${MAX_FEEDS}; all kept, and no feed can be added until some are removed`);
   if (file.ports === undefined) return { ...file, feeds };

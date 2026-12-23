@@ -6,7 +6,8 @@ import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificat
 import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { checked, optional, targetEntries } from "./restore-check.js";
 import { WIRELESS_CONFIG_RULES, storedTargetProblem } from "./target-list.js";
-import { splitConfig } from "./wireless-credentials.js";
+import { allCredentialKeys, splitConfig } from "./wireless-credentials.js";
+import { isRecord } from "../types/is-record.js";
 
 export interface WirelessConnectionConfig {
   id: string;
@@ -27,6 +28,18 @@ export interface WirelessConnectionConfig {
  */
 const FILE = "wireless-connections.json";
 
+/**
+ * A connection a restore takes as it is (kept aside: no id, or no config) with
+ * every credential dropped, wherever it sits, as a restore drops a valid one's:
+ * the file never holds one, and a restore cannot write secrets.bin.
+ */
+function keptWithoutCredentials(entry: unknown): unknown {
+  if (!isRecord(entry)) return entry;
+  const keys = new Set(allCredentialKeys());
+  const top = Object.fromEntries(Object.entries(entry).filter(([k]) => !keys.has(k)));
+  return isRecord(entry.config) ? { ...top, config: splitConfig(entry.config).safe } : top;
+}
+
 export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [], "config", {
   keep: keepUnreadableEntries(FILE, "wireless", storedTargetProblem),
   // PATCH /api/wireless/connections/:id: a text name and provider, a boolean
@@ -46,6 +59,6 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [],
       if (tlsPin === undefined) return entry;
       const pin = pinFromStored(tlsPin);
       return { ...entry, tlsPin: pin ? toStoredPin(pin) : tlsPin };
-    }),
+    }, keptWithoutCredentials),
   ),
 });

@@ -10,11 +10,11 @@ import { isDisplayKind, isLayoutRev, isLayoutShape, isSlotsLayoutValue, layoutRe
 import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { fitOneLine, isOneLine } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
-import { asArray, checked, fitRestoredName, restoredAround, type RestoreSay } from "./restore-check.js";
+import { asArray, checked, fitRestoredName, NOT_SHOWN, restoredAround, type RestoreSay } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
-import { idProblem } from "./kept-entries.js";
+import { describeKept, idProblem } from "./kept-entries.js";
 
 /**
  * A restored views.json, read through the legacy-field adoption a load applies,
@@ -41,7 +41,8 @@ export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence:
   // store (isViewEntry), as a load of the same file keeps it: one never refuses
   // a whole backup.
   views.forEach((v, i) => {
-    if (!isViewEntry(v)) say(`views.json entry ${i + 1}`, v, "kept as it is; it is not a view, and nothing reads it");
+    // Named, never shown: it may hold anything.
+    if (!isViewEntry(v)) say(`views.json ${describeKept([{ at: i, entry: v, why: viewProblem(v)! }])}`, NOT_SHOWN, "kept as it is; it is not a view, and nothing reads it");
   });
   // Every other field a save would refuse is restored as a load reads it: a
   // field the reader cannot use is dropped back to its default, and an entry no
