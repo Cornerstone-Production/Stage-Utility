@@ -251,6 +251,105 @@ describe("a view that could not be read", () => {
   });
 });
 
+describe("a view that keeps failing", () => {
+  /** One background tick: its read, then the report that follows it. */
+  async function tick(): Promise<void> {
+    calendarBroadcaster.refreshInBackground("timer");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it("says so once per outage and again when it reads, not on every tick", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    // Its own view id: the broadcaster is a singleton and earlier tests failed v-cal.
+    (stageController as unknown as { state: { views: View[] } }).state = {
+      ...stageController.getState(),
+      views: [{ id: "v-flaky", name: "Flaky", kind: "calendar", createdAt: "" }] as View[],
+    };
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    for (let i = 0; i < 5; i++) await tick();
+    const said = lines.filter((l) => l.includes("could not be refreshed"));
+    assert.equal(said.length, 1, `five failing ticks wrote ${said.length} lines: ${JSON.stringify(said)}`);
+
+    // The outage settles over two ticks, so move the clock past that before the view reads again.
+    answer = () => grid([]);
+    t.mock.method(Date, "now", (() => {
+      const real = Date.now();
+      return () => real + 10 * 60_000;
+    })());
+    await tick();
+    const back = lines.filter((l) => l.includes("refreshes again"));
+    assert.equal(back.length, 1, `recovery lines: ${JSON.stringify(back)}`);
+    assert.match(back[0], /after 5 failed attempts/);
+  });
+});
+
+describe("a view's outage record", () => {
+  async function tick(): Promise<void> {
+    calendarBroadcaster.refreshInBackground("timer");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const setViews = (views: View[]): void => {
+    (stageController as unknown as { state: { views: View[] } }).state = { ...stageController.getState(), views };
+  };
+
+  it("is dropped with the view, so one switched back to a calendar starts a new outage", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const calendar = { id: "v-switched", name: "Switched", kind: "calendar", createdAt: "" } as View;
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    setViews([calendar]);
+    await tick();
+    setViews([]);
+    await tick();
+    setViews([calendar]);
+    await tick();
+    const said = lines.filter((l) => l.includes("v-switched") && l.includes("could not be refreshed"));
+    assert.equal(said.length, 2, `a returning view's first failure was hidden by its old outage: ${JSON.stringify(said)}`);
+    assert.ok(!said.some((l) => l.includes("still failing")), `a returning view read as a continuing outage: ${JSON.stringify(said)}`);
+  });
+
+  it("is written once when two refreshes fold into one pass", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    setViews([{ id: "v-folded", name: "Folded", kind: "calendar", createdAt: "" } as View]);
+    // The first pass reads, the folded one fails: both callers get that pass's failures.
+    let pass = 0;
+    answer = () => {
+      if (pass++ === 0) return grid([]);
+      throw new Error("planning center unreachable");
+    };
+    calendarBroadcaster.refreshInBackground("one");
+    calendarBroadcaster.refreshInBackground("two");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+    const said = lines.filter((l) => l.includes("v-folded") && l.includes("could not be refreshed"));
+    assert.equal(said.length, 1, `folded callers wrote ${said.length} lines: ${JSON.stringify(said)}`);
+  });
+});
+
+describe("an outage that spans folded passes", () => {
+  it("is written at least once, not swallowed by the pass that is not returned", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    (stageController as unknown as { state: { views: View[] } }).state = {
+      ...stageController.getState(),
+      views: [{ id: "v-always", name: "Always", kind: "calendar", createdAt: "" }] as View[],
+    };
+    answer = () => {
+      throw new Error("planning center unreachable");
+    };
+    calendarBroadcaster.refreshInBackground("one");
+    calendarBroadcaster.refreshInBackground("two");
+    await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
+    await new Promise((resolve) => setImmediate(resolve));
+    const said = lines.filter((l) => l.includes("v-always") && l.includes("could not be refreshed"));
+    assert.ok(said.length >= 1, "a view failing on both folded passes wrote nothing");
+  });
+});
+
 describe("two refreshes at once", () => {
   it("THE GUARD: the wall does not revert to what the slower read saw", async () => {
     // The settings picker fires a forced refresh per toggle and does not wait

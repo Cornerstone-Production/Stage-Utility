@@ -28,6 +28,7 @@ fs.writeFileSync(
     // Not an object at all. Kept in the file like the others, and — this is the
     // fix — NAMED in the log rather than skipped in silence.
     "just a string",
+    null,
     { id: "d", date: "2026-05-10", label: "Summer\nseries", serviceTypeId: "weekend" },
   ]),
 );
@@ -60,6 +61,12 @@ describe("reading the list", () => {
       ],
       "an operator looking for a mark that never appeared must have something to read",
     );
+  });
+
+  test("a row that is not an entry is not quoted as a label named after its value", () => {
+    const lines = logged.filter((l) => l.startsWith("[history] a milestone entry"));
+    assert.deepEqual(lines, ["[history] a milestone entry with no label has no valid date, skipped"]);
+    assert.equal(logged.filter((l) => l.includes('milestone "null"')).length, 0);
   });
 
   test("a label is scrubbed before it reaches the log", () => {
@@ -197,23 +204,23 @@ describe("a row this module cannot read", () => {
     // unreadable one and the log line naming it stopped appearing. Deleting an
     // operator's data to tidy something up is not a thing this repo does.
     const file = path.join(DATA, "history-milestones.json");
-    const before = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: string; date?: string }[];
+    const before = JSON.parse(fs.readFileSync(file, "utf8")) as ({ id?: string; date?: string } | null)[];
     assert.deepEqual(
-      before.filter((r) => r.date === "2026-02-31" || r.date === "sometime in the spring").length,
+      before.filter((r) => r?.date === "2026-02-31" || r?.date === "sometime in the spring").length,
       2,
       "the fixture's two unreadable rows are not in the file to begin with",
     );
 
     await historyMilestonesStore.save({ date: "2026-07-04", label: "Independence", serviceTypeId: null });
 
-    const after = JSON.parse(fs.readFileSync(file, "utf8")) as { id?: string; date?: string; label?: string }[];
+    const after = JSON.parse(fs.readFileSync(file, "utf8")) as ({ id?: string; date?: string; label?: string } | null)[];
     assert.ok(Array.isArray(after));
     assert.deepEqual(
-      after.filter((r) => r.date === "2026-02-31" || r.date === "sometime in the spring").map((r) => r.label).sort(),
+      after.filter((r) => r?.date === "2026-02-31" || r?.date === "sometime in the spring").map((r) => r?.label).sort(),
       ["Kickoff", "Two services"],
       "an unreadable row was dropped from the file by a save that had nothing to do with it",
     );
-    assert.ok(after.some((r) => r.label === "Independence"), "the new one did not land");
+    assert.ok(after.some((r) => r?.label === "Independence"), "the new one did not land");
     // And it is still skipped on the way back IN, so it does not start drawing.
     assert.equal(historyMilestonesStore.all().some((m) => m.label === "Two services"), false);
   });
