@@ -411,6 +411,21 @@ describe("a pair's state variable", () => {
   });
 });
 
+describe("a pair's state variable typed as only spaces", () => {
+  test("clears the whole binding, values included, not just the variable", async () => {
+    RULES = [cue("projectors_on", { says: "the projectors on", stateOnValue: "ON", stateOffValue: "OFF" }), cue("projectors_off")];
+    await mount();
+    await openPair("the projectors");
+    await typeIn(field("State variable"), "   ", "State variable");
+    await press(button("Save"), "Save");
+    const on = JSON.parse(String(writes()[0]?.body)) as Patch;
+    assert.deepEqual(
+      [on.trigger?.params.stateVariable, on.trigger?.params.stateOnValue, on.trigger?.params.stateOffValue],
+      ["", "", ""],
+    );
+  });
+});
+
 describe("the Voice chip on a pair row", () => {
   const voiceChips = (pair: string): number =>
     document.querySelector(`[aria-label="${pair} pair"]`)?.parentElement?.querySelectorAll('[data-command-badge="voice"]').length ?? -1;
