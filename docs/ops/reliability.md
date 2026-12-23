@@ -403,8 +403,9 @@ the good entries in use and the bad one:
 - **left out** of the page, the panel and everything that sends,
 - **named once** on `/log` under the store's tag, with the file, its place in the
   list, its id and name when it has them, and what is wrong with it (said again
-  only when the file holds a different set). Its content is never shown, on any
-  line or in any reply: it may hold anything, a password included,
+  only when the file holds a different set). Its id and name are shown, when they
+  are text, cut and with any user and password an address in them carries taken
+  out, so you can tell which entry it is; the rest of what it holds is not,
 - **kept in the file as it is**, at the place it held. Every save of that list
   writes it back, so nothing is lost until you fix or delete it by hand.
 
@@ -435,8 +436,14 @@ kept entry in either is left out of the restore and named on the red list
 from a backup and an entry it cannot read may hold one: entry 2 …`); the rest of
 the backup restores. A restore never fills in a missing `config`. An entry bad
 in a way its store does not keep aside (a target whose name is not text, a rule
-whose trigger is not an object) still refuses the restore, naming it. No line or
-reply shows what an entry holds: each names it by its place, id and name.
+whose trigger is not an object) still refuses the restore, naming it.
+
+For OSC, RossTalk and wireless targets, rules, saved colours, followed teams,
+screens, video feeds, views, accepted host names, saved layouts and groups,
+History milestones, notes, the context bar, messaging and ServiceCue layouts,
+every line and reply about an entry it cannot read, at a start, on a save, in a
+backup and on a restore, shows its place, id and name and nothing else of it.
+Other files are not yet held to that.
 
 ### When an integration does not start
 
