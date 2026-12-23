@@ -136,6 +136,7 @@ describe("a Shure receiver's reconnect back-off", () => {
     await refuse(p);
     const dials = seen.dials;
     await p.disconnect();
+    assert.equal(p.retryNow(), false, "disconnect() left a retry queued");
     mock.timers.tick(24 * HOUR);
     await turn();
     assert.equal(seen.dials, dials, "a retry dialled after disconnect()");
@@ -274,6 +275,7 @@ for (const kind of SENNHEISER) {
       p.retry();
       Object.assign(p, { [kind.opener]: () => (opens += 1) });
       await p.disconnect();
+      assert.equal(p.retryNow(), false, "disconnect() left a retry queued");
       mock.timers.tick(24 * HOUR);
       assert.equal(opens, 0, "a retry ran after disconnect()");
       p.retry();
