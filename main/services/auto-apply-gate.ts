@@ -18,8 +18,8 @@ export interface AutoApplyInput {
   owed: boolean;
   /** The release on offer is one whose update failed (availability.ts retryHeld): only the operator tries it again. */
   retryHeld: boolean;
-  /** GitHub's releases list cannot be read now: nothing is applied, confirmed earlier or not. */
-  releasesUnread: boolean;
+  /** The last check could not be completed (UpdateStatus.checkIncomplete): nothing is applied, confirmed earlier or not. */
+  checkIncomplete: boolean;
   /** `now` in the app's time zone. */
   now: Pick<ZonedParts, "weekday" | "hour">;
 }
@@ -28,13 +28,13 @@ export interface AutoApplyInput {
  *  "failed": the release it would apply already failed to install. Those two and
  *  "live" are the declines worth a log line; the rest are the schedule doing its
  *  job. `late`: an owed update applying outside its scheduled hour. */
-export type AutoApplyDecision = { apply: true; late?: true } | { apply: false; why: "off" | "unread" | "schedule" | "failed" | "live" | "window" };
+export type AutoApplyDecision = { apply: true; late?: true } | { apply: false; why: "off" | "incomplete" | "schedule" | "failed" | "live" | "window" };
 
 export function autoApplyDecision(input: AutoApplyInput): AutoApplyDecision {
   const { cfg, now } = input;
   if (cfg.mode === "manual" || input.behind <= 0 || input.updating) return { apply: false, why: "off" };
   // Said once by the updater when the list stops answering, not per decline here.
-  if (input.releasesUnread) return { apply: false, why: "unread" };
+  if (input.checkIncomplete) return { apply: false, why: "incomplete" };
   const scheduled = (cfg.dayOfWeek == null || now.weekday === cfg.dayOfWeek) && now.hour === cfg.hour;
   if (!scheduled && !input.owed) return { apply: false, why: "schedule" };
   // A build that fails every time must not be rebuilt every week. A newer release is not held.

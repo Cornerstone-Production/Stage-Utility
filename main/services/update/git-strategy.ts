@@ -14,6 +14,9 @@ import { CHANGELOG_CAP, NOTES_CAP, type ReleaseInfo } from "./release-check.js";
 import { mergeReleaseSections, parseReleaseIntro, parseReleaseSections, type ReleaseSection } from "./release-notes.js";
 import type { ApplyOptions, SpawnPlan, UpdateStrategy } from "./strategy.js";
 
+/** The fetch of a track's tags failed: what the check knows about the release tags is the last check's. */
+export class TagFetchError extends Error {}
+
 export class GitStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "git";
 
@@ -242,7 +245,7 @@ export class CheckoutCheck {
    * side track can all be another track's): looked up by its tag, one request per
    * check for that tag alone. Found, it is confirmed; not found, it is returned,
    * for the panel to name, and said once on [updater]. A lookup that fails is the
-   * Updater's to say (releasesUnreadable), and leaves it neither.
+   * Updater's to say (checkIncomplete), and leaves it neither.
    */
   private async confirmNewest(tags: string[], branch: string, currentTag: string | null): Promise<string | null> {
     const newest = latestOnTrack(tags, branch);
@@ -289,7 +292,9 @@ export class CheckoutCheck {
    * until it lands in beta's history. `lenient` reads a failed listing as none.
    */
   private async trackTags(branch: string, lenient: boolean): Promise<string[]> {
-    await this.io.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000);
+    await this.io.git(["fetch", "--quiet", "--tags", "--force", "origin", branch], 90_000).catch((err: unknown) => {
+      throw new TagFetchError(errorMessage(err), { cause: err });
+    });
     const list = this.io.git(["tag", "--list", "v[0-9]*", "--merged", `origin/${branch}`]);
     return (await (lenient ? list.catch(() => "") : list))
       .split("\n")

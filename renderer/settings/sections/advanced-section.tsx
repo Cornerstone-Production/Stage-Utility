@@ -262,7 +262,7 @@ function UpdateProgress({ step }: { step: UpdateStatus["step"] }) {
 // whole AdvancedSection needs a full StageState it has no opinion about.
 /** Why GitHub's releases cannot be read, in the operator's words: the cause the
  *  server read, never its error text. */
-function unreadWhy(u: NonNullable<UpdateStatus["releasesUnreadable"]>): string {
+function unreadWhy(u: NonNullable<UpdateStatus["checkIncomplete"]>): string {
   switch (u.cause) {
     case "no-answer":
       return "GitHub did not answer.";
@@ -272,6 +272,10 @@ function unreadWhy(u: NonNullable<UpdateStatus["releasesUnreadable"]>): string {
       return "GitHub is limiting requests from this network; it will be tried again.";
     case "unreadable":
       return "GitHub's answer could not be read.";
+    case "fetch":
+      return "the release tags could not be fetched.";
+    case "check":
+      return "the update check failed.";
   }
 }
 
@@ -317,7 +321,7 @@ export function UpdatesPanel({
   const offered = available > 0 || tryAgain;
   const running = s ? (s.currentTag ?? `v${s.version}`) : null;
   // GitHub's releases list cannot be read: nothing new can be offered, so "Up to date" would be a guess.
-  const unread = s?.releasesUnreadable ?? null;
+  const unread = s?.checkIncomplete ?? null;
   // Merged but not yet released — CI still running, or red. Only worth saying when
   // there is nothing to install, otherwise it competes with the update itself.
   const unreleased = s?.tagBased ? (s.unreleasedCommits ?? 0) : 0;
@@ -613,10 +617,10 @@ export function UpdatesPanel({
               {unread && !updating ? (
                 <p className="mt-1 text-caption2 text-gray-9">
                   Updates can&apos;t be checked right now: {unreadWhy(unread)}{" "}
-                  {unread.lastReadAt ? (
-                    <>It last answered <span className="font-mono">{formatDateTime(unread.lastReadAt)}</span>.</>
+                  {unread.lastCompleteAt ? (
+                    <>The last complete check was <span className="font-mono">{formatDateTime(unread.lastCompleteAt)}</span>.</>
                   ) : (
-                    "It has not answered since the server started."
+                    "No check has completed since the server started."
                   )}
                 </p>
               ) : null}
@@ -1516,7 +1520,7 @@ export function AdvancedSection({
       ? updateStatus.tagBased && updateStatus.targetTag
         ? `${updateStatus.targetTag} available`
         : `${plural(available, "update")} available`
-      : `${updateStatus.releasesUnreadable ? "Can't check for updates" : updateStatus.unpublishedTag ? "Nothing to install yet" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
+      : `${updateStatus.checkIncomplete ? "Can't check for updates" : updateStatus.unpublishedTag ? "Nothing to install yet" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
 
   /** What each card draws, given the rows it is asked to show. Every card on the page is here. */
   const bodies: Record<AdvancedCardKey, (show: ShowRow, title: ReactNode, flashId?: string) => ReactNode> = {

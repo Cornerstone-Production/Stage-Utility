@@ -395,15 +395,19 @@ export interface UpdateStatus {
    *  published release for (looked up by its tag when the list's page does not
    *  show it). Not offered; the panel names it. Absent otherwise. */
   unpublishedTag?: string;
-  /** While GitHub's releases list cannot be read: nothing it has not confirmed is
-   *  offered, and the schedule applies nothing. `lastReadAt` is the last time it
-   *  answered, null when it has not since the server started. Absent otherwise. */
-  releasesUnreadable?: {
+  /** The last update check could not be completed: a fetch of the tags, a read of
+   *  GitHub's releases (the list, or one release by its tag), or anything else the
+   *  check threw. While it is set nothing the check has not confirmed is offered, and
+   *  the schedule applies nothing: the one fact the auto-apply gate reads.
+   *  `lastCompleteAt` is when a check last completed, null when none has since the
+   *  server started. Absent otherwise. */
+  checkIncomplete?: {
     since: string;
-    lastReadAt: string | null;
-    /** Why, as the panel words it: no answer in time or no connection, an error
-     *  status (`status`, the code alone), a rate limit, or an answer that is not the list. */
-    cause: "no-answer" | "error" | "rate-limit" | "unreadable";
+    lastCompleteAt: string | null;
+    /** Why, as the panel words it: from GitHub, no answer in time or no connection,
+     *  an error status (`status`, the code alone), a rate limit, or an answer that is
+     *  not what was asked for; the fetch of the tags; or the check failing otherwise. */
+    cause: "no-answer" | "error" | "rate-limit" | "unreadable" | "fetch" | "check";
     status?: number;
   };
   /** Non-null when the last check failed (e.g. no network). */

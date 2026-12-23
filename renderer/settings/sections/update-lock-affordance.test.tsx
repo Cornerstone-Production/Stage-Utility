@@ -505,13 +505,13 @@ describe("after a failed update", () => {
 // While GitHub's releases list cannot be read the server offers nothing new and
 // keeps what it had confirmed; the panel says it cannot check, and when it last could.
 describe("while GitHub's releases cannot be read", () => {
-  const unread = { restartPending: false, releasesUnreadable: { since: "2020-01-02T04:00:00.000Z", lastReadAt: "2020-01-02T03:00:00.000Z", cause: "no-answer" } } satisfies Partial<UpdateStatus>;
+  const unread = { restartPending: false, checkIncomplete: { since: "2020-01-02T04:00:00.000Z", lastCompleteAt: "2020-01-02T03:00:00.000Z", cause: "no-answer" } } satisfies Partial<UpdateStatus>;
 
   test("says updates cannot be checked, and when GitHub last answered, instead of Up to date", async () => {
     await mount({ ...unread, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
     const text = document.body.textContent ?? "";
     assert.match(text, /Can't check for updates/);
-    assert.match(text, /Updates can't be checked right now: GitHub did not answer\. It last answered .+\./);
+    assert.match(text, /Updates can't be checked right now: GitHub did not answer\. The last complete check was .+\./);
     assert.doesNotMatch(text, /Up to date|You're on the latest release/);
     assert.equal(button("Update now").disabled, true, "offered an update nothing confirmed");
   });
@@ -522,10 +522,12 @@ describe("while GitHub's releases cannot be read", () => {
       [{ cause: "error", status: 503 }, "GitHub answered with an error (503)."],
       [{ cause: "rate-limit" }, "GitHub is limiting requests from this network; it will be tried again."],
       [{ cause: "unreadable" }, "GitHub's answer could not be read."],
+      [{ cause: "fetch" }, "the release tags could not be fetched."],
+      [{ cause: "check" }, "the update check failed."],
     ] as const;
     for (const [why, said] of causes) {
       cleanup();
-      await mount({ ...unread, releasesUnreadable: { ...unread.releasesUnreadable, ...why } });
+      await mount({ ...unread, checkIncomplete: { ...unread.checkIncomplete, ...why } });
       assert.ok((document.body.textContent ?? "").includes(`Updates can't be checked right now: ${said}`), `${why.cause}: ${document.body.textContent}`);
     }
   });
@@ -536,10 +538,10 @@ describe("while GitHub's releases cannot be read", () => {
     assert.equal(button("Update now").disabled, false);
   });
 
-  test("after a restart with GitHub unreadable, says it has not answered since", async () => {
+  test("after a restart with GitHub unreadable, says no check has completed since", async () => {
     // Tags past the running release are not "merged and not yet released": they may be released; nothing can tell.
-    await mount({ ...unread, releasesUnreadable: { since: "2020-01-02T04:00:00.000Z", lastReadAt: null, cause: "no-answer" }, releasesBehind: 0, behind: 0, unreleasedCommits: 2 });
-    assert.match(document.body.textContent ?? "", /It has not answered since the server started\./);
+    await mount({ ...unread, checkIncomplete: { since: "2020-01-02T04:00:00.000Z", lastCompleteAt: null, cause: "no-answer" }, releasesBehind: 0, behind: 0, unreleasedCommits: 2 });
+    assert.match(document.body.textContent ?? "", /No check has completed since the server started\./);
     assert.doesNotMatch(document.body.textContent ?? "", /not yet released/, "unconfirmed releases read as unreleased commits");
   });
 });

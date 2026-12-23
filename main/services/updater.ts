@@ -38,7 +38,7 @@ import { serverPort } from "./server-port.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
 import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
-import { CheckoutCheck } from "./update/git-strategy.js";
+import { CheckoutCheck, TagFetchError } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
 import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
@@ -85,6 +85,21 @@ interface UpdaterDeps extends RunDeps {
    *  production uses the checkout at the app root. */
   pinned?: PinnedDeps;
 }
+
+interface CheckStamp {
+  at: string | null;
+  failure?: { cause: NonNullable<UpdateStatus["checkIncomplete"]>["cause"]; status?: number; text: string };
+}
+
+/** What could not be done, for the [updater] line said when a check first fails. */
+const CANNOT_CHECK: Record<NonNullable<UpdateStatus["checkIncomplete"]>["cause"], string> = {
+  "no-answer": "GitHub's releases could not be read; nothing new is offered until they can",
+  error: "GitHub's releases could not be read; nothing new is offered until they can",
+  "rate-limit": "GitHub's releases could not be read; nothing new is offered until they can",
+  unreadable: "GitHub's releases could not be read; nothing new is offered until they can",
+  fetch: "the release tags could not be fetched; nothing new is offered until they can",
+  check: "the update check failed; nothing new is offered until one completes",
+};
 
 export class Updater {
   /** How this copy was installed, and the strategy that updates it: fixed for
@@ -206,13 +221,16 @@ export class Updater {
     return stdout.trim();
   }
 
-  /** GitHub's releases list could not be read at the last try: since when, and when it last could. */
-  private releasesUnreadable: UpdateStatus["releasesUnreadable"] = undefined;
-  private releasesReadAt: string | null = null;
+  /** The last check could not be completed: since when, why, and when one last was.
+   *  The one fact the schedule reads to apply nothing (auto-apply-gate.ts). */
+  private checkIncomplete: UpdateStatus["checkIncomplete"] = undefined;
+  private lastCompleteAt: string | null = null;
   /** The one time a check stamps everything it learns with, while it runs: taken at
    *  its first read of GitHub (or its end, when it reads none), so when it read the
-   *  releases and when it checked are the same moment, not two clocks. */
-  private checkStamp: { at: string | null } | null = null;
+   *  releases and when it checked are the same moment, not two clocks. And the first
+   *  thing that failed in it, which decides, once the check is over, whether updates
+   *  could be checked. */
+  private checkStamp: CheckStamp | null = null;
 
   /** Now, as the running check's stamp when there is one. */
   private stampNow(): string {
@@ -220,12 +238,7 @@ export class Updater {
     return this.checkStamp ? (this.checkStamp.at ??= now()) : now();
   }
 
-  /**
-   * Every read of GitHub's releases, the check's and a track switch's. Whether it
-   * can be read is a state, said on [updater] when it changes, never per check:
-   * while it cannot, the check offers nothing it has not confirmed and the schedule
-   * applies nothing.
-   */
+  /** Every read of GitHub's releases: the list, and one release by its tag. */
   private fetchReleases(): Promise<ReleaseInfo[]> {
     return this.readGitHub(() => (this.deps.fetchReleases ?? fetchReleases)());
   }
@@ -237,25 +250,35 @@ export class Updater {
     return this.readGitHub(() => (fromSeam ?? fetchReleaseByTag)(tag));
   }
 
+  /** A read inside a check notes its failure for the check to decide on (noteCheck);
+   *  one outside a check (a track switch's) changes no state. */
   private async readGitHub<T>(read: () => Promise<T>): Promise<T> {
-    let releases: T;
     try {
-      releases = await read();
+      return await read();
     } catch (err) {
-      const why = readFailureOf(err);
-      if (!this.releasesUnreadable) {
-        logUpdateEvent(`cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can — ${scrubCause(errorMessage(err))}`);
-      }
-      // The cause shown is the latest one; the line above is said once per outage.
-      this.releasesUnreadable = { since: this.releasesUnreadable?.since ?? this.stampNow(), lastReadAt: this.releasesReadAt, ...why };
+      if (this.checkStamp) this.checkStamp.failure ??= { ...readFailureOf(err), text: errorMessage(err) };
       throw err;
     }
-    this.releasesReadAt = this.stampNow();
-    if (this.releasesUnreadable) {
-      this.releasesUnreadable = undefined;
-      logUpdateEvent("GitHub's releases can be read again; checking for updates as usual");
+  }
+
+  /**
+   * Whether this check could be completed, decided once it is over from the first
+   * thing that failed in it (a fetch of the tags, a read of GitHub, anything else the
+   * check threw), never per read. While it could not, nothing new is offered and the
+   * schedule applies nothing. Said on [updater] when it changes, never per check.
+   */
+  private noteCheck(stamp: CheckStamp): void {
+    const failed = stamp.failure;
+    if (!failed) {
+      if (this.checkIncomplete) logUpdateEvent("updates can be checked again; checking for updates as usual");
+      this.checkIncomplete = undefined;
+      this.lastCompleteAt = stamp.at ?? new Date().toISOString();
+      return;
     }
-    return releases;
+    if (!this.checkIncomplete) logUpdateEvent(`cannot check for updates: ${CANNOT_CHECK[failed.cause]} — ${scrubCause(failed.text)}`);
+    // The cause shown is the latest one; the line above is said once per stretch.
+    const { text: _text, ...why } = failed;
+    this.checkIncomplete = { since: this.checkIncomplete?.since ?? stamp.at ?? new Date().toISOString(), lastCompleteAt: this.lastCompleteAt, ...why };
   }
 
   /** The strategy, when this install can update through it right now, else why
@@ -292,7 +315,7 @@ export class Updater {
       restartPending: this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),
-      ...(this.releasesUnreadable ? { releasesUnreadable: this.releasesUnreadable } : {}),
+      ...(this.checkIncomplete ? { checkIncomplete: this.checkIncomplete } : {}),
     };
   }
 
@@ -346,7 +369,7 @@ export class Updater {
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
-    const stamp: { at: string | null } = { at: null };
+    const stamp: CheckStamp = { at: null };
     this.checkStamp = stamp;
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
@@ -361,6 +384,7 @@ export class Updater {
     } catch (err) {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
       found = { fields: {}, error: replyText(errorMessage(err)) };
+      stamp.failure ??= { ...(err instanceof TagFetchError ? { cause: "fetch" as const } : { cause: "check" as const }), text: errorMessage(err) };
     }
     // A tag the last check named as having no release is this check's to name again.
     const { unpublishedTag: _last, ...kept } = this.status;
@@ -375,6 +399,7 @@ export class Updater {
       phase: this.phase === "updating" ? "updating" : "idle",
       error: found.error,
     };
+    this.noteCheck(stamp);
     // A track switch's read after this is stamped with its own time.
     if (this.checkStamp === stamp) this.checkStamp = null;
     this.broadcast();

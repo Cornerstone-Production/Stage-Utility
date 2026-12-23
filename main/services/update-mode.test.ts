@@ -24,7 +24,7 @@ function shouldAutoApply(opts: {
   windowUntil?: number | null;
   owed?: boolean;
   retryHeld?: boolean;
-  releasesUnread?: boolean;
+  checkIncomplete?: boolean;
   dayOfWeek: number | null;
   hour: number;
   now: { weekday: number; hour: number };
@@ -37,7 +37,7 @@ function shouldAutoApply(opts: {
     windowUntil: opts.windowUntil ?? null,
     owed: opts.owed ?? false,
     retryHeld: opts.retryHeld ?? false,
-    releasesUnread: opts.releasesUnread ?? false,
+    checkIncomplete: opts.checkIncomplete ?? false,
     now: opts.now,
   }).apply;
 }
@@ -124,7 +124,7 @@ describe("the auto-apply gate", () => {
     // nothing live, and an unattended restart then is exactly what must not happen.
     const d = autoApplyDecision({
       cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 },
-      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false, retryHeld: false, releasesUnread: false,
+      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false, retryHeld: false, checkIncomplete: false,
       now: { weekday: SUNDAY, hour: 3 },
     });
     assert.deepEqual(d, { apply: false, why: "window" });
@@ -132,7 +132,7 @@ describe("the auto-apply gate", () => {
 
   test("an owed update applies off its schedule once the window is closed and nothing is under way, and says it is late", () => {
     const owed = (over: Partial<Parameters<typeof autoApplyDecision>[0]>) =>
-      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: false, releasesUnread: false, now: { weekday: SUNDAY, hour: 14 }, ...over });
+      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: false, checkIncomplete: false, now: { weekday: SUNDAY, hour: 14 }, ...over });
     assert.deepEqual(owed({}), { apply: true, late: true });
     assert.deepEqual(owed({ windowUntil: Date.now() + 60_000 }), { apply: false, why: "window" });
     assert.deepEqual(owed({ serviceLive: true }), { apply: false, why: "live" });
@@ -147,7 +147,7 @@ describe("the auto-apply gate", () => {
       assert.equal(shouldAutoApply({ ...base, mode, retryHeld: true }), false, `${mode} applied the release that failed again on its own`);
     }
     assert.deepEqual(
-      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: true, releasesUnread: false, now: { weekday: SUNDAY, hour: 3 } }),
+      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: true, checkIncomplete: false, now: { weekday: SUNDAY, hour: 3 } }),
       { apply: false, why: "failed" },
     );
   });
@@ -156,8 +156,8 @@ describe("the auto-apply gate", () => {
   // the schedule applies nothing until the releases list can be read again.
   test("nothing applies while GitHub's releases cannot be read, in its hour or owed", () => {
     for (const mode of ["auto-install", "auto-full"] as const) {
-      assert.equal(shouldAutoApply({ ...base, mode, releasesUnread: true }), false, `${mode} applied with the releases unreadable`);
-      assert.equal(shouldAutoApply({ ...base, mode, releasesUnread: true, owed: true, now: { weekday: SUNDAY, hour: 14 } }), false, `${mode} applied an owed update with the releases unreadable`);
+      assert.equal(shouldAutoApply({ ...base, mode, checkIncomplete: true }), false, `${mode} applied with the releases unreadable`);
+      assert.equal(shouldAutoApply({ ...base, mode, checkIncomplete: true, owed: true, now: { weekday: SUNDAY, hour: 14 } }), false, `${mode} applied an owed update with the releases unreadable`);
     }
   });
 

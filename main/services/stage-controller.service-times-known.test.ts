@@ -228,7 +228,7 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.deepEqual(applied, ["v2.1.0"], "a newer release is a different version, and the schedule applies it");
   });
 
-  it("applies nothing while GitHub's releases cannot be read, even an update confirmed before", async (t) => {
+  it("applies nothing while a check cannot be completed (a fetch of the tags failing included), in its hour or owed, even an update confirmed before", async (t) => {
     setPcoAccount(pcoHttp, null, null);
     serviceWindow.setWindows([]);
     captureConsole(t, "log", "warn", "error");
@@ -236,14 +236,19 @@ describe("shouldAutoApply and the cached service windows", () => {
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
     let applied = 0;
-    let releasesUnreadable: { since: string; lastReadAt: string | null } | undefined = { since: now.toISOString(), lastReadAt: null };
-    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", releasesUnreadable });
+    let checkIncomplete: { since: string; lastCompleteAt: string | null; cause: string } | undefined = { since: now.toISOString(), lastCompleteAt: null, cause: "fetch" };
+    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", checkIncomplete });
     u.applyUpdate = async () => { applied++; };
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
     await tick(now);
-    assert.equal(applied, 0, "the schedule applied an update while GitHub's releases could not be read");
-    releasesUnreadable = undefined;
+    assert.equal(applied, 0, "the schedule applied an update while the check could not be completed");
+    // Owed (an earlier hour held for a service window): still nothing, off its hour.
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = "window";
+    await tick(new Date(now.getTime() + 3_600_000));
+    assert.equal(applied, 0, "the schedule applied an owed update while the check could not be completed");
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
+    checkIncomplete = undefined;
     await tick(now);
     assert.equal(applied, 1, "the schedule stayed off once the releases could be read again");
   });

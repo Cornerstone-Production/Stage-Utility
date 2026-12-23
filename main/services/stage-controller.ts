@@ -4042,7 +4042,7 @@ export class StageController {
     await announceIfNew(updater.getStatus());
       // Nothing to pull, or nothing automatic: nothing is owed.
       if (this.state.autoUpdate.mode === "manual" || status.behind <= 0) this.updateOwed = null;
-      const decision = this.shouldAutoApply(status.behind, now, { retryHeld: retryHeld(status), releasesUnread: status.releasesUnreadable !== undefined });
+      const decision = this.shouldAutoApply(status.behind, now, { retryHeld: retryHeld(status), checkIncomplete: status.checkIncomplete !== undefined });
       // Once per failure (its release and when it failed), whatever ticks come between; a restart may say it again.
       const failed = !decision.apply && decision.why === "failed" ? status.failedUpdate : undefined;
       if (failed && this.retryHeldSaid !== `${failed.tag} ${failed.failedAt}`) {
@@ -4079,7 +4079,7 @@ export class StageController {
   /** Auto-apply gate: enabled + something to pull + inside the scheduled
    *  day/hour + no service under way + outside every cached service window
    *  (auto-apply-gate.ts). */
-  shouldAutoApply(behind: number, now: Date, held: { retryHeld?: boolean; releasesUnread?: boolean } = {}): AutoApplyDecision {
+  shouldAutoApply(behind: number, now: Date, held: { retryHeld?: boolean; checkIncomplete?: boolean } = {}): AutoApplyDecision {
     return autoApplyDecision({
       cfg: this.state.autoUpdate,
       behind,
@@ -4088,7 +4088,7 @@ export class StageController {
       windowUntil: serviceWindow.activeUntil(now.getTime()),
       owed: this.updateOwed !== null,
       retryHeld: held.retryHeld === true,
-      releasesUnread: held.releasesUnread === true,
+      checkIncomplete: held.checkIncomplete === true,
       // The APP's zone. On a UTC host "Monday 03:00" fires at 22:00 Sunday in
       // Chicago — i.e. an unattended restart in the middle of an evening service.
       now: zonedParts(now.getTime()),

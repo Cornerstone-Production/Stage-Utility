@@ -603,9 +603,9 @@ describe("a packaged install while GitHub's releases cannot be read", () => {
     const during = await u.checkForUpdate();
     assert.equal(during.targetTag, "v1.10.0-beta.31");
     assert.equal(during.releasesBehind, 1, "the release confirmed before the outage was taken back");
-    assert.ok(during.releasesUnreadable);
+    assert.ok(during.checkIncomplete);
     up = true;
-    assert.equal((await u.checkForUpdate()).releasesUnreadable, undefined);
+    assert.equal((await u.checkForUpdate()).checkIncomplete, undefined);
   });
 });
 
@@ -713,7 +713,7 @@ describe("a checkout after an update that failed", () => {
     };
     for (const box of [u, updaterFor(true, { head: () => head, releases: outage })]) {
       const s = await box.checkForUpdate();
-      assert.ok(s.releasesUnreadable);
+      assert.ok(s.checkIncomplete);
       assert.equal(s.targetTag, NEW);
       assert.equal(retryHeld(s), true, "the failed release lost its Try again in the outage");
     }
@@ -759,10 +759,10 @@ describe("a checkout after an update that failed", () => {
     await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
     listed = RELEASES.filter((r) => r.tag !== NEW);
     const s = await u.checkForUpdate();
-    assert.equal(s.releasesUnreadable, undefined);
+    assert.equal(s.checkIncomplete, undefined);
     assert.equal(s.targetTag, NEW, "Try again lost its release");
     assert.equal(retryHeld(s), true);
-    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: retryHeld(s), releasesUnread: false, now: { weekday: 0, hour: 3 } });
+    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: retryHeld(s), checkIncomplete: false, now: { weekday: 0, hour: 3 } });
     assert.deepEqual(decision, { apply: false, why: "failed" }, "the schedule would apply a release the list does not name");
   });
 

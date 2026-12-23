@@ -18,7 +18,7 @@ import { describe, it, type TestContext } from "node:test";
 import { Updater } from "./updater.js";
 import { APP_ROOT } from "./app-root.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { clearReleaseCache, fetchReleases, parseReleases, type FetchLike, type ReleaseInfo } from "./update/release-check.js";
+import { clearReleaseCache, fetchReleases, GitHubReadError, parseReleases, type FetchLike, type ReleaseInfo } from "./update/release-check.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // A real data directory is never resolved by a test: see app-paths.ts.
@@ -248,7 +248,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
     assert.equal(s.releasesBehind, 0, `offered ${s.targetTag}, which nothing confirmed was published`);
     assert.equal(s.targetTag, "v1.26.0", "the target is not the release it runs");
     assert.equal(s.tagBased, true, "an unreadable list made the checkout follow its branch tip");
-    assert.equal(s.releasesUnreadable?.lastReadAt, null);
+    assert.equal(s.checkIncomplete?.lastCompleteAt, null);
   });
 
   for (const [name, fails] of Object.entries(answers)) {
@@ -273,16 +273,16 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       const during = await u.checkForUpdate();
       assert.equal(during.targetTag, "v1.27.0", `${name}: offered a tag nothing confirmed, or dropped the one that was`);
       assert.equal(during.releasesBehind, 1);
-      assert.ok(during.releasesUnreadable, `${name}: the status does not say the releases cannot be read`);
+      assert.ok(during.checkIncomplete, `${name}: the status does not say the releases cannot be read`);
       const cause = { timeout: { cause: "no-answer" }, "503": { cause: "error", status: 503 }, "403 rate limit": { cause: "rate-limit" }, "garbage body": { cause: "unreadable" } }[name];
-      const { since: _since, lastReadAt: _last, ...why } = during.releasesUnreadable ?? {};
+      const { since: _since, lastCompleteAt: _last, ...why } = during.checkIncomplete ?? {};
       assert.deepEqual(why, cause, `${name}: read as the wrong cause`);
-      assert.equal(during.releasesUnreadable?.lastReadAt, before.lastCheckedAt, "one check stamped its read and its end at two times");
+      assert.equal(during.checkIncomplete?.lastCompleteAt, before.lastCheckedAt, "one check stamped its read and its end at two times");
       clearReleaseCache();
       doFetch = listing(["v1.28.0", "v1.27.0", "v1.26.0"]);
       const after = await u.checkForUpdate();
       assert.equal(after.targetTag, "v1.28.0");
-      assert.equal(after.releasesUnreadable, undefined);
+      assert.equal(after.checkIncomplete, undefined);
     });
   }
 
@@ -297,16 +297,81 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       up = state;
       await u.checkForUpdate();
     }
-    const said = lines.filter((l) => /GitHub's releases/.test(l));
+    const said = lines.filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l));
     assert.deepEqual(
       said.map((l) => l.replace(/ — .*/, "")),
       [
         "[updater] cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can",
-        "[updater] GitHub's releases can be read again; checking for updates as usual",
+        "[updater] updates can be checked again; checking for updates as usual",
         "[updater] cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can",
       ],
     );
   });
+});
+
+// A check can fail before it reaches GitHub: the fetch of the tags. Any check that
+// fails counts as "cannot be checked" for the schedule, so a scheduled hour inside a
+// network blip never installs from the last check's numbers.
+describe("a check whose fetch of the tags fails", () => {
+  it("keeps the confirmed update offered, says the tags could not be fetched, and clears once they can", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    let offline = false;
+    const base = fakeGit(["v1.27.0", "v1.26.0"]);
+    const git = async (args: string[]) => {
+      if (offline && args[0] === "fetch") throw new Error("fatal: unable to access 'https://someone:FAKE_TOKEN_123@example.com/x.git/': Could not resolve host");
+      return base(args);
+    };
+    const u = new Updater({ git, fetchReleases: async () => [release("v1.27.0"), release("v1.26.0")], version: () => "1.26.0" });
+    const good = await u.checkForUpdate();
+    offline = true;
+    const during = await u.checkForUpdate();
+    await u.checkForUpdate();
+    assert.equal(during.targetTag, "v1.27.0", "the confirmed update was taken back");
+    assert.deepEqual(
+      { cause: during.checkIncomplete?.cause, lastCompleteAt: (during.checkIncomplete as { lastCompleteAt?: string } | undefined)?.lastCompleteAt },
+      { cause: "fetch", lastCompleteAt: good.lastCheckedAt },
+      "a failed fetch did not count as a check that could not be made",
+    );
+    offline = false;
+    const after = await u.checkForUpdate();
+    assert.equal(after.checkIncomplete, undefined);
+    const said = lines.filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
+    assert.deepEqual(said, [
+      "[updater] cannot check for updates: the release tags could not be fetched; nothing new is offered until they can",
+      "[updater] updates can be checked again; checking for updates as usual",
+    ]);
+  });
+});
+
+// The by-tag lookup can fail while the list reads. Nothing it would confirm is
+// offered, nothing is named as having no release, and the check counts as one that
+// could not be made, with the lookup's cause; said once, however many checks.
+describe("a by-tag lookup that fails", () => {
+  const page = Array.from({ length: 30 }, (_, i) => release(`v1.32.0-beta.${i + 1}`));
+  const fails: Record<string, { throw: () => never; cause: Record<string, unknown> }> = {
+    throws: { throw: () => { throw new TypeError("fetch failed"); }, cause: { cause: "no-answer" } },
+    timeout: { throw: () => { throw Object.assign(new Error("aborted"), { name: "TimeoutError" }); }, cause: { cause: "no-answer" } },
+    "503": { throw: () => { throw new GitHubReadError("Release read failed: GitHub answered 503", "error", 503); }, cause: { cause: "error", status: 503 } },
+    "403": { throw: () => { throw new GitHubReadError("Release read failed: rate limited", "rate-limit"); }, cause: { cause: "rate-limit" } },
+  };
+  for (const [name, f] of Object.entries(fails)) {
+    it(`${name}: offers nothing new and names nothing, and says the check could not be made`, async (t: TestContext) => {
+      const lines = captureConsole(t, "log", "warn");
+      const u = new Updater({
+        git: fakeGit(["v1.30.0-beta.4", "v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
+        fetchReleases: async () => page,
+        fetchReleaseByTag: async () => f.throw(),
+        version: () => "1.30.0-beta.3",
+      });
+      let s = await u.checkForUpdate();
+      for (let i = 0; i < 2; i++) s = await u.checkForUpdate();
+      assert.equal(s.targetTag, "v1.30.0-beta.3", `${name}: offered a release GitHub never confirmed`);
+      assert.equal(s.unpublishedTag, undefined, `${name}: named a release as having none when its lookup failed`);
+      const { since: _s, lastCompleteAt: _l, lastCompleteAt: _r, ...why } = (s.checkIncomplete ?? {}) as Record<string, unknown>;
+      assert.deepEqual(why, f.cause, `${name}: the check did not say why it could not be made`);
+      assert.equal(lines.filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(lines)}`);
+    });
+  }
 });
 
 describe("merge commits never reach the commit-subject list", () => {

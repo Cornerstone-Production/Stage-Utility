@@ -223,7 +223,7 @@ async function bodyOf(
   return body;
 }
 
-/** Why a GitHub read failed, as the update panel words it (UpdateStatus.releasesUnreadable). */
+/** Why a GitHub read failed, as the update panel words it (UpdateStatus.checkIncomplete). */
 export type GitHubReadCause = "no-answer" | "error" | "rate-limit" | "unreadable";
 
 /** A GitHub read that failed for a reason this module can name. */
