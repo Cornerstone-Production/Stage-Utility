@@ -761,6 +761,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+      "fix(plan): the rollover's scan follows the newest-wins rule like every other scan",
     ]);
   });
 

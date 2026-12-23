@@ -23,5 +23,10 @@
     "commit": "f44b38d5e",
     "betaOnly": true,
     "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
+  },
+  {
+    "commit": "777352882",
+    "betaOnly": false,
+    "reason": "On v1.31.1 the rollover kept its own plan check beside every scan, so an older hourly scan landing during a rollover already made the rollover drop its answer; the commit carries the trailer by mistake."
   }
 ]
