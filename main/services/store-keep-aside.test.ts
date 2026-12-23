@@ -218,6 +218,22 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.equal(lines.filter((l) => l.startsWith(`[data-store] ${file} could not be parsed`) && l.includes(`Moved aside to ${copies[0]}`)).length, 1, lines.join("\n"));
   });
 
+  // chmod cannot take read access away on Windows, nor from root.
+  const cannotUnread = process.platform === "win32" || process.getuid?.() === 0;
+  test("a save before any read onto a file it cannot read fails, and leaves the file as it is", { skip: cannotUnread && "chmod cannot take read access away here" }, async () => {
+    const file = `kept-mechanism-${n++}.json`;
+    const full = path.join(DIR, file);
+    fs.writeFileSync(full, JSON.stringify([{ id: "a" }, { name: "kept, no id" }]));
+    fs.chmodSync(full, 0o000);
+    try {
+      const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
+      await assert.rejects(store.save([{ id: "b" }]), /could not be read/);
+    } finally {
+      fs.chmodSync(full, 0o600);
+    }
+    assert.deepEqual(onDisk(file), [{ id: "a" }, { name: "kept, no id" }], "an unreadable file was replaced");
+  });
+
   test("a reload onto a file that is gone, or will not parse, forgets what the old one held", async () => {
     const { file, store } = fresh([{ id: "a" }, null]);
     await store.load();

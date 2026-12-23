@@ -335,16 +335,19 @@ export class DataStore<T> {
   /**
    * What the file holds that `keep` sets aside, for a save made before any read
    * (writeRaw): read in the write queue, so nothing lands between. A file that is
-   * not there, or does not parse as the kind this store keeps, holds nothing to
-   * keep; one that cannot be read is left to the write, which fails on it too.
+   * not there holds nothing to keep; one that does not parse as the kind this
+   * store keeps is moved aside first, as a read moves it; one that cannot be read
+   * fails the save, since the write would replace it.
    */
   private async readKept(): Promise<void> {
     let raw: string;
     try {
       raw = await fs.readFile(await this.getFilePath(), "utf-8");
     } catch (err) {
-      if (isNotFound(err)) this.forgetKept();
-      return;
+      if (isNotFound(err)) return this.forgetKept();
+      // A file that cannot be read is not an empty one: replacing it would lose
+      // what it holds, so the save fails and says why.
+      throw new StoreReadError(this.filename, err, "was not saved: it could not be read, and saving would replace what it holds");
     }
     const { parsed, corrupt } = this.classify(raw);
     if (corrupt !== null) {
