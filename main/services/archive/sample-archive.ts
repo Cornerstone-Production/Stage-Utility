@@ -8,18 +8,20 @@
 // lets go. See docs/data-archive.md.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { appendFileSync, mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
-import { errnoCode, errorMessage } from "../errors.js";
+import { errnoCode, errorMessage, isNotFound } from "../errors.js";
+import { isRecord } from "../../types/is-record.js";
 import { scrub, scrubCause } from "../scrub.js";
 import { armTimeout, cleared } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
-import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
+import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { encodeRow } from "../csv.js";
+import { encodeRow, parseRows } from "../csv.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -95,6 +97,32 @@ export interface ExitWrite {
   bound: "stall" | "budget" | null;
   /** Real seconds from the start of settleForExit to its answer. */
   seconds: number;
+  /** Whether the unwritten rows were kept in exitRowsFile for the next start; false when there were none. */
+  kept: boolean;
+}
+
+/** One line of exitRowsFile: a row the way out could not confirm written. */
+interface KeptRow {
+  serviceKey: string;
+  serviceDate: string;
+  base: string;
+  headers: string[];
+  row: Cell[];
+}
+
+/** What recoverExitRows did. */
+export interface ExitRowsRecovery {
+  /** Rows written from the file. */
+  recovered: number;
+  /** Rows in the file already on disk: a write the last process did not see finish, or a recovery cut short. */
+  alreadyOnDisk: number;
+  /** Rows that could not be written now; the file is kept for the next start. */
+  failed: number;
+  /** Lines that would not read; the file is kept aside under this name. */
+  unreadable: number;
+  keptAs: string | null;
+  /** The file is there and could not be read: nothing was written, and it is left for the next start. */
+  readError: string | null;
 }
 
 /**
@@ -728,12 +756,14 @@ class SampleArchive {
     }
     this.leaving = leaving;
     try {
-      if (this.holds.size > 0 && !(await settles(this.holdsLetGo(), exitLimits.holdWaitMs))) this.takeFromHolds();
+      if (this.holds.size > 0 && !(await settles(this.holdsLetGo(), exitLimits.holdWaitMs))) this.takeFromHolds(started);
       const bound = await this.drainForExit(started + exitLimits.writeBudgetMs);
       // A write that finished while the event loop was busy has its callback
       // still to run: let it, so a row on disk is never reported as not.
       await ioTurn();
-      return this.sayExit(started, this.inFlight.size === 0 ? null : bound);
+      const report = this.sayExit(started, this.inFlight.size === 0 ? null : bound);
+      if (report.unwrittenRows > 0) report.kept = this.keepUnwritten();
+      return report;
     } finally {
       // Rows recorded after this are the writers' own again (track).
       this.leaving = null;
@@ -741,7 +771,7 @@ class SampleArchive {
   }
 
   /** settleForExit's holds that would not let go: stop their work, and send their rows to be written. */
-  private takeFromHolds(): void {
+  private takeFromHolds(started: number): void {
     const left = [...this.holds.values()];
     const sides: Hold[] = [];
     const letGo: Hold[] = [];
@@ -760,7 +790,7 @@ class SampleArchive {
     const waiting = left.reduce((n, h) => n + h.parked.length, 0);
     console.warn(
       `[archive] on the way out: ${scrub(left.length)} folder(s) still held by a merge or import that will not finish after ` +
-        `${scrub(exitLimits.holdWaitMs / 1000)} s; writing the ${scrub(waiting)} row(s) recorded meanwhile` +
+        `${scrub(((Date.now() - started) / 1000).toFixed(1))} s; writing the ${scrub(waiting)} row(s) recorded meanwhile` +
         (sides.length > 0 ? `, those of a file being replaced into a new file beside it (${scrub(sides.map((h) => h.folder).join(", "))}).` : "."),
     );
     // The work holding them writes nothing more: a merge still reading would
@@ -827,6 +857,7 @@ class SampleArchive {
       unwrittenRows: this.inFlight.size,
       bound,
       seconds: Math.round((Date.now() - started) / 100) / 10,
+      kept: false,
     };
     const heldPart = `row(s) recorded while a merge or import held ${scrub(report.heldFolders)} folder(s)`;
     if (report.unwrittenRows === 0) {
@@ -848,6 +879,123 @@ class SampleArchive {
         `${unwritten.map((u) => `${scrub(u.folder)} (${scrub(u.rows)})`).join(", ")}.`,
     );
     return report;
+  }
+
+  /**
+   * The last resort on the way out: append the rows not confirmed written to
+   * exitRowsFile, for recoverExitRows to write on the next start. Synchronous,
+   * because the process is about to exit, and because an asynchronous write
+   * would queue in libuv's pool behind the very writes that did not finish. On
+   * a disk that does not answer at all it blocks until the service manager's
+   * kill; the line before it says what it is doing. Returns whether they were kept.
+   */
+  private keepUnwritten(): boolean {
+    const rows = [...this.inFlight];
+    const name = path.basename(exitRowsFile());
+    console.error(`[archive] on the way out: keeping the ${scrub(rows.length)} row(s) not confirmed written in ${scrub(name)}, to be written on the next start.`);
+    try {
+      mkdirSync(path.dirname(exitRowsFile()), { recursive: true });
+      const lines = rows.map(({ ctx, base, headers, row }) => JSON.stringify({ serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row } satisfies KeptRow) + "\n");
+      appendFileSync(exitRowsFile(), lines.join(""));
+      return true;
+    } catch (err) {
+      console.error(`[archive] on the way out: ${scrub(name)} could not be written either, so those rows are lost: ${scrubCause(errorMessage(err))}`);
+      return false;
+    }
+  }
+
+  /**
+   * On start, before anything records: write the rows the last way out kept
+   * (keepUnwritten) into their services' files, and only then remove the file.
+   *
+   * Safe to run again on the same file: a row already on disk is not written
+   * again, counting copies (a write the last process did not see finish may
+   * have landed after it, and a start cut short in the middle of this leaves the
+   * file to run again). A row that cannot be written now leaves the file for
+   * the next start. A line that does not read keeps the file aside, renamed,
+   * never deleted. Says what it did on [archive] lines and returns it.
+   */
+  async recoverExitRows(): Promise<ExitRowsRecovery> {
+    const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, unreadable: 0, keptAs: null, readError: null };
+    const file = exitRowsFile();
+    const name = path.basename(file);
+    let text: string;
+    try {
+      text = await fs.readFile(file, "utf8");
+    } catch (err) {
+      if (isNotFound(err)) return out;
+      out.readError = scrubCause(errorMessage(err));
+      console.error(`[archive] ${scrub(name)} could not be read, so the rows the last shutdown left in it are not written yet: ${out.readError}`);
+      return out;
+    }
+    // Grouped by service and source: each group is checked against its own files.
+    const groups = new Map<string, KeptRow[]>();
+    const lines = text.split("\n");
+    // A last line with no newline is one the last process did not finish writing.
+    if (lines.at(-1) !== "") out.unreadable++;
+    for (const line of lines.slice(0, -1)) {
+      const kept = keptRow(line);
+      if (!kept) {
+        out.unreadable++;
+        continue;
+      }
+      const key = `${serviceDirName(kept.serviceKey, kept.serviceDate)}\n${kept.base}`;
+      const group = groups.get(key);
+      if (group) group.push(kept);
+      else groups.set(key, [kept]);
+    }
+    const writes: Promise<boolean>[] = [];
+    for (const group of groups.values()) {
+      const { serviceKey, serviceDate, base } = group[0]!;
+      let onDisk: ArchiveRow[];
+      try {
+        onDisk = (await readArchiveRows(serviceDirPath(serviceKey, serviceDate), base)) ?? [];
+      } catch (err) {
+        console.error(`[archive] ${scrub(serviceDirName(serviceKey, serviceDate))}: ${scrubCause(errorMessage(err))}; its rows left from the last shutdown are not written yet.`);
+        out.failed += group.length;
+        continue;
+      }
+      // Copies of each row on disk that a kept row has not yet matched.
+      const unmatched = new Map<string, number>();
+      for (const r of onDisk) {
+        const k = JSON.stringify(Object.entries(r));
+        unmatched.set(k, (unmatched.get(k) ?? 0) + 1);
+      }
+      const appender = this.appender(this.entry({ serviceKey, serviceDate })!, base);
+      for (const kept of group) {
+        // The cells as the file holds them once written: a number as its text, null as empty.
+        const cells = parseRows(encodeRow(kept.row))[0] ?? [];
+        const k = JSON.stringify(kept.headers.map((h, i) => [h, cells[i] ?? ""]));
+        const n = unmatched.get(k) ?? 0;
+        if (n > 0) {
+          unmatched.set(k, n - 1);
+          out.alreadyOnDisk++;
+        } else writes.push(appender.append(kept.headers, kept.row));
+      }
+    }
+    for (const landed of await Promise.all(writes)) {
+      if (landed) out.recovered++;
+      else out.failed++;
+    }
+    if (out.recovered + out.alreadyOnDisk > 0) {
+      console.log(
+        `[archive] recovered ${scrub(out.recovered)} row(s) left from the last shutdown` +
+          (out.alreadyOnDisk > 0 ? `; ${scrub(out.alreadyOnDisk)} more were already on disk` : "") +
+          ".",
+      );
+    }
+    try {
+      if (out.failed > 0) {
+        console.error(`[archive] ${scrub(out.failed)} row(s) left from the last shutdown could not be written; ${scrub(name)} is kept and tried again on the next start.`);
+      } else if (out.unreadable > 0) {
+        out.keptAs = name.replace(/\.jsonl$/, `.unreadable-${Date.now()}.jsonl`);
+        await fs.rename(file, path.join(path.dirname(file), out.keptAs));
+        console.error(`[archive] ${scrub(name)}: ${scrub(out.unreadable)} line(s) could not be read and were not written; the file is kept as ${scrub(out.keptAs)}.`);
+      } else await fs.rm(file);
+    } catch (err) {
+      console.error(`[archive] ${scrub(name)} could not be removed after its rows were written; the next start finds them on disk and writes none twice: ${scrubCause(errorMessage(err))}`);
+    }
+    return out;
   }
 
   /** Queue rows onto a folder's file beside the one being replaced, in the order they were recorded. Never rejects. */
@@ -980,6 +1128,23 @@ async function settles(p: Promise<unknown>, ms: number): Promise<boolean> {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** One line of exitRowsFile, or null when it is not one. */
+function keptRow(line: string): KeptRow | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return null; // a torn or damaged line: counted by the caller, which keeps the file
+  }
+  if (!isRecord(v)) return null;
+  const { serviceKey, serviceDate, base, headers, row } = v;
+  if (typeof serviceKey !== "string" || serviceKey === "" || typeof serviceDate !== "string") return null;
+  if (!(ARCHIVE_SOURCES as readonly unknown[]).includes(base)) return null;
+  if (!Array.isArray(headers) || !Array.isArray(row) || headers.length !== row.length) return null;
+  if (!headers.every((h) => typeof h === "string") || !row.every((c) => c === null || typeof c === "string" || typeof c === "number")) return null;
+  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as Cell[] };
 }
 
 /** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run before this resolves. */

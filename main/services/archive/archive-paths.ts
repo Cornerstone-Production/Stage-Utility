@@ -45,6 +45,15 @@ export function serviceDirName(serviceKey: string, serviceDate: string): string 
   return `${safe(serviceDate)}_${safe(serviceKey)}`;
 }
 
+/**
+ * Rows the last way out could not confirm written, one JSON object a line,
+ * written on the next start (sample-archive.ts recoverExitRows). Beside the
+ * archive rather than in it, so an archive export never carries it.
+ */
+export function exitRowsFile(): string {
+  return path.join(getUserDataPath(), "archive-exit-rows.jsonl");
+}
+
 export function serviceDirPath(serviceKey: string, serviceDate: string): string {
   return path.join(archiveRoot(), serviceDirName(serviceKey, serviceDate));
 }

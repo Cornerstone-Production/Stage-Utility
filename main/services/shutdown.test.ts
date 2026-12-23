@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { exitLimits } from "./archive/sample-archive.js";
+import { exitLimits, sampleArchive } from "./archive/sample-archive.js";
 import { EXIT_BOUND_MS, wayLimits } from "./shutdown.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,8 @@ interface Exited {
   ms: number;
   /** The attendance values on disk after the exit, sorted. */
   values: string[];
+  /** The child's data dir, removed when the test ends. */
+  data: string;
 }
 
 /** Run the child with `env`, send it `signal` once it is READY, and read the disk after it exits. */
@@ -59,15 +61,19 @@ async function sigterm(t: TestContext, env: Record<string, string>, signal: Node
   const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
   assert.notEqual(code, "hung", `still running 30 s after ${signal}:\n${out}`);
   const ms = Date.now() - sent;
+  return { code: code as number | null, out, ms, values: attendanceOnDisk(data), data };
+}
+
+/** The attendance values in the child's service folder, sorted. */
+function attendanceOnDisk(data: string): string[] {
   const dir = path.join(data, "archive", fs.readdirSync(path.join(data, "archive")).find((n) => n.startsWith("2026-12-20"))!);
-  const values = fs
+  return fs
     .readdirSync(dir)
     .filter((n) => n.startsWith("attendance"))
     .sort()
     .flatMap((n) => fs.readFileSync(path.join(dir, n), "utf8").trim().split("\n").slice(1))
     .map((line) => line.split(",")[1]!)
     .sort(); // held rows written beside the file being replaced are in a file of their own
-  return { code: code as number | null, out, ms, values };
 }
 
 describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
@@ -100,6 +106,27 @@ describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
     );
     assert.equal(r.code, 1, r.out);
     assert.ok(r.ms < 16_000, `the way out took ${r.ms} ms:\n${r.out}`);
+
+    // Kept beside the archive, and written on the next start, on a disk that answers.
+    assert.match(r.out, /\[archive\] on the way out: keeping the 3 row\(s\) not confirmed written in archive-exit-rows\.jsonl, to be written on the next start\./, r.out);
+    const kept = path.join(r.data, "archive-exit-rows.jsonl");
+    assert.equal(fs.readFileSync(kept, "utf8").trim().split("\n").length, 3, `the rows were not kept:\n${r.out}`);
+    const lines: string[] = [];
+    const log = t.mock.method(console, "log", (...a: unknown[]) => void lines.push(a.join(" ")));
+    const savedData = process.env.STAGE_UTILITY_DATA;
+    process.env.STAGE_UTILITY_DATA = r.data;
+    try {
+      const recovered = await sampleArchive.recoverExitRows();
+      await sampleArchive.flush();
+      assert.deepEqual([recovered.recovered, recovered.alreadyOnDisk, recovered.failed], [3, 0, 0]);
+    } finally {
+      if (savedData === undefined) delete process.env.STAGE_UTILITY_DATA;
+      else process.env.STAGE_UTILITY_DATA = savedData;
+      log.mock.restore();
+    }
+    assert.deepEqual(attendanceOnDisk(r.data), ["1", "2", "3", "4"], "the kept rows were not written on the next start");
+    assert.ok(!fs.existsSync(kept), "the file was left after its rows were written");
+    assert.match(lines.join("\n"), /\[archive\] recovered 3 row\(s\) left from the last shutdown\./);
   });
 });
 

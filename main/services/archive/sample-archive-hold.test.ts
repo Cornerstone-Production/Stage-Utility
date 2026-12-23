@@ -389,3 +389,72 @@ test("on the way out with nothing held, a slow write is waited for and nothing i
   assert.deepEqual([report.held, report.unwrittenRows], [0, 0], lines.join("\n"));
   assert.deepEqual(await values(B), ["81"]);
 });
+
+// The rows a way out could not write, kept in exitRowsFile, are written on the
+// next start, and recovering is safe to run again: a row already on disk (a
+// write the last process did not see land, or a recovery cut short) is not
+// written twice, and a line that does not read keeps the file, renamed.
+const keptLine = (key: string, n: number) =>
+  JSON.stringify({ serviceKey: key, serviceDate: DATE, base: "attendance", headers: HDR.split(","), row: [`${DATE}T15:00:0${n}.000Z`, n, n, n] }) + "\n";
+const keptFile = () => path.join(process.env.STAGE_UTILITY_DATA!, "archive-exit-rows.jsonl");
+
+test("recovering kept rows writes only those not already on disk, then removes the file", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-half";
+  // As a recovery cut short after its first row: row 1 is on disk already.
+  await seed(K, [`${DATE}T15:00:01.000Z,1,1,1`]);
+  await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3));
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.alreadyOnDisk, r.failed, r.unreadable], [2, 1, 0, 0], lines.join("\n"));
+  assert.deepEqual(await values(K), ["1", "2", "3"]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null, "the file was left after its rows were written");
+  assert.match(lines.join("\n"), /\[archive\] recovered 2 row\(s\) left from the last shutdown; 1 more were already on disk\./);
+  // Run again over the same rows (a start cut short before the file was removed): nothing doubles.
+  await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3));
+  const again = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([again.recovered, again.alreadyOnDisk], [0, 3]);
+  assert.deepEqual(await values(K), ["1", "2", "3"]);
+});
+
+test("a kept file with a torn last line writes what reads and is kept aside, renamed", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-torn";
+  await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2) + keptLine(K, 3).slice(0, 20));
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.unreadable], [2, 1], lines.join("\n"));
+  assert.deepEqual(await values(K), ["1", "2"]);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
+  assert.match(await fsp.readFile(aside, "utf8"), /T15:00:01/, "the file kept aside is not the one read");
+  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 line\(s\) could not be read and were not written; the file is kept as archive-exit-rows\.unreadable-\d+\.jsonl\./);
+  await fsp.rm(aside);
+});
+
+test("kept rows that cannot be written now leave the file for the next start", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-failing";
+  await seed(K, []);
+  await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 2));
+  const real = fsp.appendFile;
+  (fsp as any).appendFile = async () => {
+    throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await sampleArchive.recoverExitRows();
+  } finally {
+    (fsp as any).appendFile = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([r.recovered, r.failed], [0, 2], lines.join("\n"));
+  assert.ok(await fsp.stat(keptFile()), "the file was removed with its rows unwritten");
+  assert.match(lines.join("\n"), /\[archive\] 2 row\(s\) left from the last shutdown could not be written; archive-exit-rows\.jsonl is kept and tried again on the next start\./);
+  const next = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([next.recovered, next.alreadyOnDisk], [2, 0]);
+  assert.deepEqual(await values(K), ["1", "2"]);
+});

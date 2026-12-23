@@ -140,6 +140,19 @@ counts as written only once its write has said so. An `[archive]` line says how
 many rows recorded during a hold were written, and, when any row was not
 confirmed, how many, after how long, and in which folders.
 
+Rows still not confirmed are then kept in `archive-exit-rows.jsonl` in the data
+directory, beside `archive/`, one row a line, and a stop exits 1. The next start
+writes them into their services' files before anything records, and removes the
+file only once they have landed (`recovered N row(s) left from the last
+shutdown`). A row already on disk is not written again, so a write that landed
+after all, or a start cut short halfway through, never doubles a row. A row that
+cannot be written yet leaves the file for the start after; a line that does not
+read (a write the exit cut off) leaves it renamed
+`archive-exit-rows.unreadable-<time>.jsonl`, never deleted, with an `[archive]`
+line naming it. The file is not part of the archive, so an archive export taken
+while it is still waiting does not have those rows; on a disk that does not
+answer at all, keeping them can fail too, and the line says they are lost.
+
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
 

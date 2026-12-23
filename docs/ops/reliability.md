@@ -99,7 +99,8 @@ for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
 naming any step that did not finish. A stop exits 1 rather than 0 when recorded
 rows were not confirmed written, so the service manager's own log shows an
 unclean stop; a restart and a crash exit as they always do, so the server comes
-back.
+back. Rows not confirmed are kept in `archive-exit-rows.jsonl` and written on
+the next start ([What it keeps](../data-archive.md#what-it-keeps)).
 
 A service manager that stops the server waits before it kills it: systemd 90
 seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),
@@ -154,6 +155,7 @@ machine's history rather than how you set it up:
 |---|---|
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
+| `archive-exit-rows.jsonl` | raw samples a stop could not confirm written, there only until the next start writes them into `archive/` ([What it keeps](../data-archive.md#what-it-keeps)) |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |

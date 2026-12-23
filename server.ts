@@ -61,6 +61,7 @@ import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/e
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
+import { sampleArchive } from "./main/services/archive/sample-archive.js";
 import { exitOnSignals } from "./main/services/shutdown.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
@@ -132,6 +133,11 @@ try {
 // server coming up, so it is logged here, the same exception
 // reconcileOpenRecords below makes.
 await configSnapshot.checkOnDisk().catch((err) => console.error("[config-snapshot] the start-up check of the config files failed:", scrubError(err)));
+
+// Rows the last shutdown could not confirm written, kept beside the archive:
+// written into their services' files before anything records into them. Says
+// on [archive] lines what it wrote and what it could not; the server starts either way.
+await sampleArchive.recoverExitRows();
 
 console.log("[server] initialising services...");
 await streamStartStore.init();
