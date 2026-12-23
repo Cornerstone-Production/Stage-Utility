@@ -7,7 +7,8 @@ import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
 import { addedRepeat } from "./repeated-id.js";
 import { slugText } from "./slug.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { isRecord } from "../types/is-record.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
@@ -23,7 +24,7 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
       const what = `servicecue-roles.json role ${i + 1}`;
       const kept = cleanRoles([r]);
       if (!kept.length) {
-        restoredAround("servicecue", what, r, "dropped: a role needs a text id and a name");
+        restoredEntry("servicecue", whichEntry("servicecue-roles.json", i, r), "dropped: a role needs a text id and a name");
         return [];
       }
       const members = (r as Record<string, unknown>).members;

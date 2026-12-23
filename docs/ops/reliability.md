@@ -369,18 +369,24 @@ for a new install, and nothing is rebuilt over them.
 
 Fix the entry in the file, or remove it, and restart.
 
-A backup carries the file as it is, the kept entry included, and says so on a
-`[config-snapshot]` line when it is taken (`this backup carries entries nothing
-reads …`, naming each). A restore of it takes the entry as it is, in its place,
-and the restore names it on a notice that stays until it is read, apart from the
-red list of what a restore left out (`osc-targets.json: kept as it is, and read
-by nothing until it is fixed or removed: entry 2 …`): the restored server skips,
-names and keeps it exactly as this one does. A restore never fills in a missing
-`config`. It drops a credential from a kept wireless connection or video feed,
-as it drops every credential a backup carries, since those files never hold one.
-An entry bad in a way its store does not keep aside (a target whose name is not
-text, a rule whose trigger is not an object) still refuses the restore, naming
-it.
+A kept entry is left as it is on disk and in **Download config**, byte for
+byte: if it holds a credential, the backup holds it too. Taking a backup says so
+on a `[config-snapshot]` line (`this backup carries entries nothing reads …`,
+naming each). A restore of it takes the entry as it is, in its place, and names
+it on a notice that stays until it is read, apart from the red list of what a
+restore left out (`osc-targets.json: kept as it is, and read by nothing until it
+is fixed or removed: entry 2 …`): the restored server skips, names and keeps it
+exactly as this one does.
+
+Wireless connections and video feeds keep credentials out of their files, and a
+restore cannot tell which fields of an entry it cannot read are credentials. A
+kept entry in either is left out of the restore and named on the red list
+(`wireless-connections.json: not restored, as this file never takes a credential
+from a backup and an entry it cannot read may hold one: entry 2 …`); the rest of
+the backup restores. A restore never fills in a missing `config`. An entry bad
+in a way its store does not keep aside (a target whose name is not text, a rule
+whose trigger is not an object) still refuses the restore, naming it. No line or
+reply shows what an entry holds: each names it by its place, id and name.
 
 ### When an integration does not start
 

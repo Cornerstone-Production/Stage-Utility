@@ -25,7 +25,7 @@ import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
 import { fitTargetEntry, storedTargetProblem, type ConfigFieldRule } from "./target-list.js";
-import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
+import { describeKept, unreadIn, whichEntry, type EntryProblem } from "./kept-entries.js";
 
 /** Set while config-snapshot runs the files already on disk through their
  *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
@@ -65,6 +65,14 @@ export function restoredAround(area: string, what: string, value: unknown, outco
 /** Passed as a value a line must not show: a kept entry, which may hold
  *  anything, a password included. It is named by place, id and name instead. */
 export const NOT_SHOWN = Symbol("not shown");
+
+/**
+ * Say that a restore went around a whole entry (kept as it is, or left out), named
+ * by `which` (whichEntry) and never shown: an entry may hold anything.
+ */
+export function restoredEntry(area: string, which: string, outcome: string): void {
+  restoredAround(area, which, NOT_SHOWN, outcome);
+}
 
 /** A bad field's value as a restore line shows it: "was <its JSON, cut>", or "is missing". */
 export function heldText(value: unknown): string {
@@ -240,7 +248,7 @@ export function libraryEntries(raw: unknown, what: string, noun: string, body: (
   return restoreKept(asArray(raw, what), file, "layout-library", libraryProblem, keptAsIs, (entry, i) => {
     const e = entry as Record<string, unknown>;
     if (typeof e.id !== "string" || !body(e)) {
-      restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
+      restoredEntry("layout-library", whichEntry(file, i, e), `not a ${noun} a reader can use; left out`);
       return LEFT;
     }
     const name = restoredName("layout-library", `${noun} ${e.id}'s name`, e.name, e.id);
@@ -267,18 +275,26 @@ export function restoreKept(
   problem: EntryProblem,
   keptAsIs: (sentence: string) => void,
   check: (entry: unknown, i: number) => unknown,
-  withoutCredentials?: (entry: unknown) => unknown,
+  leaveOutKept?: (sentence: string) => void,
 ): unknown[] {
   const kept = unreadIn(list, problem);
+  const at = new Set(kept.map((k) => k.at));
+  // A store that keeps credentials out of its file (`leaveOutKept`) takes no kept
+  // entry from a backup: it cannot tell which fields of one it does not read are
+  // credentials, so it fails closed. The rest of the backup restores.
+  if (leaveOutKept) {
+    if (kept.length > 0 && !checkingOnDisk) {
+      for (const k of kept) restoredEntry(area, whichEntry(file, k.at, k.entry), `not restored (${k.why}): this file never takes a credential from a backup, and an entry it cannot read may hold one`);
+      leaveOutKept(`${file}: not restored, as this file never takes a credential from a backup and an entry it cannot read may hold one: ${describeKept(kept)}.`);
+    }
+    return list.flatMap((entry, i) => (at.has(i) ? [] : [check(entry, i)]));
+  }
   if (kept.length > 0 && !checkingOnDisk) {
     // Named by place, id and name, never shown: it may hold anything.
-    for (const k of kept) restoredAround(area, `${file} ${describeKept([k])}`, NOT_SHOWN, "kept as it is; nothing reads it");
+    for (const k of kept) restoredEntry(area, whichEntry(file, k.at, k.entry), `kept as it is; nothing reads it (${k.why})`);
     keptAsIs(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
   }
-  const at = new Set(kept.map((k) => k.at));
-  // A store that keeps credentials out of its file (`withoutCredentials`) gets a
-  // kept entry with them dropped, as a restore drops every credential it carries.
-  return list.map((entry, i) => (!at.has(i) ? check(entry, i) : withoutCredentials ? withoutCredentials(entry) : entry));
+  return list.map((entry, i) => (at.has(i) ? entry : check(entry, i)));
 }
 
 /** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
@@ -295,13 +311,13 @@ export function targetEntries(
   file: string,
   keptAsIs: (sentence: string) => void,
   each: (t: Record<string, unknown>, i: number) => unknown = (t) => t,
-  withoutCredentials?: (entry: unknown) => unknown,
+  leaveOutKept?: (sentence: string) => void,
 ): unknown[] {
   const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, keptAsIs, (entry, i) => {
     const t = asObject(entry, `${what} entry ${i + 1}`);
     required(t.name, "string", `${what} entry ${i + 1}'s name`);
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
     return each(fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome)), i);
-  }, withoutCredentials);
+  }, leaveOutKept);
   return list;
 }

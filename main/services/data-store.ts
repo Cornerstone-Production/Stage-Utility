@@ -189,6 +189,7 @@ export class DataStore<T> {
       restoreCheck: options.restoreCheck,
       jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
       keptIn: options.keep?.describe,
+      rewrite: async () => this.save(await this.load()),
     });
   }
 

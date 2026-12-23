@@ -28,7 +28,8 @@ import { DataStore } from "./data-store.js";
 import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { fitOneLine, isRecord } from "../types/is-record.js";
-import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
+import { asObject, checked, refuse, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { firstTime, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 export type SlotsDefaults = Record<string, Record<string, Slot[]>>;
@@ -121,12 +122,12 @@ function checkRestoredSlots(raw: unknown): unknown {
   // every reader (readableSlots, readableOverride), and a board's name or width
   // is restored as a load would read it, fitted to what a save takes. Each is
   // said on one [config-snapshot] line.
-  const kept = (what: string, v: unknown, reads: string): void => restoredAround("slots", what, v, `kept as it is, and read as ${reads}`);
+  const kept = (what: string, _v: unknown, reads: string): void => restoredEntry("slots", what, `kept as it is, and read as ${reads}`);
   const slotList = (v: unknown, what: string): void => {
     if (!Array.isArray(v)) return kept(what, v, "no slots");
     v.forEach((slot, i) => {
       const problem = slotReadProblem(slot);
-      if (problem) restoredAround("slots", `slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+      if (problem) restoredEntry("slots", `${whichEntry("", i, slot, "slot")} of ${what} (${problem})`, "kept as it is, for the reader to skip");
     });
   };
   const rawBoards = isRecord(raw) && isRecord(raw.boards) ? raw.boards : {};

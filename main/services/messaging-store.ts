@@ -26,6 +26,7 @@ import {
 } from "../types/messages.js";
 import { DataStore } from "./data-store.js";
 import { asObject, checked, restoredAround } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { MessageRefused, checkedText, fittedText } from "./message-rules.js";
 import { plural } from "./plural.js";
 import { scrub } from "./scrub.js";
@@ -198,7 +199,7 @@ function readEntries(raw: Record<string, unknown>): {
         return checkedText(fit(entry, multiline, `a ${what}`), `a ${what}`, each, { multiline });
       });
       if ("why" in result) {
-        skipped.push(`${what} ${scrub(typeof entry === "string" ? entry.trim() : entry, 40)}: ${result.why}`);
+        skipped.push(`${whichEntry(`a ${what}:`, value.indexOf(entry), entry)}: ${result.why}`);
         continue;
       }
       if (once && kept.includes(result.value)) {

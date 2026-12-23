@@ -38,6 +38,7 @@ import {
   restoredName,
   uniqueIds,
   restoreKept,
+  restoredEntry,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
 import { isRecord } from "../types/is-record.js";
@@ -299,7 +300,7 @@ const integrationConfigs: KeyCheck = async (v, k) => {
   return Object.fromEntries(
     Object.entries(all).flatMap(([id, config]) => {
       if (!isRecord(config)) {
-        restoredAround("settings", `${k}.${id}`, config, "not an object; dropped");
+        restoredEntry("settings", `${k}.${id}`, "not an object; dropped");
         return [];
       }
       const folded = { ...foldConfigEntries(config, secretKeysFor(id), id).config };

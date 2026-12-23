@@ -152,13 +152,21 @@ describe("a list store's entries no reader can use", () => {
     "video-feeds.json",
     "wireless-connections.json",
   ];
-  test("a backup of a file holding them restores, with them as they are", () => {
+  // The two that keep credentials out of their file take no kept entry from a
+  // backup (it may hold one): left out, and named, while the backup restores.
+  const LEFT_OUT = ["video-feeds.json", "wireless-connections.json"];
+  test("a backup of a file holding them restores, with them as they are, or left out where the file keeps no credential", () => {
     assert.deepEqual([...restoreOf.keys()].sort(), RESTORED);
     for (const [file, r] of restoreOf) {
       assert.ok(r.ok, `${file} was refused: ${JSON.stringify(r)}`);
       const field = FIELDS.find(([f]) => f === file)?.[1];
       const list = (field ? (r.value as Record<string, unknown>)[field] : r.value) as unknown[];
       const missing = field ? FIELDS.find(([f]) => f === file)![3] : LISTS.find(([f]) => f === file)![2];
+      if (LEFT_OUT.includes(file)) {
+        assert.equal(list.length, 1, `${file} restored an entry it cannot read: ${JSON.stringify(list)}`);
+        assert.ok(r.leftOut?.some((l) => l.startsWith(`${file}`) && l.includes("not restored")), `${file}'s reply did not say so: ${JSON.stringify(r)}`);
+        continue;
+      }
       assert.deepEqual(list.slice(1), [null, {}, missing], `${file} did not restore them as they are`);
       assert.ok(r.kept?.some((l) => l.startsWith(`${file}`) && l.includes("kept as it is")), `${file}'s reply did not say so: ${JSON.stringify(r)}`);
       assert.equal(r.leftOut, undefined, `${file}: a kept entry was reported as left out`);

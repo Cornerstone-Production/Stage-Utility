@@ -918,7 +918,8 @@ export class StageController {
           kioskDiscovery: this.state.kioskDiscovery,
           views: views.length,
           outputs: outputs.length,
-          allowedServiceTypeIds: this.state.allowedServiceTypeIds,
+          // How many, not which: a stored list can hold anything.
+          allowedServiceTypeIds: this.state.allowedServiceTypeIds.length,
         },
         600,
       ),

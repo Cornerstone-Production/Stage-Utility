@@ -32,7 +32,17 @@ export function unreadIn(list: readonly unknown[], problem: EntryProblem): KeptE
 /** `entry 2 (id "x", "Name"): no config; …`: each kept entry, as the store's line
  *  and a restore's reply name it. */
 export function describeKept(kept: readonly KeptEntry[]): string {
-  return kept.map(({ at, entry, why }) => `entry ${at + 1}${entryLabel(entry)}: ${why}`).join("; ");
+  return kept.map(({ at, entry, why }) => `${whichEntry("", at, entry)}: ${why}`).join("; ");
+}
+
+/**
+ * Which entry this is, for any line or message that names one: `<where> entry 2
+ * (id "x", "Name")`, its id and name only when they are text, cut. Never what it
+ * holds, which may be anything, a password included. The one place a line about
+ * a stored entry says which; no line builds its own.
+ */
+export function whichEntry(where: string, at: number, entry: unknown, noun = "entry"): string {
+  return `${where ? `${where} ` : ""}${noun} ${at + 1}${entryLabel(entry)}`;
 }
 
 /** ` (id "x", "Name")` for an entry with a text id or name, else nothing. */

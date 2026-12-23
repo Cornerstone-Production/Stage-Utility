@@ -14,7 +14,7 @@ import { asArray, checked, fitRestoredName, NOT_SHOWN, restoredAround, type Rest
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
-import { describeKept, idProblem } from "./kept-entries.js";
+import { idProblem, whichEntry } from "./kept-entries.js";
 
 /**
  * A restored views.json, read through the legacy-field adoption a load applies,
@@ -42,7 +42,7 @@ export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence:
   // a whole backup.
   views.forEach((v, i) => {
     // Named, never shown: it may hold anything.
-    if (!isViewEntry(v)) say(`views.json ${describeKept([{ at: i, entry: v, why: viewProblem(v)! }])}`, NOT_SHOWN, "kept as it is; it is not a view, and nothing reads it");
+    if (!isViewEntry(v)) say(whichEntry("views.json", i, v), NOT_SHOWN, `kept as it is; it is not a view (${viewProblem(v)}), and nothing reads it`);
   });
   // Every other field a save would refuse is restored as a load reads it: a
   // field the reader cannot use is dropped back to its default, and an entry no

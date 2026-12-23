@@ -32,7 +32,8 @@ describe("a restored servicecue-roles.json", () => {
     ]);
     assert.deepEqual(value, [{ id: "r1", name: "Audio", members: ["Audio"] }]);
     assert.equal(said.length, 1, JSON.stringify(said));
-    assert.match(said[0]!, /^\[config-snapshot\] restore: servicecue-roles\.json role 2 was /);
+    // Named, never shown: an entry may hold anything.
+    assert.match(said[0]!, /^\[config-snapshot\] restore: servicecue-roles\.json entry 2 \(id "r1", " {3}"\) \(content not shown\); /);
   });
 });
 

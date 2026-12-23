@@ -143,7 +143,8 @@ export function partitionMilestones(raw: unknown): {
       // the same reason a bad date is, and an operator looking for a mark that
       // never appeared needs a line about it just as much — it was kept in the
       // file and mentioned nowhere.
-      skipped.push(typeof row === "string" ? row : "");
+      // Never its content: a row that is not an object has no label to quote.
+      skipped.push("");
       skippedRows.push(row);
       continue;
     }

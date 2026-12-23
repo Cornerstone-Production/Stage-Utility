@@ -265,14 +265,49 @@ describe("config restore checks", () => {
     for (const name of await fs.readdir(TMP)) if (name !== "home") await fs.rm(path.join(TMP, name), { recursive: true, force: true });
     const report = { replacesOriginal: true, leftOut: [] as string[], kept: [] as string[] };
     await configSnapshot.apply(bundle, report);
+    // The two that keep credentials out of their file leave it out (it may hold one).
+    const leftOut = ["video-feeds.json", "wireless-connections.json"];
     for (const [file, field, entry] of KEPT) {
-      assert.deepEqual(listOf(await readOnDisk(file), field).at(-1), entry, `${file}: the kept entry is not on disk as it was`);
-      assert.ok(listOf(await readOnDisk(file), field).length >= 2, `${file}: the good entry is gone`);
+      const list = listOf(await readOnDisk(file), field);
+      if (leftOut.includes(file)) {
+        assert.ok(!list.some((e) => JSON.stringify(e) === JSON.stringify(entry)), `${file}: an entry it cannot read was restored`);
+        assert.ok(list.length >= 1, `${file}: the good entry is gone`);
+        assert.ok(report.leftOut.some((l) => l.startsWith(file) && l.includes("not restored")), `${file}: the reply did not say so: ${JSON.stringify(report.leftOut)}`);
+        continue;
+      }
+      assert.deepEqual(list.at(-1), entry, `${file}: the kept entry is not on disk as it was`);
+      assert.ok(list.length >= 2, `${file}: the good entry is gone`);
       assert.ok(report.kept.some((l) => l.startsWith(file) && l.includes("kept as it is")), `${file}: the reply did not say so: ${JSON.stringify(report.kept)}`);
-      assert.deepEqual(report.leftOut, [], "a kept entry was reported as left out");
     }
+    assert.equal(report.leftOut.length, leftOut.length, JSON.stringify(report.leftOut));
     const booted = await bootServer(TMP, 120_000);
     assert.equal(booted.ended, "listening", `the restored server did not start:\n${booted.output.slice(-3000)}`);
+  });
+
+  test("a kept wireless connection or video feed in a backup is left out, whatever credential it holds, and the rest restores", async () => {
+    // Fake credentials, in fields this build does not know to be secrets.
+    const FAKE = "FAKE-CREDENTIAL-not-real-5d0c";
+    const wireless = [
+      (GOOD["wireless-connections.json"] as unknown[])[0],
+      { name: "Token base", providerId: "sennheiser-spectera", enabled: false, token: FAKE, config: { host: "192.0.2.21", auth: { password: FAKE }, psk: FAKE } },
+    ];
+    const feeds = {
+      ...(GOOD["video-feeds.json"] as Record<string, unknown>),
+      feeds: [
+        ...((GOOD["video-feeds.json"] as { feeds: unknown[] }).feeds),
+        { name: "Address with a password", secret: FAKE, source: { kind: "pull", url: `rtsp://admin:${FAKE}@192.0.2.22/stream`, password: FAKE } },
+      ],
+    };
+    const report = { replacesOriginal: false, leftOut: [] as string[], kept: [] as string[] };
+    await configSnapshot.apply(bundleOf({ ...GOOD, "wireless-connections.json": wireless, "video-feeds.json": feeds }), report);
+    for (const file of ["wireless-connections.json", "video-feeds.json"]) {
+      assert.ok(!(await fs.readFile(path.join(TMP, file), "utf8")).includes(FAKE), `${file} holds a credential from the backup`);
+    }
+    assert.deepEqual(await readOnDisk("wireless-connections.json"), [wireless[0]], "the valid connection was not restored");
+    assert.deepEqual(((await readOnDisk("video-feeds.json")) as { feeds: { id: string }[] }).feeds.map((f) => f.id), ["cam-1"]);
+    assert.ok(report.leftOut.some((l) => l.startsWith("wireless-connections.json") && l.includes('"Token base"')), JSON.stringify(report.leftOut));
+    assert.ok(report.leftOut.some((l) => l.startsWith("video-feeds.json's feeds") && l.includes('"Address with a password"')), JSON.stringify(report.leftOut));
+    assert.ok(!JSON.stringify(report).includes(FAKE), "the reply shows a credential");
   });
 
   test("restores a wireless connection whose remembered certificate cannot be read, as it is", async () => {
@@ -322,14 +357,15 @@ describe("config restore checks", () => {
     assert.deepEqual(await readOnDisk("servicecue-layouts.json"), [layouts[0], { id: "l2", name: "Odd", order: 1, columnRoles: "oops" }]);
     assert.deepEqual(await readOnDisk("servicecue-roles.json"), [{ id: "role-audio", name: "Audio", members: ["Audio"] }]);
     assert.deepEqual(await readOnDisk("presets.json"), GOOD["presets.json"], "a file beside them did not restore");
-    const said = warned.filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ was .*/, ""));
+    // A field's line shows what it held; an entry's names it, never shows it.
+    const said = warned.filter((l) => l.startsWith("[config-snapshot] restore: servicecue-")).map((l) => l.replace(/ (was|\(content not shown\)).*/, ""));
     assert.deepEqual(said.sort(), [
       "[config-snapshot] restore: servicecue-config.json serviceTypeIds",
-      "[config-snapshot] restore: servicecue-layouts.json layout 2",
+      '[config-snapshot] restore: servicecue-layouts.json entry 2 (id "l2", "Odd")',
       "[config-snapshot] restore: servicecue-layouts.json layout 2's autoNamed",
       "[config-snapshot] restore: servicecue-layouts.json layout 2's slug",
+      '[config-snapshot] restore: servicecue-roles.json entry 2 ("No id")',
       "[config-snapshot] restore: servicecue-roles.json role 1's members",
-      "[config-snapshot] restore: servicecue-roles.json role 2",
     ]);
   });
 
