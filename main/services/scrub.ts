@@ -61,9 +61,22 @@ export function escapeControl(text: string): string {
   return text.replace(CONTROL, (c) => (c.length === 2 ? c : escapeChar(c)));
 }
 
+/** A URL's user and password: `scheme://user:pass@` (a token as `x-access-token:…@`
+ *  included). git's own ssh form, `git@host:`, has no `://` and is not one. */
+const USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@'"`]+@/gi;
+
+/**
+ * `text` with the user and password taken out of every URL in it (`scheme://host`
+ * stays). A failed `git fetch` prints its remote's URL, credential and all, and that
+ * text reaches replies (replyText), the console (scrub) and /log (log-buffer.ts).
+ */
+export function withoutUserinfo(text: string): string {
+  return text.includes("://") ? text.replace(USERINFO, "$1") : text;
+}
+
 /**
  * A single-line, length-bounded rendering of `value`, safe to interpolate into
- * a log message.
+ * a log message, with no credential in a URL (withoutUserinfo).
  *
  * Non-strings are stringified here, so this cannot be bypassed by passing an
  * object whose own `toString` carries a newline.
@@ -81,7 +94,7 @@ export function scrub(value: unknown, max = MAX): string {
     }
   }
 
-  const escaped = escapeControl(text)
+  const escaped = escapeControl(withoutUserinfo(text))
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape

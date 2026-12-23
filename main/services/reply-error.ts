@@ -10,7 +10,7 @@
 
 import { withoutDataDir } from "./app-paths.js";
 import { errnoCode, errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, withoutUserinfo } from "./scrub.js";
 
 const DISK_FULL = "The server's disk is full.";
 const NOT_ALLOWED = "The server is not allowed to use its data folder.";
@@ -49,12 +49,12 @@ function fileCode(err: unknown): string | undefined {
   return lead && FILE_CODES.has(lead) ? lead : undefined;
 }
 
-/** `text` with its stack frames and file paths taken out. Unchanged when it has none. */
+/** `text` with its stack frames, file paths and any credential in a URL taken out. Unchanged when it has none. */
 export function replyText(text: string): string {
   // Nearly every reply has none of these characters: skip the work for them.
   if (!text.includes("/") && !text.includes("\\") && !text.includes("\n")) return text;
   const lines = text.split("\n").filter((line) => !FRAME.test(line)).join("\n");
-  const shown = withoutDataDir(lines).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
+  const shown = withoutUserinfo(withoutDataDir(lines)).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
   return shown;
 }
 

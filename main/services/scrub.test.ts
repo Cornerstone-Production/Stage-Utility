@@ -200,3 +200,10 @@ test("hideAddresses hides exactly what the lookbehind regex hid", () => {
     assert.equal(hideAddresses(text), text.replace(OLD_ADDRESS, "<address>"), JSON.stringify(text));
   }
 });
+
+// A log line interpolates a failure's text, which can hold a remote's URL with its
+// credential; the console and /log never show the credential.
+test("scrub takes the user and password out of a URL in a log value", () => {
+  assert.equal(scrubCause("fatal: unable to access 'https://someone:FAKE_TOKEN_123@127.0.0.1:9/x.git/'"), "fatal: unable to access 'https://127.0.0.1:9/x.git/'");
+  assert.equal(scrub("git@github.com:o/r.git"), "git@github.com:o/r.git");
+});
