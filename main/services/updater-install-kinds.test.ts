@@ -60,6 +60,7 @@ const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
 const { retryHeld } = await import("./update/availability.js");
+const { clockWithDayOf } = await import("./app-timezone.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -664,7 +665,9 @@ describe("a checkout after an update that failed", () => {
     await u.applyUpdate();
     assert.equal(spawned.length, 2);
     assert.equal(spawned[1].env.STAGE_UPDATE_TAG, NEW, "Try again ran another release");
-    assert.ok(lines.some((l) => l.startsWith(`[updater] trying ${NEW} again by hand; it failed at `)), JSON.stringify(lines));
+    // In the app's zone, as the schedule's hold line says it, never a UTC instant.
+    const at = clockWithDayOf(Date.parse(first ?? ""));
+    assert.ok(lines.includes(`[updater] trying ${NEW} again by hand; it failed at ${at}`), JSON.stringify(lines));
     await until(() => u.getStatus().phase === "idle", "the poller to read the second failure", 5000);
     const s = await u.checkForUpdate();
     assert.equal(s.failedUpdate?.tag, NEW);

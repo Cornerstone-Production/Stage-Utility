@@ -25,6 +25,7 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
+import { clockWithDayOf } from "./app-timezone.js";
 import { pkgVersion } from "./app-version.js";
 import { updateNoticesStore } from "./update-notices-store.js";
 import * as fs from "node:fs";
@@ -442,7 +443,7 @@ export class Updater {
     const tagCommit = await this.tagCommitFor(tag);
     // The schedule never gets here with a release that failed (retryHeld), so this is the operator's Try again.
     const failed = this.getStatus().failedUpdate;
-    if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${failed.failedAt}`);
+    if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
     const launched = { at: new Date().toISOString(), checkout: await this.isCheckout() };
     // Never a step down: only an operator's track switch may install an older release.
     const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
