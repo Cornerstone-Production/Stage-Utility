@@ -56,5 +56,5 @@ test("a failed ProdCom start at boot is the ProdCom row's, not an unhandled reje
   assert.deepEqual(escaped, [], "ProdCom's start failed as an unhandled rejection");
   const row = integrationManager.getStates().find((s) => s.id === "prodcom");
   assert.equal(row?.connection, "error", "the ProdCom row did not say its start failed");
-  assert.ok(logs.some((l) => l.includes("[integration-manager] ProdCom did not start")), "the failure was not logged");
+  assert.ok(logs.some((l) => l.includes("[integration-manager] prodcom did not start")), "the failure was not logged");
 });

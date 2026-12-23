@@ -316,12 +316,12 @@ describe("an entry its store cannot use, beside one it can, at boot", { timeout:
       writeFileSync(path.join(dir, file), JSON.stringify(entries, null, 2));
       let served: string[] = [];
       let edited = 0;
-      const booted = await bootServer(dir, 120_000, undefined, async (port) => {
+      const booted = await bootServer(dir, 120_000, undefined, { whileUp: async (port) => {
         served = ids(await (await fetch(`http://127.0.0.1:${port}${route}`)).json());
         const r = await fetch(`http://127.0.0.1:${port}${edit.path}`, { method: edit.method, headers: { "content-type": "application/json" }, body: JSON.stringify(edit.body) });
         edited = r.status;
         assert.ok(r.ok, `${edit.method} ${edit.path} answered ${r.status}: ${await r.text()}`);
-      });
+      } });
       assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
       const good = entries[0] as Json | string;
       assert.deepEqual(served, [typeof good === "string" ? good : good.id], `${route} served the wrong entries`);

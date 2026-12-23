@@ -361,6 +361,22 @@ nothing is written; fix the entry on this server and take a new backup, or fix i
 in the backup. Saved colours and followed teams restore without it, said on a
 `[config-snapshot]` line. A restore never fills in a missing `config`.
 
+### When an integration does not start
+
+Each integration starts on its own at boot. One whose start throws (a bug, or
+something it read that it cannot use) does not stop the server: the others
+start, the server listens and `/log` stays reachable. Its row on the
+Integrations page shows an error, `did not start: …`, until the server restarts,
+whatever the row reports in between, and `/log` carries the reason once:
+
+```
+[integration-manager] osc did not start: …
+```
+
+Fix the cause the line names, then restart. What every page needs is not one of
+these: a failure reading settings, or starting the stage controller, still stops
+the start, and the supervisor restarts it.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may

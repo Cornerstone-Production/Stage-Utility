@@ -447,6 +447,13 @@ class IntegrationManager {
    * test can drive it.
    */
   private migrationNotes = new Map<string, string>();
+  /**
+   * Integration id → why its start threw at boot. Kept until the server restarts,
+   * which is when startIntegration() runs again, and composed onto the row as an error by
+   * getStates, as migrationNotes are: a later report on the row, a list edit
+   * refreshing its summary, would otherwise paint over it.
+   */
+  private startFailures = new Map<string, string>();
   /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
   private pollRemovalNoted = false;
 
@@ -457,49 +464,46 @@ class IntegrationManager {
     propresenterManager.init();
     await this.loadStates();
 
-    await this.startPco();
+    // Each integration's start through startIntegration(): one that throws is that
+    // integration's failure, and the rest still start and the server listens.
+    await this.startIntegration("planning-center", () => this.startPco());
 
     // Start auto-refresh with the persisted interval (defaults to 60 min).
     stageController.startAutoRefresh(this.getPcoRefreshIntervalMs());
 
     // Initialize wireless connections manager (loads persisted connections,
     // connects enabled real-driver ones).
-    await wirelessManager.init();
+    await this.startIntegration("wireless", () => wirelessManager.init());
 
     // Start the ProPresenter poller if it's enabled + configured.
-    this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured. A failure is
-    // the ProdCom row's: init() rejecting would stop the server coming up.
-    await this.applyProdcom().catch((err: unknown) => {
-      const why = errorMessage(err);
-      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
-      this.setConnectionState("prodcom", "error", why);
-    });
+    await this.startIntegration("propresenter", () => this.applyPropresenter());
+    // Start the ProdCom transcript stream if enabled + configured.
+    await this.startIntegration("prodcom", () => this.applyProdcom());
     // Start the Smaart SPL connection if enabled + configured.
-    await this.applySmaart();
+    await this.startIntegration("smaart", () => this.applySmaart());
     // Start the OBS connection if enabled + configured.
-    await this.applyObs();
+    await this.startIntegration("obs", () => this.applyObs());
     // Start the REAPER web-interface poller if enabled + configured.
-    await this.applyReaper();
+    await this.startIntegration("reaper", () => this.applyReaper());
     // Start the ProVideoPlayer poller if enabled + configured.
-    await this.applyPvp();
+    await this.startIntegration("pvp", () => this.applyPvp());
     // Start the ESPN scores poller if enabled + at least one team is followed.
-    await this.applyScores();
-    await this.applyResi();
-    await this.applyYouTube();
+    await this.startIntegration("scores", () => this.applyScores());
+    await this.startIntegration("resi", () => this.applyResi());
+    await this.startIntegration("youtube", () => this.applyYouTube());
     // Start (or leave off) the video relay, per its own enabled flag and
-    // whatever pull/push feeds already exist. Not awaited: applyVideo()
-    // itself returns at once and the relay comes up (or doesn't) in the
-    // background — see its own comment.
-    this.applyVideo();
+    // whatever pull/push feeds already exist. applyVideo() itself returns at
+    // once and the relay comes up (or doesn't) in the background — see its own
+    // comment.
+    await this.startIntegration("video", () => this.applyVideo());
     // Start the OSC manager (UDP send + feedback listener; per-target enable).
-    await oscManager.init();
-    await rosstalkManager.init();
+    await this.startIntegration("osc", () => oscManager.init());
+    await this.startIntegration("rosstalk", () => rosstalkManager.init());
     // Start the SenSource Vea poller if it's enabled + has credentials.
-    await this.applySensource();
+    await this.startIntegration("sensource", () => this.applySensource());
     this.followBroadcasts();
     // Then the Ross TSL sender, which the people counts above now reach.
-    await this.applyRossTsl();
+    await this.startIntegration("ross-tsl", () => this.applyRossTsl());
 
     // Last, so the engine's seeding sees a settled system. Its own seeding guard
     // means these first snapshots cannot fire anything regardless.
@@ -522,6 +526,24 @@ class IntegrationManager {
     }
 
     console.log("[integration-manager] init complete", scrub(Array.from(this.states.keys()).join(", ")));
+  }
+
+  /**
+   * One integration's start at boot, so one that throws (a bug, or something it
+   * read that it cannot use) is that integration's failure, said on a line and on
+   * its row, while every other integration still starts and the server listens,
+   * which keeps /log reachable. Only for an integration's own start: settings
+   * (loadStates) and what every page needs (the controller, before init) still
+   * stop the start, since nothing would work without them.
+   */
+  private async startIntegration(id: string, run: () => unknown): Promise<void> {
+    try {
+      await run();
+    } catch (err) {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ${scrub(id)} did not start: ${scrubCause(why)}`);
+      this.startFailures.set(id, `did not start: ${scrub(replyText(why), 200)}. See /log, and restart once it is fixed`);
+    }
   }
 
   /**
@@ -576,15 +598,19 @@ class IntegrationManager {
     // Read the out-of-band lists ONCE, not per integration: each read copies its
     // whole list, and this runs on every broadcast.
     const setup = this.outOfBandSetup();
-    return Array.from(this.states.values()).map((s) => ({
-      ...s,
-      // Composed here, not stored: see secretMigrationNotes. Empty for every
-      // integration on every box where the boot migration did its job, which is
-      // all of them.
-      message: withNote(s.message, this.migrationNotes.get(s.id)),
-      configured: configuredFor(s, setup, inboundIds.has(s.id)),
-      ...(inboundIds.has(s.id) ? { inbound: true as const } : null),
-    }));
+    return Array.from(this.states.values()).map((s) => {
+      const failed = this.startFailures.get(s.id);
+      return {
+        ...s,
+        ...(failed ? { connection: "error" as const } : null),
+        // Composed here, not stored: see secretMigrationNotes and startFailures.
+        // Empty for every integration on every box where the boot migration did
+        // its job and every start went through, which is all of them.
+        message: withNote(withNote(s.message, this.migrationNotes.get(s.id)), failed),
+        configured: configuredFor(s, setup, inboundIds.has(s.id)),
+        ...(inboundIds.has(s.id) ? { inbound: true as const } : null),
+      };
+    });
   }
 
   /** The sizes of the operator's own lists, for the integrations whose setup does
