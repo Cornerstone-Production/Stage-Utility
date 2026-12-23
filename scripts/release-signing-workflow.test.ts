@@ -622,13 +622,13 @@ globalThis.fetch = async (input) => {
   // (signed or not at all leaves the tag with no release), or a release published without
   // one (by an older workflow, or by hand). Either way every later cut stops here, and the
   // error says how out of each.
-  it("refuses when FIRST_SIGNED is tagged with no manifest on GitHub, naming the sign re-run and the FIRST_SIGNED to set", () => {
+  it("refuses when FIRST_SIGNED is tagged with no signed manifest on GitHub, naming the sign re-run and the FIRST_SIGNED to set", () => {
     const r = cut("1.2.4", () => ({}));
     assert.equal(r.status, 1, r.out);
     assert.equal(r.out.match(/::error/g)?.length, 1, "one error");
     assert.equal(
       REFUSED.exec(r.out)?.[1],
-      "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, which is tagged but has no release-commit.txt on GitHub (could not download release-commit.txt for v1.2.3 (HTTP 404)), so this run cuts nothing. If v1.2.3 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.2.3 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.2.4, the release this run cuts",
+      "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, which is tagged but has no signed manifest on GitHub (could not download release-commit.txt for v1.2.3 (HTTP 404)), so this run cuts nothing. If v1.2.3 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.2.3 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.2.4, the release this run cuts",
     );
   });
 

@@ -775,7 +775,8 @@ jobs:
   # tagged, scripts/release-manifest.sh) and the helper's zips from the
   # helper job's artifact, verifies each against the committed public key
   # (scripts/sign-release-assets.sh), and hands the .sig files on as an
-  # artifact. Only its signing step is given RELEASE_SIGNING_KEY. A failure here
+  # artifact, with the manifest beside its signature. Only its signing step is
+  # given RELEASE_SIGNING_KEY. A failure here
   # leaves the tag pushed with no release: every release is FIRST_SIGNED or later
   # (the release job checked), so the artifacts job publishes it signed or not at
   # all. Re-running this job from its own page signs and publishes it: that

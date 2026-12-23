@@ -54,7 +54,7 @@ export async function firstSignedRefusal(version: string, fetchImpl: typeof fetc
   } catch (err) {
     const it = `FIRST_SIGNED in main/services/release-tags.ts is ${FIRST_SIGNED}`;
     if (err instanceof AssetMissing) {
-      return `${it}, which is tagged but has no release-commit.txt on GitHub (${err.message}), so this run cuts nothing. If ${FIRST_SIGNED} was tagged and never published, its run having stopped before it was signed, re-run \`sign\` from its own page on that run within 7 days, which publishes ${FIRST_SIGNED} signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to ${cut.tag}, the release this run cuts`;
+      return `${it}, which is tagged but has no signed manifest on GitHub (${err.message}), so this run cuts nothing. If ${FIRST_SIGNED} was tagged and never published, its run having stopped before it was signed, re-run \`sign\` from its own page on that run within 7 days, which publishes ${FIRST_SIGNED} signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to ${cut.tag}, the release this run cuts`;
     }
     if (err instanceof ManifestRefused) {
       return `${it}, whose signed manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree (${err.message}). Set FIRST_SIGNED to ${cut.tag}, the release this run cuts`;

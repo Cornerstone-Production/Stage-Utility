@@ -431,7 +431,7 @@ so before it tags, the release job checks it against the release being cut
   was published without one, by an older workflow or by hand. Every later cut then stops with:
 
   ```
-  First signed release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, which is tagged but has no release-commit.txt on GitHub (could not download release-commit.txt for v1.32.0-beta.1 (HTTP 404)), so this run cuts nothing. If v1.32.0-beta.1 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.32.0-beta.1 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.32.0-beta.2, the release this run cuts
+  First signed release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, which is tagged but has no signed manifest on GitHub (could not download release-commit.txt for v1.32.0-beta.1 (HTTP 404)), so this run cuts nothing. If v1.32.0-beta.1 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.32.0-beta.1 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.32.0-beta.2, the release this run cuts
   ```
 
 - **A manifest that does not verify.** After a rotation of the release signing key,
@@ -467,7 +467,7 @@ Release signing: RELEASE_SIGNING_KEY is not a PEM private key openssl can read.
 Release signing: the signature of <probe> does not verify against scripts/kiosk/release-signing.pub.pem: RELEASE_SIGNING_KEY is not the private half of the committed public key.
 ```
 
-Set the `RELEASE_SIGNING_KEY` secret of the `release` environment ([The release signing
+Set the `RELEASE_SIGNING_KEY` secret ([The release signing
 key](#the-release-signing-key)), then press **Re-run failed jobs** on that run, or on
 `beta` let the next hour's run take it (`gh workflow run release.yml --ref beta` runs it
 now). Nothing was tagged, so nothing is cut twice.
@@ -539,7 +539,7 @@ To make a key pair (once, on a trusted machine) and set the secret:
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release-signing.key.pem
 openssl pkey -in release-signing.key.pem -pubout -out scripts/kiosk/release-signing.pub.pem
-gh secret set RELEASE_SIGNING_KEY --env release --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret set RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
 ```
 
 Commit the public key, then keep the private key offline (a password manager, or
