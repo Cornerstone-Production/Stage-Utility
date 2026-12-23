@@ -787,7 +787,8 @@ describe("a saved layout's name", () => {
     presets = [preset()];
     await mount();
     await click(screen.getByRole("button", { name: "Saved layouts" }));
-    await openMenu(screen.getByRole("button", { name: "More for Opening" }));
+    const menuTrigger = screen.getByRole("button", { name: "More for Opening" });
+    await openMenu(menuTrigger);
     await choose(screen.getByRole("menuitem", { name: "Rename" }));
     const field = screen.getByLabelText("Rename Opening") as HTMLInputElement;
     // Radix hands focus back to the trigger a tick after the menu closes; settle() has let that tick pass.
@@ -799,6 +800,7 @@ describe("a saved layout's name", () => {
     });
     await settle();
     assert.deepEqual(patches().map((r) => JSON.parse(r.body!)), [{ name: "Welcome" }]);
+    assert.ok(document.activeElement === menuTrigger, "focus did not return to the menu's trigger");
   });
 
   test("Escape in the field keeps the old name", async () => {
