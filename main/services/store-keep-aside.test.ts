@@ -234,6 +234,17 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.deepEqual(onDisk(file), [{ id: "a" }, { name: "kept, no id" }], "an unreadable file was replaced");
   });
 
+  test("two files set aside in one millisecond keep both copies", async (t) => {
+    t.mock.method(Date, "now", () => 1_700_000_000_000);
+    const file = `kept-mechanism-${n++}.json`;
+    for (const bytes of ["{ first", "{ second"]) {
+      fs.writeFileSync(path.join(DIR, file), bytes);
+      await new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) }).load();
+    }
+    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith(`${file}.corrupt-`)).map((f) => fs.readFileSync(path.join(DIR, f), "utf8")).sort();
+    assert.deepEqual(copies, ["{ first", "{ second"]);
+  });
+
   test("a reload onto a file that is gone, or will not parse, forgets what the old one held", async () => {
     const { file, store } = fresh([{ id: "a" }, null]);
     await store.load();

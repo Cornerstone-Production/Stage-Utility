@@ -9,6 +9,7 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { fileExists } from "./file-exists.js";
 import { JsonParseError, parseJson } from "./parse-json.js";
 import { scrub, scrubError } from "./scrub.js";
 import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
@@ -386,7 +387,9 @@ export class DataStore<T> {
   /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, saying so
    *  on [data-store]; best-effort, and the line says when it failed. */
   private async moveAside(filePath: string, corrupt: string): Promise<void> {
-    const aside = `${filePath}.corrupt-${Date.now()}`;
+    // A name no copy has yet: two set aside in one millisecond must not replace each other.
+    let aside = `${filePath}.corrupt-${Date.now()}`;
+    for (let n = 1; await fileExists(aside); n++) aside = `${filePath}.corrupt-${Date.now()}-${n}`;
     let movedAside = true;
     try {
       await fs.rename(filePath, aside);
