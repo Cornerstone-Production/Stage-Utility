@@ -7,13 +7,13 @@
 
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample, type ServiceOccurrence } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
-import { serviceDirPath } from "./archive/archive-paths.js";
+import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { sampleArchive } from "./archive/sample-archive.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -26,7 +26,7 @@ import { baptismTimerService } from "./baptism-timer-service.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
-import { deleteAnnounced } from "./history-removed.js";
+import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.js";
 import {
   bindItemTimeEdits,
   broadcastTimeline,
@@ -40,7 +40,7 @@ import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
-import { clampItemsToWindow, closeTimelineItem, laterEnd } from "./service-recorder.js";
+import { clampItemsToWindow, closeTimelineItem, laterEnd, whileMerging } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 
@@ -133,7 +133,44 @@ function forgetAll(...serviceKeys: string[]): void {
  */
 const edits = new WriteQueue();
 function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
-  return (...args) => edits.enqueue(() => edit(...args));
+  return async (...args) => {
+    refuseWhileImporting();
+    return edits.enqueue(() => edit(...args));
+  };
+}
+
+/** What a History edit, or a second import, is told while an archive import runs. */
+export const IMPORT_RUNNING = "An archive import is running. Try again when it finishes.";
+
+/** An archive import is running, from its upload being unpacked to its end. */
+let importRunning = false;
+
+/**
+ * Refused at once rather than queued: an import takes minutes, the browser
+ * gives up on an edit after 15 s, and an edit queued behind the import applied
+ * long after the operator was told it had timed out.
+ */
+function refuseWhileImporting(): void {
+  if (importRunning) throw new Refused(IMPORT_RUNNING, 409);
+}
+
+/** Run an archive import. While it runs, History edits and a second import are refused (IMPORT_RUNNING). */
+export async function asArchiveImport<R>(fn: () => Promise<R>): Promise<R> {
+  refuseWhileImporting();
+  importRunning = true;
+  try {
+    return await fn();
+  } finally {
+    importRunning = false;
+  }
+}
+
+/** Run `fn` on the edits' queue, behind any edit already in it. For an archive
+ *  import, which rewrites the records and the raw folders a merge reads and
+ *  rewrites: run beside one, it wrote rows into a source folder the merge then
+ *  deleted. */
+export function oneArchiveWriteAtATime<R>(fn: () => Promise<R>): Promise<R> {
+  return edits.enqueue(fn);
 }
 
 /** Deletes all three records and keeps the raw archive as the source of truth because deleting it is irreversible. */
@@ -940,6 +977,9 @@ function baptismSessionsWritten(plan: BaptismRebuildPlan, updated: number, added
 
 /** Matches ids across the whole batch first, then pairs the rest nearest-first within BAPTISM_SKEW_MS so an early session cannot steal a later one's closer match. Reads every stored session and writes nothing. */
 async function planBaptismRebuild(serviceKey: string, serviceDate: string): Promise<BaptismRebuildPlan> {
+  // A baptism-only rebuild is not on the edits' queue: this waits out a merge
+  // or an import holding the folder, and the rows recorded meanwhile.
+  await sampleArchive.flush(serviceDirName(serviceKey, serviceDate));
   const rows = await readBaptismRows(serviceKey, serviceDate);
   const allStored = await baptismStore.listSessions();
   const storedForService = () => allStored.filter((s) => s.serviceKey === serviceKey);
@@ -1128,6 +1168,9 @@ export interface BaptismRebuildOutcome {
 
 /** Baptism-only Rebuild from raw shares planning and applying with rebuildServiceRecords. The merge can re-add a deleted session, as the confirmation says. */
 export async function rebuildServiceBaptisms(serviceKey: string): Promise<BaptismRebuildOutcome> {
+  // Not on the edits' queue, so refused here: beside an import it planned from
+  // the sessions before the import's landed and applied after, by id.
+  refuseWhileImporting();
   await assertEditable("rebuilt", serviceKey);
 
   const serviceDate = await serviceDateOf(serviceKey);
@@ -1300,10 +1343,32 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * and aggregates re-derived; each record's end becomes the later of the two
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
-export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
+export function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
+  // Stamped as the route hands it over: a merge that waits too long behind
+  // other edits is refused before it starts (holdLimits).
+  return mergeQueued(sourceKey, targetKey, Date.now());
+}
+
+/** What a merge that waited past holdLimits.queueWaitMs behind another History edit is told. */
+export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
+
+const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string, acceptedAt: number): Promise<MergeOutcome> {
+  // Refused before anything is read or touched, as IMPORT_RUNNING is: the time
+  // went in the queue, not on the disk, and the answer stays under the browser's give-up.
+  const waited = Date.now() - acceptedAt;
+  if (waited > holdLimits.queueWaitMs) {
+    console.warn(`[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: waited ${scrub(Math.round(waited / 1000))} s behind another History change, so it was not started.`);
+    throw new Refused(HISTORY_BUSY, 409);
+  }
+  // Its own deadline runs from reaching the front: its checks' reads count against the disk.
+  const startBy = Date.now() + holdLimits.mergeStartMs;
   if (!sourceKey || !targetKey || sourceKey === targetKey) {
     throw new MergeRefusedError("Choose two different recordings to merge.", 400);
+  }
+  const folders: string[] = [];
+  for (const key of [sourceKey, targetKey]) {
+    const date = await serviceDateOf(key);
+    if (date) folders.push(serviceDirName(key, date));
   }
   await assertEditable("merged", sourceKey, targetKey);
 
@@ -1313,15 +1378,58 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
     throw new MergeRefusedError(`Nothing to merge into: no record found for "${scrub(targetKey)}".`, 404);
   }
 
+  // Every check passed. From the last one to the hold, no await: a merge that
+  // is going to be refused holds nothing and closes no writer, and a service
+  // that came live during the checks above is refused here.
+  for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
+  // Past its deadline already (its checks took that long): refused before it
+  // holds or forgets anything, as the hold would stop it at once.
+  if (Date.now() >= startBy) {
+    console.warn(`[archive] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not start in time, so it was not started. ${scrub(MERGE_STOPPED)}`);
+    throw new HoldStoppedError(MERGE_STOPPED);
+  }
   // Release both keys before the first write (see forgetAll).
   forgetAll(sourceKey, targetKey);
+  // Both folders are held for the whole merge, so a row recorded for either
+  // while it runs waits, and lands (the source's in the target) once it ends.
+  // And no recorder resumes either while it runs: one that did saved the
+  // source back after the merge removed it (see whileMerging).
+  return whileMerging(
+    [sourceKey, targetKey],
+    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity), { startBy }),
+    startBy,
+  );
+});
+
+async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity): Promise<MergeOutcome> {
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
   outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
+  // The raw files are done with, moved or left alone: rows recorded from here
+  // on are written at once. Throws if a recording stopped the merge before it
+  // got here, so no record is touched.
+  sampleArchive.letThrough();
+
+  // A merge stuck on the disk past its deadline lets a recording of either
+  // service start (whileMerging). Whatever it then does to that service's
+  // records the recorder would save over, so it stops: before each leg, and
+  // before each delete of the source, which the recorder may have just resumed.
+  const noRecordingStarted = () => {
+    for (const k of [sourceKey, targetKey]) if (heldByRecorder(k)) throw new ServiceIsLiveError("merged");
+  };
+  const dropSource = async (store: { delete(serviceKey: string): Promise<boolean> }, channel: HistoryRemovedChannel | null) => {
+    noRecordingStarted();
+    await deleteAnnounced(store, channel, sourceKey);
+  };
 
   // Each leg stops the merge where it fails, and the error names what already landed.
-  const leg = (name: string, run: () => Promise<void>) => mergeLeg(name, sourceKey, targetKey, outcome, run);
+  const leg = (name: string, run: () => Promise<void>) =>
+    mergeLeg(name, sourceKey, targetKey, outcome, async () => {
+      noRecordingStarted();
+      await run();
+    });
 
   // ── Timeline ──
   await leg("timeline", async () => {
@@ -1339,14 +1447,14 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       await serviceTimelineStore.upsert(tgtTl);
       logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
-      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");
     } else if (srcTl) {
       // Source-only: re-key rather than leave it behind over a moved archive.
       const moved = adoptIdentity(srcTl, targetIdentity);
       await serviceTimelineStore.upsert(moved);
-      await deleteAnnounced(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(moved);
       outcome.moved.push("timeline");
     }
@@ -1382,13 +1490,13 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
         );
       }
       sayNotRebased(targetKey, "merge", skipped);
-      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(attendanceStore, ATTENDANCE_REMOVED_CHANNEL);
       broadcast("attendance:history", tgtAt);
       outcome.merged.push("attendance");
     } else if (srcAt) {
       const moved = adoptIdentity(srcAt, targetIdentity);
       await attendanceStore.upsert(moved);
-      await deleteAnnounced(attendanceStore, ATTENDANCE_REMOVED_CHANNEL, sourceKey);
+      await dropSource(attendanceStore, ATTENDANCE_REMOVED_CHANNEL);
       broadcast("attendance:history", moved);
       outcome.moved.push("attendance");
     }
@@ -1417,13 +1525,13 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       }
       tgtSpl.endedAt = laterEnd(tgtSpl.endedAt, srcSpl.endedAt);
       await splHistoryStore.upsert(tgtSpl);
-      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      await dropSource(splHistoryStore, null);
       broadcast("spl:history", tgtSpl);
       outcome.merged.push("spl");
     } else if (srcSpl) {
       const moved = adoptIdentity(srcSpl, targetIdentity);
       await splHistoryStore.upsert(moved);
-      await deleteAnnounced(splHistoryStore, null, sourceKey);
+      await dropSource(splHistoryStore, null);
       broadcast("spl:history", moved);
       outcome.moved.push("spl");
     }
@@ -1451,4 +1559,4 @@ export const mergeServiceRecords = oneEditAtATime(async function mergeServiceRec
       `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
   );
   return outcome;
-});
+}

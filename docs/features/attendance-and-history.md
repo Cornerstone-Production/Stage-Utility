@@ -878,6 +878,13 @@ against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
 
+A merge is refused while either recording is live. If Planning Center brings
+either occurrence live while a merge is running, the recorders wait for it to
+finish and pick the service up on their next tick: the one merged away starts
+as a new recording rather than resuming the one just removed. Each recorder
+says so on its own line (`... was changed in History while it was being
+resumed; read again on the next tick`).
+
 A recording with no start count (one older than start counts) holds the raw
 daily counts. Merged with a recording that has one, whichever way round, the
 other recording is converted to raw counts too, so the merged record has no

@@ -30,6 +30,7 @@ import { broadcastTimeline, overlaidTimeline } from "../history-item-times.js";
 import { historyMilestonesStore } from "../history-milestones-store.js";
 import { trendsPrefs } from "../trends-prefs.js";
 import { sampleArchive } from "../archive/sample-archive.js";
+import { serviceDirName } from "../archive/archive-paths.js";
 import { readBaptismRows } from "../archive/rebuild-baptism.js";
 import { baptismLaneSpans, type BaptismSpan } from "../archive/baptism-lane.js";
 
@@ -60,10 +61,13 @@ async function recordedServiceTypeIds(): Promise<string[]> {
   return [...ids];
 }
 
+/** How long a lane read waits for its service's rows. Exported so a test runs it short. */
+export const laneLimits = { waitMs: 2_000 };
+
 /**
  * One service's baptism lane, derived from its own `baptism.csv`.
  *
- * Flushed FIRST. emitRaw queues its append without awaiting it, and commit()
+ * Flushed before the read. emitRaw queues its append without awaiting it, and commit()
  * broadcasts `baptism:state` in the same call — so the Baptisms tab, which
  * refetches this on that push, would otherwise read the file a row short and
  * draw the press it is reacting to as not having happened.
@@ -79,9 +83,12 @@ async function recordedServiceTypeIds(): Promise<string[]> {
  * cannot be read is a failure, not an empty lane: readArchiveRows throws for it.
  */
 async function baptismLaneFor(serviceKey: string): Promise<BaptismSpan[]> {
-  await sampleArchive.flush();
   const record = await serviceTimelineRecorder.getRecord(serviceKey);
   if (!record) return [];
+  // This service's rows only, and not for ever: a merge or an import holding
+  // its folder (or a disk not answering) leaves the read to what is on disk,
+  // and the timer pushes the lane again when the held rows are written.
+  await sampleArchive.flushWithin(serviceDirName(serviceKey, record.serviceDate), laneLimits.waitMs);
   const rows = await readBaptismRows(serviceKey, record.serviceDate);
   return rows === null ? [] : baptismLaneSpans(rows, serviceKey);
 }

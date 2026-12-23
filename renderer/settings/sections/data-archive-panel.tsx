@@ -54,7 +54,8 @@ interface ImportOutcome {
   added: ServiceMeta[];
   merged: ServiceMeta[];
   replaced: ServiceMeta[];
-  rawFilesFailed?: { file: string; reason: string }[];
+  /** `stopped`: left out because the import stopped, not a failed write. */
+  rawFilesFailed?: { file: string; reason: string; stopped?: true }[];
   /** Records written as they came although their fields are not what the
    *  store keeps (archive-check.ts), each named on an [archive] log line. */
   recordsFlagged?: { file: string; key: string; reason: string }[];
@@ -153,7 +154,16 @@ export function DataArchivePanel() {
       // already applied — but it must not read as a clean success either. On a
       // full card every raw write fails and the samples behind these services are
       // simply absent, which nothing else would ever tell the operator.
-      const failed: { file: string; reason: string }[] = body.rawFilesFailed ?? [];
+      const failed = (body.rawFilesFailed ?? []).filter((f) => !f.stopped);
+      // Left out because the disk was too slow and the import stopped: nothing
+      // is wrong with the disk's space, and importing again brings them in.
+      const stopped = (body.rawFilesFailed ?? []).length - failed.length;
+      const stopNote =
+        stopped > 0
+          ? ` ${plural(stopped, failed.length > 0 ? "other raw sample file" : "raw sample file")} ${stopped === 1 ? "was" : "were"} not imported: ` +
+            `the disk was too slow to answer, so the import stopped. Nothing recorded was lost; import the archive again to bring ` +
+            `${stopped === 1 ? "it" : "them"} in.`
+          : "";
       // Said on every outcome: the readings are kept, but History lists a service
       // by its timeline or its attendance, so these would otherwise look lost.
       const splOnly = body.splOnlyServices?.length ?? 0;
@@ -166,6 +176,14 @@ export function DataArchivePanel() {
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
             `then import again — keep the file.` +
+            stopNote +
+            (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
+            splNote,
+        );
+      } else if (stopped > 0) {
+        toast.error(
+          `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but` +
+            stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             splNote,
         );
