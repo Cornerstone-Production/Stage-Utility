@@ -57,7 +57,14 @@ test("the close X does not take the centred touch-target, whose corners would st
 
 test("the hit area is a pseudo-element, never padding or a bigger button, so the focus ring and the icon stay put", () => {
   const classes = closeClasses();
-  const growsTheBox = classes.filter((c) => /^(p[xytrbl]?-|size-|w-|h-|min-[wh]-|-?m[xytrbl]?-)/.test(c));
+  // Any chain of variant prefixes counts (`hover:p-2`, `sm:px-3`, `focus-visible:size-8`), except one naming the
+  // pseudo-element: `before:`/`after:` classes size the ::before hit area, not the button. Split on the last `:`
+  // outside brackets, so an arbitrary variant such as `[&:hover]:p-2` keeps its utility.
+  const growsTheBox = classes.filter((c) => {
+    const utility = c.split(/:(?![^[]*\])/).pop() ?? c;
+    const variants = c.slice(0, c.length - utility.length);
+    return /^!?(p[xytrbl]?-|size-|w-|h-|min-[wh]-|max-[wh]-|-?m[xytrbl]?-)/.test(utility) && !/(^|:)(before|after):/.test(variants);
+  });
   assert.deepEqual(growsTheBox, [], "a class that resizes the button itself would redraw the focus ring around a bigger box");
 });
 
@@ -68,4 +75,16 @@ test("every class of the hit area is one Tailwind emits, so a typo cannot pass a
   for (const rule of [".before\\:absolute", ".before\\:bottom-0", ".before\\:left-0", ".before\\:-right-3", ".before\\:-top-3"]) {
     assert.ok(built.includes(rule), `Tailwind emitted no rule for ${rule}`);
   }
+});
+
+test("the pseudo-element keeps rendering: Tailwind's `before:` content is emitted and nothing sets it to none", async () => {
+  const base = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const compiler = await compile(readFileSync(path.join(base, "styles.css"), "utf8"), { base, onDependency() {} });
+  const built = compiler.build(closeClasses());
+  // Only the button's own `.before\:*::before` utility rules: base and preflight rules elsewhere may say `content: none`.
+  const rules = [...built.matchAll(/^\s*\.before\\:[^{}]*::before\s*\{([^{}]*)\}/gm)].map((m) => m[1]);
+  assert.ok(rules.length >= HIT_AREA.length, `expected a ::before rule for each of ${HIT_AREA.length} classes, found ${rules.length}`);
+  const css = rules.join("\n");
+  assert.ok(css.includes("content: var(--tw-content)"), "the ::before rules no longer set `content: var(--tw-content)`, so the hit area is not generated");
+  assert.equal(/--tw-content:\s*none|content:\s*none/.test(css), false, "a class on the close X sets the ::before content to none (`before:content-none`?), which stops the 28px hit area from rendering");
 });
