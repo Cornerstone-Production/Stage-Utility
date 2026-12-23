@@ -22,7 +22,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { DataStore } from "./data-store.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredEntry } from "./restore-check.js";
 import { isWireId } from "./field-rules.js";
 import { fitOneLine, isOneLine, isRecord, UNSAFE_TEXT } from "../types/is-record.js";
 import { isCalendarDate } from "./calendar-date.js";
@@ -74,7 +74,9 @@ function fitMilestone(row: Record<string, unknown>, who: string): Record<string,
     out = { ...out, label };
   }
   if (row.id !== undefined && row.id !== "" && !isWireId(row.id)) {
-    restoredAround("history", `${who}'s id`, row.id, "not an id this app mints; dropped, so the reader derives one");
+    // Shown only when it is text an operator could have typed; anything else is named, never shown.
+    if (typeof row.id === "string") restoredAround("history", `${who}'s id`, row.id, "not an id this app mints; dropped, so the reader derives one");
+    else restoredEntry("history", `${who}'s id`, "not an id this app mints; dropped, so the reader derives one");
     const { id: _dropped, ...rest } = out;
     out = rest;
   }

@@ -38,5 +38,10 @@
     "commit": "65f692261",
     "omit": true,
     "reason": "ee83ad14b on the same branch replaced its refusal with restoring the entry kept aside; its subject no longer describes what ships."
+  },
+  {
+    "commit": "6ebe8b61c",
+    "omit": true,
+    "reason": "6a761eac1 on the same branch replaced the credential drop its subject names with leaving such an entry out of a restore, and says what ships."
   }
 ]

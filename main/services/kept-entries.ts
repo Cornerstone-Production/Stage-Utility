@@ -4,6 +4,7 @@
 // imports: the restore checks reach the renderer's bundle.
 
 import { cutText, isRecord } from "../types/is-record.js";
+import { withoutCredentials } from "./video/redact-url.js";
 
 /** Why an entry is one no reader can use, or null when it reads. */
 export type EntryProblem = (entry: unknown) => string | null;
@@ -49,6 +50,9 @@ export function whichEntry(where: string, at: number, entry: unknown, noun = "en
 function entryLabel(entry: unknown): string {
   if (typeof entry !== "object" || entry === null) return "";
   const { id, name } = entry as Record<string, unknown>;
-  const parts = [typeof id === "string" ? `id ${JSON.stringify(cutText(id, 80))}` : "", typeof name === "string" ? JSON.stringify(cutText(name, 80)) : ""].filter(Boolean);
+  // Shown, so an operator can tell which entry: cut, and with any credential a
+  // pasted address carries taken out, as the log takes it out of addresses.
+  const shown = (text: string) => JSON.stringify(cutText(withoutCredentials(text), 80));
+  const parts = [typeof id === "string" ? `id ${shown(id)}` : "", typeof name === "string" ? shown(name) : ""].filter(Boolean);
   return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }

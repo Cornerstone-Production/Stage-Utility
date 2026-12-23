@@ -252,6 +252,16 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.equal(lines.filter((l) => l.includes("could not be moved aside (")).length, 1, lines.join("\n"));
   });
 
+  test("a save before any read onto a file it cannot move aside fails, and leaves the file as it is", async () => {
+    // 236 characters: its .corrupt- name passes the 255 a file name may have, and
+    // the save's own temporary name does not, so only the move aside fails.
+    const file = `${"y".repeat(231)}.json`;
+    fs.writeFileSync(path.join(DIR, file), "{ not json");
+    const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
+    await assert.rejects(store.save([{ id: "x" }]), /nor moved aside/);
+    assert.equal(fs.readFileSync(path.join(DIR, file), "utf8"), "{ not json", "the save replaced a file it could not move aside");
+  });
+
   test("two files set aside in one millisecond keep both copies", async (t) => {
     t.mock.method(Date, "now", () => 1_700_000_000_000);
     const file = `kept-mechanism-${n++}.json`;
