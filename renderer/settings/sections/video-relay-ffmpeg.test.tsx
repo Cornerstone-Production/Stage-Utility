@@ -92,6 +92,19 @@ test("a failed first read shows the error with Retry, leaves the path editable, 
   }
 });
 
+test("until the first read answers, the status line says Checking and the path is disabled", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (() => new Promise<Response>(() => undefined)) as typeof fetch;
+  try {
+    render(<VideoRelayFfmpegPanel />);
+    await settle();
+    assert.equal(screen.getByRole("status").textContent, "Checking…");
+    assert.equal(screen.getByRole("textbox", { name: "ffmpeg path" }).hasAttribute("disabled"), true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("a found ffmpeg says how it was found, and no folder", async () => {
   for (const [source, words] of [["automatic", "found automatically"], ["homebrew", "found in a Homebrew folder"]] as const) {
     const c = await renderPanel({ ok: true, version: "9.0", source }, FOUND);

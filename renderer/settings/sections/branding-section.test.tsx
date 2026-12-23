@@ -370,6 +370,27 @@ describe("the dialogs", () => {
     assert.deepEqual(avatar.writes, [{ avatar: null }]);
   });
 
+  test("each image dialog is described by its own line", async () => {
+    const cases: [RegExp, string, string][] = [
+      [/Add a logo/, "Logo", "PNG, JPG, SVG or WebP, up to 1.5 MB. Appears next to the name in the sidebar and on every display."],
+      [/Empty slot image/, "Empty slot image", "Centered in empty slots on the kiosk, recolored to the display's gray. Optional."],
+      [
+        /Default avatar/,
+        "Default avatar",
+        "Shown for scheduled people who have no photo in Planning Center, in place of their initials, recolored to match the theme. Optional. A built-in silhouette is used if unset.",
+      ],
+    ];
+    for (const [card, title, line] of cases) {
+      mount();
+      await press(screen.getByRole("button", { name: card }));
+      const el = await dialog(title);
+      const described = document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent;
+      assert.equal(described, line, `${title}: the dialog's description changed`);
+      cleanup();
+      await settle();
+    }
+  });
+
   test("the icon dialog with nothing set offers Upload and Use my logo, which needs a logo", async () => {
     mount();
     await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));

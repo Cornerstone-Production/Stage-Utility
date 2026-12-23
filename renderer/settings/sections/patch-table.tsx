@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { Switch } from "../../components/ui";
 import { cn } from "../../lib/cn";
 import { useResyncOn } from "../../lib/use-resync-on";
+import { endpointKey } from "../../lib/patch-resolve";
 import { rippleEndpoints, type RippleField } from "../../lib/patch-ripple";
 import { DeviceDot } from "./patch-dot";
 import { PathCell, type HopEditing } from "./patch-path-cell";
 import { RippleBar, type Dir, type RippleState } from "./patch-ripple-bar";
 
-const keyOf = (rackId: string, dir: Dir, index: number) => `${rackId}:${dir}:${index}`;
 const meaningful = (e: PatchEndpoint) => Boolean(e.label || e.consoleChannel || (e.path && e.path.length) || e.unused || e.mic || e.feedType);
 
 /** Whether a value is worth rippling (don't fan an empty edit down a rack). */
@@ -166,7 +166,7 @@ export function PatchTable({
   }, [ripple.on]);
   const rippleActive = group === "rack" && ripple.on;
 
-  const byKey = new Map(endpoints.map((e) => [keyOf(e.rackId, e.dir, e.index), e] as const));
+  const byKey = new Map(endpoints.map((e) => [endpointKey(e), e] as const));
   const rackName = (id: string) => racks.find((r) => r.id === id)?.name ?? id;
   const channelsOf = (rackId: string) => {
     const r = racks.find((x) => x.id === rackId);
@@ -174,9 +174,9 @@ export function PatchTable({
   };
 
   function upsert(rackId: string, index: number, patch: Partial<PatchEndpoint>) {
-    const k = keyOf(rackId, dir, index);
+    const k = endpointKey({ rackId, dir, index });
     onChange((prev) => {
-      const at = prev.findIndex((e) => keyOf(e.rackId, e.dir, e.index) === k);
+      const at = prev.findIndex((e) => endpointKey(e) === k);
       if (at < 0) return [...prev, { rackId, dir, index, ...patch }];
       return prev.map((e, i) => (i === at ? { ...e, ...patch } : e));
     });
@@ -244,7 +244,7 @@ export function PatchTable({
       idx={idx}
       rackLabel={rackLabel}
       dir={dir}
-      endpoint={byKey.get(keyOf(rackId, dir, idx))}
+      endpoint={byKey.get(endpointKey({ rackId, dir, index: idx }))}
       stageDevices={stageDevices}
       showOwner={showOwner}
       reach={isInFocusRun(rackId, idx, channelsOf(rackId))}
