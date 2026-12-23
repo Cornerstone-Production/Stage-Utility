@@ -236,3 +236,53 @@ describe("(h) a History merge that fails part-way over the corrections", () => {
     assert.deepEqual(notApplied(lines), [], lines.join("\n"));
   });
 });
+
+// The operator's include/exclude ("counted") is the other thing an operator
+// sets on a recorded item, and it rode on the run the same way: where both
+// recordings ran the item, the source's run was dropped and its override with
+// it. It is a statement about the plan item (setItemCounted sets every run, and
+// a rebuild carries it onto every run), so it is kept on every run of the item.
+// The recorder's own `counted: false` observes one run on one machine and is
+// never carried onto another's.
+describe("a History merge and the operator's counted override", () => {
+  const counted = (tl: ServiceTimeline, itemId: string) =>
+    tl.items.filter((i) => i.itemId === itemId).map((i) => [i.counted, i.countedByOperator]);
+
+  it("keeps the source's override of an item both recorded, on every run of it", async () => {
+    await seed(
+      timeline(TGT, [run("welcome", 0, 0, 300), run("song", 1, 600, 900)]),
+      timeline(SRC, [
+        { ...run("song", 0, 605, 900), counted: false, countedByOperator: true },
+        { ...run("song", 1, 1205, 1500), counted: false, countedByOperator: true },
+      ]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.deepEqual(counted(tl, "song"), [[false, true], [false, true]], "the operator excluded the Song, every run of it");
+    assert.deepEqual(counted(tl, "welcome"), [[undefined, undefined]], "an item the override does not name is untouched");
+  });
+
+  it("keeps the target's own override where both set one", async () => {
+    await seed(
+      timeline(TGT, [{ ...run("song", 0, 600, 900), counted: true, countedByOperator: true }]),
+      timeline(SRC, [{ ...run("song", 0, 605, 900), counted: false, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(counted((await serviceTimelineStore.get(TGT))!, "song"), [[true, true]]);
+  });
+
+  it("does not carry the recorder's own counted: false onto the target's run", async () => {
+    await seed(
+      timeline(TGT, [run("song", 0, 600, 900)]),
+      timeline(SRC, [{ ...run("song", 0, 605, 900), counted: false }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(counted((await serviceTimelineStore.get(TGT))!, "song"), [[undefined, undefined]]);
+  });
+});

@@ -305,6 +305,35 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   return { edits: kept, orphaned };
 }
 
+/** The operator's counted override of each item a record's runs carry, by
+ *  itemId. A statement about the plan item, not one run (setItemCounted sets
+ *  every run); the recorder's own `counted: false` is not one. The last run wins. */
+export function operatorCounted(items: readonly ServiceTimelineItem[]): Map<string, boolean> {
+  const overrides = new Map<string, boolean>();
+  for (const i of items) if (i.counted != null && i.countedByOperator) overrides.set(i.itemId, i.counted);
+  return overrides;
+}
+
+/**
+ * After a merge, the incoming record's counted override of an item the kept
+ * record has none for, on every run of that item. Where both recorded a run the
+ * merge keeps the kept record's run object, so the incoming override would go
+ * with the run it rode on. The kept record's own override wins over a different
+ * one. Changes `merged` in place.
+ */
+export function carryOperatorCounted(merged: ServiceTimelineItem[], incoming: readonly ServiceTimelineItem[]): void {
+  const fromIncoming = new Set(incoming);
+  const kept = operatorCounted(merged.filter((i) => !fromIncoming.has(i)));
+  for (const [itemId, counted] of operatorCounted(incoming)) {
+    if (kept.has(itemId)) continue;
+    for (const it of merged) {
+      if (it.itemId !== itemId) continue;
+      it.counted = counted;
+      it.countedByOperator = true;
+    }
+  }
+}
+
 /** Report orphaned edits where they occur in a rebuild, merge or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,

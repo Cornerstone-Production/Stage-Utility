@@ -364,6 +364,12 @@ an archive, and it treats the raw layer differently in each direction:
   source's as not applied. A correction made against the source's run is kept
   as it is on the target's, even where it no longer fits the target's own
   recording; Reset on the row clears it.
+- **Merging keeps an item left out of the timers left out.** Leaving an item
+  out of, or putting it back in, the timers is about the plan item, so the
+  merged record carries it on every run of that item when only one service set
+  it. When both set it, the target's stays. The recorder's own "not counted"
+  (an item already live when its record opened) describes one run on one
+  machine and is not carried onto another.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.

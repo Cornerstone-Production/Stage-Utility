@@ -17,7 +17,7 @@ import { foldReading } from "../spl-leq.js";
 import { SERVICE_GAP_MS, closeTimelineItem, isStepBackTo, lastItemEntry, stampItemEnds } from "../service-recorder.js";
 import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
-import { carryItemTimeEdits, logOrphanedItemTimeEdits } from "../history-item-times.js";
+import { carryItemTimeEdits, logOrphanedItemTimeEdits, operatorCounted } from "../history-item-times.js";
 import { serviceDirPath } from "./archive-paths.js";
 import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 
@@ -336,10 +336,9 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   // observes ONE run, so it goes back onto the Nth run only (the pairing
   // rebuildSplRecord uses), and a run with no prior counterpart keeps the auto
   // default.
-  const operatorOverrides = new Map<string, boolean>();
+  const operatorOverrides = operatorCounted(prior.items);
   const priorRuns = new Map<string, ServiceTimelineItem[]>();
   for (const i of prior.items) {
-    if (i.counted != null && i.countedByOperator) operatorOverrides.set(i.itemId, i.counted);
     const list = priorRuns.get(i.itemId);
     if (list) list.push(i);
     else priorRuns.set(i.itemId, [i]);
