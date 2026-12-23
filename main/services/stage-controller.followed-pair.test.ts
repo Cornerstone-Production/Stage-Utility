@@ -315,3 +315,47 @@ describe("a save of the pair that fails", () => {
     });
   }
 });
+
+describe("a service type picked by hand in Auto is one operation", () => {
+  // It looks up the type's nearest plan and writes both together. It used to
+  // write the type with no plan, then run Next plan as a second operation that
+  // stepped on from whatever was followed by the time it ran.
+  const pairsSent = (): string[] => [...new Set(frames.map((f) => `${f.t}:${f.p}`))];
+
+  it("a newer scan landing while it saves leaves the plan both chose, and no pair nobody asked for", async (t) => {
+    await start("auto");
+    pco.listUpcomingPlans = async (type: string) => (type === "2" ? [TWO, TWO_LATER] : [A, B]);
+    const save = holdSave(t, (p) => p.serviceTypeId === "2");
+    const choosing = stageController.setServiceType("2");
+    await within(save.asked, "the service type's save");
+    await within(ctl.selectGlobalNextPlan(), "the newer scan");
+    save.release();
+    await within(choosing, "the service type");
+    await assertFollowsWhole("2", TWO.id, "a scan during the service type's save");
+    assert.deepEqual(pairsSent(), [`2:${TWO.id}`], "a pair no operation asked for was sent");
+  });
+
+  it("a pick started after it, applying while it saves, stays", async (t) => {
+    await start("auto");
+    const types = gate();
+    pco.listServiceTypes = async () => {
+      types.ask();
+      await types.wait;
+      return TYPES;
+    };
+    const lookup = gate();
+    holdTypeOneLookup(lookup);
+    const save = holdSave(t, (p) => p.serviceTypeId === "2");
+    const choosing = stageController.setServiceType("2");
+    await within(types.asked, "the service type's read");
+    const picking = stageController.setPlan(A.id);
+    await within(lookup.asked, "the pick's lookup");
+    types.release();
+    await within(save.asked, "the service type's save");
+    lookup.release();
+    await within(picking, "the pick");
+    save.release();
+    await within(choosing, "the service type");
+    await assertFollowsWhole("1", A.id, "a later pick during the service type's save");
+  });
+});

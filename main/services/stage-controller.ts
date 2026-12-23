@@ -1406,19 +1406,25 @@ export class StageController {
     return pcoServicesApi.listServiceTypes(acct);
   }
 
+  /**
+   * Follow another service type: in Auto with its nearest upcoming plan (none
+   * when it has none), in Manual with no plan until one is picked. ONE
+   * operation with one turn: the type and its plan are looked up first and
+   * written together, never a second operation stepping on from whatever is
+   * followed by the time the first lands.
+   */
   async setServiceType(id: string): Promise<StageState> {
+    const acct = pcoHttp.account();
     const turn = ++this.planTurns;
-    const types = await pcoServicesApi.listServiceTypes(pcoHttp.account());
+    const types = await pcoServicesApi.listServiceTypes(acct);
     const found = types.find((t) => t.id === id);
     if (!found) throw new Error(`Service type ${id} not found`);
+    const plan = this.state.planMode === "auto" ? ((await pcoServicesApi.listUpcomingPlans(id, acct))[0] ?? null) : null;
     if (this.planTurnSuperseded(turn, "choice", `setServiceType ${id}`)) return this.state;
     this.planTurnApplied(turn, "service type");
 
-    console.log(`[stage-controller] setServiceType → ${scrub(id)} (${scrub(found.name)})`);
-    // A plan of the previous type is no plan of this one: no plan until one lands.
-    await this.applyFollowed(found, null);
-
-    if (this.state.planMode === "auto") await this.selectNextPlan();
+    console.log(`[stage-controller] setServiceType → ${scrub(id)} (${scrub(found.name)}), plan ${scrub(plan?.id ?? "none")}`);
+    await this.applyFollowed(found, plan);
     return this.state;
   }
 
