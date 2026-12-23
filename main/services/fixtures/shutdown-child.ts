@@ -1,22 +1,47 @@
 // shutdown-child.ts — run by shutdown.test.ts as its own process, with
-// STAGE_UTILITY_DATA set to an empty temp dir. Holds a service's folder as a
-// merge replacing its file would, forever, records rows into it, registers the
-// shutdown server.ts registers, and says READY. The test then sends SIGTERM.
+// STAGE_UTILITY_DATA set to an empty temp dir. Records a row, then holds the
+// service's folder as a merge would, forever, records three rows into it,
+// registers the shutdown server.ts registers, and says READY. The test then
+// sends SIGTERM.
+//
+// Set by the test, each optional:
+//   CHILD_HOLD          "beside" (default): the merge is replacing attendance.csv;
+//                       "open": it is still reading, before its first write.
+//   CHILD_HOLD_WAIT_MS  exitLimits.holdWaitMs; the real one when unset. The
+//                       write limits are never changed here.
+//   CHILD_APPEND_MS     each append from READY on takes this long; "never": an
+//                       append never returns, a disk that does not answer.
+
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 
 const { sampleArchive, exitLimits } = await import("../archive/sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("../archive/archive-paths.js");
 const { exitOnSignals } = await import("../shutdown.js");
 const path = await import("node:path");
 
-exitLimits.waitMs = 200; // each step of the way out; the default is 3 s
+const env = process.env;
+if (env.CHILD_HOLD_WAIT_MS) exitLimits.holdWaitMs = Number(env.CHILD_HOLD_WAIT_MS);
 
 const ctx = { serviceKey: "shutdown-child", serviceDate: "2026-12-20" };
 sampleArchive.recordAttendance(ctx, { attendance: 1 });
 await sampleArchive.flush();
-// A merge stuck replacing attendance.csv: it never comes back.
+
+if (env.CHILD_APPEND_MS) {
+  const real = fsp.appendFile;
+  const ms = env.CHILD_APPEND_MS;
+  (fsp as { appendFile: unknown }).appendFile = async (...args: Parameters<typeof real>) => {
+    if (ms === "never") return new Promise<void>(() => {});
+    await new Promise((resolve) => setTimeout(resolve, Number(ms)));
+    return real(...args);
+  };
+  syncBuiltinESMExports();
+}
+
+// A merge that never comes back: stuck replacing attendance.csv, or still reading.
 void sampleArchive
   .withHold([serviceDirName(ctx.serviceKey, ctx.serviceDate)], async () => {
-    sampleArchive.beginWrite(path.join(serviceDirPath(ctx.serviceKey, ctx.serviceDate), "attendance.csv"));
+    if (env.CHILD_HOLD !== "open") sampleArchive.beginWrite(path.join(serviceDirPath(ctx.serviceKey, ctx.serviceDate), "attendance.csv"));
     await new Promise(() => {});
   })
   .catch(() => undefined);

@@ -245,7 +245,7 @@ for (const [where, fn, file] of [
   test(`on the way out, a merge ${where} leaves no row it held unwritten`, async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     const savedExit = { ...exitLimits };
-    exitLimits.waitMs = 50;
+    exitLimits.holdWaitMs = 50;
     t.after(() => Object.assign(exitLimits, savedExit));
     const A = `exit-${fn}-src`, T = `exit-${fn}-tgt`;
     await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
@@ -265,7 +265,7 @@ for (const [where, fn, file] of [
       await paused.arrived;
       att(A, 61);
       att(T, 62);
-      assert.equal(await sampleArchive.settleForExit(), null, lines.join("\n"));
+      assert.equal((await sampleArchive.settleForExit()).unwrittenRows, 0, lines.join("\n"));
       // Before the stuck call returns, as on a real exit: every row is on disk.
       const onDisk = [...(await values(A)), ...(await values(T))];
       assert.ok(onDisk.includes("61") && onDisk.includes("62"), `a held row was not written on the way out: ${onDisk.join(",")}`);
@@ -299,7 +299,7 @@ for (const [where, fn, file] of [
 test("on the way out, 200,000 rows held behind a file being replaced are written beside it in seconds", { timeout: 120_000 }, async (t) => {
   captureConsole(t, "log", "warn", "error");
   const savedExit = { ...exitLimits };
-  exitLimits.waitMs = 50;
+  exitLimits.holdWaitMs = 50;
   t.after(() => Object.assign(exitLimits, savedExit));
   const A = "many-src", T = "many-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
@@ -328,4 +328,64 @@ test("on the way out, 200,000 rows held behind a file being replaced are written
   const beside = parseRows(await fsp.readFile(path.join(serviceDirPath(T, DATE), "attendance.2.csv"), "utf8")).slice(1);
   assert.equal(beside.length, N);
   assert.deepEqual([beside[0]![1], beside[N - 1]![1]], ["1000", String(1000 + N - 1)], "held rows were reordered");
+});
+
+/** Wrap every appendFile with `wrap` for the rest of the test. */
+function wrapAppend(t: { after: (fn: () => void) => void }, wrap: (real: typeof fsp.appendFile) => typeof fsp.appendFile) {
+  const real = fsp.appendFile;
+  (fsp as any).appendFile = wrap(real);
+  syncBuiltinESMExports();
+  t.after(() => {
+    (fsp as any).appendFile = real;
+    syncBuiltinESMExports();
+  });
+}
+
+/** Block the event loop for `ms`, as a busy server can. */
+const stallLoop = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The event loop was busy past the write limit while the writes finished: a
+// timer then runs before the writes' own callbacks, and the way out once said
+// rows "may be lost" that were on disk. What it says now is counted from what
+// each write answered, and quiet time is counted while the process runs.
+test("on the way out, a stalled event loop is not taken for a disk that does not answer", { timeout: 30_000 }, async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const savedExit = { ...exitLimits };
+  exitLimits.holdWaitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "exit-stalled";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  // A merge still reading, which will not let go.
+  void sampleArchive.withHold([folderOf(A)], () => new Promise(() => {})).catch(() => undefined);
+  for (const n of [71, 72, 73]) att(A, n);
+  let stalled = false;
+  wrapAppend(t, (real) => ((...args: Parameters<typeof real>) => {
+    const write = real(...args);
+    if (!stalled) {
+      stalled = true;
+      stallLoop(6_500); // past writeStallMs, 5 s
+    }
+    return write;
+  }) as typeof real);
+  const report = await sampleArchive.settleForExit();
+  assert.doesNotMatch(lines.join("\n"), /may be lost|not confirmed/, lines.join("\n"));
+  assert.deepEqual([report.held, report.heldWritten, report.unwrittenRows], [3, 3, 0], lines.join("\n"));
+  assert.deepEqual((await values(A)).slice(1), ["71", "72", "73"]);
+});
+
+// Nothing held, and a write slower than the old 3 s for every step of the way
+// out: the rows are waited for, and no line speaks of a held folder.
+test("on the way out with nothing held, a slow write is waited for and nothing is said about holds", { timeout: 30_000 }, async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const B = "exit-slow-unheld";
+  await seed(B, []); // the header is there, so the row is one append
+  wrapAppend(t, (real) => (async (...args: Parameters<typeof real>) => {
+    await wait(3_200);
+    return real(...args);
+  }) as typeof real);
+  att(B, 81);
+  const report = await sampleArchive.settleForExit();
+  assert.doesNotMatch(lines.join("\n"), /still held|may be lost|not confirmed/, lines.join("\n"));
+  assert.deepEqual([report.held, report.unwrittenRows], [0, 0], lines.join("\n"));
+  assert.deepEqual(await values(B), ["81"]);
 });

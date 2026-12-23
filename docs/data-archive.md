@@ -123,15 +123,22 @@ What happens then depends on where the merge or import has got:
   go where that folder's rows were merged, and to its own folder after.
 
 On the way out (a stop, a restart for an update or a config restore, or a
-crash), the server writes every row still queued or waiting, giving each step a
-few seconds. A merge or import that will not finish now is stopped and let go,
-and its rows written where they were recorded; one removing the folder it merged
-away sends that folder's rows into the service it was merged into; one in the
-middle of replacing a file writes them into a new rolled file beside it
-(`attendance.3.csv`), which every reader reads with the rest. Rows recorded after
-that, until the process exits, go the same way, so nothing the stopped work still
-has in flight can land over them. An `[archive]` line says so, and another says
-when rows could not be written in time and may be lost.
+crash), the server writes every row still queued or waiting. It waits up to 3
+seconds for a merge or import to let go of its folders. One that has not is
+stopped and let go, and its rows written where they were recorded; one removing
+the folder it merged away sends that folder's rows into the service it was
+merged into; one in the middle of replacing a file writes them into a new rolled
+file beside it (`attendance.3.csv`), which every reader reads with the rest.
+Rows recorded after that, until the process exits, go the same way, so nothing
+the stopped work still has in flight can land over them.
+
+Then it waits for the writes for as long as rows keep landing: it stops waiting
+only when no row has landed for 5 seconds, or 12 seconds after it began,
+whichever comes first. A slow card that takes seconds per write still gets
+every row written; a disk that does not answer cannot hold the exit. A row
+counts as written only once its write has said so. An `[archive]` line says how
+many rows recorded during a hold were written, and, when any row was not
+confirmed, how many, after how long, and in which folders.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

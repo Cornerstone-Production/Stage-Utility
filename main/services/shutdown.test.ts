@@ -3,23 +3,37 @@
 // finishes and registers the shutdown server.ts registers (exitOnSignals);
 // this sends it SIGTERM and reads the disk after it has exited. exit-paths.test.ts
 // holds server.ts to calling exitOnSignals.
+//
+// The write limits are the real ones in every case: a child may shorten only
+// the wait for the merge to let go (exitLimits.holdWaitMs), so a way out that
+// stops waiting while rows are still landing fails here on the rows on disk.
 
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TSX = path.resolve(HERE, "..", "..", "node_modules", "tsx", "dist", "loader.mjs");
 
-test("SIGTERM writes the rows a stuck merge held before the process exits", { timeout: 60_000 }, async (t) => {
+interface Exited {
+  code: number | null;
+  out: string;
+  /** From SIGTERM to the exit. */
+  ms: number;
+  /** The attendance values on disk after the exit, sorted. */
+  values: string[];
+}
+
+/** Run the child with `env`, send it SIGTERM once it is READY, and read the disk after it exits. */
+async function sigterm(t: TestContext, env: Record<string, string>): Promise<Exited> {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "shutdown-"));
   t.after(() => fs.rmSync(data, { recursive: true, force: true }));
   const child = spawn(process.execPath, ["--import", TSX, path.join(HERE, "fixtures", "shutdown-child.ts")], {
-    env: { ...process.env, STAGE_UTILITY_DATA: data, HOME: path.join(data, "home") },
+    env: { ...process.env, STAGE_UTILITY_DATA: data, HOME: path.join(data, "home"), ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   // Only this child, and only if it is still running when the test ends.
@@ -35,17 +49,52 @@ test("SIGTERM writes the rows a stuck merge held before the process exits", { ti
     void exited.then(() => reject(new Error(`the child exited before it was ready:\n${out}`)));
   });
   await ready;
+  const sent = Date.now();
   child.kill("SIGTERM");
-  assert.equal(await exited, 0, out);
-  assert.match(out, /shutdown complete/, out);
-
+  // Past the way out's bound, it is taken as hung, as a supervisor would.
+  const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
+  assert.notEqual(code, "hung", `still running 30 s after SIGTERM:\n${out}`);
+  const ms = Date.now() - sent;
   const dir = path.join(data, "archive", fs.readdirSync(path.join(data, "archive")).find((n) => n.startsWith("2026-12-20"))!);
   const values = fs
     .readdirSync(dir)
     .filter((n) => n.startsWith("attendance"))
     .sort()
     .flatMap((n) => fs.readFileSync(path.join(dir, n), "utf8").trim().split("\n").slice(1))
-    .map((line) => line.split(",")[1])
-    .sort(); // the held rows are in a file of their own beside attendance.csv
-  assert.deepEqual(values, ["1", "2", "3", "4"], `the rows held at exit are not all on disk:\n${out}`);
+    .map((line) => line.split(",")[1]!)
+    .sort(); // held rows written beside the file being replaced are in a file of their own
+  return { code: code as number | null, out, ms, values };
+}
+
+describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
+  test("writes the rows a merge stuck replacing a file held before the process exits", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD_WAIT_MS: "200" });
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `the rows held at exit are not all on disk:\n${r.out}`);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /shutdown complete/, r.out);
+  });
+
+  // A slow card: each append takes 2.5 s, so three held rows take 7.5 s, past
+  // the 3 s the way out once gave every write in all.
+  test("on a slow disk, writes every held row while they keep landing, and says so", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500" });
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a slow disk:\n${r.out}`);
+    assert.doesNotMatch(r.out, /may be lost|not confirmed/, r.out);
+    assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\), in \d+(\.\d)? s\./, r.out);
+    assert.equal(r.code, 0, r.out);
+  });
+
+  // A disk that never answers: the way out ends within its bound, says which
+  // rows did not land and where, and exits 1 so a supervisor's log shows it.
+  test("on a disk that does not answer, exits non-zero within its bound, naming the rows not written", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "never", CHILD_HOLD_WAIT_MS: "200" });
+    assert.deepEqual(r.values, ["1"], r.out);
+    assert.match(
+      r.out,
+      /\[archive\] on the way out: wrote 0 of 3 row\(s\) recorded while a merge or import held 1 folder\(s\); the other 3 were not confirmed written after \d+(\.\d)? s with no progress: 2026-12-20_shutdown-child \(3\)\./,
+      r.out,
+    );
+    assert.equal(r.code, 1, r.out);
+    assert.ok(r.ms < 16_000, `the way out took ${r.ms} ms:\n${r.out}`);
+  });
 });

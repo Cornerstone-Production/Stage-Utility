@@ -11,12 +11,14 @@ import { scrub, scrubError } from "./scrub.js";
 
 /**
  * On SIGTERM or SIGINT: run `stop`, then, however it ends, write what the
- * baptism timer and the raw archive still hold, then exit 0. A `stop` that
- * throws is said on /log and the process does not exit, as before.
+ * baptism timer and the raw archive still hold, then exit: 0, or 1 when
+ * recorded rows were not confirmed written. A `stop` that throws is said on
+ * /log and the process does not exit, as before.
  */
 export function exitOnSignals(stop: () => Promise<void>): void {
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`[server] received ${scrub(signal)}, shutting down...`);
+    let unwritten: number;
     try {
       await stop();
     } finally {
@@ -30,10 +32,13 @@ export function exitOnSignals(stop: () => Promise<void>): void {
       });
       // Rows still queued, or held by a merge or an import that will not finish.
       // Bounded, never rejects, and says on [archive] lines what it could not write.
-      await sampleArchive.settleForExit();
+      unwritten = (await sampleArchive.settleForExit()).unwrittenRows;
     }
-    console.log("[server] shutdown complete");
-    process.exit(0);
+    // Not a clean stop when recorded rows were not confirmed written: a
+    // supervisor's own log then shows it too.
+    if (unwritten > 0) console.error(`[server] shutdown complete; exiting 1: ${scrub(unwritten)} recorded row(s) were not confirmed written`);
+    else console.log("[server] shutdown complete");
+    process.exit(unwritten > 0 ? 1 : 0);
   };
   const failed = (err: unknown): void => console.error("[server] shutdown failed:", scrubError(err));
   process.on("SIGTERM", () => {
