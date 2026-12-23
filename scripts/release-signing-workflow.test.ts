@@ -25,6 +25,8 @@ import { pushedTag } from "./release-tag-test-helpers.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
 const SCRIPT = path.join(HERE, "sign-release-assets.sh");
+/** Where the script finds its public key, relative to the script's own folder. */
+const PUB_BESIDE_SCRIPT = path.join("kiosk", "release-signing.pub.pem");
 const WORKFLOW = path.join(REPO, ".github", "workflows", "release.yml");
 
 interface Step {
@@ -66,15 +68,22 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Run `script` (a file or a step's shell) in `tree`, as a runner would. */
-function run(args: string[], env: Record<string, string>, cmd = "bash") {
-  return spawnSync(cmd, args, {
-    cwd: tree,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "", TMPDIR: tmp, SIGN_TEST_PUBLIC_KEY: KEY.publicFile(), ...env },
-  });
+/** The signing script as a checkout has it, in `tree`, with `publicPem` as the committed public key. Returns the script's path. */
+function installSigner(publicPem: string | Buffer = KEY.publicPem): string {
+  const scripts = path.join(tree, "scripts");
+  fs.mkdirSync(path.join(scripts, "kiosk"), { recursive: true });
+  const installed = path.join(scripts, "sign-release-assets.sh");
+  fs.copyFileSync(SCRIPT, installed);
+  fs.chmodSync(installed, 0o755);
+  fs.writeFileSync(path.join(scripts, PUB_BESIDE_SCRIPT), publicPem);
+  return installed;
 }
-const sign = (args: string[], env: Record<string, string> = { RELEASE_SIGNING_KEY: KEY.privatePem }) => run([SCRIPT, ...args], env);
+
+/** Run `script` (a file or a step's shell) in `cwd` (the tree, by default), as a runner would. */
+function run(args: string[], env: Record<string, string>, cmd = "bash", cwd = tree) {
+  return spawnSync(cmd, args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", TMPDIR: tmp, ...env } });
+}
+const sign = (args: string[], env: Record<string, string> = { RELEASE_SIGNING_KEY: KEY.privatePem }) => run([installSigner(), ...args], env);
 
 function payload(name: string, bytes: Buffer | string): string {
   const file = path.join(tree, name);
@@ -133,16 +142,39 @@ describe("sign-release-assets.sh", () => {
   });
 
   it("fails when the committed public key is the placeholder", () => {
-    const placeholder = payload("release-signing.pub.pem", "PLACEHOLDER: the production release signing public key goes here.\n");
-    const r = run([SCRIPT, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem, SIGN_TEST_PUBLIC_KEY: placeholder });
+    const installed = installSigner("PLACEHOLDER: the production release signing public key goes here.\n");
+    const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /is not a public key openssl can read \(is it still the placeholder\?\)/);
+  });
+
+  it("reads the public key beside the script, not one relative to where it is run from", () => {
+    const installed = installSigner();
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-cwd-"));
+    try {
+      const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: KEY.privatePem }, "bash", elsewhere);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("cannot be pointed at another public key from the environment", () => {
+    // A secret that is the private half of a key the job chose, not the committed one,
+    // must not pass the check. SIGN_TEST_PUBLIC_KEY used to be exactly that lever.
+    const installed = installSigner();
+    const theirs = OTHER_KEY.publicFile();
+    for (const name of ["SIGN_TEST_PUBLIC_KEY", "PUB"]) {
+      const r = run([installed, "--check"], { RELEASE_SIGNING_KEY: OTHER_KEY.privatePem, [name]: theirs });
+      assert.equal(r.status, 1, `${name} steered the check: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /RELEASE_SIGNING_KEY is not the private half of the committed public key/);
+    }
   });
 
   it("--check proves the key and writes nothing", () => {
     const r = sign(["--check"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(tree), []);
+    assert.deepEqual(fs.readdirSync(tree), ["scripts"], "only the installed script, no probe or signature");
     assert.deepEqual(fs.readdirSync(tmp), []);
   });
 
@@ -232,9 +264,7 @@ describe("release.yml", () => {
 
   /** A step's shell, run in `tree` with the signing script where the checkout has it. */
   function runStep(step: Step, env: Record<string, string>) {
-    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
-    fs.copyFileSync(SCRIPT, path.join(tree, "scripts", "sign-release-assets.sh"));
-    fs.chmodSync(path.join(tree, "scripts", "sign-release-assets.sh"), 0o755);
+    installSigner();
     return run(["-c", step.run!], { V: "1.2.3", RUNNER_TEMP: tmp, ...env });
   }
 

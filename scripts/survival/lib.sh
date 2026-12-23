@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 #
-# lib.sh — the wait shared by run-linux.sh and run-macos.sh.
+# lib.sh — the waits shared by run-linux.sh and run-macos.sh.
 #
 # SOURCED, never executed. No shebang and no `set` line: the callers set their
 # own options and this file must not fight them.
@@ -8,12 +8,16 @@
 # It is here because the wait was copy-pasted between the two shell runners,
 # comment and all, and the deadline then lived in three places. run-windows.ps1
 # keeps its own copy — PowerShell cannot source a bash file — so the numbers
-# below and the ones at run-windows.ps1:52 have to be changed together. Two
+# below and the ones in run-windows.ps1 have to be changed together. Two
 # places is the floor without rewriting a runner in another language.
 
 # How long a child has to appear, and how often to look.
 SPAWN_DEADLINE_SECONDS=60
 SPAWN_POLL_SECONDS=0.25
+# How long a worker has to finish once the teardown has happened, and how long to
+# wait for it to say it started (child.ts writes START as its first act).
+FINISH_DEADLINE_SECONDS=60
+START_GRACE_SECONDS=5
 
 # Wait for the CHILD TO EXIST, rather than guessing how long that takes.
 #
@@ -35,6 +39,39 @@ wait_for_spawn() {
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if grep -q "PARENT-SPAWNED" "$1" 2>/dev/null; then return 0; fi
     if grep -q "PARENT-SPAWN-FAILED" "$1" 2>/dev/null; then return 1; fi
+    sleep "$SPAWN_POLL_SECONDS"
+  done
+  return 1
+}
+
+# Wait for the teardown's verdict to be in, rather than guessing how long that takes.
+#
+# `sleep 14` was a budget for child.ts's twelve one-second ticks, and a slow
+# runner that took longer reported FAILED for a worker that was still working.
+# The verdict is in when the worker has written FINISHED, or has gone: a worker
+# killed by the teardown (the stopfirst case, where "gone without FINISHED" is the
+# expected answer) ends the wait the moment it dies, not fourteen seconds later.
+# A worker that never wrote START has no pid to watch, so it gets
+# START_GRACE_SECONDS and then the caller's own START check names it.
+#
+# `ps -p`, not `kill -0`: the worker can belong to root (a systemd unit) and
+# kill -0 on another user's pid reports failure, which would read as "gone".
+#
+# $1 = the survival log. Returns 0 when the verdict is in, 1 at the deadline with
+# the worker still running. The caller reads the log either way.
+wait_for_finish() {
+  local now deadline grace pid
+  now=$(date +%s)
+  deadline=$(( now + FINISH_DEADLINE_SECONDS ))
+  grace=$(( now + START_GRACE_SECONDS ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if grep -q FINISHED "$1" 2>/dev/null; then return 0; fi
+    pid=$(sed -n 's/^START pid=\([0-9][0-9]*\) .*/\1/;/^[0-9][0-9]*$/{p;q;}' "$1" 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+      if ! ps -p "$pid" >/dev/null 2>&1; then return 0; fi
+    elif [ "$(date +%s)" -ge "$grace" ]; then
+      return 0
+    fi
     sleep "$SPAWN_POLL_SECONDS"
   done
   return 1

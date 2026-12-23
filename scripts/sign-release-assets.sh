@@ -21,10 +21,14 @@
 # release workflow runs --check before it tags, so a missing key stops a release
 # before there is one.
 #
-# SIGN_TEST_PUBLIC_KEY replaces the committed public key, for the tests only.
+# The public key is always the one beside this script (kiosk/release-signing.pub.pem),
+# wherever it is run from, and nothing in the environment can point it elsewhere:
+# the check that the secret is that key's private half is only worth anything if
+# the key it checks against cannot be chosen by whoever sets the job's env. The
+# tests copy the script and a key of their own into a tree, rather than steering it.
 set -euo pipefail
 
-PUB="${SIGN_TEST_PUBLIC_KEY:-scripts/kiosk/release-signing.pub.pem}"
+PUB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kiosk/release-signing.pub.pem"
 
 fail() {
   echo "::error title=Release signing::$*" >&2

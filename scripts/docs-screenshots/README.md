@@ -20,7 +20,7 @@ It needs Google Chrome installed (the capture step drives it through
 | `--out <dir>` | write somewhere other than `docs/images/` |
 | `--port <n>` | serve on another port; the default is 8797 |
 | `--data <dir>` | the scratch data directory; it must not exist or must be empty |
-| `--serve` | seed, then leave the server running. Stop it by port: `kill $(lsof -tiTCP:8797 -sTCP:LISTEN)` |
+| `--serve` | seed, then leave the server running. Stop it with Ctrl-C, or SIGTERM to the run's pid (it prints it): the server stops with it |
 
 ## What runs
 
@@ -34,7 +34,7 @@ It needs Google Chrome installed (the capture step drives it through
 5. **Capture** ([capture/](capture/)): Chrome opens every screen at its own address
    at 1920x1080 (so each counts as connected), then takes the app pages at
    1440x900, light theme, and the screens as they render.
-6. The server is stopped by port.
+6. The server is stopped by its own pid, when the run ends, on Ctrl-C or SIGTERM, and on any exit.
 
 ## Why it cannot touch anything real
 

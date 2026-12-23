@@ -18,16 +18,20 @@ LABEL="com.stageutility.survival-test"
 # loaded in the user's domain, so cleanup removes it too.
 OLD_LABEL="com.cornerstone.stage-survival-test"
 
-# wait_for_spawn / report_no_spawn — shared with run-linux.sh.
+# wait_for_spawn / wait_for_finish / report_no_spawn — shared with run-linux.sh.
 # shellcheck source=scripts/survival/lib.sh
 . "$HERE/lib.sh"
-PLIST="$(mktemp -t survival).plist"
-LOG="$(mktemp)"
+# One private folder for both files, removed whole. `mktemp -t survival` made a
+# file and the ".plist" appended to its name made a second path, so the first was
+# never removed; the log was never removed at all.
+WORK="$(mktemp -d)"
+PLIST="$WORK/survival.plist"
+LOG="$WORK/survival.log"
 
 cleanup() {
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   launchctl bootout "gui/$(id -u)/$OLD_LABEL" >/dev/null 2>&1 || true
-  rm -f "$PLIST"
+  rm -rf "$WORK"
 }
 trap cleanup EXIT
 
@@ -54,10 +58,17 @@ if ! wait_for_spawn "$LOG"; then
   exit 1
 fi
 launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
-sleep 14
+# Until the worker has finished or is gone, not a fixed number of seconds.
+wait_for_finish "$LOG" || true
 
 if grep -q FINISHED "$LOG" 2>/dev/null; then
   echo "  macos survival: detached child outlived launchctl bootout and finished"
+elif ! grep -q "^START " "$LOG" 2>/dev/null; then
+  # "no FINISHED" is also what a worker that never ran looks like. Same
+  # distinction run-linux.sh makes: that is a broken test, not a result.
+  echo "  macos survival: INVALID - the parent ran but the worker never started"
+  echo "  --- log ---"; sed 's/^/    /' "$LOG"
+  exit 1
 else
   echo "  macos survival: FAILED - the child did not finish after bootout"
   echo "  --- log ---"; sed 's/^/    /' "$LOG"
