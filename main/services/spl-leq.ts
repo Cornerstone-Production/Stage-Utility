@@ -29,11 +29,16 @@ export function addLeqSample(leq: number | null, count: number, sample: number):
   return 10 * Math.log10(total / (count + 1));
 }
 
+/** One finite reading into a metric's running max, Leq and count. */
+export function foldReading(st: { max: number | null; leq?: number | null; count: number }, v: number): void {
+  st.max = st.max == null ? v : Math.max(st.max, v);
+  st.leq = addLeqSample(st.leq ?? null, st.count, v);
+  st.count += 1;
+}
+
 /** The Leq of a complete series — the reference the incremental form must match. */
 export function leqOf(samples: readonly number[]): number | null {
-  const usable = samples.filter((s) => Number.isFinite(s));
-  if (usable.length === 0) return null;
-  return 10 * Math.log10(usable.reduce((sum, s) => sum + 10 ** (s / 10), 0) / usable.length);
+  return combineLeq(samples.map((leq) => ({ leq, count: 1 })));
 }
 
 /**
