@@ -506,4 +506,21 @@ describe("the after-update notice is shown only for the version that is running"
     await pendingJustUpdated(deps({ version: "9.8.1" }));
     assert.deepEqual((await updateNoticesStore.load()).releaseNotes, keep);
   });
+
+  test("a notice whose version is no release tag cannot be judged: shown, never dropped, nothing logged", async () => {
+    for (const odd of ["unknown", "", "not a version", "v1.2"]) {
+      await seed({ justUpdated: notice(odd, "x") });
+      assert.equal((await pendingJustUpdated(deps({ version: "9.8.1" })))?.version, odd, `"${odd}" was not shown`);
+      assert.ok(await stored(), `"${odd}" was dropped`);
+    }
+    assert.deepEqual(logged, []);
+  });
+
+  test("the discard line is scrubbed: a control character in a stored version is escaped, not written", async () => {
+    // Only surrounding whitespace survives the tag parse, so that is what can reach the line.
+    await seed({ justUpdated: notice("v9.9.0\n\r\t", "x") });
+    await pendingJustUpdated(deps({ version: "9.8.1" }));
+    assert.deepEqual(logged, ["[updater] a notice for v9.9.0\\n\\r\\t was discarded because the server is running 9.8.1"]);
+    assert.ok(!/[\n\r\t]/.test(logged[0]!), "a raw control character reached the log line");
+  });
 });

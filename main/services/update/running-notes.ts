@@ -112,16 +112,20 @@ export async function runningReleaseNotes(deps: RunningNotesDeps = {}): Promise<
  * that did not land (the server restarted mid-update and the script died with
  * it) or one a later update superseded, so it is dropped, once, with a log line.
  * While the running version is not known, nothing is shown and nothing dropped.
+ * A notice whose own version is no release tag ("unknown": the update had no
+ * target tag to record) cannot be judged, so it is shown as it always was.
  */
 export async function pendingJustUpdated(deps: Pick<RunningNotesDeps, "version" | "warn"> = {}): Promise<JustUpdated | null> {
   const running = (deps.version ?? pkgVersion)();
   const stored = (await updateNoticesStore.load()).justUpdated;
   if (!stored) return null;
   if (releaseTagOf(running) === null) return null;
-  if (sameVersion(stored.version, running)) return stored;
+  const stale = (n: JustUpdated | null): boolean =>
+    n !== null && releaseTagOf(n.version) !== null && !sameVersion(n.version, running);
+  if (!stale(stored)) return stored;
   let dropped = false;
   await updateNoticesStore.update((cur) => {
-    dropped = cur.justUpdated !== null && !sameVersion(cur.justUpdated.version, running);
+    dropped = stale(cur.justUpdated);
     return dropped ? { ...cur, justUpdated: null } : cur;
   });
   if (dropped) {
