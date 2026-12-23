@@ -84,6 +84,7 @@ class RossTalkManager {
   private readonly saved = new SavedList<RossTalkTarget>({
     tag: "rosstalk",
     noun: "RossTalk target",
+    file: "rosstalk-targets.json",
     read: () => this.targets,
     write: (list) => {
       this.targets = withLiveState(list, this.targets);
@@ -159,6 +160,7 @@ class RossTalkManager {
     id: string;
     patch: Partial<Pick<RossTalkTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<RossTalkTarget[]> {
+    this.saved.assertRead();
     requireTarget(this.targets, params.id, "RossTalk");
     const p = params.patch;
     const change = (list: readonly RossTalkTarget[]): readonly RossTalkTarget[] => {
@@ -180,6 +182,7 @@ class RossTalkManager {
   }
 
   async removeTarget(params: { id: string }): Promise<RossTalkTarget[]> {
+    this.saved.assertRead();
     requireTarget(this.targets, params.id, "RossTalk");
     const saving = this.saved.withdraw(params.id, "remove");
     this.conns.get(params.id)?.stop();

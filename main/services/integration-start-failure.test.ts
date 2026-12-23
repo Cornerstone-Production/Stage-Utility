@@ -36,6 +36,7 @@ type Row = { id: string; connection: string; message: string | null };
 it("an integration whose start throws is its row's error, said once, refuses edits, and the server listens", { timeout: 300_000 }, async () => {
   const rows: Row[][] = [];
   const refused = { status: 0, text: "" };
+  const edits: string[] = [];
   const booted = await bootServer(dir, 120_000, undefined, {
     preload: PRELOAD,
     whileUp: async (port) => {
@@ -44,6 +45,11 @@ it("an integration whose start throws is its row's error, said once, refuses edi
       const added = await fetch(`http://127.0.0.1:${port}/api/osc/targets`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Added" }) });
       refused.status = added.status;
       refused.text = await added.text();
+      // An id the empty list lacks: the refusal comes before a 404.
+      for (const method of ["PATCH", "DELETE"]) {
+        const r = await fetch(`http://127.0.0.1:${port}/api/osc/targets/${TARGETS[0]!.id}`, { method, headers: { "content-type": "application/json" }, ...(method === "PATCH" ? { body: JSON.stringify({ name: "Renamed" }) } : {}) });
+        edits.push(`${method} ${r.status}`);
+      }
       rows.push(await states());
     },
   });
@@ -55,7 +61,8 @@ it("an integration whose start throws is its row's error, said once, refuses edi
   assert.equal(lines.filter((l) => l.startsWith("[osc] forged")).length, 0, "the failure's text forged a line");
   assert.ok(lines.some((l) => l.startsWith("[integration-manager] init complete")), "the integrations after it did not start");
   assert.equal(refused.status, 503, `adding a target to the unread list answered ${JSON.stringify(refused)}`);
-  assert.match(refused.text, /did not load when the server started/);
+  assert.match(refused.text, /osc-targets\.json did not load when the server started, so they cannot be changed until that integration starts/);
+  assert.deepEqual(edits, ["PATCH 503", "DELETE 503"]);
   assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "osc-targets.json"), "utf8")), TARGETS, "an edit to the unread list replaced the stored targets");
   for (const [i, states] of rows.entries()) {
     const osc = states.find((s) => s.id === "osc");

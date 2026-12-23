@@ -67,6 +67,7 @@ class OscManager {
   private readonly saved = new SavedList<OscTarget>({
     tag: "osc",
     noun: "OSC target",
+    file: "osc-targets.json",
     read: () => this.targets,
     // No live state to carry over: reapply(), run after every edit, sets every row's.
     write: (list) => {
@@ -329,6 +330,7 @@ class OscManager {
     id: string;
     patch: Partial<Pick<OscTargetConfig, "name" | "enabled" | "config">>;
   }): Promise<OscTarget[]> {
+    this.saved.assertRead();
     requireTarget(this.targets, params.id, "OSC");
     const p = params.patch;
     const change = (list: readonly OscTarget[]): readonly OscTarget[] => {
@@ -351,6 +353,7 @@ class OscManager {
    * moment it is removed, and it stays removed if its save fails (see saved-list.ts).
    */
   async removeTarget(params: { id: string }): Promise<OscTarget[]> {
+    this.saved.assertRead();
     requireTarget(this.targets, params.id, "OSC");
     const saving = this.saved.withdraw(params.id, "remove");
     // Drop any feedback values held for the removed target.

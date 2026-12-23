@@ -61,6 +61,7 @@ class WirelessManager {
   private readonly saved = new SavedList<WirelessConnection>({
     tag: "wireless",
     noun: "wireless connection",
+    file: "wireless-connections.json",
     read: () => this.connections,
     // The runtime fields are the driver's, not the edit's. reconcile(), run after an
     // operator's edit, sets every row's; a certificate save runs no reconcile, so a
