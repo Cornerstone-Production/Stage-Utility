@@ -149,6 +149,30 @@ describe("attendance parked past SERVICE END", () => {
     assert.equal(recorder.current?.endedAt, iso(SERVICE_END), "the record's end did not move");
   });
 
+  it("taperMinutesLeft agrees with taper(): counted from its end, to the instant the taper stops", async () => {
+    await settingsStore.patch({ taperWindow: { preMin: 60, postMin: 60 } });
+    await serviceThenParked();
+    const key = `75953:${planId}:occ-a`;
+
+    const at = (offsetMs: number) => {
+      mock.timers.setTime(SERVICE_END + offsetMs);
+      return { taper: attendanceRecorder.taper(), left: attendanceRecorder.taperMinutesLeft(key) };
+    };
+    assert.deepEqual(at(0).left, 60);
+    assert.deepEqual(at(30 * MIN).left, 30);
+    assert.deepEqual(at(30 * MIN + 1).left, 30, "a started minute counts whole");
+    assert.deepEqual(at(59 * MIN + 1).left, 1);
+    // The taper's own last instant is still in it (inTaper is inclusive), with the 1 minute floor.
+    const last = at(60 * MIN);
+    assert.equal(last.taper?.until, iso(SERVICE_END + 60 * MIN));
+    assert.equal(last.left, 1);
+    const past = at(60 * MIN + 1);
+    assert.equal(past.taper, null);
+    assert.equal(past.left, null, "taperMinutesLeft answered after taper() stopped");
+    assert.equal(at(10 * MIN).taper?.serviceKey, key);
+    assert.equal(attendanceRecorder.taperMinutesLeft("some:other:key"), null, "another service is not in this taper");
+  });
+
   it("with the taper off, keeps the closing tick's sample and takes no more", async () => {
     await settingsStore.patch({ taperWindow: { preMin: 60, postMin: 0 } });
     await serviceThenParked();

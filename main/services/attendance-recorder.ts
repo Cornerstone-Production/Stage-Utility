@@ -190,6 +190,14 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return !this.current.endedAt || this.taper() !== null;
   }
 
+  /** Whole minutes (rounded up) of its taper this service has left, or null when
+   *  it is not the record in its taper. */
+  taperMinutesLeft(serviceKey: string): number | null {
+    const t = this.taper();
+    if (!t || t.serviceKey !== serviceKey) return null;
+    return Math.max(1, Math.ceil((Date.parse(t.until) - Date.now()) / 60_000));
+  }
+
   /**
    * The post-service taper in progress, if any: which service, when it ended,
    * and when the count stops sampling it (ISO). Read from the same fields as
