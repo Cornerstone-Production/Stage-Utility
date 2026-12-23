@@ -30,7 +30,6 @@ import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.j
 import {
   bindItemTimeEdits,
   broadcastTimeline,
-  carryOperatorCounted,
   clampItemTimeEdits,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
@@ -1469,7 +1468,6 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       // Edits are keyed by (itemId, sequence), so bind them to item objects before renumbering.
       const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
       tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
-      carryOperatorCounted(tgtTl.items, srcTl.items);
       const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
       if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
       else delete tgtTl.itemTimeEdits;
