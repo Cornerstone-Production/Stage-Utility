@@ -27,7 +27,7 @@ import { replyText } from "./reply-error.js";
 import { APP_ROOT } from "./app-root.js";
 import { clockWithDayOf } from "./app-timezone.js";
 import { pkgVersion } from "./app-version.js";
-import { updateNoticesStore } from "./update-notices-store.js";
+import { updateNoticesStore, type UpdateAttempt } from "./update-notices-store.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -47,7 +47,7 @@ import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, type ParsedTag } from "./release-tags.js";
+import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, releaseTagOf, type ParsedTag } from "./release-tags.js";
 import { Refused } from "./refused.js";
 import { logUpdateEvent, updateLogPath } from "./update-log.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
@@ -358,21 +358,14 @@ export class Updater {
    * A failure here does not block the update. A box that cannot write a notice
    * must still be able to install, and this is the one place a log-only catch is
    * right: there is no caller left to tell, the operator is mid-update, and the
-   * cost is a missing dialog, or a failure that cannot name its release (so the
-   * schedule is not held off it), rather than a missing release.
-   *
-   * `notice` is false for a track switch, which records no "Updated to" notice.
+   * cost is a missing dialog rather than a missing release. Which release the run
+   * installs is recordAttempt's, which does block.
    */
-  private async recordLaunch(targetTag: string | null, launch: { at: string; checkout: boolean }, notice: boolean): Promise<void> {
-    // The release this run sets out to install, so a failure can name it after a
-    // restart (failedUpdate). A checkout only: a packaged install's check already
-    // offers what it runs against, and its updates are retried as before.
-    const attempt = targetTag && launch.checkout ? { tag: targetTag, at: launch.at, dismissed: false } : null;
+  private async captureJustUpdated(targetTag: string | null): Promise<void> {
     try {
       await updateNoticesStore.update((cur) => ({
         ...cur,
-        lastAttempt: attempt,
-        justUpdated: !notice ? cur.justUpdated : {
+        justUpdated: {
           version: targetTag ?? this.status.targetTag ?? "unknown",
           fromVersion: this.status.version ?? null,
           notes: this.status.changelogSections ?? [],
@@ -386,6 +379,47 @@ export class Updater {
       }));
     } catch (err) {
       console.warn("[updater] could not record the update notice:", scrubError(err));
+    }
+  }
+
+  /**
+   * Record, before anything starts, which release this run on a checkout sets out
+   * to install (failedUpdate names a failure by it, and the schedule holds it).
+   * A record that cannot be written refuses the run: one that went ahead would
+   * leave the previous release recorded, so its failure would be named as that
+   * one and the schedule would hold the wrong release and retry this one. Returns
+   * what it replaced, for putBackAttempt; undefined when nothing was recorded (a
+   * packaged install, whose updates are retried as before).
+   */
+  private async recordAttempt(tag: string | null, at: string, checkout: boolean): Promise<UpdateAttempt | null | undefined> {
+    if (!checkout) return undefined;
+    const attempt = tag ? { tag, at, from: this.status.currentTag ?? releaseTagOf(this.version()), dismissed: false } : null;
+    let previous: UpdateAttempt | null = null;
+    try {
+      await updateNoticesStore.update((cur) => {
+        previous = cur.lastAttempt;
+        return { ...cur, lastAttempt: attempt };
+      });
+    } catch (err) {
+      logUpdateEvent(`did not start the update${tag ? ` to ${tag}` : ""}: could not record which release it installs — ${scrubError(err)}`);
+      throw new Error(`Could not record which release this update installs, so it was not started: ${errorMessage(err)}`, { cause: err });
+    }
+    return previous;
+  }
+
+  /** A run recorded by recordAttempt that did not start: the record goes back to
+   *  what it was, so the last failure keeps its name and its hold. */
+  private async launchRecorded(previous: UpdateAttempt | null | undefined, start: () => UpdateStatus): Promise<UpdateStatus> {
+    try {
+      return start();
+    } catch (err) {
+      if (previous === undefined) throw err;
+      try {
+        await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: previous }));
+      } catch (putBack) {
+        throw new Error(`${errorMessage(err)} The record of the last update could not be put back either: ${errorMessage(putBack)}`, { cause: putBack });
+      }
+      throw err;
     }
   }
 
@@ -444,11 +478,11 @@ export class Updater {
     // The schedule never gets here with a release that failed (retryHeld), so this is the operator's Try again.
     const failed = this.getStatus().failedUpdate;
     if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
-    const launched = { at: new Date().toISOString(), checkout: await this.isCheckout() };
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), await this.isCheckout());
     // Never a step down: only an operator's track switch may install an older release.
-    const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
+    const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null));
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
-    await this.recordLaunch(tag, launched, true);
+    await this.captureJustUpdated(tag);
     return started;
   }
 
@@ -545,10 +579,8 @@ export class Updater {
     // the one installed (beta to stable). This run, and only this run, may install
     // it; its signed manifest must still verify (scripts/update-gate.ts).
     const tagCommit = await this.tagCommitFor(tag);
-    const launched = { at: new Date().toISOString(), checkout: await this.isCheckout() };
-    const started = this.launch(branch, true, false, tag, tagCommit, tag);
-    await this.recordLaunch(tag, launched, false);
-    return started;
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), await this.isCheckout());
+    return this.launchRecorded(previous, () => this.launch(branch, true, false, tag, tagCommit, tag));
   }
 
   /**

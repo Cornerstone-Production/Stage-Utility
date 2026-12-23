@@ -712,6 +712,34 @@ describe("a checkout after an update that failed", () => {
     }
   });
 
+  // A run that went ahead without its record would leave the previous release
+  // recorded: its failure named as that release, the hold on the wrong one.
+  it("an update whose release cannot be recorded does not start, says why, and the last failure keeps its name", async (t: TestContext) => {
+    const spawned: Spawned[] = [];
+    const { u, lines } = await failedOnce(t, spawned);
+    const real = updateNoticesStore.update.bind(updateNoticesStore);
+    let refusals = 0;
+    t.mock.method(updateNoticesStore, "update", (async (...args: Parameters<typeof real>) => {
+      if (refusals++ === 0) throw new Error("ENOSPC: no space left on device");
+      return real(...args);
+    }) as typeof real);
+    await assert.rejects(() => u.applyUpdate(), /Could not record which release this update installs, so it was not started: ENOSPC/);
+    assert.equal(spawned.length, 1, "an update started with the previous release still recorded");
+    assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+    assert.ok(lines.some((l) => l.startsWith(`[updater] did not start the update to ${NEW}: could not record which release it installs — `)), JSON.stringify(lines));
+  });
+
+  it("an update recorded and then refused at launch puts the last failure's record back", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    const before = (await updateNoticesStore.load()).lastAttempt;
+    (u as unknown as { launch: () => never }).launch = () => {
+      throw new Error("An earlier update is still running; wait for it to finish, then try again.");
+    };
+    await assert.rejects(() => u.applyUpdate(), /still running/);
+    assert.deepEqual((await updateNoticesStore.load()).lastAttempt, before, "a run that never started replaced the record of the last failure");
+    assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+  });
+
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     const s = await u.dismissFailedUpdate();

@@ -33,6 +33,8 @@ export interface UpdateAttempt {
   tag: string;
   /** When the run started, ISO. */
   at: string;
+  /** The release running when it started, or null when that is no release. */
+  from: string | null;
   /** The operator dismissed the notice of its failure. The schedule still does not retry it. */
   dismissed: boolean;
 }
@@ -90,7 +92,7 @@ function justUpdatedOf(v: unknown): JustUpdated | null {
 
 function attemptOf(v: unknown): UpdateAttempt | null {
   if (!isRecord(v) || typeof v.tag !== "string" || typeof v.at !== "string") return null;
-  return { tag: v.tag, at: v.at, dismissed: v.dismissed === true };
+  return { tag: v.tag, at: v.at, from: textOf(v.from), dismissed: v.dismissed === true };
 }
 
 function normalizeNotices(raw: unknown): UpdateNotices {
