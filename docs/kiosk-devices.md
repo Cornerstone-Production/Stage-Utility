@@ -40,9 +40,14 @@ by that account when it was logged in during the install) and is never on the
 browser's command line. A launcher that
 cannot read the token, or cannot write the page, says so on a `[kiosk]` line in the
 system log (`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'`);
-without the page it opens nothing and tries again a minute later. Running the
-installer again with `--browser` replaces the launcher, which takes over the next
-time the browser quits or the account logs in. On Windows it installs a launcher that follows
+without the page it opens nothing and tries again a minute later. Nothing updates
+a `--browser` kiosk on its own: it keeps the launcher it was installed with, and an
+older launcher gives the browser the address with the token on its command line.
+Run the installer again with `--browser` to replace it. The browser already
+running keeps its command line until it quits, so log the account out and in, or
+restart the Mac, after the re-run. Where other accounts on the Mac could have read
+the old token, give it a new one: delete `token`, run the installer again, then
+release the screen in its Screen settings and set it up again. On Windows it installs a launcher that follows
 the server's version on its own: see [The Windows kiosk's launcher](#the-windows-kiosks-launcher).
 On Linux it runs the display as the desktop account (uid 1000, or `STAGE_KIOSK_UID`;
 failing that, the account that ran `sudo`, or `pi` when it was run from a root shell) and starts Chromium on a page in the
@@ -81,7 +86,7 @@ would not stick while it kept announcing itself.
 A screen that is not set up yet shows its own device id, address, hostname, MAC
 and size, large enough to read from across a room. That is how you tell four
 identical Pis apart. The Linux, Windows and Mac `--browser` agents send a
-hostname of letters, digits, `.`, `:` and `-` only, dropping any other character,
+hostname of letters, digits, `.`, `_`, `:` and `-` only, dropping any other character,
 so one may show shorter than the machine's own name.
 
 ## Installing the Mac output helper
