@@ -517,7 +517,7 @@ describe("release.yml checks FIRST_SIGNED before it tags", () => {
 
   /** The step's shell on a checkout with FIRST_SIGNED v1.2.3 and, when `published` is
    *  given, a v1.2.3 tag whose release publishes what it returns for the tagged commit. */
-  function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>) {
+  function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>, { unreachable = false } = {}) {
     const g = (args: string[]) => {
       const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
       assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
@@ -550,6 +550,7 @@ describe("release.yml checks FIRST_SIGNED before it tags", () => {
       `import fs from "node:fs";
 const assets = ${JSON.stringify(assets)};
 globalThis.fetch = async (input) => {
+  if (${unreachable}) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
   const url = String(input);
   if (url.startsWith(${JSON.stringify(ASSET)})) {
     const file = assets + "/" + url.slice(${ASSET.length});
@@ -589,17 +590,39 @@ globalThis.fetch = async (input) => {
     assert.equal(r.status, 0, r.out);
   });
 
+  // FIRST_SIGNED tagged with no release-commit.txt: a run that stopped before it was signed
+  // (signed or not at all leaves the tag with no release), or a release published without
+  // one (by an older workflow, or by hand). Either way every later cut stops here, and the
+  // error says how out of each.
+  it("refuses when FIRST_SIGNED is tagged with no manifest on GitHub, naming the sign re-run and the FIRST_SIGNED to set", () => {
+    const r = cut("1.2.4", () => ({}));
+    assert.equal(r.status, 1, r.out);
+    assert.equal(r.out.match(/::error/g)?.length, 1, "one error");
+    assert.equal(
+      REFUSED.exec(r.out)?.[1],
+      "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, which is tagged but has no release-commit.txt on GitHub (could not download release-commit.txt for v1.2.3 (HTTP 404)), so this run cuts nothing. If v1.2.3 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.2.3 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.2.4, the release this run cuts",
+    );
+  });
+
   for (const [label, assets, why] of [
-    ["no manifest at all, as a release cut before signing", () => ({}), /could not download release-commit\.txt for v1\.2\.3 \(HTTP 404\)/],
     ["a signed manifest naming another commit", () => ({ "release-commit.txt": `v1.2.3 ${"c".repeat(40)}\n`, "release-commit.txt.sig": KEY.sign(`v1.2.3 ${"c".repeat(40)}\n`) }), /the signed manifest names 'v1\.2\.3 c{40}', not v1\.2\.3 at [0-9a-f]{40}/],
-    ["a manifest signed by another key", (c: string) => ({ "release-commit.txt": `v1.2.3 ${c}\n`, "release-commit.txt.sig": OTHER_KEY.sign(`v1.2.3 ${c}\n`) }), /release-commit\.txt\.sig does not verify against the installed release signing key/],
+    ["a manifest signed by another key, as after a rotation", (c: string) => ({ "release-commit.txt": `v1.2.3 ${c}\n`, "release-commit.txt.sig": OTHER_KEY.sign(`v1.2.3 ${c}\n`) }), /release-commit\.txt\.sig does not verify against the installed release signing key/],
   ] as const) {
-    it(`refuses when FIRST_SIGNED is already released with ${label}`, () => {
+    it(`refuses when FIRST_SIGNED is already released with ${label}, naming the FIRST_SIGNED to set`, () => {
       const r = cut("1.2.4", assets);
       assert.equal(r.status, 1, r.out);
       const said = REFUSED.exec(r.out)?.[1] ?? r.out;
-      assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest does not check out \((.+)\)\. If it was released without one, set FIRST_SIGNED to v1\.2\.4, the release this run cuts; if GitHub could not be reached, rerun$/);
+      assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest does not verify against scripts\/kiosk\/release-signing\.pub\.pem in this tree \((.+)\)\. Set FIRST_SIGNED to v1\.2\.4, the release this run cuts$/);
       assert.match(said, why);
     });
   }
+
+  it("refuses, saying to rerun and to set nothing, when GitHub cannot be reached", () => {
+    const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n` }), { unreachable: true });
+    assert.equal(r.status, 1, r.out);
+    assert.equal(
+      REFUSED.exec(r.out)?.[1],
+      "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (could not download release-commit.txt for v1.2.3 (ECONNRESET)). Rerun this job",
+    );
+  });
 });

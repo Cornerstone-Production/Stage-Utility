@@ -44,6 +44,10 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** A refusal: its message is the one line the update scripts log. */
 class Refused extends Error {}
+/** GitHub answered 404: the release has no such asset, or the tag has no release. */
+export class AssetMissing extends Refused {}
+/** The manifest and its signature arrived and do not check out against the tree's key. */
+export class ManifestRefused extends Refused {}
 
 /** Why a request failed, in a word: a timeout, or the network's error code. */
 function failure(err: unknown, timeoutMs: number): string {
@@ -96,7 +100,10 @@ export async function downloadAsset(tag: string, name: string, fetchImpl: typeof
     from = " from GitHub's asset host";
     res = await get(to.href, from);
   }
-  if (res.status !== 200) throw new Refused(`could not download ${what} (HTTP ${res.status}${from})`);
+  if (res.status !== 200) {
+    const why = `could not download ${what} (HTTP ${res.status}${from})`;
+    throw res.status === 404 ? new AssetMissing(why) : new Refused(why);
+  }
   try {
     return await readCapped(res, ASSET_CAP, what);
   } catch (err) {
@@ -139,7 +146,7 @@ export async function verifyRelease(tag: string, commit: string, fetchImpl: type
   const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
   const signature = await downloadAsset(tag, "release-commit.txt.sig", fetchImpl);
   const why = checkManifest(manifest, signature, keyPem, tag, commit);
-  if (why) throw new Refused(why);
+  if (why) throw new ManifestRefused(why);
   return `release-commit.txt is signed by the installed release signing key and names ${tag} at ${commit.slice(0, 12)}`;
 }
 

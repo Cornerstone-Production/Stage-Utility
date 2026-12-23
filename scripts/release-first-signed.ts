@@ -11,12 +11,16 @@
 // - the version being cut is older than FIRST_SIGNED: that release is signed, so the
 //   constant names a later one and the boxes would treat a signed release as unsigned;
 // - a FIRST_SIGNED tag already exists and its release has no release-commit.txt signed
-//   by the release signing key in this tree, naming it at its commit: the constant names
-//   a release cut before signing (or one whose signing failed), and every box would
-//   treat that unsigned release as one it can verify and roll back to. A download that
-//   fails refuses too, and says so; a rerun settles it. After a rotation of the release
-//   signing key, FIRST_SIGNED's manifest no longer verifies against the tree's key, so
-//   the cut stops until FIRST_SIGNED names a release signed with the new key.
+//   by the release signing key in this tree, naming it at its commit: every box would
+//   treat that unsigned release as one it can verify and roll back to. The error names
+//   the way out of each case:
+//   - GitHub has no manifest for the tag (404): the tag's run stopped before it was
+//     signed, so nothing is published, and re-running `sign` on that run publishes it;
+//     or it was published without one (an older workflow, or by hand), and FIRST_SIGNED
+//     moves to this cut.
+//   - the manifest does not verify against the tree's key, or names another commit, as
+//     after a rotation of the release signing key: FIRST_SIGNED moves to this cut.
+//   - the manifest could not be fetched: a rerun settles it, and nothing is to be set.
 //
 // Every release this lets through is FIRST_SIGNED or later, so the create step publishes
 // it signed or not at all.
@@ -28,7 +32,7 @@ import { execFileSync } from "node:child_process";
 import { errorMessage } from "../main/services/errors.ts";
 import { compareTags, FIRST_SIGNED, parseTag, type ParsedTag } from "../main/services/release-tags.ts";
 import { isMain } from "./is-main.ts";
-import { verifyRelease } from "./verify-release.ts";
+import { AssetMissing, ManifestRefused, verifyRelease } from "./verify-release.ts";
 
 /** Why the cut of `version` is refused, or null when it may go ahead. */
 export async function firstSignedRefusal(version: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<string | null> {
@@ -48,7 +52,14 @@ export async function firstSignedRefusal(version: string, fetchImpl: typeof fetc
     await verifyRelease(FIRST_SIGNED, commit, fetchImpl);
     return null;
   } catch (err) {
-    return `FIRST_SIGNED in main/services/release-tags.ts is ${FIRST_SIGNED}, whose signed manifest does not check out (${errorMessage(err)}). If it was released without one, set FIRST_SIGNED to ${cut.tag}, the release this run cuts; if GitHub could not be reached, rerun`;
+    const it = `FIRST_SIGNED in main/services/release-tags.ts is ${FIRST_SIGNED}`;
+    if (err instanceof AssetMissing) {
+      return `${it}, which is tagged but has no release-commit.txt on GitHub (${err.message}), so this run cuts nothing. If ${FIRST_SIGNED} was tagged and never published, its run having stopped before it was signed, re-run \`sign\` from its own page on that run within 7 days, which publishes ${FIRST_SIGNED} signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to ${cut.tag}, the release this run cuts`;
+    }
+    if (err instanceof ManifestRefused) {
+      return `${it}, whose signed manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree (${err.message}). Set FIRST_SIGNED to ${cut.tag}, the release this run cuts`;
+    }
+    return `${it}, whose signed manifest could not be checked (${errorMessage(err)}). Rerun this job`;
   }
 }
 

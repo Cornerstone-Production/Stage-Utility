@@ -419,16 +419,30 @@ so before it tags, the release job checks it against the release being cut
   must not name a later one: `First signed release: FIRST_SIGNED in
   main/services/release-tags.ts is v1.32.0, newer than v1.31.0, the signed release
   this run cuts. Set it to v1.31.0`.
-- **Already released without a signed manifest.** A `FIRST_SIGNED` tag that exists
-  must have a `release-commit.txt` signed by the release signing key in the tree,
-  naming it at its commit, the check a git checkout runs: `First signed release:
-  FIRST_SIGNED in main/services/release-tags.ts is v1.31.0, whose signed manifest does
-  not check out (could not download release-commit.txt for v1.31.0 (HTTP 404)). If it
-  was released without one, set FIRST_SIGNED to v1.31.1, the release this run cuts; if
-  GitHub could not be reached, rerun`. After a rotation of the release signing key,
-  `FIRST_SIGNED`'s manifest no longer verifies against the key in the tree, so the
-  next cut stops this way until `FIRST_SIGNED` names a release signed with the new
-  key.
+- **Tagged with no manifest on GitHub.** A `FIRST_SIGNED` tag that exists must have a
+  `release-commit.txt` signed by the release signing key in the tree, naming it at its
+  commit, the check a git checkout runs. GitHub has none when the tag's run stopped
+  before it was signed, which leaves the tag with no release (see [A release is checked
+  complete](#a-release-is-checked-complete-before-it-is-published)), or when the release
+  was published without one, by an older workflow or by hand. Every later cut then stops with:
+
+  ```
+  First signed release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, which is tagged but has no release-commit.txt on GitHub (could not download release-commit.txt for v1.32.0-beta.1 (HTTP 404)), so this run cuts nothing. If v1.32.0-beta.1 was tagged and never published, its run having stopped before it was signed, re-run `sign` from its own page on that run within 7 days, which publishes v1.32.0-beta.1 signed, then rerun this one. If it was published without its manifest, or its run can no longer publish it, set FIRST_SIGNED to v1.32.0-beta.2, the release this run cuts
+  ```
+
+- **A manifest that does not verify.** After a rotation of the release signing key,
+  `FIRST_SIGNED`'s manifest no longer verifies against the key in the tree, so every
+  cut stops until `FIRST_SIGNED` names a release signed with the new key: `First signed
+  release: FIRST_SIGNED in main/services/release-tags.ts is v1.32.0-beta.1, whose signed
+  manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree
+  (release-commit.txt.sig does not verify against the installed release signing key).
+  Set FIRST_SIGNED to v1.33.0, the release this run cuts`. A manifest naming another
+  commit stops the cut the same way.
+- **GitHub could not be reached.** `... whose signed manifest could not be checked
+  (<why>). Rerun this job`. Nothing is wrong with `FIRST_SIGNED`; set nothing.
+
+`FIRST_SIGNED` is changed like any other code, through a pull request. The run that
+stopped tagged nothing, so the next run after the change lands cuts the same version.
 
 Every release the check lets through is `FIRST_SIGNED` or later, which is why the
 artifacts job publishes it signed or not at all.
