@@ -203,7 +203,7 @@ beforeEach(async () => {
   clearRunFiles();
   // An earlier cell's attempt with its run files cleared is an unfinished update of
   // its release (Updater.failedUpdate); each cell starts with none on file.
-  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null }));
+  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null, attempted: [], lastRunAt: null }));
 });
 afterEach(() => {
   if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
@@ -259,6 +259,7 @@ const PACKAGED_UNKNOWN_TRACK = {
   error: "Could not tell which update track this install follows, so there is nothing to compare against. Reinstall with the documented installer.",
   // With no track there is nothing to check against: a check that cannot be completed.
   checkIncomplete: { cause: "check", lastCompleteAt: null, since: "<since>" },
+  autoApplyBlocked: { why: "check" },
   trackSource: "unknown",
 };
 
@@ -678,7 +679,7 @@ describe("a checkout after an update that failed", () => {
     outcome = "fail";
     finishAt = null;
     declare("git");
-    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null });
+    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null, attempted: [], lastRunAt: null });
   });
 
   /** An updater whose apply of NEW has just failed. */
@@ -806,8 +807,8 @@ describe("a checkout after an update that failed", () => {
     assert.equal(s.checkIncomplete, undefined);
     assert.equal(s.targetTag, NEW, "Try again lost its release");
     assert.equal(retryHeld(s), true);
-    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: retryHeld(s), checkIncomplete: false, now: { weekday: 0, hour: 3 } });
-    assert.deepEqual(decision, { apply: false, why: "failed" }, "the schedule would apply a release the list does not name");
+    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });
+    assert.deepEqual(decision, { apply: false, why: "held", blocked: { why: "failed", tag: NEW } }, "the schedule would apply a release the list does not name");
   });
 
   // A restart onto the moved tree runs the failed release's code from source, while
@@ -950,6 +951,55 @@ describe("a checkout after an update that failed", () => {
     await updateNoticesStore.reload();
     const s = await make([], NEW.slice(1)).checkForUpdate();
     assert.equal(s.failedUpdate, undefined, "an installed release was shown as failed for want of its result");
+  });
+
+  // The fourth review's repros, kept: each broke the invariant that the schedule never
+  // re-applies a release that failed here, or shows an installed one as failed.
+  it("REVIEW-A a track switch that pins no tag keeps the failed release held", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let broken = false;
+    const tags = () => { if (broken) throw new Error("fatal: offline"); return [NEW, OLD]; };
+    const u = updaterFor(true, { head: () => head, onSpawn: script, tags });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "first failure", 5000);
+    assert.equal(retryHeld(await u.checkForUpdate()), true, "precondition");
+    broken = true;
+    await u.switchTrack("main").catch(() => {});
+    await until(() => u.getStatus().phase === "idle", "second run", 5000);
+    broken = false;
+    const s = await u.checkForUpdate();
+    assert.equal(s.targetTag, NEW);
+    assert.equal(retryHeld(s), true, `REVIEW-A hold lost: failedUpdate=${JSON.stringify(s.failedUpdate)} lastResult.ok=${s.lastResult?.ok}`);
+    assert.notEqual(s.autoApplyBlocked, undefined, "the schedule may apply the release that failed");
+  });
+
+  it("REVIEW-B2 a corrupt update record set aside keeps the schedule off the failed release", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await failedOnce(t);
+    await new Promise((r) => setTimeout(r, 300));
+    const file = path.join(TMP, "update-notices.json");
+    assert.ok(fs.existsSync(file), "store file at " + file);
+    assert.ok(JSON.parse(fs.readFileSync(file, "utf8")).lastAttempt, "attempt on disk");
+    fs.writeFileSync(file, "{not json");
+    await updateNoticesStore.reload();
+    const s = await make().checkForUpdate();
+    const aside = fs.readdirSync(TMP).filter((f) => f.startsWith("update-notices.json.corrupt-"));
+    assert.ok(aside.length > 0 || lines.some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
+    assert.equal(s.lastResult?.ok, false);
+    assert.notEqual(s.autoApplyBlocked, undefined, `REVIEW-B2 hold lost: targetTag=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`);
+  });
+
+  it("REVIEW-C an installed run that lost its result is shown as installed when the first check is offline", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(TMP, "update-result.json"), { force: true });
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    await updateNoticesStore.reload();
+    const s = await updaterFor(true, { head: () => head, version: NEW.slice(1), offline: true }).checkForUpdate();
+    assert.equal(s.failedUpdate, undefined, `REVIEW-C installed shown as failed while offline: ${JSON.stringify(s.failedUpdate)}`);
   });
 
   // The scripts keep the last 4000 characters of a run's log; a tail cut there can begin

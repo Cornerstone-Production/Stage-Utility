@@ -215,7 +215,8 @@ describe("shouldAutoApply and the cached service windows", () => {
     own.lastLive = { mode: "none" };
     const failedUpdate = { tag: "v2.0.0", failedAt: new Date(now.getTime() - 3_600_000).toISOString(), dismissed: false };
     let targetTag = "v2.0.0";
-    u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate });
+    // As the updater reports it: held while the release on offer is the one that failed (Updater.autoApplyRefusal).
+    u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate, autoApplyBlocked: targetTag === failedUpdate.tag ? { why: "failed", tag: targetTag } : undefined });
     u.applyUpdate = async () => { applied.push(targetTag); };
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     const tick = own.updateCheckTick.bind(own);
@@ -243,7 +244,7 @@ describe("shouldAutoApply and the cached service windows", () => {
     const realApply = u.applyUpdate;
     let applied = 0;
     let checkIncomplete: { since: string; lastCompleteAt: string | null; cause: string } | undefined = { since: now.toISOString(), lastCompleteAt: null, cause: "fetch" };
-    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", checkIncomplete });
+    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", checkIncomplete, autoApplyBlocked: checkIncomplete ? { why: "check" } : undefined });
     u.applyUpdate = async () => { applied++; };
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);

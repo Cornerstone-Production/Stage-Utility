@@ -27,6 +27,15 @@ export interface UpdateNotices {
   /** The release the last update on a checkout set out to install, recorded as it
    *  started. A failed result after `at` is that release's failure (Updater.getStatus). */
   lastAttempt: UpdateAttempt | null;
+  /** Every release an update on this checkout set out to install and that does not
+   *  yet run here, oldest first: a later run, of another release or of none, never
+   *  takes one off. The schedule does not apply a release on this list
+   *  (Updater.autoApplyRefusal); it leaves once the release, or a newer one, runs. */
+  attempted: string[];
+  /** When the latest run on this checkout started, a tagged one or not: a result in the
+   *  file is that run's, so the last attempt's own result is the file only when this is
+   *  its `at`, and the one moved aside before it otherwise. */
+  lastRunAt: string | null;
 }
 
 export interface UpdateAttempt {
@@ -54,6 +63,8 @@ export const UPDATE_NOTICES_DEFAULT: UpdateNotices = {
   justUpdated: null,
   releaseNotes: null,
   lastAttempt: null,
+  attempted: [],
+  lastRunAt: null,
 };
 
 function sectionsOf(v: unknown): ReleaseSection[] {
@@ -102,6 +113,9 @@ function normalizeNotices(raw: unknown): UpdateNotices {
     justUpdated: justUpdatedOf(raw.justUpdated),
     releaseNotes: keptNotesOf(raw.releaseNotes),
     lastAttempt: attemptOf(raw.lastAttempt),
+    // A record from before `attempted` existed: its last attempt is the one known.
+    attempted: isStringList(raw.attempted) ? raw.attempted : attemptOf(raw.lastAttempt) ? [attemptOf(raw.lastAttempt)!.tag] : [],
+    lastRunAt: typeof raw.lastRunAt === "string" ? raw.lastRunAt : (attemptOf(raw.lastAttempt)?.at ?? null),
   };
 }
 

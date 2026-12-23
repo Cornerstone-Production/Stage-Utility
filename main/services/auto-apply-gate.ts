@@ -3,6 +3,7 @@
 // alone cannot hold it indefinitely. The operator's Update now uses its own gate.
 
 import type { AutoUpdateSettings } from "../types/stage.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 import { isUpdateMode } from "../types/state.js";
 import { addZonedDays, zonedParts, type TimeZone, type ZonedParts } from "./app-timezone.js";
 
@@ -16,29 +17,31 @@ export interface AutoApplyInput {
   windowUntil: number | null;
   /** An earlier scheduled hour was declined for a window or a service under way, and nothing has applied since. */
   owed: boolean;
-  /** The release on offer is one whose update failed (availability.ts retryHeld): only the operator tries it again. */
-  retryHeld: boolean;
-  /** The last check could not be completed (UpdateStatus.checkIncomplete): nothing is applied, confirmed earlier or not. */
-  checkIncomplete: boolean;
+  /** Why the schedule may not apply the release on offer (UpdateStatus.autoApplyBlocked,
+   *  decided by Updater.autoApplyRefusal), or null when it may. */
+  blocked: AutoApplyBlocked | null;
   /** `now` in the app's time zone. */
   now: Pick<ZonedParts, "weekday" | "hour">;
 }
 
 /** "window": the scheduled hour, or an owed update, fell inside a service window.
- *  "failed": the release it would apply already failed to install. Those two and
- *  "live" are the declines worth a log line; the rest are the schedule doing its
- *  job. `late`: an owed update applying outside its scheduled hour. */
-export type AutoApplyDecision = { apply: true; late?: true } | { apply: false; why: "off" | "incomplete" | "schedule" | "failed" | "live" | "window" };
+ *  "held": the updater cannot positively read that the release has not failed or been
+ *  left unfinished here (`blocked` says why). Those two and "live" are the declines
+ *  worth a log line; the rest are the schedule doing its job. `late`: an owed update
+ *  applying outside its scheduled hour. */
+export type AutoApplyDecision =
+  | { apply: true; late?: true }
+  | { apply: false; why: "off" | "schedule" | "live" | "window" }
+  | { apply: false; why: "held"; blocked: AutoApplyBlocked };
 
 export function autoApplyDecision(input: AutoApplyInput): AutoApplyDecision {
   const { cfg, now } = input;
   if (cfg.mode === "manual" || input.behind <= 0 || input.updating) return { apply: false, why: "off" };
-  // Said once by the updater when the list stops answering, not per decline here.
-  if (input.checkIncomplete) return { apply: false, why: "incomplete" };
   const scheduled = (cfg.dayOfWeek == null || now.weekday === cfg.dayOfWeek) && now.hour === cfg.hour;
   if (!scheduled && !input.owed) return { apply: false, why: "schedule" };
-  // A build that fails every time must not be rebuilt every week. A newer release is not held.
-  if (input.retryHeld) return { apply: false, why: "failed" };
+  // The auto-apply invariant (Updater.autoApplyRefusal): only what is positively known
+  // not to have failed or been left unfinished here is applied.
+  if (input.blocked) return { apply: false, why: "held", blocked: input.blocked };
   if (input.serviceLive) return { apply: false, why: "live" };
   if (input.windowUntil !== null) return { apply: false, why: "window" };
   return scheduled ? { apply: true } : { apply: true, late: true };

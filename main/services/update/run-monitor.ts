@@ -158,6 +158,8 @@ export class RunMonitor {
    *  switch, which records none, must not take back). 0 for an adopted script,
    *  whose notice an earlier run of the server recorded. */
   private noticeSince = 0;
+  /** The script being watched was adopted at boot, not spawned by this process. */
+  private adoptedRun = false;
   /** The release this run installs, for its log lines; null when it pins none, or for an adopted script. */
   private target: string | null = null;
 
@@ -208,8 +210,17 @@ export class RunMonitor {
    *  Every client gets it in the status, so each field is taken only as its own type, and
    *  the log (git's and npm's output, which name files on the server) as a reply may carry it. */
   readResult(): UpdateStatus["lastResult"] {
+    return this.readResultFile(this.resultFile());
+  }
+
+  /** The result the latest run moved aside before it started (prepare). */
+  readPreviousResult(): UpdateStatus["lastResult"] {
+    return this.readResultFile(this.previousResultFile());
+  }
+
+  private readResultFile(file: string): UpdateStatus["lastResult"] {
     try {
-      const r: unknown = JSON.parse(readPowerShellText(this.resultFile()));
+      const r: unknown = JSON.parse(readPowerShellText(file));
       if (!isRecord(r) || typeof r.ok !== "boolean") return null;
       return {
         ok: r.ok,
@@ -251,6 +262,7 @@ export class RunMonitor {
    */
   prepare(target: string | null): Record<string, string> {
     this.target = target;
+    this.adoptedRun = false;
     this.applyStartedAt = Date.now();
     this.watchdog.touch(this.applyStartedAt);
     this.stallMark = null;
@@ -333,7 +345,10 @@ export class RunMonitor {
         return;
       }
       const result = this.readResult();
-      if (result && isThisRunsResult(result.finishedAt, this.applyStartedAt) && result.finishedAt !== this.stallMark) {
+      // A run this process spawned moved the last result aside first (prepare), so any
+      // result there is its own whatever the clock says; one adopted at boot is judged by time.
+      const mine = result && (this.adoptedRun ? isThisRunsResult(result.finishedAt, this.applyStartedAt) : true);
+      if (result && mine && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok && result.unchanged) {
@@ -542,6 +557,7 @@ export class RunMonitor {
     this.applyStartedAt = now;
     this.noticeSince = 0;
     this.target = null;
+    this.adoptedRun = true;
     this.stallMark = null;
     this.stopSent = false;
     this.lastStep = this.readProgressStep();
