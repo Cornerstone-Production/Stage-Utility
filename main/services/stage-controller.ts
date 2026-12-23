@@ -6800,9 +6800,13 @@ export class StageController {
       // put the previous service's names on every stage display, and a failure
       // blanked the new plan's. Discarded, not applied.
       if (!isReadFor({ serviceTypeId, planId }, this.state)) {
-        console.log(
-          `[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`,
-        );
+        // A failure still says why: a Planning Center outage during a plan
+        // switch is otherwise invisible on /log.
+        if ("err" in read) {
+          console.warn(`[stage-controller] discarding a failed roster read for a plan that is no longer selected (${scrub(key)}):`, scrubError(read.err));
+        } else {
+          console.log(`[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`);
+        }
         return;
       }
       if ("fetched" in read) {

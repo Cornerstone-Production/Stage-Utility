@@ -146,8 +146,9 @@ async function followA(): Promise<void> {
   assert.equal(shownNow().name, "Person A", "precondition: plan A's vocalist is on screen");
 }
 
+let lines: string[] = [];
 beforeEach(async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  lines = captureConsole(t, "log", "warn", "error");
   reads = [];
   readWaiters = [];
   answered = new Map();
@@ -193,6 +194,13 @@ describe("a roster read for the plan just left", () => {
     a.fail(new Error("Planning Center answered 503"));
     await within(tick, "the roster tick");
     await assertBShown("plan A's read failed after plan B loaded");
+    // Dropped, but not silent: an outage during a switch still reaches /log.
+    const said = lines.filter((l) => l.includes("discarding"));
+    assert.equal(said.length, 1, JSON.stringify(said));
+    assert.ok(
+      said[0]!.startsWith(`[stage-controller] discarding a failed roster read for a plan that is no longer selected (${TYPE}:${A}): Error: Planning Center answered 503`),
+      said[0],
+    );
   });
 
   it("failing before plan B's roster loads never sends plan B blank or with plan A's names", async () => {
@@ -215,6 +223,10 @@ describe("a roster read for the plan just left", () => {
     a.ok([PERSON_A]);
     await within(tick, "the roster tick");
     await assertBShown("plan A's read succeeded late");
+    // Plan A's roster equals what the tick started from, so nothing is re-sent
+    // whether or not it was kept: the next re-resolve (any one) shows which.
+    stageController.setConnectionNames(new Map());
+    await assertBShown("plan A's read succeeded late, after the next re-resolve");
   });
 
   it("failing at Planning Center's door, through the real roster read, leaves plan B's names", async () => {
