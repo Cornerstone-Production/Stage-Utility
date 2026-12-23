@@ -754,3 +754,33 @@ test("a failed write over a file this machine has is marked kept, under Merge an
     assert.equal(res.rawFilesFailed[0]!.keptHere, true, `${mode}: ${JSON.stringify(res.rawFilesFailed)}`);
   }
 });
+
+// ── A fill takes only what is missing ──
+
+for (const mode of ["skip", "merge", "replace"] as const) {
+  test(`${mode}: an identical service brings in its missing raw file and leaves the one it has, though it differs`, async () => {
+    const key = `st1:pFillOnly-${mode}:t1`;
+    const date = { skip: "2026-11-07", merge: "2026-11-08", replace: "2026-11-09" }[mode];
+    await splHistoryStore.upsert(record(key, date));
+    const dir = await writeRaw(`${date}_st1-pFillOnly-${mode}-t1`, `at,db\n${date}T09:00:00.000Z,80\n`);
+    const events = `at,item\n${date}T09:00:00.000Z,Song\n`;
+    await fs.writeFile(path.join(dir, "events.csv"), events);
+    const zip = await buildArchive();
+    // This machine's spl.csv has other rows than the archive's; its events.csv is gone.
+    const mine = `at,db\n${date}T09:05:00.000Z,91\n`;
+    await fs.writeFile(path.join(dir, "spl.csv"), mine);
+    const { mtimeMs } = await fs.stat(path.join(dir, "spl.csv"));
+    await fs.rm(path.join(dir, "events.csv"));
+
+    let res!: Awaited<ReturnType<typeof importArchive>>;
+    await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+      res = await importArchive(zip, { mode });
+    });
+
+    assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the file this machine had was written");
+    assert.equal((await fs.stat(path.join(dir, "spl.csv"))).mtimeMs, mtimeMs, "the file this machine had was rewritten");
+    assert.equal(await fs.readFile(path.join(dir, "events.csv"), "utf8"), events, "the missing file did not come in");
+    assert.ok(res.filled.includes(key), JSON.stringify(res.filled));
+    assert.ok(res.skipped.includes(key), JSON.stringify(res));
+  });
+}
