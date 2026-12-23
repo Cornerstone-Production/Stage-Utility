@@ -1640,9 +1640,19 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     // The timer first: a Finish between the two saves its session under the key
     // the timer holds, which is then already the target. The other way round it
     // saved under the source, after the re-key had passed it by.
-    const timerMoved = await baptismTimerService.moveService(sourceKey, targetKey);
+    // moveService throws only after the timer has moved (its save failed and is retried),
+    // so a throw from it still means the sessions moved, which the caller tells the operator.
+    const noteMoved = () => {
+      if (!outcome.moved.includes("baptism sessions")) outcome.moved.push("baptism sessions");
+    };
+    try {
+      if (await baptismTimerService.moveService(sourceKey, targetKey)) noteMoved();
+    } catch (err) {
+      noteMoved();
+      throw err;
+    }
     const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
-    if (rekeyedSessions.size > 0 || timerMoved) outcome.moved.push("baptism sessions");
+    if (rekeyedSessions.size > 0) noteMoved();
     if (rekeyedSessions.size > 0) {
       // reload-on-baptism-change.ts listens for baptism:rebuilt.
       broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });

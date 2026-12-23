@@ -192,3 +192,41 @@ test("a failed save of the moved timer state is reported by the merge and writte
   }
   assert.equal((await baptismStore.loadCurrent())?.serviceKey, target, `the retry never wrote the moved state\n${lines.join("\n")}`);
 });
+
+// The timer's session moves to the target before the saved sessions are re-keyed.
+// A merge that stops after that move still says the sessions moved: the caller's
+// message to the operator reads the list, and the timer is on the target now.
+test("a merge that stops after the timer moved lists the baptism sessions among what moved: the timer's own save failed", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  const realSave = baptismStore.saveCurrent.bind(baptismStore);
+  let failed = 0;
+  t.mock.method(baptismStore, "saveCurrent", async (state: Parameters<typeof realSave>[0]) => {
+    if (state?.serviceKey === target && failed++ === 0) throw new Error("disk full");
+    return realSave(state);
+  });
+
+  await assert.rejects(mergeServiceRecords(source, target), (err: Error) => {
+    assert.ok(err instanceof MergePartlyFailedError, String(err));
+    assert.equal(baptismTimerService.getState().serviceKey, target, "setup: the timer did not move");
+    assert.deepEqual(err.outcome.moved, ["baptism sessions"]);
+    assert.match(err.message, /baptism sessions had already merged/);
+    return true;
+  });
+});
+
+test("a merge that stops after the timer moved lists the baptism sessions among what moved: the re-key failed", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  t.mock.method(baptismStore, "rekeyServiceKey", async () => {
+    throw new Error("disk full");
+  });
+
+  await assert.rejects(mergeServiceRecords(source, target), (err: Error) => {
+    assert.ok(err instanceof MergePartlyFailedError, String(err));
+    assert.equal(baptismTimerService.getState().serviceKey, target, "setup: the timer did not move");
+    assert.deepEqual(err.outcome.moved, ["baptism sessions"]);
+    assert.match(err.message, /baptism sessions had already merged/);
+    return true;
+  });
+});

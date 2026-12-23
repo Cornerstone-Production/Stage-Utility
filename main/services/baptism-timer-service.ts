@@ -109,8 +109,8 @@ class BaptismTimerService {
    * for `from`, running or finished and still undoable, and each failed save
    * naming it follow: the session finishes under the service that now has its
    * raw rows, and Rebuild from raw is offered for that one. Saved at once; a
-   * failed save is tried again on the timer's own delay, and thrown. True when
-   * anything moved.
+   * failed save is tried again on the timer's own delay, and thrown: after the
+   * move, never before it. True when anything moved.
    */
   async moveService(from: string, to: string): Promise<boolean> {
     const s = this.state;
