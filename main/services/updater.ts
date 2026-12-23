@@ -201,8 +201,33 @@ export class Updater {
     return stdout.trim();
   }
 
-  private fetchReleases(): Promise<ReleaseInfo[]> {
-    return (this.deps.fetchReleases ?? fetchReleases)();
+  /** GitHub's releases list could not be read at the last try: since when, and when it last could. */
+  private releasesUnreadable: UpdateStatus["releasesUnreadable"] = undefined;
+  private releasesReadAt: string | null = null;
+
+  /**
+   * Every read of the releases list, the check's and a track switch's. Whether it
+   * can be read is a state, said on [updater] when it changes, never per check:
+   * while it cannot, the check offers nothing it has not confirmed and the schedule
+   * applies nothing.
+   */
+  private async fetchReleases(): Promise<ReleaseInfo[]> {
+    let releases: ReleaseInfo[];
+    try {
+      releases = await (this.deps.fetchReleases ?? fetchReleases)();
+    } catch (err) {
+      if (!this.releasesUnreadable) {
+        this.releasesUnreadable = { since: new Date().toISOString(), lastReadAt: this.releasesReadAt };
+        logUpdateEvent(`cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can — ${scrubCause(errorMessage(err))}`);
+      }
+      throw err;
+    }
+    this.releasesReadAt = new Date().toISOString();
+    if (this.releasesUnreadable) {
+      this.releasesUnreadable = undefined;
+      logUpdateEvent("GitHub's releases can be read again; checking for updates as usual");
+    }
+    return releases;
   }
 
   /** The strategy, when this install can update through it right now, else why
@@ -239,6 +264,7 @@ export class Updater {
       restartPending: this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),
+      ...(this.releasesUnreadable ? { releasesUnreadable: this.releasesUnreadable } : {}),
     };
   }
 

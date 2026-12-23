@@ -225,6 +225,26 @@ describe("shouldAutoApply and the cached service windows", () => {
     assert.deepEqual(applied, ["v2.1.0"], "a newer release is a different version, and the schedule applies it");
   });
 
+  it("applies nothing while GitHub's releases cannot be read, even an update confirmed before", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    captureConsole(t, "log", "warn", "error");
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    let applied = 0;
+    let releasesUnreadable: { since: string; lastReadAt: string | null } | undefined = { since: now.toISOString(), lastReadAt: null };
+    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", releasesUnreadable });
+    u.applyUpdate = async () => { applied++; };
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
+    await tick(now);
+    assert.equal(applied, 0, "the schedule applied an update while GitHub's releases could not be read");
+    releasesUnreadable = undefined;
+    await tick(now);
+    assert.equal(applied, 1, "the schedule stayed off once the releases could be read again");
+  });
+
   it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {
     setPcoAccount(pcoHttp, null, null);
     ctl.lastLive = null;

@@ -299,6 +299,8 @@ export function UpdatesPanel({
   const tryAgain = retryHeld(s);
   const offered = available > 0 || tryAgain;
   const running = s ? (s.currentTag ?? `v${s.version}`) : null;
+  // GitHub's releases list cannot be read: nothing new can be offered, so "Up to date" would be a guess.
+  const unread = s?.releasesUnreadable ?? null;
   // Merged but not yet released — CI still running, or red. Only worth saying when
   // there is nothing to install, otherwise it competes with the update itself.
   const unreleased = s?.tagBased ? (s.unreleasedCommits ?? 0) : 0;
@@ -487,7 +489,9 @@ export function UpdatesPanel({
                     ? s.tagBased && s.targetTag
                       ? <><span className="font-mono">{s.targetTag}</span> available</>
                       : `${plural(available, "update")} available`
-                    : "Up to date"}
+                    : unread
+                      ? "Can't check for updates"
+                      : "Up to date"}
               </FieldLabel>
               {s ? (
                 // The status line, and What's new at its end: the notes of the
@@ -575,7 +579,17 @@ export function UpdatesPanel({
               ) : null}
               {/* A checkout built past the newest release: not behind, and not a
                   failure either. It moves at the next release. */}
-              {!justUpdated && s && available === 0 && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
+              {unread && !updating ? (
+                <p className="mt-1 text-caption2 text-gray-9">
+                  Updates can&apos;t be checked right now: GitHub did not answer.{" "}
+                  {unread.lastReadAt ? (
+                    <>It last answered <span className="font-mono">{formatDateTime(unread.lastReadAt)}</span>.</>
+                  ) : (
+                    "It has not answered since the server started."
+                  )}
+                </p>
+              ) : null}
+              {!justUpdated && s && available === 0 && !unread && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
                 s.aheadOfRelease && s.targetTag ? (
                   <p className="mt-1 text-caption2 text-gray-9">
                     This install is newer than <span className="font-mono">{s.targetTag}</span>, the latest release. It will update at the next one.
@@ -598,7 +612,7 @@ export function UpdatesPanel({
                   it isn't ready yet. It usually appears within a few minutes.
                 </p>
               ) : null}
-              {!updating && available === 0 && !awaiting && unreleased > 0 ? (
+              {!updating && available === 0 && !awaiting && !unread && unreleased > 0 ? (
                 <p className="mt-1 text-caption2 text-gray-9">
                   {plural(unreleased, "commit")} merged since {s?.targetTag} and not yet
                   released. Updates arrive once the release build passes.
@@ -1466,7 +1480,7 @@ export function AdvancedSection({
       ? updateStatus.tagBased && updateStatus.targetTag
         ? `${updateStatus.targetTag} available`
         : `${plural(available, "update")} available`
-      : `Up to date · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
+      : `${updateStatus.releasesUnreadable ? "Can't check for updates" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
 
   /** What each card draws, given the rows it is asked to show. Every card on the page is here. */
   const bodies: Record<AdvancedCardKey, (show: ShowRow, title: ReactNode, flashId?: string) => ReactNode> = {

@@ -18,7 +18,7 @@ import { describe, it, type TestContext } from "node:test";
 import { Updater } from "./updater.js";
 import { APP_ROOT } from "./app-root.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { parseReleases, type ReleaseInfo } from "./update/release-check.js";
+import { clearReleaseCache, fetchReleases, parseReleases, type FetchLike, type ReleaseInfo } from "./update/release-check.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // A real data directory is never resolved by a test: see app-paths.ts.
@@ -68,35 +68,21 @@ describe("a checkout waits for a tag's release to be published", () => {
     assert.match(held[0], /^\[updater\]/);
   });
 
-  it("takes the newest tag, and logs why, when the releases cannot be read", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
-    const u = updaterFor(["v1.28.0", "v1.27.0"], async () => {
-      throw new Error("rate limited");
-    });
-    const s = await u.checkForUpdate();
-    await u.checkForUpdate();
-    assert.equal(s.error, null);
-    assert.equal(s.targetTag, "v1.28.0", "an unreadable API must not stall the box");
-    const failed = lines.filter((l) => /could not read the published releases; choosing among all tags/.test(l));
-    assert.equal(failed.length, 1, `logged ${failed.length} times: ${JSON.stringify(lines)}`);
-    assert.match(failed[0], /rate limited/);
-  });
-
-  it("holds nothing when the API lists no release for the track", async (t: TestContext) => {
+  it("offers nothing on a track the list names no release for", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     // main takes stable tags only; the API knows a beta and nothing stable.
     const s = await updaterFor(["v1.27.0", "v1.26.0"], async () => [release("v1.27.0-beta.1")], "main").checkForUpdate();
-    assert.equal(s.targetTag, "v1.27.0");
-    const none = await updaterFor(["v1.27.0"], async () => []).checkForUpdate();
-    assert.equal(none.targetTag, "v1.27.0");
+    assert.equal(s.releasesBehind, 0, "offered a stable tag the list does not name");
+    const none = await updaterFor(["v1.27.0", "v1.26.0"], async () => []).checkForUpdate();
+    assert.equal(none.releasesBehind, 0, "offered a tag from an empty list");
   });
 
-  it("takes the tag rather than the branch tip when holding it would leave no tag", async (t: TestContext) => {
+  it("offers no tag the list does not name, and never the branch tip in its place", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
-    // The published release is not among this checkout's tags, so holding v1.28.0
-    // would leave nothing to pin to.
+    // The published release is not among this checkout's tags.
     const s = await updaterFor(["v1.28.0"], async () => [release("v1.27.0")], "main").checkForUpdate();
-    assert.equal(s.targetTag, "v1.28.0", "fell back to following the branch tip");
+    assert.equal(s.releasesBehind, 0, "offered v1.28.0, which the list does not name");
+    assert.equal(s.tagBased, true, "fell back to following the branch tip");
   });
 
   it("does not hold an unpublished tag older than the newest published one", async (t: TestContext) => {
@@ -125,6 +111,119 @@ describe("a checkout waits for a tag's release to be published", () => {
     const pin = await (u as unknown as { targetTagFor(b: string): Promise<string | null> }).targetTagFor("beta");
     assert.equal(pin, checked.targetTag);
     assert.equal(pin, "v1.27.0");
+  });
+});
+
+// Switch track is the operator's own choice of release, made at a shell or in Settings,
+// and it goes ahead while GitHub cannot be read, pinning the newest tag on the chosen
+// track as it always has: its signed manifest is still checked before anything moves.
+// Pinned before the check stopped failing open, and unchanged by it.
+describe("Switch track while GitHub's releases cannot be read", () => {
+  it("pins the newest tag on the chosen track, as it always has", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const spawned: Record<string, string>[] = [];
+    const u = new Updater({
+      git: fakeGit(["v2.1.0", "v2.0.0", "v2.1.0-beta.3"], "beta"),
+      fetchReleases: async () => {
+        throw new Error("Release check failed: GitHub answered 503");
+      },
+      fetchTagCommit: async () => "",
+      version: () => "2.1.0-beta.3",
+      pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
+      spawn: ((_c: string, _a: string[], o: { env: Record<string, string> }) => {
+        spawned.push(o.env);
+        return { unref() {}, on() {}, once() {} };
+      }) as never,
+    });
+    await u.switchTrack("main");
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].STAGE_UPDATE_TAG, "v2.1.0");
+    assert.equal(spawned[0].STAGE_UPDATE_CHECKOUT, "1");
+  });
+});
+
+// A tag exists before its release is published, and a release run that cannot sign
+// publishes nothing, so a tag the releases list has not confirmed is never offered.
+// While the list cannot be read nothing new is offered and the schedule applies
+// nothing; what was confirmed before stays offered (in memory: a restart in the
+// outage forgets it).
+describe("a checkout while GitHub's releases cannot be read", () => {
+  /** fetch as GitHub answers it, one way per name. */
+  const answers: Record<string, FetchLike> = {
+    timeout: async () => {
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    },
+    "503": async () => ({ ok: false, status: 503, text: async () => "" }),
+    "403 rate limit": async () => ({
+      ok: false,
+      status: 403,
+      text: async () => '{"message":"API rate limit exceeded"}',
+      headers: { get: (n: string) => (n === "x-ratelimit-remaining" ? "0" : n === "x-ratelimit-reset" ? "1893456000" : null) },
+    }),
+    "garbage body": async () => ({ ok: true, status: 200, text: async () => "<html>not json" }),
+  };
+  const listing = (tags: string[]): FetchLike => async (url) => ({
+    ok: true,
+    status: url.endsWith("/latest") ? 404 : 200,
+    text: async () => JSON.stringify(url.endsWith("/latest") ? {} : tags.map((tag) => ({ tag_name: tag, name: tag, draft: false, published_at: "2026-10-28T00:00:00Z", body: "" }))),
+  });
+
+  it("offers no tag it has not seen published: after a restart with GitHub unreadable, nothing is offered", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const s = await updaterFor(["v1.28.0", "v1.27.0", "v1.26.0"], async () => {
+      throw new Error("Release check failed: GitHub answered 503");
+    }).checkForUpdate();
+    assert.equal(s.releasesBehind, 0, `offered ${s.targetTag}, which nothing confirmed was published`);
+    assert.equal(s.targetTag, "v1.26.0", "the target is not the release it runs");
+    assert.equal(s.tagBased, true, "an unreadable list made the checkout follow its branch tip");
+    assert.equal(s.releasesUnreadable?.lastReadAt, null);
+  });
+
+  for (const [name, fails] of Object.entries(answers)) {
+    it(`${name}: offers nothing new, keeps what was confirmed, and offers again once GitHub answers`, async (t: TestContext) => {
+      captureConsole(t, "log", "warn");
+      clearReleaseCache();
+      let doFetch: FetchLike = listing(["v1.27.0", "v1.26.0"]);
+      const tags = ["v1.27.0", "v1.26.0"];
+      const u = new Updater({ git: fakeGit(tags), fetchReleases: () => fetchReleases(doFetch), version: () => "1.26.0" });
+      const before = await u.checkForUpdate();
+      assert.equal(before.targetTag, "v1.27.0");
+      // A newer tag lands while GitHub cannot be read.
+      tags.unshift("v1.28.0");
+      doFetch = fails;
+      const during = await u.checkForUpdate();
+      assert.equal(during.targetTag, "v1.27.0", `${name}: offered a tag nothing confirmed, or dropped the one that was`);
+      assert.equal(during.releasesBehind, 1);
+      assert.ok(during.releasesUnreadable, `${name}: the status does not say the releases cannot be read`);
+      assert.equal(during.releasesUnreadable?.lastReadAt, before.lastCheckedAt);
+      clearReleaseCache();
+      doFetch = listing(["v1.28.0", "v1.27.0", "v1.26.0"]);
+      const after = await u.checkForUpdate();
+      assert.equal(after.targetTag, "v1.28.0");
+      assert.equal(after.releasesUnreadable, undefined);
+    });
+  }
+
+  it("says so once when GitHub stops answering and once when it answers again, however many checks", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    let up = true;
+    const u = updaterFor(["v1.27.0", "v1.26.0"], async () => {
+      if (!up) throw new Error("Release check failed: GitHub answered 503");
+      return [release("v1.27.0"), release("v1.26.0")];
+    });
+    for (const state of [true, false, false, false, false, true, true, true, false, false]) {
+      up = state;
+      await u.checkForUpdate();
+    }
+    const said = lines.filter((l) => /GitHub's releases/.test(l));
+    assert.deepEqual(
+      said.map((l) => l.replace(/ — .*/, "")),
+      [
+        "[updater] cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can",
+        "[updater] GitHub's releases can be read again; checking for updates as usual",
+        "[updater] cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can",
+      ],
+    );
   });
 });
 

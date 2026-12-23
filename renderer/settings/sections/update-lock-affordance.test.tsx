@@ -487,3 +487,31 @@ describe("after a failed update", () => {
     assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
   });
 });
+
+// While GitHub's releases list cannot be read the server offers nothing new and
+// keeps what it had confirmed; the panel says it cannot check, and when it last could.
+describe("while GitHub's releases cannot be read", () => {
+  const unread = { restartPending: false, releasesUnreadable: { since: "2020-01-02T04:00:00.000Z", lastReadAt: "2020-01-02T03:00:00.000Z" } } satisfies Partial<UpdateStatus>;
+
+  test("says updates cannot be checked, and when GitHub last answered, instead of Up to date", async () => {
+    await mount({ ...unread, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /Can't check for updates/);
+    assert.match(text, /Updates can't be checked right now: GitHub did not answer\. It last answered .+\./);
+    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+    assert.equal(button("Update now").disabled, true, "offered an update nothing confirmed");
+  });
+
+  test("an update confirmed before stays offered", async () => {
+    await mount(unread);
+    assert.match(document.body.textContent ?? "", /v9\.9\.10 available/);
+    assert.equal(button("Update now").disabled, false);
+  });
+
+  test("after a restart with GitHub unreadable, says it has not answered since", async () => {
+    // Tags past the running release are not "merged and not yet released": they may be released; nothing can tell.
+    await mount({ ...unread, releasesUnreadable: { since: "2020-01-02T04:00:00.000Z", lastReadAt: null }, releasesBehind: 0, behind: 0, unreleasedCommits: 2 });
+    assert.match(document.body.textContent ?? "", /It has not answered since the server started\./);
+    assert.doesNotMatch(document.body.textContent ?? "", /not yet released/, "unconfirmed releases read as unreleased commits");
+  });
+});

@@ -88,6 +88,8 @@ export class CheckoutCheck {
   private publishedReadFailed = false;
   /** The release this checkout was last logged as newer than, so an hourly check says it once. */
   private aheadLogged: string | null = null;
+  /** The tags the releases list named at its last successful read. */
+  private published = new Set<string>();
 
   constructor(private readonly io: CheckoutIo) {}
 
@@ -97,12 +99,9 @@ export class CheckoutCheck {
     const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
     const upstream = `origin/${branch}`;
     const allTags = await this.trackTags(branch, true);
+    const tagBased = latestOnTrack(allTags, branch) !== null;
     // One request serves both the hold and the notes; a track with no tags needs neither.
-    const { tags, releases } =
-      allTags.length > 0 ? await this.publishedTags(allTags, branch) : { tags: allTags, releases: null };
-
-    const target = latestOnTrack(tags, branch);
-    const tagBased = target !== null;
+    const releases = tagBased ? await this.confirmPublished(allTags, branch) : null;
     // The newest tag at or behind HEAD.
     const headTag = tagBased
       ? (await git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(() => "")) || null
@@ -118,7 +117,15 @@ export class CheckoutCheck {
     const currentSha = await git(["rev-parse", "--short", currentRef]);
     const currentDate = await git(["show", "-s", "--format=%cI", currentRef]);
 
-    const targetRef = target ? target.tag : upstream;
+    // Only a tag the releases list has confirmed is offered: a tag exists before its
+    // release is published, and a release run that cannot sign publishes none. While
+    // the list cannot be read, the tags it confirmed last time stand, so nothing new
+    // is offered and nothing offered is taken back. What runs is never new, and the
+    // tag HEAD names was reached only through its release's verified signed manifest,
+    // so a failed update's release stays offered for Try again.
+    const tags = allTags.filter((t) => this.published.has(t) || t === headTag || t === currentTag);
+    const target = tagBased ? latestOnTrack(tags, branch) : null;
+    const targetRef = target ? target.tag : tagBased ? currentRef : upstream;
     const latestSha = await git(["rev-parse", "--short", targetRef]);
     const latestDate = await git(["show", "-s", "--format=%cI", targetRef]);
     const behind = Number.parseInt(await git(["rev-list", "--count", `${currentRef}..${targetRef}`]).catch(() => "0"), 10) || 0;
@@ -193,6 +200,29 @@ export class CheckoutCheck {
     };
   }
 
+  /**
+   * Read the releases list, remember which tags it names as published, and log each
+   * tag held back while its release is not out yet. Null when it cannot be read:
+   * `published` then keeps what the last read confirmed (in memory, so a restart
+   * during an outage starts with nothing confirmed). Saying that it cannot be read
+   * is the Updater's, once per outage.
+   */
+  private async confirmPublished(tags: string[], branch: string): Promise<ReleaseInfo[] | null> {
+    let releases: ReleaseInfo[];
+    try {
+      releases = await this.io.fetchReleases();
+    } catch {
+      return null;
+    }
+    this.published = new Set(releases.map((r) => r.tag));
+    for (const h of unpublishedTags(tags, branch, releases.map((r) => r.tag))) {
+      if (this.heldLogged.has(h.tag)) continue;
+      this.heldLogged.add(h.tag);
+      logUpdateEvent(`${h.tag} is tagged but its release is not published yet; waiting for it`);
+    }
+    return releases;
+  }
+
   /** The published release tags on a track, for pinning a track switch. */
   async candidateTags(branch: string): Promise<string[]> {
     return (await this.publishedTags(await this.trackTags(branch, false), branch)).tags;
@@ -214,10 +244,12 @@ export class CheckoutCheck {
   }
 
   /**
-   * The tags whose GitHub release is published. The workflow tags first and
-   * publishes the release (notes and signed assets) about 15 minutes later.
-   * Fails open: when the releases cannot be read nothing is held, and that is
-   * logged once per stretch. `releases` is returned for the notes.
+   * The tags a track switch chooses among: those whose GitHub release is published.
+   * The workflow tags first and publishes the release (notes and signed assets)
+   * about 15 minutes later. Fails open: when the releases cannot be read nothing is
+   * held, and that is logged once per stretch. A switch is the operator's own
+   * choice, and its release's signed manifest is still checked before anything
+   * moves. The check does not fail open (confirmPublished).
    */
   private async publishedTags(
     tags: string[],

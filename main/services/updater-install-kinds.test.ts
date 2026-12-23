@@ -137,12 +137,12 @@ const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<d
 
 function updaterFor(
   checkout: boolean,
-  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; version?: string; onSpawn?: (env: Record<string, string>) => void } = {},
+  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES> } = {},
 ) {
   const spawned = opts.spawned ?? [];
   return new Updater({
     git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true, opts.head) : noRepoGit,
-    fetchReleases: async () => RELEASES,
+    fetchReleases: opts.releases ?? (async () => RELEASES),
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
     version: () => opts.version ?? "1.10.0-beta.30",
@@ -577,6 +577,35 @@ describe("the restart decision, once the script reports", () => {
   });
 });
 
+// ---- a packaged install while GitHub's releases cannot be read --------------
+
+// A packaged install reads its releases from the same list, through the same read:
+// the same rule applies. Its check already keeps the last numbers on a failure, so
+// the release it had confirmed stays offered; nothing new can appear without a read.
+describe("a packaged install while GitHub's releases cannot be read", () => {
+  it("keeps the release it confirmed on offer, says the list cannot be read, and clears that once it can", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("tarball");
+    let up = true;
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => {
+        if (!up) throw new Error("Release check failed: GitHub answered 503");
+        return RELEASES;
+      },
+      version: () => "1.10.0-beta.30",
+    });
+    assert.equal((await u.checkForUpdate()).targetTag, "v1.10.0-beta.31");
+    up = false;
+    const during = await u.checkForUpdate();
+    assert.equal(during.targetTag, "v1.10.0-beta.31");
+    assert.equal(during.releasesBehind, 1, "the release confirmed before the outage was taken back");
+    assert.ok(during.releasesUnreadable);
+    up = true;
+    assert.equal((await u.checkForUpdate()).releasesUnreadable, undefined);
+  });
+});
+
 // ---- a checkout after an update that failed ---------------------------------
 
 // update.sh moves the checkout to the release before it installs and builds, so a
@@ -652,6 +681,31 @@ describe("a checkout after an update that failed", () => {
       assert.equal(s.failedUpdate?.tag, NEW, `a restart on ${version} forgot which release failed`);
       assert.equal(s.currentTag, `v${version}`);
       assert.equal(retryHeld(s), true, `a restart on ${version} let the schedule retry the release that failed`);
+    }
+  });
+
+  // The failed run moved HEAD onto the release, which it reached only through that
+  // release's verified signed manifest, so the release stays offered even with
+  // nothing confirmed in memory (a restart during the outage).
+  it("keeps Try again on offer while GitHub's releases cannot be read, a restart included", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let readable = true;
+    const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => {
+      if (!readable) throw new Error("Release check failed: GitHub answered 503");
+      return RELEASES;
+    } });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    readable = false;
+    const outage = async () => {
+      throw new Error("Release check failed: GitHub answered 503");
+    };
+    for (const box of [u, updaterFor(true, { head: () => head, releases: outage })]) {
+      const s = await box.checkForUpdate();
+      assert.ok(s.releasesUnreadable);
+      assert.equal(s.targetTag, NEW);
+      assert.equal(retryHeld(s), true, "the failed release lost its Try again in the outage");
     }
   });
 

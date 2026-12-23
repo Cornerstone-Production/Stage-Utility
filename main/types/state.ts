@@ -382,6 +382,10 @@ export interface UpdateStatus {
    *  dismissed the notice. The schedule does not apply that release again; only the
    *  operator does. Absent otherwise. */
   failedUpdate?: { tag: string; failedAt: string; dismissed: boolean };
+  /** While GitHub's releases list cannot be read: nothing it has not confirmed is
+   *  offered, and the schedule applies nothing. `lastReadAt` is the last time it
+   *  answered, null when it has not since the server started. Absent otherwise. */
+  releasesUnreadable?: { since: string; lastReadAt: string | null };
   /** Non-null when the last check failed (e.g. no network). */
   error: string | null;
 }
