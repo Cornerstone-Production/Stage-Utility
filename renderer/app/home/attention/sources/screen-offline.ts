@@ -36,7 +36,6 @@ export const screenOffline: AttentionSource = {
           detail: lastSeenText(seen, input.now),
           fix: { label: "Open screen", route: "/screens", flash: screenFlashId(o.id) },
         };
-      })
-      .sort((a, b) => a.title.localeCompare(b.title));
+      });
   },
 };

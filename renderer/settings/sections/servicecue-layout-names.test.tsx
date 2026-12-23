@@ -20,8 +20,7 @@ const { render, screen, cleanup, fireEvent } = await import("@testing-library/re
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const React = await import("react");
 const { ServiceCueSection } = await import("./servicecue-section.js");
-const { freeLayoutName } = await import("./servicecue-layout-names.js");
-const { deleteLayoutBody, plainText } = await import("./servicecue-layouts-model.js");
+const { deleteLayoutBody, freeLayoutName, plainText } = await import("./servicecue-layouts-model.js");
 const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));

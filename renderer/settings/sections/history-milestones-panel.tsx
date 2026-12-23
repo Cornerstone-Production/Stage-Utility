@@ -18,9 +18,9 @@ import { PlusIcon, Trash2Icon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
 import { MAX_LABEL_LENGTH } from "@main/services/history-milestone-limits";
-import { invoke } from "../../lib/api";
+import { invoke, type IpcChannel } from "../../lib/api";
 import { settingText } from "./advanced-settings";
-import { useFailedReads } from "../../lib/use-failed-reads";
+import { useFailedReads, type FailedReads } from "../../lib/use-failed-reads";
 import {
   Button,
   ErrorNote,
@@ -36,33 +36,50 @@ import {
 import type { StoredMilestone } from "./history-trends/trends";
 import { logFailure } from "../../lib/report-failure";
 
-/** Every service type that has ever recorded, for the optional scope picker. */
-function useServiceTypes(): { types: { id: string; name: string }[]; unread: boolean } {
-  const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
-  const { failed, fail } = useFailedReads<"types">("history");
+/** Read `channel` once on mount and hand the answer to `set`; an answer landing after unmount is dropped. */
+function useMountRead<T, R, K extends string>(
+  channel: IpcChannel,
+  select: (raw: T) => R,
+  set: (value: R) => void,
+  fail: FailedReads<K>["fail"],
+  key: K,
+  what: string,
+): void {
   useEffect(() => {
     let cancelled = false;
-    invoke<ServiceTimeline[]>("serviceTimeline:list")
-      .then((list) => {
-        if (cancelled) return;
-        const seen = new Map<string, string>();
-        for (const t of list ?? []) {
-          if (t.serviceTypeId && !seen.has(t.serviceTypeId)) seen.set(t.serviceTypeId, t.serviceTypeName ?? t.serviceTypeId);
-        }
-        setTypes([...seen].map(([id, name]) => ({ id, name })));
+    invoke<T>(channel)
+      .then((raw) => {
+        if (!cancelled) set(select(raw));
       })
       .catch((err: unknown) => {
-        // The picker still offers "Every service type": a milestone that applies
-        // to everything is the common case, and still reachable. What is lost is
-        // every other name, so the panel says so — a milestone scoped to one type
-        // shows that type's id until the names can be read, and the note is what
-        // says why.
-        if (!cancelled) fail("types", "the service types for the milestones", err);
+        if (!cancelled) fail(key, what, err);
       });
     return () => {
       cancelled = true;
     };
-  }, [fail]);
+  }, [channel, select, set, fail, key, what]);
+}
+
+const typeNames = (list: ServiceTimeline[]) => {
+  const seen = new Map<string, string>();
+  for (const t of list ?? []) {
+    if (t.serviceTypeId && !seen.has(t.serviceTypeId)) seen.set(t.serviceTypeId, t.serviceTypeName ?? t.serviceTypeId);
+  }
+  return [...seen].map(([id, name]) => ({ id, name }));
+};
+
+const milestoneList = (l: StoredMilestone[]) => l ?? [];
+
+/** Every service type that has ever recorded, for the optional scope picker. */
+function useServiceTypes(): { types: { id: string; name: string }[]; unread: boolean } {
+  const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
+  const { failed, fail } = useFailedReads<"types">("history");
+  // The picker still offers "Every service type": a milestone that applies
+  // to everything is the common case, and still reachable. What is lost is
+  // every other name, so the panel says so — a milestone scoped to one type
+  // shows that type's id until the names can be read, and the note is what
+  // says why.
+  useMountRead("serviceTimeline:list", typeNames, setTypes, fail, "types", "the service types for the milestones");
   return { types, unread: failed.has("types") };
 }
 
@@ -77,22 +94,11 @@ export function HistoryMilestonesPanel() {
   const [typeId, setTypeId] = useState(EVERY_TYPE);
   const [saving, setSaving] = useState(false);
   const { types, unread: typesUnread } = useServiceTypes();
-  // A failed read is not "No milestones yet". It used to toast once and then
-  // say exactly that for as long as the panel was open. A save or a delete
+  // A failed read is not "No milestones yet". A save or a delete
   // answers with the whole list, which settles it either way.
   const { failed, fail, clear } = useFailedReads<"list">("history");
 
-  useEffect(() => {
-    let cancelled = false;
-    invoke<StoredMilestone[]>("history:listMilestones")
-      .then((l) => !cancelled && setList(l ?? []))
-      .catch((err: unknown) => {
-        if (!cancelled) fail("list", "the milestones", err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [fail]);
+  useMountRead("history:listMilestones", milestoneList, setList, fail, "list", "the milestones");
 
   // A ref, not `saving`: two Enters inside one tick both read the same render's
   // state, and the server stores every save under a fresh id, so the second

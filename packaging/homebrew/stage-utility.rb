@@ -1,8 +1,10 @@
 # Homebrew formula for Stage Utility.
 #
-# Lives here so it is versioned with the code it installs, and is copied into the
-# tap repository by .github/workflows/release.yml on every release. Editing it by
-# hand in the tap will be overwritten — change it here.
+# Lives here so it is versioned with the code it installs. Every release renders it
+# into the tap repository (scripts/update-homebrew-formula.ts, run by
+# .github/workflows/release.yml), with that release's version and checksums, except
+# that a tap already at a higher stable version is left alone. An edit made by hand
+# in the tap is overwritten by the next release — change it here.
 #
 #   brew tap Cornerstone-Production/stage-utility
 #   brew install stage-utility

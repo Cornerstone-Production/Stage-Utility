@@ -208,10 +208,27 @@ describe("stage-plot files", () => {
     assert.deepEqual(unreadable, { skipped: "the stage plots could not be read: stageplots.json could not be read" });
     assert.ok((await here()).includes(`${orphan}.webp`), "an unreadable document deleted a file");
     assert.ok((await here()).includes(`${orphanPdf}.pdf`), "an unreadable document deleted a PDF");
-    const tidied = await files.tidyStagePlotFiles(source(async () => EMPTY_DOC));
-    assert.ok("removed" in tidied && tidied.removed >= 2, JSON.stringify(tidied));
+    let tidied: Awaited<ReturnType<typeof files.tidyStagePlotFiles>> | undefined;
+    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
+      tidied = await files.tidyStagePlotFiles(source(async () => EMPTY_DOC));
+    });
+    assert.ok(tidied && "removed" in tidied && tidied.removed >= 2, JSON.stringify(tidied));
+    assert.deepEqual(said, [`[stageplots] removed ${tidied.removed} background file(s) nothing uses`]);
     assert.ok(!(await here()).includes(`${orphan}.webp`));
     assert.ok(!(await here()).includes(`${orphanPdf}.pdf`));
+  });
+
+  test("a tidy that is held off says so on one [stageplots] line each time", async () => {
+    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
+      await files.tidyStagePlotFiles(source(async () => {
+        throw new Error("no read");
+      }));
+      await files.tidyStagePlotFiles({ get: async () => EMPTY_DOC, loadedFromCorrupt: true });
+    });
+    assert.deepEqual(said, [
+      "[stageplots] tidy skipped, nothing deleted: the stage plots could not be read: no read",
+      "[stageplots] tidy skipped, nothing deleted: stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart",
+    ]);
   });
 
   test("a damaged stageplots.json, read first by the tidy itself, deletes no file, nor after a restart", async () => {
@@ -225,8 +242,12 @@ describe("stage-plot files", () => {
     // The next start: the damaged file is gone, the store reads empty, and the
     // .corrupt- copy beside it holds the tidy off.
     const afterRestart = freshStore();
-    const r2 = await files.tidyStagePlotFiles(afterRestart);
-    assert.ok("skipped" in r2 && /stageplots\.json\.corrupt-/.test(r2.skipped), JSON.stringify(r2));
+    let r2: Awaited<ReturnType<typeof files.tidyStagePlotFiles>> | undefined;
+    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
+      r2 = await files.tidyStagePlotFiles(afterRestart);
+    });
+    assert.ok(r2 && "skipped" in r2 && /stageplots\.json\.corrupt-/.test(r2.skipped), JSON.stringify(r2));
+    assert.deepEqual(said, [`[stageplots] tidy skipped, nothing deleted: ${r2.skipped}`]);
     assert.deepEqual(await missing(kept), []);
     // Once the copy is moved away, the tidy runs again.
     for (const f of await fs.readdir(TMP)) if (f.startsWith("stageplots.json.corrupt-")) await fs.rm(path.join(TMP, f));

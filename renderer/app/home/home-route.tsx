@@ -18,7 +18,7 @@
 // think about screens.
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Loader2Icon, PencilIcon, CheckIcon } from "lucide-react";
+import { Loader2Icon, PencilIcon, CheckIcon, PlusIcon, LayoutGridIcon } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerClock } from "@renderer/lib/server-clock";
@@ -27,12 +27,11 @@ import { useStageSettings } from "../use-stage-settings";
 import { GettingStarted } from "../../settings/getting-started";
 import { usePageActions } from "../page-actions";
 import { Button } from "../../components/ui/button";
-import { PlusIcon, LayoutGridIcon } from "lucide-react";
 import { flashTarget } from "../flash";
 import { HOME_VIEW_ID, defaultHomeLayout } from "@main/services/home-view";
 import type { LayoutObject } from "@main/types/views";
 import { homeMode } from "./home-mode";
-import { cardsForNow, removeCard, replaceCard, setWhen, withUniqueIds } from "./home-cards";
+import { COLUMNS, cardsForNow, removeCard, replaceCard, setWhen, withUniqueIds } from "./home-cards";
 import { pickedValue } from "./card-toggles";
 import { buildCardMenu } from "./card-menu";
 import { ButtonPressSheet, buttonConfigOf } from "./button-press-sheet";
@@ -47,12 +46,10 @@ import { STAGE_STATE_KEY, reloadStageState } from "../../main/use-stage-state";
 import { readableObjects } from "@main/services/layout-walk";
 import { bindGesture, type GestureHandle } from "../../lib/pointer-gesture";
 import { ContextMenu, type ContextMenuItem } from "../../components/ui/context-menu";
-import { ROW_PX, GRID_GAP_PX } from "./home-grid";
-import { COLUMNS } from "./home-cards";
 import {
   addNewCard, boxesOf, newCardId, clampCol, isPlaced, placeAt, pushAway, resetPlacement, resizeCard, type Box,
 } from "./home-placement";
-import { HomeGrid } from "./home-grid";
+import { ROW_PX, GRID_GAP_PX, HomeGrid } from "./home-grid";
 import { AddWidgetSheet, CardChrome } from "./home-editor";
 import { editorNote } from "./attention/editor-note";
 

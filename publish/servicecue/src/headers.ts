@@ -83,7 +83,6 @@ export function jsonText(text: string, status = 200, headers: Record<string, str
   });
 }
 
-/** A JSON answer. */
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return jsonText(JSON.stringify(body), status, headers);
 }

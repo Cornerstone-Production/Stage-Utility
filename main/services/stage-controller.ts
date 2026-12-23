@@ -69,7 +69,7 @@ import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
-import { serviceRunning, shouldRecordLive } from "./live-service-gate.js";
+import { leftPlanService, serviceRunning, shouldRecordLive, type LeftPlanService } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
 import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
 import {
@@ -93,7 +93,8 @@ import type {
 } from "../types/calendar.js";
 
 import type { PlanSwitcherMode, UpcomingPlan, UpcomingPlansDTO } from "../types/pco.js";
-import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, PcoLiveDTO, PlanDTO, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, LiveReadFor, PcoLiveDTO, PlanDTO, PlanLive, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
 import { type PcoAccount, pcoHttp } from "./pco-http.js";
@@ -668,6 +669,15 @@ export class StageController {
 
   // Latest PCO live state (set by fetchLive) — used by the auto-update guard.
   private lastLive: PcoLiveDTO | null = null;
+  /** The plan lastLive was read for. Written with it, by setLastLive only: a
+   *  reading is only ever the live state of the plan it was read for, and the
+   *  public page is sent it only while that plan is the one followed. */
+  private lastLiveFor: LiveReadFor | null = null;
+  /** The reading of a plan just left, kept for the update guard alone until the
+   *  next read of the plan followed now (setLastLive). Its recorders' open records
+   *  close on that read; until it, an update or restart must still be held for
+   *  them, as it was before the switch. Never shown, recorded or published. */
+  private leftLive: LeftPlanService | null = null;
   /** A live read has failed since the last one that succeeded. lastLive is
    *  kept for the displays, but no longer says whether a service is live now:
    *  serviceTimesKnown() answers false until a read succeeds. */
@@ -1681,26 +1691,42 @@ export class StageController {
 
   /**
    * Fetch the PCO Services Live countdown for the active plan. Returns null when
-   * PCO isn't configured or no plan/service-type is selected (nothing to poll).
-   * Used by the live poller; never throws for the not-configured case.
+   * PCO isn't configured or no plan/service-type is selected (nothing to poll),
+   * and when the followed plan moved under both reads fetchLiveReading makes.
+   * Never throws for the not-configured case.
    */
   async fetchLive(): Promise<PcoLiveDTO | null> {
+    const reading = await this.fetchLiveReading();
+    return reading === "unknown" ? null : (reading?.live ?? null);
+  }
+
+  /**
+   * fetchLive for the live poller: the reading with the plan it was read for, the
+   * stamp each recorder checks before it files the reading under the plan it
+   * follows. "unknown" when the followed plan moved under the read and again under
+   * the read made in its place: no reading of the followed plan, which is not a
+   * reading that says nothing is live.
+   */
+  fetchLiveReading(): Promise<PlanLive | null | "unknown"> {
+    return this.readLive(true);
+  }
+
+  /** fetchLiveReading, reading once more (`again`) when the followed plan moved while the first read was out. */
+  private async readLive(again: boolean): Promise<PlanLive | null | "unknown"> {
     if (!pcoHttp.configured) {
-      this.lastLive = null;
+      this.setLastLive(null);
       this.liveStale = false;
       return null;
     }
-    if (!this.state.serviceTypeId || !this.state.planId) {
-      this.lastLive = null;
+    const { serviceTypeId, planId } = this.state;
+    if (!serviceTypeId || !planId) {
+      this.setLastLive(null);
       this.liveStale = false;
       return null;
     }
     let live: PcoLiveDTO;
     try {
-      live = await pcoLive.getLive(
-        this.state.serviceTypeId,
-        this.state.planId,
-      );
+      live = await pcoLive.getLive(serviceTypeId, planId);
     } catch (err) {
       // The poller keeps showing the last reading, but a service may have gone
       // live since it: whatever waits for one to end treats this as unknown.
@@ -1710,6 +1736,16 @@ export class StageController {
       this.liveStale = true;
       throw err;
     }
+    const reading: PlanLive = { serviceTypeId, planId, live };
+    // The followed plan moved while Planning Center answered: this is the live
+    // state of a plan no longer followed, and kept it would stand for the new
+    // one's, on the displays, in the recorders and on the public page. Rare (a
+    // switch with a read out), so said each time.
+    if (!isReadFor(reading, this.state)) {
+      const next = again ? "reading the followed plan now" : "the live state is unknown until the next read";
+      console.log(`[pco] ${scrub(`dropped a live reading for plan ${planId}: the followed plan changed while it was read; ${next}`)}`);
+      return again ? this.readLive(false) : "unknown";
+    }
     if (this.liveStale) {
       console.log("[pco] live state known again");
       // Planning Center answers again: a rollover waiting out its backoff tries
@@ -1718,9 +1754,25 @@ export class StageController {
     }
     this.liveStale = false;
     // Remembered for the auto-update guard (don't update mid-service).
-    this.lastLive = live;
+    this.setLastLive(reading);
     this.noteIfKnown();
-    return live;
+    return reading;
+  }
+
+  private setLastLive(reading: PlanLive | null): void {
+    this.lastLive = reading?.live ?? null;
+    this.lastLiveFor = reading ? { serviceTypeId: reading.serviceTypeId, planId: reading.planId } : null;
+    this.leftLive = null;
+  }
+
+  /** After the followed plan or service type moved: the reading of the plan left
+   *  is no reading of this one, so it goes. Applying the plan already followed
+   *  (auto mode re-choosing it, a refresh) keeps it, mid-service included. */
+  private dropLiveOfLeftPlan(): void {
+    if (this.lastLiveFor && isReadFor(this.lastLiveFor, this.state)) return;
+    const left = this.lastLive ? leftPlanService(this.lastLive) : this.leftLive;
+    this.setLastLive(null);
+    this.leftLive = left;
   }
 
   /** Whether Planning Center's live reading is current: always without Planning
@@ -1761,6 +1813,19 @@ export class StageController {
   /** Latest PCO live snapshot (null if none fetched yet) — for the update-lock guard. */
   getLastLive(): PcoLiveDTO | null {
     return this.lastLive;
+  }
+
+  /** For the update guard alone (service-activity.ts; service-activity.test.ts
+   *  pins it to that one caller): after a plan switch with no read of the new
+   *  plan yet, what is kept of the plan left, whose records are still open. */
+  getLeftPlanService(): LeftPlanService | null {
+    return this.leftLive;
+  }
+
+  /** The latest PCO live snapshot with the plan it was read for, or null: for the
+   *  ServiceCue publisher, which sends it only while that plan is followed. */
+  getLiveReading(): PlanLive | null {
+    return this.lastLive && this.lastLiveFor ? { ...this.lastLiveFor, live: this.lastLive } : null;
   }
 
   /**
@@ -3948,6 +4013,7 @@ export class StageController {
     // unref, as the prune timers: a one-shot check is never what keeps the process alive.
     this.updateCheckBootTimer.unref();
     this.updateCheckTimer = setInterval(() => void this.updateCheckTick(), 60 * 60 * 1000);
+    this.updateCheckTimer.unref();
   }
 
   stopUpdateChecks(): void {
@@ -6179,6 +6245,8 @@ export class StageController {
       // A value saved before the route held it to a range runs at the nearer end.
       { min: PCO_REFRESH_MIN.min * 60_000, max: PCO_REFRESH_MIN.max * 60_000, what: "[stage-controller] auto-refresh" },
     );
+    // A background poll is never what keeps the process alive, as the prune and update-check timers.
+    this.autoRefreshTimer.unref();
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
     // rosterRefreshTick).
@@ -6192,6 +6260,7 @@ export class StageController {
         console.error("[stage-controller] roster refresh failed:", scrubError(err));
       });
     }, ROSTER_WINDOW_INTERVAL_MS);
+    this.rosterRefreshTimer.unref();
   }
 
   /**
@@ -6627,6 +6696,7 @@ export class StageController {
    */
   private async applyServiceType(type: { id: string; name: string }): Promise<void> {
     this.state = { ...this.state, serviceTypeId: type.id, serviceTypeName: type.name, ...NO_PLAN };
+    this.dropLiveOfLeftPlan();
     this.teamMembers = [];
     this.currentPlanSortDate = null;
     await this.loadAllViewRawSlots(type.id, null);
@@ -6636,6 +6706,7 @@ export class StageController {
   /** Follow no plan on the current type: Planning Center answered with none. */
   private async clearPlan(): Promise<void> {
     this.state = { ...this.state, ...NO_PLAN, lastRefreshedAt: new Date().toISOString() };
+    this.dropLiveOfLeftPlan();
     this.teamMembers = [];
     this.currentPlanSortDate = null;
     await settingsStore.patch(NO_PLAN);
@@ -6653,6 +6724,7 @@ export class StageController {
       planSeriesTitle: plan.seriesTitle,
       planDates: plan.dates,
     };
+    this.dropLiveOfLeftPlan();
     // Recorded so an override saved for this plan carries the plan's date, which
     // is the only thing pruning can judge a stale override by without asking PCO.
     this.currentPlanSortDate = plan.sortDate ?? null;

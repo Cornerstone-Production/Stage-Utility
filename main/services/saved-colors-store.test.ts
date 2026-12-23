@@ -5,10 +5,12 @@
 // machine that then restarts.
 
 import { strict as assert } from "node:assert";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-tempDataDir("saved-colors-");
+const dataDir = tempDataDir("saved-colors-");
 
 const { savedColorsStore, MAX_SAVED_COLORS } = await import("./saved-colors-store.js");
 
@@ -39,6 +41,18 @@ describe("keeping a colour", () => {
     const colors = await savedColorsStore.remove("#333333");
     assert.ok(!colors.includes("#333333"));
     assert.ok(colors.includes("#111111"), "forgetting one took another with it");
+  });
+
+  test("forgetting one that is not kept writes nothing", async () => {
+    // A fresh filtered list is a write whatever it holds: update() skips only the
+    // draft it handed out. Proven by a sentinel written behind the store's back,
+    // which only a write can replace.
+    const file = path.join(dataDir, "saved-colors.json");
+    await fs.writeFile(file, '{"sentinel":true}', "utf8");
+    const colors = await savedColorsStore.remove("#0f0f0f");
+    assert.equal(await fs.readFile(file, "utf8"), '{"sentinel":true}', "a remove of nothing rewrote the file");
+    assert.ok(colors.includes("#111111"));
+    await savedColorsStore.add("#111111"); // put the real file back for the tests below
   });
 });
 

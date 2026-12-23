@@ -17,7 +17,7 @@ const { videoRoutes } = await import("./video-routes.js");
 const { secretsStore } = await import("../secrets.js");
 const { videoService } = await import("../video/video-service.js");
 const { videoFeedsStore } = await import("../video/feed-store.js");
-const { ffmpegPathStore } = await import("../video/ffmpeg-path-store.js");
+const { ffmpegPathStore } = await import("../video/ffmpeg-system.js");
 
 const PULL = { name: "BOX", source: { kind: "pull", url: "rtsp://192.0.2.31:554/box", username: "admin" }, password: "cam-pass-1" };
 const PUSH = { name: "OBS Lobby", source: { kind: "push", protocol: "srt" } };

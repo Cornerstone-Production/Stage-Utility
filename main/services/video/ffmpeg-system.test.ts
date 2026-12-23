@@ -10,8 +10,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 // Deep on any machine: the finder's log lines carry paths, and a failure's cause must
 // not be cut at the 200 characters scrub() allows other values.
 const TMP = tempDataDir(`stage-ffmpeg-system-${"deep-".repeat(32)}`);
-const { createFfmpegFinder, findFfmpeg, installHint, namesFfmpeg, parseFfmpegPath, publicFfmpegStatus, RECHECK_AFTER_MS, setFfmpegPath } = await import("./ffmpeg-system.js");
-const { loadFfmpegPath } = await import("./ffmpeg-path-store.js");
+const { createFfmpegFinder, findFfmpeg, installHint, namesFfmpeg, parseFfmpegPath, publicFfmpegStatus, RECHECK_AFTER_MS, setFfmpegPath, loadFfmpegPath } = await import("./ffmpeg-system.js");
 
 // A fake ffmpeg is a shell script that answers the five commands the check
 // runs from files beside it and appends a line to `<script>.calls` each time it

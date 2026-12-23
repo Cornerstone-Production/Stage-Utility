@@ -413,4 +413,55 @@ describe("History service header", () => {
     assert.equal(link("Rundown").getAttribute("aria-current"), null);
     assert.equal(link("Attendance").getAttribute("aria-current"), null, "only one section is current");
   });
+
+  // Characterisation for the action group: which handler each button calls, which ones `busy` disables,
+  // and where the hairline sits. The tests above pin the order and the destructive styling only.
+  test("each action calls its own handler, and busy disables only the ones that write", () => {
+    const calls: string[] = [];
+    const spy = (name: string) => () => void calls.push(name);
+    const view = mount({
+      timeline: timeline({ endedAt: null }),
+      onResetPacing: spy("pacing"),
+      onEditTimes: spy("edit"),
+      onCopyReport: spy("copy"),
+      onMerge: spy("merge"),
+      onRebuild: spy("rebuild"),
+      onDelete: spy("delete"),
+    });
+    const group = view.container.querySelector('[data-testid="history-actions"]')!;
+    const buttons = [...group.querySelectorAll("button")];
+    assert.deepEqual(
+      buttons.map((b) => text(b)),
+      ["Reset pacing", "Edit times", "Copy report", "Merge…", "Rebuild from raw", "Delete"],
+    );
+    for (const b of buttons) act(() => b.click());
+    assert.deepEqual(calls, ["pacing", "edit", "copy", "merge", "rebuild", "delete"]);
+    assert.ok(buttons.every((b) => !b.disabled), "nothing is disabled while idle");
+
+    const hairlines = [...group.children].filter((el) => el.tagName === "SPAN");
+    assert.equal(hairlines.length, 1, "one hairline in the group");
+    assert.equal(hairlines[0].nextElementSibling, buttons[5], "and it sits right before Delete");
+
+    view.unmount();
+    const busy = mount({ timeline: timeline({ endedAt: null }), busy: true, onMerge: noop });
+    const busyButtons = [...busy.container.querySelectorAll('[data-testid="history-actions"] button')] as HTMLButtonElement[];
+    assert.deepEqual(
+      busyButtons.map((b) => [text(b), b.disabled]),
+      [
+        ["Reset pacing", true],
+        ["Edit times", false],
+        ["Copy report", false],
+        ["Merge…", true],
+        ["Rebuild from raw", true],
+        ["Delete", true],
+      ],
+    );
+  });
+
+  test("Merge and Reset pacing are offered only when they apply", () => {
+    const view = mount({ onMerge: undefined });
+    const names = [...view.container.querySelectorAll('[data-testid="history-actions"] button')].map((b) => text(b));
+    assert.ok(!names.includes("Merge…"), "no other recording to merge into");
+    assert.ok(!names.includes("Reset pacing"), "a finished record has no pacing to reset");
+  });
 });

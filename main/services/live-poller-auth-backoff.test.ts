@@ -11,12 +11,12 @@
 //   reached from boot and from integration-manager after a credential check
 //   passes — nothing re-verifies on a timer. So ONE 401 ended polling for the
 //   life of the process. A 401 is not always a typo: a rotated token, an org
-//   re-authorisation or a PCO auth blip produces one, and fetchLive() fans out
+//   re-authorisation or a PCO auth blip produces one, and fetchLiveReading() fans out
 //   to several requests. Mid-service that froze every countdown and stopped the
 //   SPL, attendance and timeline recorders, which are fed from this tick.
 //
 // So: keep polling, but slowly. Drives the REAL poller — its own tick, timer and
-// catch — with only stageController.fetchLive replaced, on fake timers, so "five
+// catch — with only stageController.fetchLiveReading replaced, on fake timers, so "five
 // minutes, not four seconds" is something the test can tell apart. Waiting a
 // few real milliseconds and counting one call cannot: a 4 s retry gives one too.
 
@@ -32,7 +32,7 @@ const { stageController } = await import("./stage-controller.js");
 const { PcoAuthError } = await import("./pco-http.js");
 const { serviceWindow } = await import("./service-window.js");
 
-const realFetchLive = stageController.fetchLive.bind(stageController);
+const realFetchLive = stageController.fetchLiveReading.bind(stageController);
 const realPollDelayMs = serviceWindow.pollDelayMs.bind(serviceWindow);
 
 /** The idle cadence, and the auth backoff it must not be mistaken for. */
@@ -41,14 +41,14 @@ const AUTH_RETRY_MS = 5 * 60_000;
 
 let calls = 0;
 /** Replace the one network call the tick makes, counting attempts. */
-function fetchLiveThrows(err: Error): void {
-  (stageController as unknown as { fetchLive: () => Promise<unknown> }).fetchLive = () => {
+function fetchLiveReadingThrows(err: Error): void {
+  (stageController as unknown as { fetchLiveReading: () => Promise<unknown> }).fetchLiveReading = () => {
     calls++;
     return Promise.reject(err);
   };
 }
-function fetchLiveSucceeds(): void {
-  (stageController as unknown as { fetchLive: () => Promise<unknown> }).fetchLive = () => {
+function fetchLiveReadingSucceeds(): void {
+  (stageController as unknown as { fetchLiveReading: () => Promise<unknown> }).fetchLiveReading = () => {
     calls++;
     return Promise.resolve(null);
   };
@@ -65,13 +65,13 @@ describe("live-poller auth backoff", () => {
   });
   afterEach(() => {
     livePoller.stop();
-    (stageController as unknown as { fetchLive: typeof realFetchLive }).fetchLive = realFetchLive;
+    (stageController as unknown as { fetchLiveReading: typeof realFetchLive }).fetchLiveReading = realFetchLive;
     (serviceWindow as unknown as { pollDelayMs: typeof realPollDelayMs }).pollDelayMs = realPollDelayMs;
   });
 
   it("keeps polling after PCO rejects the credentials, so a transient 401 can heal", async (t) => {
     fakeTime(t);
-    fetchLiveThrows(new PcoAuthError());
+    fetchLiveReadingThrows(new PcoAuthError());
     livePoller.start();
     await settle();
     assert.equal(calls, 1, "the first tick asks once — that is the premise");
@@ -85,7 +85,7 @@ describe("live-poller auth backoff", () => {
 
   it("backs off for five minutes rather than asking once per tick", async (t) => {
     fakeTime(t);
-    fetchLiveThrows(new PcoAuthError());
+    fetchLiveReadingThrows(new PcoAuthError());
     livePoller.start();
     await settle();
 
@@ -100,7 +100,7 @@ describe("live-poller auth backoff", () => {
 
   it("keeps polling through a TRANSIENT failure at the idle cadence — an outage is not a misconfiguration", async (t) => {
     fakeTime(t);
-    fetchLiveThrows(new Error("fetch failed: ECONNREFUSED"));
+    fetchLiveReadingThrows(new Error("fetch failed: ECONNREFUSED"));
     livePoller.start();
     await settle();
 
@@ -111,13 +111,13 @@ describe("live-poller auth backoff", () => {
 
   it("start() re-arms immediately, which is how saving credentials recovers without waiting out the backoff", async (t) => {
     fakeTime(t);
-    fetchLiveThrows(new PcoAuthError());
+    fetchLiveReadingThrows(new PcoAuthError());
     livePoller.start();
     await settle();
     assert.equal(calls, 1);
 
     // What integration-manager does once a credential check passes.
-    fetchLiveSucceeds();
+    fetchLiveReadingSucceeds();
     livePoller.start();
     await settle();
 

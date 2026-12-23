@@ -76,6 +76,17 @@ describe("makeManual", () => {
   });
 });
 
+describe("makeManual with a trigger set aside", () => {
+  test("the trigger the last conversion left, edits and confirm flag included, wins over the one the editor opened with", () => {
+    const seed = cue({ name: "opened_as" }, { confirmRequired: false });
+    const left = cue({ name: "edited_since" }, { confirmRequired: true });
+    const back = makeManual(rule(), seed, none, { trigger: left.trigger, confirmRequired: left.confirmRequired });
+    assert.deepEqual(back.trigger, left.trigger);
+    assert.equal(back.confirmRequired, true);
+    assert.equal(makeManual(rule(), seed, none).trigger.params.name, "opened_as", "without one set aside the opened trigger comes back");
+  });
+});
+
 describe("homeEntity", () => {
   test("a cue Home Assistant shows has one, named by the cue", () => {
     assert.equal(homeEntity(cue({ name: "Stage_Reset" })), "stage_reset");

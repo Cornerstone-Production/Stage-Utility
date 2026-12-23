@@ -4,6 +4,7 @@ import type { CertificateEvent, DeviceStatus, Failure } from "../../types/device
 import { addSubscriptionListener, channelHasSubscribers } from "../../services/broadcaster.js";
 import { serviceWindow } from "../../services/service-window.js";
 import { armInterval, armTimeout, cleared } from "../../services/timers.js";
+import { MAX_LINE_CHARS } from "../../services/log-buffer.js";
 import { scrub } from "../../services/scrub.js";
 import { OutageLog } from "../../services/repeat-log.js";
 import { METER_RATE_MS } from "../../services/settings-rules.js";
@@ -226,7 +227,9 @@ export abstract class DeviceProviderBase {
   protected every(name: string, ms: number, fn: () => void): void {
     const prev = this.intervals.get(name);
     if (prev) clearInterval(prev);
-    this.intervals.set(name, armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` }));
+    const timer = armInterval(fn, ms, { ...METER_RATE_MS, what: `${this.logTag()} ${name}` });
+    timer.unref(); // a meter poll is never what keeps the process alive; the link's socket is
+    this.intervals.set(name, timer);
   }
 
   /**
@@ -260,7 +263,7 @@ export abstract class DeviceProviderBase {
   protected reportFailure(kind: string, message: string, shown: Failure | null, key: OutageKey = "link"): void {
     if (shown !== null) this.failureShown = shown;
     const d = this.outages.fail(key, kind, Date.now());
-    if (d.log) console.warn(`${this.logTag()} ${message}${d.note}`);
+    if (d.log) console.warn(`${this.logTag()} ${scrub(`${message}${d.note}`, MAX_LINE_CHARS)}`);
   }
 
   /** The link is working: the device sent something. Cheap per chunk; ends a run only once it has held. */

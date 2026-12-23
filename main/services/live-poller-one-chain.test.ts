@@ -2,7 +2,7 @@
 //
 // start() runs from boot, from integration-manager every time a PCO credential
 // check passes, and from a config restore's undo (pause() then resume). At the
-// 1 s live cadence a tick is usually awaiting fetchLive when any of those
+// 1 s live cadence a tick is usually awaiting fetchLiveReading when any of those
 // arrives. The poller once armed its next tick from both the old tick and the
 // new one: the second handle overwrote the first, the first was never cleared,
 // and two self-rescheduling chains polled PCO at double rate, ticking every
@@ -11,7 +11,7 @@
 // And the old tick, finishing late, acted on what it read: a read made with the
 // credentials just replaced, or from before the files a restore laid down.
 //
-// Drives the REAL poller on fake timers, with only stageController.fetchLive and
+// Drives the REAL poller on fake timers, with only stageController.fetchLiveReading and
 // maybeAutoAdvance replaced. Every resolved read is a live item, so the cadence
 // is a flat 1 s and "one fetch a second" is exact.
 
@@ -25,13 +25,14 @@ tempDataDir("stage-poller-chain-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { readForState } = await import("./fixtures/live-dto.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { PcoAuthError } = await import("./pco-http.js");
 const { serviceWindow } = await import("./service-window.js");
 
-type Controller = { fetchLive: () => Promise<unknown>; maybeAutoAdvance: () => Promise<void> };
+type Controller = { fetchLiveReading: () => Promise<unknown>; maybeAutoAdvance: () => Promise<void> };
 const real = {
-  fetchLive: stageController.fetchLive.bind(stageController),
+  fetchLiveReading: stageController.fetchLiveReading.bind(stageController),
   maybeAutoAdvance: stageController.maybeAutoAdvance.bind(stageController),
 };
 
@@ -51,15 +52,15 @@ addBroadcastListener((channel, payload) => {
  *  which answers "stale" only when released. */
 function stubController(): void {
   const c = stageController as unknown as Controller;
-  c.fetchLive = () => {
+  c.fetchLiveReading = () => {
     fetches++;
     if (holdNext) {
       holdNext = false;
       return new Promise((resolve, reject) => {
-        releaseHeld = (err) => (err ? reject(err) : resolve({ ...ITEM, label: "stale" }));
+        releaseHeld = (err) => (err ? reject(err) : resolve({ ...readForState(stageController.getState()), live: { ...ITEM, label: "stale" } }));
       });
     }
-    return Promise.resolve({ ...ITEM, label: `read ${fetches}` });
+    return Promise.resolve({ ...readForState(stageController.getState()), live: { ...ITEM, label: `read ${fetches}` } });
   };
   c.maybeAutoAdvance = () => {
     advances++;
@@ -99,7 +100,7 @@ describe("live-poller: one poll chain", () => {
     ["start() (a PCO credential save)", () => livePoller.start()],
     ["pause() and its undo (a config restore)", () => livePoller.pause()()],
   ] as const) {
-    it(`${what} while a tick awaits fetchLive leaves exactly one chain`, async (t) => {
+    it(`${what} while a tick awaits fetchLiveReading leaves exactly one chain`, async (t) => {
       fakeTime(t);
       await interruptInFlightTick(interrupt);
 
@@ -194,7 +195,7 @@ describe("live-poller: one poll chain", () => {
     assert.equal(recovered.length, 1, `one recovery line: ${lines.join(" | ")}`);
   });
 
-  it("stop() while a tick awaits fetchLive leaves no chain, and the late read acts on nothing", async (t) => {
+  it("stop() while a tick awaits fetchLiveReading leaves no chain, and the late read acts on nothing", async (t) => {
     fakeTime(t);
     holdNext = true;
     livePoller.start();
