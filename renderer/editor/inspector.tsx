@@ -461,10 +461,7 @@ export function PeopleGraphInspector({ c, onConfig }: { c: Extract<LayoutObjectC
         options={[{ value: "attendance", label: "Attendance" }, { value: "occupancy", label: "In room" }]}
         onChange={(v) => onConfig({ ...c, metric: v })}
       />
-      <RowSwitch label="Show value" checked={c.showLabel ?? true} onChange={(v) => onConfig({ ...c, showLabel: v })} />
-      {(c.showLabel ?? true) && (
-        <RowText label="Label" value={c.label ?? ""} placeholder={c.metric === "attendance" ? "Attendance" : "In room"} onChange={(v) => onConfig({ ...c, label: v })} />
-      )}
+      <ShowLabelRows c={c} onConfig={onConfig} switchLabel="Show value" dflt placeholder={c.metric === "attendance" ? "Attendance" : "In room"} />
       <RowToggle
         label="Source"
         value={source}
@@ -699,7 +696,6 @@ export function PlanAttachmentConfig({
   );
 }
 
-/** Object types fed by ProPresenter — they get the per-object instance picker. */
 /**
  * OBS's live state, under the OBS status settings. Its own subscription, so the
  * channel is open only while an OBS status object is selected, as the cue and
@@ -710,14 +706,14 @@ export function PlanAttachmentConfig({
  */
 export function ObsLiveLabel({ mode }: { mode: string }) {
   const { value: obs, known } = useObsStatus();
-  const label = !known
-    ? "—"
-    : !obs?.connected
-      ? "Not connected"
-      : (mode === "streaming" ? obs.streaming : mode === "virtualcam" ? obs.virtualCam : obs.recording)
-        ? "Active now"
-        : "Connected · idle";
-  return <span className="text-caption2 text-fg-muted">{label}</span>;
+  return (
+    <LiveLabel
+      known={known}
+      connected={!!obs?.connected}
+      active={!!obs && (mode === "streaming" ? obs.streaming : mode === "virtualcam" ? obs.virtualCam : obs.recording)}
+      activeWord="Active now"
+    />
+  );
 }
 
 /**
@@ -832,13 +828,22 @@ export function PvpNowInspector({
 /** REAPER's live state, under the REAPER status settings — as ObsLiveLabel. */
 export function ReaperLiveLabel() {
   const { value: reaper, known } = useReaperStatus();
-  const label = !known
-    ? "—"
-    : !reaper?.connected
-      ? "Not connected"
-      : reaper.recording
-        ? "Recording now"
-        : "Connected · idle";
+  return <LiveLabel known={known} connected={!!reaper?.connected} active={!!reaper?.recording} activeWord="Recording now" />;
+}
+
+function ShowLabelRows<C extends LayoutObjectConfig & { showLabel?: boolean; label?: string }>(
+  { c, onConfig, switchLabel, dflt, placeholder }: { c: C; onConfig: (c: C) => void; switchLabel: string; dflt: boolean; placeholder: string },
+) {
+  return (
+    <>
+      <RowSwitch label={switchLabel} checked={c.showLabel ?? dflt} onChange={(v) => onConfig({ ...c, showLabel: v })} />
+      {(c.showLabel ?? dflt) && <RowText label="Label" value={c.label ?? ""} placeholder={placeholder} onChange={(v) => onConfig({ ...c, label: v })} />}
+    </>
+  );
+}
+
+function LiveLabel({ known, connected, active, activeWord }: { known: boolean; connected: boolean; active: boolean; activeWord: string }) {
+  const label = !known ? "—" : !connected ? "Not connected" : active ? activeWord : "Connected · idle";
   return <span className="text-caption2 text-fg-muted">{label}</span>;
 }
 
@@ -1194,10 +1199,7 @@ export function Inspector({
               ]}
               onChange={(v) => onConfig({ ...c, integrationId: v || null })}
             />
-            <RowSwitch label="Show label" checked={c.showLabel ?? true} onChange={(v) => onConfig({ ...c, showLabel: v })} />
-            {(c.showLabel ?? true) && (
-              <RowText label="Label" value={c.label ?? ""} placeholder="integration name" onChange={(v) => onConfig({ ...c, label: v })} />
-            )}
+            <ShowLabelRows c={c} onConfig={onConfig} switchLabel="Show label" dflt placeholder="integration name" />
           </>
         );
       })()}
@@ -1206,10 +1208,7 @@ export function Inspector({
           <RowSwitch label="Online count" checked={c.showOnline ?? true} onChange={(v) => onConfig({ ...c, showOnline: v })} />
           <RowSwitch label="Lowest battery" checked={c.showBattery ?? true} onChange={(v) => onConfig({ ...c, showBattery: v })} />
           <RowSwitch label="Time remaining" hint="The shortest runtime left across the fleet — the pack that runs out first. Only gear that reports a runtime counts; a dash means none does." checked={c.showRuntime ?? false} onChange={(v) => onConfig({ ...c, showRuntime: v })} />
-          <RowSwitch label="Show label" checked={c.showLabel ?? false} onChange={(v) => onConfig({ ...c, showLabel: v })} />
-          {(c.showLabel ?? false) && (
-            <RowText label="Label" value={c.label ?? ""} placeholder="Mics" onChange={(v) => onConfig({ ...c, label: v })} />
-          )}
+          <ShowLabelRows c={c} onConfig={onConfig} switchLabel="Show label" dflt={false} placeholder="Mics" />
         </>
       )}
       {c.type === "wireless-channel" && (() => {
@@ -1241,18 +1240,14 @@ export function Inspector({
           <div className="px-1 pb-1 text-xs text-fg-subtle">
             Shows how far ahead or behind the whole schedule the service is running right now — carries over slippage from earlier items and grows live if the current item runs long. The drift needs a service-timeline recording; the projected end time below needs only a live item with a planned length.
           </div>
-          <Row label="Ahead color">
-            <div className="flex items-center gap-2">
-              <ColorField label="Ahead color" allowAlpha={false} value={c.aheadColor ?? "#30a46c"} onChange={(v) => onConfig({ ...c, aheadColor: v })} />
-              {c.aheadColor != null && <button type="button" className="text-xs text-fg-subtle hover:text-fg" onClick={() => onConfig({ ...c, aheadColor: null })}>Reset</button>}
-            </div>
-          </Row>
-          <Row label="Behind color">
-            <div className="flex items-center gap-2">
-              <ColorField label="Behind color" allowAlpha={false} value={c.behindColor ?? "#e5484d"} onChange={(v) => onConfig({ ...c, behindColor: v })} />
-              {c.behindColor != null && <button type="button" className="text-xs text-fg-subtle hover:text-fg" onClick={() => onConfig({ ...c, behindColor: null })}>Reset</button>}
-            </div>
-          </Row>
+          {([["Ahead color", "aheadColor", "#30a46c"], ["Behind color", "behindColor", "#e5484d"]] as const).map(([label, key, fallback]) => (
+            <Row key={key} label={label}>
+              <div className="flex items-center gap-2">
+                <ColorField label={label} allowAlpha={false} value={c[key] ?? fallback} onChange={(v) => onConfig({ ...c, [key]: v })} />
+                {c[key] != null && <button type="button" className="text-xs text-fg-subtle hover:text-fg" onClick={() => onConfig({ ...c, [key]: null })}>Reset</button>}
+              </div>
+            </Row>
+          ))}
           <RowSwitch label="Projected end time" hint="Lead with the wall-clock time the plan runs out — &quot;when do we get out of here&quot; — instead of the drift figure. The drift moves under it when the ahead/behind label is on. Needs a live item with a planned length; shows a dash when there is nothing to project from." checked={c.showProjectedEnd ?? false} onChange={(v) => onConfig({ ...c, showProjectedEnd: v })} />
           <RowSwitch label="Show ahead/behind label" checked={c.showLabel ?? false} onChange={(v) => onConfig({ ...c, showLabel: v })} />
           <RowSwitch label="Show dash when idle" checked={!(c.hideWhenIdle ?? false)} onChange={(v) => onConfig({ ...c, hideWhenIdle: !v })} />
@@ -1616,10 +1611,7 @@ export function Inspector({
             ) : (
               <p className="text-caption2 text-fg-muted leading-snug">Peak, low and average are building-wide (today), from the occupancy sensor.</p>
             )}
-            <RowSwitch label="Show label" checked={c.showLabel ?? true} onChange={(v) => onConfig({ ...c, showLabel: v })} />
-            {(c.showLabel ?? true) && (
-              <RowText label="Label" value={c.label ?? ""} placeholder={labelHint[metric]} onChange={(v) => onConfig({ ...c, label: v })} />
-            )}
+            <ShowLabelRows c={c} onConfig={onConfig} switchLabel="Show label" dflt placeholder={labelHint[metric]} />
           </>
         );
       })()}

@@ -92,13 +92,7 @@ class StageErrorBoundary extends Component<StageErrorBoundaryProps, ErrorBoundar
 // but strips the escape hatches — the QR/settings link and the clickable home
 // logo — so a handed-out link can't navigate away to settings or other displays.
 // Soft by design (a savvy user could edit the URL); it's a guardrail, not auth.
-function kioskLocked(): boolean {
-  try {
-    return new URLSearchParams(window.location.search).get("kiosk") === "1";
-  } catch {
-    return false;
-  }
-}
+const kioskLocked = (): boolean => new URLSearchParams(window.location.search).get("kiosk") === "1";
 
 interface KioskTopBarProps {
   serviceTypeName: string | null;
@@ -276,49 +270,43 @@ function KioskLoading() {
   );
 }
 
-function KioskNotConfigured({ state, screen }: { state: StageState; screen: ScreenChrome }) {
+type KioskNoticeProps = { state: StageState; screen: ScreenChrome };
+
+function KioskNotice({ state, screen, title, children }: KioskNoticeProps & { title: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col su-h-viewport kiosk-surface">
       <ScreenTopBar state={state} screen={screen} />
       <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
         <MonitorIcon className="size-12 text-fg-subtle" />
-        <p className="text-title3 text-fg font-semibold">Planning Center not configured</p>
-        <p className="text-body text-fg-muted">
-          Open Settings or scan the QR code from a phone to add your PCO credentials.
-        </p>
+        <p className="text-title3 text-fg font-semibold">{title}</p>
+        <p className="text-body text-fg-muted">{children}</p>
       </div>
     </div>
   );
 }
 
-function KioskEmpty({ state, screen }: { state: StageState; screen: ScreenChrome }) {
+function KioskNotConfigured(p: KioskNoticeProps) {
   return (
-    <div className="flex flex-col su-h-viewport kiosk-surface">
-      <ScreenTopBar state={state} screen={screen} />
-      <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
-        <MonitorIcon className="size-12 text-fg-subtle" />
-        <p className="text-title3 text-fg font-semibold">
-          {state.planTitle ? state.planTitle : "No plan selected"}
-        </p>
-        <p className="text-body text-fg-muted">No mic slots assigned yet. Add them on this view's page under Screens.</p>
-      </div>
-    </div>
+    <KioskNotice {...p} title="Planning Center not configured">
+      Open Settings or scan the QR code from a phone to add your PCO credentials.
+    </KioskNotice>
+  );
+}
+
+function KioskEmpty(p: KioskNoticeProps) {
+  return (
+    <KioskNotice {...p} title={p.state.planTitle ? p.state.planTitle : "No plan selected"}>
+      No mic slots assigned yet. Add them on this view's page under Screens.
+    </KioskNotice>
   );
 }
 
 // Shown when an output exists but has no View routed to it.
-function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChrome }) {
+function KioskUnrouted(p: KioskNoticeProps) {
   return (
-    <div className="flex flex-col su-h-viewport kiosk-surface">
-      <ScreenTopBar state={state} screen={screen} />
-      <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
-        <MonitorIcon className="size-12 text-fg-subtle" />
-        <p className="text-title3 text-fg font-semibold">Display not configured</p>
-        <p className="text-body text-fg-muted">
-          No view is assigned to this display. Assign one under Screens.
-        </p>
-      </div>
-    </div>
+    <KioskNotice {...p} title="Display not configured">
+      No view is assigned to this display. Assign one under Screens.
+    </KioskNotice>
   );
 }
 
@@ -335,18 +323,11 @@ function KioskUnrouted({ state, screen }: { state: StageState; screen: ScreenChr
 // ground the dark scale measured text-gray-9 at 3.88:1 and text-gray-7 at
 // 2.16:1, so every one of these screens said what was wrong in body copy nobody
 // could read. The fg ramp is 16.67 / 9.71 / 4.50:1 and is inside the guarantee.
-function KioskViewMissing({ state, screen }: { state: StageState; screen: ScreenChrome }) {
+function KioskViewMissing(p: KioskNoticeProps) {
   return (
-    <div className="flex flex-col su-h-viewport kiosk-surface">
-      <ScreenTopBar state={state} screen={screen} />
-      <div className="flex flex-col items-center justify-center flex-1 gap-4 px-12 text-center">
-        <MonitorIcon className="size-12 text-fg-subtle" />
-        <p className="text-title3 text-fg font-semibold">View not found</p>
-        <p className="text-body text-fg-muted">
-          The view this preview points at has been deleted. Pick another under Screens.
-        </p>
-      </div>
-    </div>
+    <KioskNotice {...p} title="View not found">
+      The view this preview points at has been deleted. Pick another under Screens.
+    </KioskNotice>
   );
 }
 

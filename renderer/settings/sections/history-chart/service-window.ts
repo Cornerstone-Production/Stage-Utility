@@ -58,14 +58,12 @@ export function serviceWindowOf({ timeline, attendance }: ServiceWindowSources):
     (best, it) => (it.endedAt && (!best || Date.parse(it.endedAt) > Date.parse(best)) ? it.endedAt : best),
     null,
   );
-  const endedAt = attendance?.endedAt ?? lastEnded ?? null;
+  const endedAt = attendance?.endedAt ?? lastEnded;
 
   // A window that runs backwards is not a window. It happens when a timeline's
   // only in-service item starts after the attendance record has closed — a
   // mis-stamped record, or a merge that went wrong — and drawing it paints the
   // whole plot as "after the service".
-  if (startedAt && endedAt && Date.parse(endedAt) <= Date.parse(startedAt)) {
-    return { startedAt, endedAt: null };
-  }
-  return { startedAt, endedAt };
+  const backwards = startedAt && endedAt && Date.parse(endedAt) <= Date.parse(startedAt);
+  return { startedAt, endedAt: backwards ? null : endedAt };
 }

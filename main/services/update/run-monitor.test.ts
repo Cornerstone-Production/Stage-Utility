@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
+import { getUserDataPath } from "../app-paths.js";
 import { ApplyWatchdog, isThisRunsResult, RunMonitor, STALL_TIMEOUT_MS } from "./run-monitor.js";
 
 // The bug: an apply that dies without writing a result file leaves the UI on
@@ -100,6 +101,46 @@ describe("RunMonitor reading files PowerShell wrote", () => {
     );
     const m = monitor as unknown as { readProgressStep(): string | null };
     assert.equal(m.readProgressStep(), "build");
+  });
+});
+
+// The result reaches every client in GET /api/update/status and each update:status
+// broadcast. Its log is the tail of git's and npm's output, which names files on the
+// server, and a field of the wrong type (a hand-edited or damaged file) threw in the
+// Advanced page's render, which splits the log by line.
+describe("RunMonitor reading a result for the status", () => {
+  const monitor = new RunMonitor({
+    run: () => ({ phase: "idle", step: null }),
+    set: () => {},
+    broadcast: () => {},
+    restartPending: () => false,
+  });
+  // The data dir the first read fixed for this process (the describe above sets it).
+  const dir = () => getUserDataPath();
+  const read = (body: unknown) => {
+    fs.writeFileSync(path.join(dir(), "update-result.json"), JSON.stringify(body));
+    return monitor.readResult();
+  };
+
+  it("takes each field only as its own type", () => {
+    assert.deepEqual(read({ ok: false, finishedAt: 7, log: 5 }), { ok: false, finishedAt: "", log: null });
+    assert.deepEqual(read({ ok: false, finishedAt: "2026-12-21T15:00:07Z", log: ["a"] }), { ok: false, finishedAt: "2026-12-21T15:00:07Z", log: null });
+    assert.equal(read({ ok: "false", log: "x" }), null, "no verdict, no result");
+    assert.equal(read(["ok", true]), null);
+  });
+
+  it("names no file on the server, and keeps the lines the page shows", () => {
+    const log = [
+      "[update] npm ci --include=dev",
+      "npm error path /home/pi/stage-utility/node_modules/sharp",
+      `npm error A complete log of this run can be found in: ${path.join(dir(), "npm-debug.log")}`,
+      "[update] npm ci failed",
+    ].join("\n");
+    const got = read({ ok: false, finishedAt: "2026-12-21T15:00:07Z", log })?.log ?? "";
+    assert.doesNotMatch(got, /\/home\/pi/);
+    assert.ok(!got.includes(dir()), got);
+    assert.equal(got.split("\n").length, 4, "one line each, as the page reads them");
+    assert.equal(got.split("\n").at(-1), "[update] npm ci failed");
   });
 });
 

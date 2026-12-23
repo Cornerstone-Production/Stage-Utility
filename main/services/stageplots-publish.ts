@@ -65,7 +65,7 @@ import { replyText } from "./reply-error.js";
 import { scrub } from "./scrub.js";
 import { createPushClient, mayHaveLanded, type PushClient, type PushFailure, type PushResult } from "./servicecue-publish-client.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
-import { docHash } from "./servicecue-publish-docs.js";
+import { hash16 } from "./image-files.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import { resolvePlot } from "./stageplots-doc.js";
 import { publishedItems, type PatchContext, type PatchRead, type UnresolvedLink } from "./stageplots-patch-link.js";
@@ -308,7 +308,6 @@ const ADDRESS_CHAIN = "\u0000address";
 
 /** The chain the landing list is sent on. */
 const LANDING_CHAIN = "\u0000landing";
-
 
 /** What the landing page on `origin` lists: the venues published there and marked listed, home ones first. Names, plot counts and links only. */
 export function landingList(doc: StagePlotsDoc, origin: string): LandingList {
@@ -726,8 +725,7 @@ export class StagePlotsPublisher {
 
   unpublish(venueId: string): Promise<PublishOutcome> {
     return this.action(venueId, async () => {
-      const doc = await this.deps.store.get();
-      const venue = doc.venues.find((v) => v.id === venueId);
+      const venue = await this.venueNow(venueId);
       if (!venue?.publish) return this.refused("Unpublish", venueId, venue ?? null, venue ? 409 : 404, venue ? `${venue.name} is not published` : "no such venue");
       const pub = venue.publish;
       const target = await this.readTarget();
@@ -769,8 +767,7 @@ export class StagePlotsPublisher {
    */
   retireForDelete(venueId: string): Promise<{ ok: true; notice?: string } | Restoring> {
     return this.action(venueId, async (): Promise<{ ok: true; notice?: string } | Restoring> => {
-      const doc = await this.deps.store.get();
-      const venue = doc.venues.find((v) => v.id === venueId);
+      const venue = await this.venueNow(venueId);
       const pub = venue?.publish;
       if (!venue || !pub) return { ok: true };
       const target = await this.readTarget();
@@ -1414,12 +1411,10 @@ export class StagePlotsPublisher {
     return { ok: true, left: after.pendingRemovals, removed: gone.length, page };
   }
 
-  /** Add to the queue. */
   private async queue(entries: PendingRemoval[]): Promise<void> {
     await this.update((d) => ({ ...d, pendingRemovals: [...d.pendingRemovals, ...entries] }));
   }
 
-  /** Take out of the queue what `which` names. */
   private async unqueue(which: (e: PendingRemoval) => boolean): Promise<void> {
     await this.update((d) => (d.pendingRemovals.some(which) ? { ...d, pendingRemovals: d.pendingRemovals.filter((e) => !which(e)) } : d));
   }
@@ -1505,7 +1500,7 @@ export class StagePlotsPublisher {
       ...publishedItems(plot.items, patch, patchContext(plan)),
     }));
     const index = publishedVenue(doc, venue, plan, this.deps.timeZone());
-    const print = docHash(JSON.stringify([index, plots.map(({ plot, bg, items }) => [publishedPlot(plot, bg, true, items), bg?.converted ?? null])]));
+    const print = hash16(JSON.stringify([index, plots.map(({ plot, bg, items }) => [publishedPlot(plot, bg, true, items), bg?.converted ?? null])]));
     return { plots, index: JSON.stringify(index), print };
   }
 
@@ -1579,7 +1574,7 @@ export class StagePlotsPublisher {
     }
 
     const put = async (key: string, text: string): Promise<PushResult | null> => {
-      const h = docHash(text);
+      const h = hash16(text);
       if (sent.get(key) === h) return null;
       const r = await client.putStagePlot(secret, key, text, "application/json");
       count++;

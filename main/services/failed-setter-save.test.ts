@@ -37,11 +37,13 @@ const { integrationManager } = await import("./integration-manager.js");
 const { settingsStore } = await import("./settings-store.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 
-// "companion" has no applier and no side effect beyond the flag, so a save that
-// lands does nothing else. Seeded directly: integrationManager.init() starts
-// reconnect timers that never let the process exit.
+// "scores" with no team followed starts nothing when switched on and stops
+// nothing that runs when switched off, so a save that lands does nothing else.
+// (Companion, which this used, has no switch: setEnabled refuses it.) Seeded
+// directly: integrationManager.init() starts reconnect timers that never let the
+// process exit.
 const states = (integrationManager as unknown as { states: Map<string, { enabled: boolean }> }).states;
-states.set("companion", { id: "companion", enabled: true, connection: "disconnected", message: null, config: {} } as never);
+states.set("scores", { id: "scores", enabled: true, connection: "disconnected", message: null, config: {} } as never);
 
 type Settle = { resolve: () => void; reject: (e: Error) => void };
 
@@ -108,11 +110,11 @@ const rows: Row[] = [
     owner: settingsStore,
     method: "patchIntegrationEnabled",
     // The switch is a boolean: 1 turns it off (the start is on), 2 turns it on again.
-    set: (n) => integrationManager.setEnabled("companion", n === 2),
-    read: () => states.get("companion")?.enabled,
+    set: (n) => integrationManager.setEnabled("scores", n === 2),
+    read: () => states.get("scores")?.enabled,
     value: (n) => n === 2,
     start: true,
-    reset: () => states.set("companion", { ...states.get("companion")!, enabled: true }),
+    reset: () => states.set("scores", { ...states.get("scores")!, enabled: true }),
   },
 ];
 
@@ -216,10 +218,10 @@ describe("against the real stores", () => {
   });
 
   it("integration setEnabled: a failed save leaves the switch where it was", async (t) => {
-    assert.equal(states.get("companion")?.enabled, true);
+    assert.equal(states.get("scores")?.enabled, true);
     await failWrites(t, "settings.json");
-    await assert.rejects(integrationManager.setEnabled("companion", false));
-    assert.equal(states.get("companion")?.enabled, true);
+    await assert.rejects(integrationManager.setEnabled("scores", false));
+    assert.equal(states.get("scores")?.enabled, true);
   });
 });
 
@@ -281,15 +283,17 @@ describe("rosstalk setSimulate", () => {
 describe("integration setEnabled re-reads the row after the save", () => {
   it("keeps a change another writer made to the row while the save was out", async (t) => {
     const pending = holdSaves(t, settingsStore, "patchIntegrationEnabled");
-    states.set("companion", { ...states.get("companion")!, enabled: true, message: "before" } as never);
-    const call = integrationManager.setEnabled("companion", false);
-    // The row moves while the save is in flight, as a connection state change does.
-    states.set("companion", { ...states.get("companion")!, message: "moved" } as never);
+    // The config, because switching scores re-applies it and that rewrites the
+    // connection and message: the config is the part no applier touches.
+    states.set("scores", { ...states.get("scores")!, enabled: true, config: { mark: "before" } } as never);
+    const call = integrationManager.setEnabled("scores", false);
+    // The row moves while the save is in flight, as a config save does.
+    states.set("scores", { ...states.get("scores")!, config: { mark: "moved" } } as never);
     pending[0].resolve();
     await call;
-    const row = states.get("companion") as unknown as { enabled: boolean; message: string };
+    const row = states.get("scores") as unknown as { enabled: boolean; config: { mark?: string } };
     assert.equal(row.enabled, false);
-    assert.equal(row.message, "moved", "the save wrote back the row as it was before it started");
-    states.set("companion", { ...row, enabled: true, message: null } as never);
+    assert.equal(row.config.mark, "moved", "the save wrote back the row as it was before it started");
+    states.set("scores", { ...row, enabled: true, config: {} } as never);
   });
 });

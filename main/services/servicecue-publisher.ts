@@ -45,10 +45,10 @@ import { plural } from "./plural.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { Ticker } from "./ticker.js";
+import { hash16 } from "./image-files.js";
 import {
   brandingAssetName,
   countUpcoming,
-  docHash,
   landingTypeIds,
   landingTypes,
   liveFingerprint,
@@ -70,8 +70,9 @@ import type { DeployHook } from "./servicecue-deployer.js";
 import { resolvePublishTarget } from "./publish-target.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import type { ServiceCuePublishSettings } from "./servicecue-publish-store.js";
+import { isReadFor } from "../types/live.js";
 import type {
-  PcoLiveDTO,
+  PlanLive,
   ServiceCueConfig,
   ServiceCueLayout,
   ServiceCueRundownDTO,
@@ -81,7 +82,7 @@ import type {
   UpcomingPlansDTO,
 } from "../types/stage.js";
 import type { CategoryRole } from "../types/servicecue-roles.js";
-import type { PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
+import type { DropResult, PublishProblem, PublisherStatus, SourceProblem } from "../types/servicecue-publish-status.js";
 import { WriteQueue } from "./write-queue.js";
 import { armTimeout, backoffMs, cleared, clearedInterval } from "./timers.js";
 import { FIXED_DOC_KEYS, FRAME_DOCS, PUBLISH_UPCOMING_DAYS, assetContentType, isFrameChannel, rundownKey, type FrameChannel, type PublicState } from "../types/servicecue-publish.js";
@@ -140,10 +141,6 @@ export const DEFAULT_TIMINGS: PublisherTimings = {
   requestTimeoutMs: PUBLISH_REQUEST_TIMEOUT_MS,
 };
 
-// Re-exported for servicecue-deployer.ts, which still imports it from here; the
-// formula itself is timers.ts's.
-export { backoffMs };
-
 // ── What the publisher reads ─────────────────────────────────────────────────
 
 /**
@@ -158,7 +155,8 @@ export interface PublishSource {
   state(): StageState;
   /** The zone the app's clocks run in: what the page is told, never the state's own null. */
   timeZone(): string;
-  live(): PcoLiveDTO | null;
+  /** The last live reading and the plan it was read for. */
+  live(): PlanLive | null;
   spl(): ServiceSplHistory | null;
   serviceTypes(): Promise<ServiceTypeDTO[]>;
   upcoming(days: number): Promise<UpcomingPlansDTO>;
@@ -191,9 +189,6 @@ interface Target {
   origin: PublishOrigin;
   token: string;
 }
-
-/** Whether the old page was asked to forget its copy, and said it would. */
-export type DropResult = { ok: true } | { ok: false; message: string };
 
 type CycleOutcome = "done" | "skip";
 
@@ -783,7 +778,7 @@ export class ServiceCuePublisher {
 
   /** Put a document, unless its text is what the page already has. */
   private async put(run: Run, key: string, text: string): Promise<boolean> {
-    const hash = docHash(text);
+    const hash = hash16(text);
     const already = () => run.sent.get(key) === hash || run.refused.get(key) === hash;
     const r = await this.send(run, `doc:${key}`, (c) => c.putDoc(key, text), already);
     if (r === UNCHANGED) return true;
@@ -1176,9 +1171,12 @@ export class ServiceCuePublisher {
       case "stage:state-changed":
         return publicState(source.state(), source.timeZone());
       case "pco:live": {
-        const live = source.live();
+        // The reading is public only while the plan it was READ FOR is followed and offered. The followed plan alone is
+        // not enough: a reading kept across a switch, or a read of the old plan landing after it, would go out under the new.
+        const reading = source.live();
         const followed = source.state();
-        return live && this.publishes(run, followed.serviceTypeId, followed.planId) ? publicLive(live) : null;
+        const current = reading && isReadFor(reading, followed);
+        return current && this.publishes(run, reading.serviceTypeId, reading.planId) ? publicLive(reading.live) : null;
       }
       case "spl:history": {
         const recording = source.spl();
@@ -1208,7 +1206,7 @@ export class ServiceCuePublisher {
     if (channel !== "stage:state-changed" && !this.ready(run)) return;
     if (channel === "stage:state-changed") await this.syncAssets(run);
     const data = this.frameData(run, channel);
-    const hash = docHash(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
+    const hash = hash16(channel === "pco:live" && data ? liveFingerprint(data as PublicLive) : JSON.stringify(data));
     const already = () => run.sent.get(doc) === hash || run.refused.get(doc) === hash;
     const r = await this.send(run, `frame:${channel}`, (c) => c.postFrame(channel, data), already);
     if (r === UNCHANGED) return;

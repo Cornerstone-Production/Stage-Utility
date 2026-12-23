@@ -157,7 +157,6 @@ export function useBarEditor({
 }): BarEditor {
   const queryClient = useQueryClient();
   const { state } = useStageState();
-  const nextKey = nextRowKey;
   const barRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState<BarRowId | null>(null);
   const [editing, setEditing] = useState<BarSet>(startOn);
@@ -176,15 +175,15 @@ export function useBarEditor({
   const desktopKey = state ? JSON.stringify(visibleBarItems(state.barItems)) : null;
   const mobileKey = state ? JSON.stringify(hasMobileBar(state.barMobileItems) ? visibleBarItems(state.barMobileItems) : []) : null;
   const desktopSaved = useMemo(
-    () => (desktopKey === null ? null : (JSON.parse(desktopKey) as BarRowId[]).map((id) => ({ key: nextKey(), id }))),
-    [desktopKey, nextKey],
+    () => (desktopKey === null ? null : (JSON.parse(desktopKey) as BarRowId[]).map((id) => ({ key: nextRowKey(), id }))),
+    [desktopKey],
   );
   const mobileSaved = useMemo(
-    () => (mobileKey === null ? null : (JSON.parse(mobileKey) as BarRowId[]).map((id) => ({ key: nextKey(), id }))),
-    [mobileKey, nextKey],
+    () => (mobileKey === null ? null : (JSON.parse(mobileKey) as BarRowId[]).map((id) => ({ key: nextRowKey(), id }))),
+    [mobileKey],
   );
-  const desktopIo = useMemo(() => barListIo(queryClient, "desktop", nextKey), [queryClient, nextKey]);
-  const mobileIo = useMemo(() => barListIo(queryClient, "mobile", nextKey), [queryClient, nextKey]);
+  const desktopIo = useMemo(() => barListIo(queryClient, "desktop", nextRowKey), [queryClient]);
+  const mobileIo = useMemo(() => barListIo(queryClient, "mobile", nextRowKey), [queryClient]);
   // Not mid-drag, where the rows measured at the start must stay. One count for
   // both sets: a save of either is a save of the bar.
   const revision = revisionOf(state, "bar");
@@ -242,12 +241,12 @@ export function useBarEditor({
    *  reason forking on first edit is safe rather than a trap. */
   async function followDesktop(): Promise<void> {
     undo.retire();
-    const result = await mobile.request(async () => barAnswerOf(await saveBarSet(queryClient, "mobile", []), "mobile", nextKey));
+    const result = await mobile.request(async () => barAnswerOf(await saveBarSet(queryClient, "mobile", []), "mobile", nextRowKey));
     if (!result.ok) toast.error(result.error);
   }
 
   function add(id: BarRowId) {
-    const row = { key: nextKey(), id };
+    const row = { key: nextRowKey(), id };
     void change(editing, (cur) => [...cur, row]);
   }
 
@@ -263,7 +262,7 @@ export function useBarEditor({
    */
   function useDefault() {
     const set = editing;
-    const defaults = DEFAULT_BAR_ORDER.map((id) => ({ key: nextKey(), id }));
+    const defaults = DEFAULT_BAR_ORDER.map((id) => ({ key: nextRowKey(), id }));
     void change(set, () => defaults).then(({ result, ticket }) => {
       if (!result.ok || !result.changed) return;
       const before = result.before.map((r) => r.id);
@@ -272,7 +271,7 @@ export function useBarEditor({
         () => {
           if (set === "mobile" && before.length === 0) void followDesktop();
           else {
-            const restored = before.map((id) => ({ key: nextKey(), id }));
+            const restored = before.map((id) => ({ key: nextRowKey(), id }));
             void change(set, () => restored);
           }
         },
@@ -325,9 +324,9 @@ export function useBarEditor({
       return;
     }
     const staying = stayingKeys();
-    const tile = data.kind === "bar-tile" ? { key: nextKey(), id: data.id } : null;
+    const tile = data.kind === "bar-tile" ? { key: nextRowKey(), id: data.id } : null;
     const drop = (cur: BarEditRow[]): BarEditRow[] => {
-      const moved = tile ?? cur.find((r) => r.key === (data as { key: string }).key);
+      const moved = tile ?? cur.find((r) => data.kind === "bar-chip" && r.key === data.key);
       if (!moved) return cur;
       const next = staying.flatMap((k) => cur.find((r) => r.key === k) ?? []);
       next.splice(g, 0, moved);
@@ -356,7 +355,7 @@ export function useBarEditor({
     wasPlaceable,
     removing: dragging !== null && fromChip && !wasPlaceable,
     barRef,
-    add: (id) => add(id),
+    add,
     remove,
     useDefault,
     followDesktop: () => void followDesktop(),

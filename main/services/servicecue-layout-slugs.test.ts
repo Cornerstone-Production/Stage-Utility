@@ -24,7 +24,7 @@ const { LayoutNameRefused } = await import("./servicecue-slug.js");
 const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { servicecuePublisher } = await import("./servicecue-publisher-instance.js");
 const { callRoute } = await import("./routes/route-harness.js");
-const { layoutsSizeRefusal, MAX_LAYOUTS, MAX_LAYOUT_TEXT } = await import("./servicecue-layout-shape.js");
+const { layoutsSizeRefusal, MAX_LAYOUTS, MAX_LAYOUT_TEXT, reservedBy } = await import("./servicecue-layout-shape.js");
 
 afterEach(() => mock.restoreAll());
 
@@ -314,4 +314,9 @@ describe("many imported layouts with one name", () => {
     const { renamed } = prepareLayoutsImport(incoming, stored);
     assert.deepEqual(renamed.map((r) => r.to), ["X 2", "X 4", "X 5", "X 6"]);
   });
+});
+
+test("an unreadable layout reserves only an address slugify could have made", () => {
+  const unreadable = [{ slug: "front" }, { slug: "front-2" }, { slug: "x" }, { slug: "Front" }, { slug: "front--2" }, { slug: "-front" }, { slug: "front-" }, { slug: "" }, { slug: "fr ont" }, { slug: 7 }, "front"];
+  assert.deepEqual(reservedBy(unreadable).slugs, ["front", "front-2", "x"]);
 });

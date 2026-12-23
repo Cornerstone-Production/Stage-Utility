@@ -43,6 +43,8 @@ const REGISTRY = {
 // ownerMissing is computed by the rules list route, never stored, so it is not on Rule.
 let RULES: (Rule & { ownerMissing?: boolean })[] = [];
 let USAGE: Record<string, Use[]> | "fail" = {};
+/** Answer every automation write with a 500. */
+let FAIL_WRITES = false;
 let requests: { method: string; url: string; body: string | null }[] = [];
 /** The lines the page sent to /api/log/client. */
 let logged: { tag: string; message: string }[] = [];
@@ -56,7 +58,10 @@ let logged: { tag: string; message: string }[] = [];
   else if (method !== "GET") {
     // Only the writes this page makes: the SSE subscribe POST is the harness's own.
     if (url.includes("/api/automation/")) requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    if (!url.includes("/api/automation/")) body = {};
+    if (FAIL_WRITES && url.includes("/api/automation/")) {
+      status = 500;
+      body = { error: "write refused" };
+    } else if (!url.includes("/api/automation/")) body = {};
     else if (method === "DELETE") RULES = RULES.filter((r) => !url.endsWith(`/${r.id}`));
     if (method === "PATCH") body = { ...RULES.find((r) => url.endsWith(`/${r.id}`)), issues: [] };
   } else if (url.includes("/api/automation/registry")) body = REGISTRY;
@@ -124,6 +129,7 @@ const ownedRows = () => [...document.querySelectorAll("[data-owned-rule]")].map(
 beforeEach(() => {
   RULES = [];
   USAGE = {};
+  FAIL_WRITES = false;
   requests = [];
   logged = [];
 });
@@ -247,5 +253,24 @@ describe("Belongs to a button", () => {
     assert.equal(requests.length, 1);
     assert.equal(requests[0]!.method, "PATCH");
     assert.deepEqual(JSON.parse(requests[0]!.body ?? "{}"), { ownedBy: null });
+  });
+
+  test("a refused List it and a refused Delete each log the failure and leave the row's buttons usable", async () => {
+    RULES = [{ ...held("btn_shutter"), ownerMissing: true }];
+    FAIL_WRITES = true;
+    await mount();
+    await press(button("List it with the other commands"), "List it");
+    assert.ok(
+      logged.some((l) => l.tag === "automation" && /could not list btn_shutter: /.test(l.message)),
+      JSON.stringify(logged),
+    );
+    assert.equal(button("List it with the other commands")?.disabled, false, "busy was left set after the failure");
+    await press(button("Delete"), "Delete");
+    await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Delete").at(-1), "the confirm's Delete");
+    assert.ok(
+      logged.some((l) => l.tag === "automation" && /could not delete btn_shutter: /.test(l.message)),
+      JSON.stringify(logged),
+    );
+    assert.equal(button("List it with the other commands")?.disabled, false, "busy was left set after the failure");
   });
 });

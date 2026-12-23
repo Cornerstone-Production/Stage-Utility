@@ -59,20 +59,24 @@ describe("the descriptor fixture is the whole list", () => {
 });
 
 describe("the integration card", () => {
-  test("an inbound integration gets no switch", async () => {
-    // Companion dials US. A switch here gated nothing: turning it off left the
-    // module connecting and controlling the app exactly as before, while the row
-    // claimed it was disabled.
+  test("a card has a switch exactly when the switch would gate something", async () => {
+    // No switch where it gates nothing. Companion dials US: turning it off left
+    // the module controlling the app while the row claimed it was disabled.
+    // Wireless Gear, OSC and RossTalk switch each connection or target, and
+    // their row switch reached none of them. Every other card keeps its own, so
+    // the absences are not passing because no card has a switch at all.
     const c = await panel();
-    const companion = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.inbound)!;
-    assert.equal(companion.id, "companion");
-    assertAbsent(
-      (await tile(c, "companion")).querySelector('[aria-label="Enable Bitfocus Companion"]'),
-      "an inbound integration was given an enable switch",
-    );
-    // And every outbound one does have one, so the assertion above is not
-    // passing because no card has a switch at all.
-    assert.ok((await tile(c, "obs")).querySelector('[aria-label="Enable OBS Studio"]'));
+    const switchless: string[] = [];
+    for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
+      const sw = (await tile(c, d.id)).querySelector(`[aria-label="Enable ${d.label}"]`);
+      if (!sw) switchless.push(d.id);
+    }
+    assert.deepEqual(switchless.sort(), [
+      "companion",
+      "osc",
+      "rosstalk",
+      "wireless",
+    ]);
   });
 
   test("clicking the switch flips it without opening the dialog", async () => {

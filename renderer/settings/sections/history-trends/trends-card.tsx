@@ -1,7 +1,7 @@
 // trends-card.tsx — the card that leads All services.
 //
 // One tile per service type (a sparkline of the last eight recorded days, the
-// latest of those days, the change against the seven beside it), then one
+// latest of those days, the change against the chosen range), then one
 // full-width chart across the chosen range with every type on it and milestones
 // under the axis.
 //
@@ -29,7 +29,7 @@
 // the label it replaced, but that is an expectation, not something this
 // session drove in a browser to confirm.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { cn } from "../../../lib/cn";
 import { errorMessage } from "@main/services/errors";
@@ -53,6 +53,7 @@ import {
   DECIMALS,
   atPrecision,
   dailyValues,
+  groupByType,
   RANGE_WEEKS,
   rangeLabel,
   rangeSpan,
@@ -65,6 +66,7 @@ import {
   type TrendClock,
   type TrendMeasure,
   type TrendRecording,
+  type TypeTrend,
 } from "./trends";
 import { plural } from "@main/services/plural";
 import { toastStoreFailure } from "../../../lib/store-failure-toast";
@@ -150,6 +152,13 @@ function noSound(metric: string | null): string {
   return metric ? `no ${metric} reading` : "no sound recorded";
 }
 
+/** Counts read with separators; levels read to a tenth of a decibel, which is
+ *  the precision the change beside them is worth quoting to. */
+function fmtValue(v: number, measure: TrendMeasure): string {
+  const dp = DECIMALS[measure];
+  return measure === "sound" ? `${atPrecision(v, dp).toFixed(dp)} dB` : atPrecision(v, dp).toLocaleString();
+}
+
 /**
  * "22 prior services" — what a tile's percentage change was measured against.
  *
@@ -226,6 +235,117 @@ export function pctLabel(pct: number, dp: number): string {
  */
 export function noPriorCaption(hasPrior: boolean): string {
   return hasPrior ? "prior window averaged 0" : "no prior window yet";
+}
+
+function TrendTile({
+  t,
+  measure,
+  color,
+  soundMetric,
+  soundUnavailable,
+  onOpenMenu,
+}: {
+  t: TypeTrend;
+  measure: TrendMeasure;
+  color: string;
+  soundMetric: string | null;
+  soundUnavailable: boolean;
+  onOpenMenu: (at: { x: number; y: number }) => void;
+}) {
+  const sound = measure === "sound";
+  // No change until there is something to compare against. A tile with one
+  // window of recordings says so rather than printing a figure derived from
+  // nothing.
+  const pct = t.latestRaw != null && t.priorAverageRaw != null
+    ? pctChange(t.latestRaw, t.priorAverageRaw, DECIMALS[measure])
+    : null;
+  return (
+    <ContextMenuDiv
+      data-trend-tile={t.serviceTypeId ?? "all"}
+      onOpenMenu={onOpenMenu}
+      className="flex items-center gap-3 rounded-lg border border-line bg-fill/40 px-3 py-2.5"
+    >
+      {/* Sparkline LEFT, figures RIGHT. Stacked, the tile was three
+          rows of equal weight and the average did not lead. */}
+      <Sparkline
+        values={t.recent.map((d) => d.v)}
+        color={color}
+        width={90}
+        height={34}
+        label={`${t.name}: ${sound ? `the loudest recording${soundMetric ? `, ${soundMetric}` : ""}` : "every service added up"} on each of the last ${t.recent.length} days it recorded`}
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        {/* WHAT THE NUMBER IS, not what it averages. "avg peak" named a
+            mean over the whole window; the figure under it is now ONE
+            day — the latest this type recorded — so the label says which
+            day, and how that day's recordings came to one number. Under
+            sound they cannot be added, so it says "peak" there and
+            "total" for attendance. */}
+        {/* WHICH day, on the tile. "latest day" is a relative phrase and
+            a type that has not recorded for three weeks shows a
+            three-week-old figure under it with nothing on screen saying
+            so. The date is pinned and the NAME truncates, so on a narrow
+            tile the date is the last thing lost rather than the first. */}
+        <span className="flex items-baseline gap-1.5 text-caption2 text-fg-subtle">
+          <span data-trend-name className="truncate">{t.name}</span>
+          {t.latestDate && (
+            <span data-trend-latest-date className="shrink-0 tabular-nums">
+              {fmtDayShort(t.latestDate)}
+            </span>
+          )}
+        </span>
+        {/* WHAT the figure is, on its own line: the date and the name
+            keep the first line to themselves, so neither pushes this
+            off the tile. Under Sound it names the metric. */}
+        <span data-trend-what className="truncate text-caption2 text-fg-subtle">
+          {sound ? `latest day ${soundMetric ? `peak ${soundMetric}` : "peak"}` : "latest day total"}
+        </span>
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span data-trend-latest className="font-mono text-[20px] font-medium leading-[24px] tabular-nums text-fg">
+            {t.latest == null ? "—" : fmtValue(t.latest, measure)}
+          </span>
+          {/* UP is good and DOWN is not, so the change is green or red
+              rather than the series colour — the series colour is
+              already carried by the sparkline beside it, and spending
+              it twice on one tile leaves the direction, which is the
+              thing being read, with no colour at all. */}
+          {pct != null ? (
+            <span data-trend-change className={cn("text-caption1", pct >= 0 ? "text-ok-11" : "text-danger-11")}>
+              {pctLabel(pct, PCT_DECIMALS[measure])}{" "}
+              {/* THE REAL number of prior SERVICES that fed the
+                  average, never the count it would like to have had
+                  — a comparison resting on 12 services says 12. See
+                  `priorServiceCount` in trends.ts. */}
+              <span className="text-fg-subtle">vs {basisLabel(t.priorServiceCount)}</span>
+            </span>
+          ) : (
+            <span data-trend-change className="text-caption1 text-fg-subtle">
+              {/* A type with nothing under THIS measure keeps its tile
+                  and says so, rather than vanishing when you switch —
+                  which reads as the service type having disappeared.
+                  noPriorCaption splits the OTHER reason pct can be
+                  null: a real prior window that pctChange refused to
+                  divide by is not the same fact as no prior window
+                  existing at all — currently unreachable here (every
+                  basis that reaches this tile already cleared
+                  COMPARABLE_ABOVE in trends.ts), landed anyway so
+                  the two Trends cards cannot drift apart. */}
+              {t.latest != null
+                ? noPriorCaption(t.priorAverage != null)
+                // A tile with no level because the SUMMARY would not
+                // load is not a service type that recorded no sound.
+                // Same lie as the empty plot's, one level down.
+                : sound
+                  ? soundUnavailable
+                    ? "sound unavailable"
+                    : noSound(soundMetric)
+                  : "no attendance recorded"}
+            </span>
+          )}
+        </div>
+      </div>
+    </ContextMenuDiv>
+  );
 }
 
 export function TrendsCard({
@@ -344,8 +464,8 @@ export function TrendsCard({
   const overSpan = weeks === "all" ? "over every recorded day" : `over the last ${weeks} weeks`;
   /** What the figure is a figure OF, for every sentence that names it. */
   const peakWhat = sound && soundMetric && !soundHeld ? `Peak ${soundMetric}` : "Peak level";
-  /** The page's handler shows the choice at once and puts the old one back if
-   *  the save fails; this only says so. */
+  /** The page's handler shows the choice at once and puts the old one back if the
+   *  save fails; this only says so. */
   async function pickMetric(next: string) {
     if (next === soundMetric || !onSoundMetric) return;
     try {
@@ -355,15 +475,6 @@ export function TrendsCard({
       logToServer("history", `could not save the Trends sound metric: ${errorMessage(err)}`);
     }
   }
-  /** How many decimals this measure prints — see DECIMALS. */
-  const dp = DECIMALS[measure];
-  /** How many decimals this measure's CHANGE PERCENTAGE prints — see
-   *  PCT_DECIMALS, a separate decision from `dp`. */
-  const pctDp = PCT_DECIMALS[measure];
-  /** Counts read with separators; levels read to a tenth of a decibel, which is
-   *  the precision the change beside them is worth quoting to. */
-  const fmtValue = (v: number) =>
-    sound ? `${atPrecision(v, dp).toFixed(dp)} dB` : atPrecision(v, dp).toLocaleString();
 
   // THE RANGE GOVERNS BOTH. The tile's comparison basis and the chart's domain
   // come from one control, so a tile is measured against exactly the days drawn
@@ -407,7 +518,7 @@ export function TrendsCard({
     return ordered;
   }, [tiles, recordings]);
   const colorIndexes = useMemo(() => assignColorIndexes(readColorAssignment(), typeIds), [typeIds]);
-  const colorOf = (key: string) => colorForIndex(colorIndexes[key] ?? 0);
+  const colorOf = useCallback((key: string) => colorForIndex(colorIndexes[key] ?? 0), [colorIndexes]);
 
   // Persist it, so the assignment survives a reload and next week's chart is
   // the same picture. A browser that refuses to write says so on a [history]
@@ -418,12 +529,7 @@ export function TrendsCard({
   }, [colorIndexes]);
 
   const series = useMemo<ChartSeries[]>(() => {
-    const byType = new Map<string, TrendRecording[]>();
-    for (const r of ranged) {
-      const key = r.serviceTypeId ?? "";
-      if (!byType.has(key)) byType.set(key, []);
-      byType.get(key)!.push(r);
-    }
+    const byType = groupByType(ranged);
     // Order decides only which line draws on top; the COLOUR no longer follows
     // it — see colorIndexes. It used to, and that is how The Gathering was
     // blue on Attendance and green on Sound.
@@ -478,18 +584,14 @@ export function TrendsCard({
       // to an older day when today has nothing finished yet, and reading its
       // state here would dash a day that ended weeks ago.
       provisional: days[days.length - 1]?.provisional === true,
-      format: fmtValue,
+      format: (v: number) => fmtValue(v, measure),
       };
     });
-    // `fmtValue` is a fresh closure every render; what it depends on is the
-    // measure, which IS a dependency. `colorOf` reads `colorIndexes`, which is
-    // one too.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ranged, tiles, hidden, measure, colorIndexes, clock, sound, soundMetric, soundUnavailable]);
+  }, [ranged, tiles, hidden, measure, colorOf, clock, sound, soundMetric, soundUnavailable]);
 
   /** The tiles that are DRAWN. `hidden` keys a type by its series id, which is
-   *  the type id or "all" for the no-type bucket — the same key the series and
-   *  the stat strip filter on, so the three cannot disagree. */
+   *  the type id or "all" for the no-type bucket — the same key the series
+   *  filters on. */
   const shownTiles = useMemo(
     () => tiles.filter((t) => !hidden.includes(t.serviceTypeId ?? "all")),
     [tiles, hidden],
@@ -499,16 +601,6 @@ export function TrendsCard({
   const [menu, setMenu] = useState<{ x: number; y: number; id: string | null } | null>(null);
   function openMenu(id: string | null, at: { x: number; y: number }) {
     setMenu({ x: at.x, y: at.y, id });
-  }
-  function setHidden(id: string, hide: boolean) {
-    if (hidden.includes(id) === hide) return;
-    const err = toggleHidden(id);
-    toastStoreFailure(err);
-  }
-  function showAll() {
-    // One write, not a loop of toggles — see `replaceHidden`.
-    const err = replaceHidden([]);
-    toastStoreFailure(err);
   }
 
   /**
@@ -521,6 +613,12 @@ export function TrendsCard({
    */
   const menuItems = useMemo<ContextMenuItem[]>(() => {
     if (!menu) return [];
+    const setHidden = (id: string, hide: boolean) => {
+      if (hidden.includes(id) === hide) return;
+      toastStoreFailure(toggleHidden(id));
+    };
+    // One write, not a loop of toggles — see `replaceHidden`.
+    const showAll = () => toastStoreFailure(replaceHidden([]));
     const items: ContextMenuItem[] = [];
     const clicked = menu.id == null ? null : tiles.find((t) => (t.serviceTypeId ?? "all") === menu.id);
     if (clicked && !hidden.includes(menu.id as string)) {
@@ -538,9 +636,7 @@ export function TrendsCard({
     items.push({ separator: true });
     items.push({ label: "Show all", disabled: hidden.length === 0, onSelect: showAll });
     return items;
-    // `setHidden` closes over `hidden`, which IS a dependency.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, tiles, hidden]);
+  }, [menu, tiles, hidden, toggleHidden, replaceHidden]);
 
   const milestones = useMemo<ChartMilestone[]>(() => {
     if (!ranged.length) return [];
@@ -721,103 +817,15 @@ export function TrendsCard({
               dimmed entry, which is how it comes back. */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {shownTiles.map((t) => (
-              <ContextMenuDiv
+              <TrendTile
                 key={t.serviceTypeId ?? "all"}
-                data-trend-tile={t.serviceTypeId ?? "all"}
+                t={t}
+                measure={measure}
+                color={colorOf(t.serviceTypeId ?? "")}
+                soundMetric={soundMetric}
+                soundUnavailable={soundUnavailable}
                 onOpenMenu={(at) => openMenu(t.serviceTypeId ?? "all", at)}
-                // Sparkline LEFT, figures RIGHT. Stacked, the tile was three
-                // rows of equal weight and the average did not lead.
-                className="flex items-center gap-3 rounded-lg border border-line bg-fill/40 px-3 py-2.5"
-              >
-                <Sparkline
-                  values={t.recent.map((d) => d.v)}
-                  color={colorOf(t.serviceTypeId ?? "")}
-                  width={90}
-                  height={34}
-                  label={`${t.name}: ${sound ? `the loudest recording${soundMetric ? `, ${soundMetric}` : ""}` : "every service added up"} on each of the last ${t.recent.length} days it recorded`}
-                />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                {/* WHAT THE NUMBER IS, not what it averages. "avg peak" named a
-                    mean over the whole window; the figure under it is now ONE
-                    day — the latest this type recorded — so the label says which
-                    day, and how that day's recordings came to one number. Under
-                    sound they cannot be added, so it says "peak" there and
-                    "total" for attendance. */}
-                {/* WHICH day, on the tile. "latest day" is a relative phrase and
-                    a type that has not recorded for three weeks shows a
-                    three-week-old figure under it with nothing on screen saying
-                    so. The date is pinned and the NAME truncates, so on a narrow
-                    tile the date is the last thing lost rather than the first. */}
-                <span className="flex items-baseline gap-1.5 text-caption2 text-fg-subtle">
-                  <span data-trend-name className="truncate">{t.name}</span>
-                  {t.latestDate && (
-                    <span data-trend-latest-date className="shrink-0 tabular-nums">
-                      {fmtDayShort(t.latestDate)}
-                    </span>
-                  )}
-                </span>
-                {/* WHAT the figure is, on its own line: the date and the name
-                    keep the first line to themselves, so neither pushes this
-                    off the tile. Under Sound it names the metric. */}
-                <span data-trend-what className="truncate text-caption2 text-fg-subtle">
-                  {sound ? `latest day ${soundMetric ? `peak ${soundMetric}` : "peak"}` : "latest day total"}
-                </span>
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span data-trend-latest className="font-mono text-[20px] font-medium leading-[24px] tabular-nums text-fg">
-                    {t.latest == null ? "—" : fmtValue(t.latest)}
-                  </span>
-                  {/* No change until there is something to compare against. A
-                      tile with one window of recordings says so rather than
-                      printing a figure derived from nothing. */}
-                  {(() => {
-                    const pct = t.latestRaw != null && t.priorAverageRaw != null
-                      ? pctChange(t.latestRaw, t.priorAverageRaw, dp)
-                      : null;
-                    // UP is good and DOWN is not, so the change is green or red
-                    // rather than the series colour — the series colour is
-                    // already carried by the sparkline beside it, and spending
-                    // it twice on one tile leaves the direction, which is the
-                    // thing being read, with no colour at all.
-                    return pct != null ? (
-                      <span
-                        data-trend-change
-                        className={cn("text-caption1", pct >= 0 ? "text-ok-11" : "text-danger-11")}
-                      >
-                        {pctLabel(pct, pctDp)}{" "}
-                        {/* THE REAL number of prior SERVICES that fed the
-                            average, never the count it would like to have had
-                            — a comparison resting on 12 services says 12. See
-                            `priorServiceCount` in trends.ts. */}
-                        <span className="text-fg-subtle">vs {basisLabel(t.priorServiceCount)}</span>
-                      </span>
-                    ) : (
-                      <span data-trend-change className="text-caption1 text-fg-subtle">
-                        {/* A type with nothing under THIS measure keeps its tile
-                            and says so, rather than vanishing when you switch —
-                            which reads as the service type having disappeared.
-                            noPriorCaption splits the OTHER reason pct can be
-                            null: a real prior window that pctChange refused to
-                            divide by is not the same fact as no prior window
-                            existing at all — currently unreachable here (every
-                            basis that reaches this tile already cleared
-                            COMPARABLE_ABOVE in trends.ts), landed anyway so
-                            the two Trends cards cannot drift apart. */}
-                        {t.latest != null
-                          ? noPriorCaption(t.priorAverage != null)
-                          // A tile with no level because the SUMMARY would not
-                          // load is not a service type that recorded no sound.
-                          // Same lie as the empty plot's, one level down.
-                          : sound
-                            ? soundUnavailable
-                              ? "sound unavailable"
-                              : noSound(soundMetric)
-                            : "no attendance recorded"}
-                      </span>
-                    );
-                  })()}
-                </div>
-                </div>
-              </ContextMenuDiv>
+              />
             ))}
           </div>
 
@@ -841,10 +849,7 @@ export function TrendsCard({
             // So there is no strip at all, and the hover comes back here to be
             // drawn on the subtitle row. See `hover` above.
             onHover={setHover}
-            onToggleSeries={(id) => {
-              const err = toggleHidden(id);
-              toastStoreFailure(err);
-            }}
+            onToggleSeries={(id) => toastStoreFailure(toggleHidden(id))}
             onSeriesMenu={openMenu}
             ariaLabel={
               sound

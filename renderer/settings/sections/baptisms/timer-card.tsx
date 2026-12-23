@@ -11,7 +11,6 @@
 // The old Totals grid that used to sit below the controls does NOT move here —
 // it is superseded by the header's stat strip (see ./header.tsx), which shows
 // the same six numbers (and more) whether or not anyone has been baptized yet.
-
 import { useState } from "react";
 import { DropletIcon, RotateCcwIcon, Undo2Icon, FlagIcon, PauseIcon, PlayIcon, WrenchIcon } from "lucide-react";
 
@@ -234,8 +233,6 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
 
       <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
         <div className="flex flex-col gap-3">
-          {/* Live readout — large and thumb-sized: this is what the operator
-              touches during a live service. */}
           <div className="flex flex-col items-center gap-1 rounded-xl border border-line bg-surface-raised py-6">
             <span className={`text-caption1 font-medium uppercase tracking-wide ${phaseColor}`}>
               {readoutLabel}
@@ -254,21 +251,14 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
             </span>
           </div>
 
-          {/* Directly under the readout, because the readout above it says
-              "Finished" either way. Not gated on the finished readout: Start
-              and the workflow toggle carry every entry (see
-              BaptismState.saveErrors), so each stays up until THAT SAME
-              session saves, Reset clears the list, or the operator dismisses
-              it here — an unrelated session saving cleanly in the meantime
-              clears only its own entry, never another's. A LIST, not the
-              latest failure only: session A failing, then session B ALSO
-              failing, then B alone saving on retry, must not read as A having
-              been resolved too. One Dismiss for all of them, because after
-              the workflow toggle the state can hold nobody, where neither
-              Reset nor Undo renders. Each entry also gets its own Rebuild
-              from raw, for THAT entry's own serviceKey — a rebuild that
-              restores it clears it here, on the server, via a push; see
-              SaveErrorRebuild above. */}
+          {/* Directly under the readout, which says "Finished" either way. Not gated on
+              the finished readout: Start and the workflow toggle carry every entry
+              (BaptismState.saveErrors) until THAT session saves, Reset clears the list or
+              Dismiss does; another session saving cleanly clears only its own entry.
+              A LIST, not the latest failure: A failing, then B failing, then B saving
+              must not read as A resolved. One Dismiss clears all, because after the
+              workflow toggle the state can hold nobody, where neither Reset nor Undo
+              renders. Each entry's Rebuild is SaveErrorRebuild above. */}
           {!!state.saveErrors?.length && (
             <div role="alert" className="flex items-start gap-2 rounded-lg border border-danger-9/40 bg-danger-9/10 px-3 py-2 text-footnote text-danger-11">
               <div className="flex-1">
@@ -360,11 +350,7 @@ export function TimerCard({ state, onFinished, onRebuilt }: TimerCardProps) {
           </span>
         </div>
 
-        {/* The auto-start configuration for this plan — which item starts the
-            testimonies, which one switches to the baptisms. Renders nothing
-            (null) on a plan nobody has bound, which is most ordinary weekends;
-            this column is then empty rather than missing, matching a week with
-            genuinely nothing to configure. */}
+        {/* Renders nothing on a plan nobody has bound (most weekends), leaving this column empty. */}
         <BaptismTriggersPanel />
       </div>
     </div>

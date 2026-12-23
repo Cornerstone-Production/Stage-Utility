@@ -19,7 +19,8 @@ export interface JustUpdated {
 export interface UpdateNotices {
   /** Leave null until a client receives the announcement so detection alone cannot mark it delivered. */
   announcedTag: string | null;
-  /** Set when an update completes, cleared when the operator dismisses it. */
+  /** Set as an update starts; cleared when the operator dismisses it, or when that
+   *  update fails, stalls or is stopped (RunMonitor.withdrawNotice). */
   justUpdated: JustUpdated | null;
   /** Keep notes only for the running release because capture may describe a release that never starts. */
   releaseNotes: KeptReleaseNotes | null;

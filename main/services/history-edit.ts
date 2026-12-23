@@ -5,7 +5,7 @@
 // All three records (timeline, attendance, SPL) share a serviceKey, so editing the
 // service window applies to each: the raw samples are kept, so aggregates re-derive.
 
-import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample } from "../types/history.js";
+import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type AttendanceSample, type ServiceOccurrence } from "../types/history.js";
 import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTimeline } from "../types/stage.js";
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
@@ -1242,18 +1242,7 @@ export async function rebuildServiceBaptisms(serviceKey: string): Promise<Baptis
  * The fields every recorder writes to say WHICH occurrence a record describes.
  * Identical across all three record types, so one shape re-keys any of them.
  */
-type OccurrenceIdentity = Pick<
-  ServiceTimeline,
-  | "serviceKey"
-  | "serviceTypeId"
-  | "serviceTypeName"
-  | "planId"
-  | "planTitle"
-  | "seriesTitle"
-  | "serviceDate"
-  | "serviceTimeId"
-  | "serviceTimeStartsAt"
->;
+type OccurrenceIdentity = Omit<ServiceOccurrence, "openingItemId" | "startedAt" | "endedAt">;
 
 /** Read an occurrence's identity from whichever store still holds a record. */
 async function identityOf(serviceKey: string): Promise<OccurrenceIdentity | null> {

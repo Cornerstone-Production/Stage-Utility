@@ -22,12 +22,10 @@ interface SlotPanelProps {
 
 export function SlotPanel({ slot, emptySlotLogo, defaultAvatar, overlay = false, className }: SlotPanelProps) {
   const isEmpty = slot.link.kind === "empty";
-  const isStatic = slot.link.kind === "static";
-  const solidColor = isStatic ? (slot.link as { kind: "static"; label: string; color: string }).color : null;
-  const displayName =
-    slot.displayName ||
-    (isStatic ? (slot.link as { kind: "static"; label: string; color: string }).label : null) ||
-    null;
+  const staticLink = slot.link.kind === "static" ? slot.link : null;
+  const isStatic = staticLink !== null;
+  const solidColor = staticLink ? staticLink.color : null;
+  const displayName = slot.displayName || (staticLink ? staticLink.label : null) || null;
 
   const hasPhoto = !isStatic && !isEmpty && !!slot.photoUrl;
 
@@ -273,7 +271,7 @@ export function SlotPanel({ slot, emptySlotLogo, defaultAvatar, overlay = false,
             >
               {displayName ?? "—"}
             </span>
-            {!isStatic && slot.link.kind === "pco" && slot.link.matchBy === "position" && slot.link.positions.length > 0 && (
+            {slot.link.kind === "pco" && slot.link.matchBy === "position" && slot.link.positions.length > 0 && (
               <span
                 data-slot-position=""
                 className="text-fg-muted block leading-tight truncate"

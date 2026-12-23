@@ -37,15 +37,13 @@ const HistoryShownContext = createContext<HistoryKeeper | null>(null);
 
 export function HistoryShownProvider({ children }: { children: ReactNode }) {
   const [keeper] = useState<HistoryKeeper>(() => {
-    let last: HistoryShown = { timeline: null, attendance: null, spl: null, rowSpl: new Map() };
-    return {
-      get last() {
-        return last;
-      },
-      keep(shown) {
-        last = shown;
+    const k = {
+      last: { timeline: null, attendance: null, spl: null, rowSpl: new Map() } as HistoryShown,
+      keep(shown: HistoryShown) {
+        k.last = shown;
       },
     };
+    return k;
   });
   return <HistoryShownContext.Provider value={keeper}>{children}</HistoryShownContext.Provider>;
 }

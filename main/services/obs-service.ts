@@ -317,6 +317,8 @@ class ObsService extends StatusIntegration<ObsStatusDTO, { host: string; port: n
     this.pollTimer = setInterval(() => {
       for (const read of new Set<StatusRead>(["record", ...this.unread])) void this.readStatus(adapter, read, "keepalive");
     }, this.anchorKeepaliveMs);
+    // A status poll is never what keeps the process alive; the socket to OBS is.
+    this.pollTimer.unref();
   }
 
   /**

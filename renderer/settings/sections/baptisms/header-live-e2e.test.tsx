@@ -35,6 +35,7 @@ const { historyRoutes } = await import("../../../../main/services/routes/history
 const { callRoute } = await import("../../../../main/services/routes/route-harness.js");
 const { addBroadcastListener } = await import("../../../../main/services/broadcaster.js");
 const { SERVICE_GAP_MS } = await import("../../../../main/services/service-recorder.js");
+const { readForState } = await import("../../../../main/services/fixtures/live-dto.js");
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -79,7 +80,8 @@ function liveNone() {
 /** One live-poller tick: the three recorders fired in its own order, not
  *  awaited between one another — matching main/services/live-poller.ts. */
 async function pollerTick(live: never): Promise<void> {
-  await Promise.all([splRecorder.onLiveTick(live), attendanceRecorder.onLiveTick(live), serviceTimelineRecorder.onLiveTick(live)]);
+  const readFor = readForState(stageController.getState());
+  await Promise.all([splRecorder.onLiveTick(live, readFor), attendanceRecorder.onLiveTick(live, readFor), serviceTimelineRecorder.onLiveTick(live, readFor)]);
 }
 
 const keyNow = () => `75953:${planId}:${OCC}`;

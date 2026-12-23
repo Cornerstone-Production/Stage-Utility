@@ -1,7 +1,8 @@
 // Shared lifecycle for SPL, attendance and timeline: choose the occurrence, open and close records, and debounce saves.
 // Each recorder owns its record shape, resume and sampling.
 
-import type { PcoLiveDTO, ServiceTimelineItem } from "../types/stage.js";
+import type { LiveReadFor, PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { clockOf } from "./app-timezone.js";
 import { runLengthSec } from "./history-item-times.js";
 import { inLiveItem, serviceDateKey, serviceRunning, shouldRecordLive } from "./live-service-gate.js";
@@ -195,29 +196,7 @@ export function laterEnd(a: string | null, b: string | null): string | null {
 }
 
 /** The identity every service record carries. */
-export interface ServiceRecord {
-  serviceKey: string;
-  serviceTypeId: string | null;
-  planId: string | null;
-  serviceDate: string;
-  serviceTimeId: string | null;
-  startedAt: string;
-  endedAt: string | null;
-  /**
-   * The item this record OPENED with — the first live item id any of the three
-   * recorders saw for this occurrence. Set once, by ensureRecord's
-   * captureOpeningItem, and never overwritten.
-   *
-   * SPL and attendance keep no item list of their own to derive this from
-   * later (attendance keeps none at all; SPL's is per-metric, not ordered by
-   * arrival), so it travels on the record itself — one field, set in one
-   * place, read by all three. Persisted, so a restart mid-hold still knows it.
-   * Absent (undefined) on a record made before this existed, which is treated
-   * the same as null: unknown, so shouldHoldThroughServiceTimeChange falls
-   * back to the ten-minute/gap rule alone.
-   */
-  openingItemId?: string | null;
-}
+export type ServiceRecord = ServiceOccurrence;
 
 /** The slice of a keyed store the lifecycle needs. */
 export interface RecorderStore<T> {
@@ -732,7 +711,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
     if (verdict.why === "ended") {
       console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${scrub(live.serviceTimeId)} — the next service's, closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`,
       );
       return;
     }
@@ -742,11 +721,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // call's argument and cannot follow a ternary.
       if (verdict.untilMs == null) {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       } else {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       }
       return;
@@ -762,13 +741,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const transition = `${from}→${serviceTimeId}:${hold ? "hold" : "split"}`;
     if (this.loggedServiceTimeChange !== transition) {
       this.loggedServiceTimeChange = transition;
-      const closing = `closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`;
+      const closing = `closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`;
       console.log(
         hold
-          ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
+          ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
           : untilMs > 0
-            ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
-            : `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} began at ${clockOf(startsAtMs)}, ${closing}`,
+            ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
+            : `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} began at ${clockOf(startsAtMs)}, ${closing}`,
       );
     }
   }
@@ -833,7 +812,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
   protected placeTick(
     live: PcoLiveDTO,
     gapSinceLive: number,
-    st: ReturnType<typeof stageController.getState> = stageController.getState(),
+    st: { serviceTypeId: string | null; planId: string | null } = stageController.getState(),
     backKey: string | null = null,
   ): TickPlacement {
     const serviceTypeId = st.serviceTypeId;
@@ -880,7 +859,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    * cache blip mid-service. Callers test `this.current`, which is the question
    * they actually mean.
    */
-  protected async ensureRecord(live: PcoLiveDTO, gapSinceLive = Infinity): Promise<void> {
+  protected async ensureRecord(live: PcoLiveDTO, readFor: LiveReadFor, gapSinceLive = Infinity): Promise<void> {
     // Captured before the awaits below. forget() bumps it, so a delete landing
     // while this waits on the store abandons the work rather than re-assigning
     // this.current and writing the deleted record straight back.
@@ -888,10 +867,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const priorAiring = this.lastAiring;
     this.lastAiring = live.currentItemId ? { itemId: live.currentItemId, liveStartAt: live.liveStartAt } : null;
 
-    // Captured, not re-read: the go-back lookup below awaits, and the operator
-    // could switch plans mid-tick — this record belongs to the plan that was
-    // selected when the tick began. placeTick is handed the same state.
-    const st = stageController.getState();
+    // Keyed by the plan the reading was READ FOR: a reading filed under whatever
+    // plan is followed when it arrives put one plan's live item in another's
+    // record. Each caller refuses a reading of a plan no longer followed in the
+    // same synchronous run as this line (see onLiveTick), so the state captured
+    // here, for the titles, is that plan's. Captured, not re-read: the go-back
+    // lookup below awaits. placeTick is handed the same plan.
+    const st = { ...stageController.getState(), serviceTypeId: readFor.serviceTypeId, planId: readFor.planId };
     const tickTypeId = st.serviceTypeId;
     const tickPlanId = st.planId;
     if (!tickTypeId || !tickPlanId) return; // can't key a record yet
@@ -1226,13 +1208,18 @@ export abstract class ItemRecorder<T extends ServiceRecord & { items: SequencedI
     return liveOccurrence(live);
   }
 
-  /** Called by the live-poller after each pco:live broadcast. */
-  async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
+  /** Called by the live-poller after each read, with the plan it was read for. */
+  async onLiveTick(live: PcoLiveDTO | null, readFor: LiveReadFor): Promise<void> {
     if (!live || this.busy) return;
+    // A reading of a plan no longer followed (the operator switched after the
+    // read): this tick is skipped, and only this tick. Before anything below, so
+    // it neither files the left plan's item under this one nor closes, ends or
+    // splits the record open now; the next reading carries on as if it never came.
+    if (!isReadFor(readFor, stageController.getState())) return;
     this.busy = true;
     try {
       if (this.recordsLiveItem(live)) {
-        await this.ensureRecord(live, this.noteLiveTick(true));
+        await this.ensureRecord(live, readFor, this.noteLiveTick(true));
         if (!this.current) return;
         if (this.current.endedAt) this.current.endedAt = null; // resumed after a lull
         this.recordTick(live, this.current);

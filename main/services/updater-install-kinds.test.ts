@@ -70,11 +70,12 @@ const RELEASES = parseReleases([
 ]);
 
 /** git as a clean checkout on beta, one release behind; `dirty` makes status
- *  answer, `noTags` makes the tag listing fail. */
-function checkoutGit(dirty: boolean, noTags = false) {
+ *  answer, `noTags` makes the tag listing fail, `offline` the fetch. */
+function checkoutGit(dirty: boolean, noTags = false, offline = false) {
   return async (args: string[]): Promise<string> => {
     const a = args.join(" ");
     if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
+    if (offline && a.startsWith("fetch")) throw new Error("fatal: unable to access the remote: Could not resolve host");
     if (a === "rev-parse --show-toplevel") return APP_ROOT;
     if (a === "rev-parse --abbrev-ref HEAD") return "beta";
     if (a.startsWith("fetch")) return "";
@@ -132,10 +133,10 @@ const PROTOCOL_KEYS = [
 
 const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<data>").replace(process.platform, "<platform>");
 
-function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; spawned?: Spawned[] } = {}) {
+function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[] } = {}) {
   const spawned = opts.spawned ?? [];
   return new Updater({
-    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true) : noRepoGit,
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true) : noRepoGit,
     fetchReleases: async () => RELEASES,
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
@@ -435,6 +436,24 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     await assert.rejects(u.switchTrack("main"), { message: "Working tree has uncommitted changes; resolve them before switching tracks." });
     await assert.rejects(u.switchTrack("nope"), { message: "Unknown update track: nope" });
     assert.equal(spawned.length, 0);
+  });
+
+  // The refusal was gated on a check having succeeded: an update right after boot,
+  // one after a check that failed (offline), and every track switch went ahead
+  // over the changes, and the script then failed its merge or carried them across.
+  it("a dirty checkout refuses with no check run, and after a check that failed", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("git");
+    const spawned: Spawned[] = [];
+    const fresh = updaterFor(true, { dirty: true, spawned });
+    await assert.rejects(fresh.applyUpdate(), { message: "Working tree has uncommitted changes; resolve them before updating." });
+    await assert.rejects(fresh.switchTrack("main"), { message: "Working tree has uncommitted changes; resolve them before switching tracks." });
+    const offline = updaterFor(true, { dirty: true, offline: true, spawned });
+    await offline.checkForUpdate();
+    assert.equal(offline.getStatus().isGitRepo, false, "the failed check left the status saying nothing about git");
+    await assert.rejects(offline.applyUpdate(), { message: "Working tree has uncommitted changes; resolve them before updating." });
+    await assert.rejects(offline.switchTrack("main"), { message: "Working tree has uncommitted changes; resolve them before switching tracks." });
+    assert.equal(spawned.length, 0, "nothing is spawned over the changes");
   });
 
   it("an unrecognised install refuses a track switch before anything else", async (t: TestContext) => {

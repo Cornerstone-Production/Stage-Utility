@@ -179,7 +179,8 @@ class BaptismStore {
     let existed = false;
     await this.store.update((file) => {
       existed = file.sessions.some((s) => s.id === id);
-      return { ...file, sessions: file.sessions.filter((s) => s.id !== id) };
+      // The draft itself when there is nothing to delete: update() skips the write only for that.
+      return existed ? { ...file, sessions: file.sessions.filter((s) => s.id !== id) } : file;
     });
     return existed;
   }

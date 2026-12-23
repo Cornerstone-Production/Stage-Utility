@@ -110,7 +110,6 @@ export function baptismTrendPoint(group: readonly BaptismSession[]): BaptismTren
  * one, exactly as every session behaved before grouping existed.
  */
 export function groupSessionsByService(sessions: readonly BaptismSession[]): BaptismSession[][] {
-  const order: string[] = [];
   const groups = new Map<string, BaptismSession[]>();
   let anonymous = 0;
   for (const s of sessions) {
@@ -119,11 +118,10 @@ export function groupSessionsByService(sessions: readonly BaptismSession[]): Bap
     if (!group) {
       group = [];
       groups.set(key, group);
-      order.push(key);
     }
     group.push(s);
   }
-  return order.map((key) => groups.get(key)!);
+  return [...groups.values()];
 }
 
 export interface TrendsCardProps {
@@ -140,6 +138,13 @@ interface TrendChange {
   text: string;
   tone: "ok" | "danger" | "muted";
 }
+
+const TONE_CLASS = { ok: "text-ok-11", danger: "text-danger-11", muted: "text-fg-subtle" } as const;
+
+const CLOCK_TILE = {
+  fmtValue: (v: number) => fmtClock(v * 1000),
+  change: (latest: number, prior: number): TrendChange => ({ text: fmtClockDelta((latest - prior) * 1000), tone: "muted" }),
+};
 
 export function TrendsCard({ sessions, loadError = false }: TrendsCardProps) {
   const points = groupSessionsByService(sessions)
@@ -179,24 +184,21 @@ export function TrendsCard({ sessions, loadError = false }: TrendsCardProps) {
               tile={trends.avgTestimonySec}
               color="var(--color-accent)"
               caption="how long people talk"
-              fmtValue={(v) => fmtClock(v * 1000)}
-              change={(latest, prior) => ({ text: fmtClockDelta((latest - prior) * 1000), tone: "muted" })}
+              {...CLOCK_TILE}
             />
             <Tile
               label="Avg baptism"
               tile={trends.avgBaptismSec}
               color="var(--color-live-9)"
               caption="per person, press to press"
-              fmtValue={(v) => fmtClock(v * 1000)}
-              change={(latest, prior) => ({ text: fmtClockDelta((latest - prior) * 1000), tone: "muted" })}
+              {...CLOCK_TILE}
             />
             <Tile
               label="Whole segment"
               tile={trends.wholeSegmentSec}
               color="var(--color-accent)"
               caption="what to budget on the plan"
-              fmtValue={(v) => fmtClock(v * 1000)}
-              change={(latest, prior) => ({ text: fmtClockDelta((latest - prior) * 1000), tone: "muted" })}
+              {...CLOCK_TILE}
             />
           </div>
         )}
@@ -250,13 +252,7 @@ function Tile({
           data-trend-change
           className={cn(
             "text-caption1",
-            delta == null
-              ? "text-fg-subtle"
-              : delta.tone === "ok"
-                ? "text-ok-11"
-                : delta.tone === "danger"
-                  ? "text-danger-11"
-                  : "text-fg-subtle",
+            TONE_CLASS[delta?.tone ?? "muted"],
           )}
         >
           {delta ? delta.text : noChangeCaption(tile)}

@@ -358,6 +358,24 @@ describe("a tap is a selection, not an edit", () => {
     on("pointerup", 360, 330);
     assert.deepEqual(h.reparents, ["o1"], "a real drop into a container stopped reparenting");
   });
+
+  test("a container dragged inside its own box does not drop into itself", () => {
+    const h = mount(true, [CONTAINER, TEXT]);
+    down(h.node("c1"), 300, 300);
+    on("pointermove", 320, 310);
+    on("pointermove", 340, 320);
+    on("pointerup", 340, 320);
+    assert.deepEqual(h.reparents, [], `a container reparented into itself (${JSON.stringify(h.reparents)})`);
+  });
+
+  test("a locked container takes no drop", () => {
+    const h = mount(true, [{ ...CONTAINER, locked: true }, TEXT]);
+    down(h.node(), 300, 300);
+    on("pointermove", 340, 320);
+    on("pointermove", 360, 330);
+    on("pointerup", 360, 330);
+    assert.deepEqual(h.reparents, [], `an object was dropped into a locked container (${JSON.stringify(h.reparents)})`);
+  });
 });
 
 describe("a non-primary button never starts a drag", () => {

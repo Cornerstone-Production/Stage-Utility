@@ -86,6 +86,7 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
     "label": "Wireless Gear",
     "description": "Puts your wireless mics' RF, audio and battery on a stage display, one channel per slot. Shure and Sennheiser receivers.",
     "docs": "wireless",
+    "enabledByList": true,
     "configSchema": []
   },
   {
@@ -419,6 +420,7 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
     "label": "OSC",
     "description": "Adds layout buttons that send OSC to gear on your LAN — consoles, media servers — and reflect that gear's state back.",
     "docs": "osc",
+    "enabledByList": true,
     "configSchema": []
   },
   {
@@ -427,6 +429,7 @@ export const INTEGRATION_DESCRIPTOR_FIXTURE: IntegrationDescriptor[] = [
     "label": "RossTalk (Carbonite / Ultrix)",
     "description": "Sends RossTalk commands to Ross gear: custom controls and switching on a Carbonite, routing and salvos on an Ultrix.",
     "docs": "rosstalk",
+    "enabledByList": true,
     "configSchema": []
   },
   {

@@ -1,7 +1,8 @@
 // Records building-wide attendance and occupancy trends per service occurrence. See attendance-phase.ts for phases.
 
 import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
-import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import type { AttendanceSample, LiveReadFor, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { broadcast } from "./broadcaster.js";
 import { announceRemoved } from "./history-removed.js";
 import { scrub } from "./scrub.js";
@@ -9,6 +10,7 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { attendanceStore } from "./attendance-store.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { sensourceService } from "./sensource-service.js";
+import { stageController } from "./stage-controller.js";
 import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
 import { serviceRunning } from "./live-service-gate.js";
 import { SERVICE_GAP_MS, ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
@@ -199,8 +201,8 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return { serviceKey: c.serviceKey, endedAt: c.endedAt, until: new Date(Date.parse(c.endedAt) + this.postMs).toISOString() };
   }
 
-  /** Called by the live-poller after each pco:live broadcast. */
-  async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
+  /** Called by the live-poller after each read, with the plan it was read for. */
+  async onLiveTick(live: PcoLiveDTO | null, readFor: LiveReadFor): Promise<void> {
     if (!live || this.busy) return;
     this.busy = true;
     try {
@@ -208,6 +210,11 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       const tw = (await settingsStore.get()).taperWindow ?? DEFAULT_TAPER_WINDOW;
       this.preMs = Math.max(0, tw.preMin) * 60_000;
       this.postMs = Math.max(0, tw.postMin) * 60_000;
+      // A reading of a plan no longer followed (the operator switched after the
+      // read, or while the settings were read) skips this tick, and only this
+      // tick: before the close and finalize below, so it never ends the record
+      // open now. Here, after the last await before ensureRecord keys the record.
+      if (!isReadFor(readFor, stageController.getState())) return;
 
       const phase = this.classify(live);
       if (phase === null) {
@@ -228,7 +235,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       // Establish the record for pre/service; "post" only ever samples into the
       // record we just ended (never spins up a new one for an emptying room).
       this.resumedClosed = false;
-      if (phase === "service" || phase === "pre") await this.ensureRecord(live, gapSinceLive);
+      if (phase === "service" || phase === "pre") await this.ensureRecord(live, readFor, gapSinceLive);
       if (!this.current) return;
       if (this.getOpenRecord()) this.lastRecordTickAt = Date.now();
 

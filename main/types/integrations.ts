@@ -30,7 +30,19 @@ export interface IntegrationDescriptor {
   docs: string;
   /** The other end connects to this server. */
   inbound?: boolean;
+  /** The row is on while any one of its own connections or targets is on: each of
+   *  those carries its own switch, and that is the only one there is. */
+  enabledByList?: boolean;
   configSchema: ConfigField[];
+}
+
+/**
+ * Does this integration have an enable switch of its own? Not one that dials us
+ * (nothing gates the other end), and not one whose own list is the switch.
+ * The card, the dialog and the server's refusal all ask this one question.
+ */
+export function hasEnableSwitch(descriptor: Pick<IntegrationDescriptor, "inbound" | "enabledByList">): boolean {
+  return descriptor.inbound !== true && descriptor.enabledByList !== true;
 }
 
 export interface IntegrationState {

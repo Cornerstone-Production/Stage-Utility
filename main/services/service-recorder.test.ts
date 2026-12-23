@@ -21,7 +21,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
-import { makeLive } from "./fixtures/live-dto.js";
+import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -73,7 +73,7 @@ function tick(
     serviceTimeId: occ.id,
     serviceTimeStartsAt: occ.startsAt,
     beforeServiceStart: false,
-  }));
+  }), readForState(stageController.getState()));
 }
 
 describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () => {

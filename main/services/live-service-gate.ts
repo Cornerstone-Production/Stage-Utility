@@ -70,10 +70,30 @@ function serviceAnchorMs(live: PcoLiveDTO): number | null {
  * cache miss, not evidence that nothing is happening, and refusing to record a
  * real service is far worse than keeping one stray record.
  */
-export function isServiceNearNow(live: PcoLiveDTO, nowMs: number = Date.now()): boolean {
-  const anchor = serviceAnchorMs(live);
+export function isServiceNearNow(live: PcoLiveDTO | LeftPlanService, nowMs: number = Date.now()): boolean {
+  const anchor = "leftPlan" in live ? live.anchorMs : serviceAnchorMs(live);
   if (anchor === null) return true;
   return Math.abs(nowMs - anchor) <= SERVICE_START_WINDOW_MS;
+}
+
+/**
+ * What the update guard keeps of a reading of the plan just left, until the plan
+ * switched to is read (stage-controller dropLiveOfLeftPlan): whether that service
+ * was running, and the time it is anchored to. Nothing else, so no title, label,
+ * item or plan id outlives the switch. Not a PcoLiveDTO, and not assignable to
+ * one: nothing that shows, records or publishes a reading can be handed it.
+ */
+export interface LeftPlanService {
+  readonly leftPlan: true;
+  /** serviceRunning's answer on a current reading: in an item, not past SERVICE END. */
+  readonly running: boolean;
+  /** serviceAnchorMs: the service time's start, else the live item's. */
+  readonly anchorMs: number | null;
+}
+
+/** The left plan's service, copied out of its last reading. */
+export function leftPlanService(live: PcoLiveDTO): LeftPlanService {
+  return { leftPlan: true, running: inLiveItem(live) && !live.serviceEnded, anchorMs: serviceAnchorMs(live) };
 }
 
 /** Planning Center is in one of this plan's items: the reading of "live" every

@@ -357,8 +357,10 @@ export async function readPcoPages<T extends PcoNode = PcoNode>(
   onPage: (page: PcoPage<T>) => void,
 ): Promise<void> {
   // Highest offset already asked for, so a next-link that does not move forward
-  // ends the loop instead of fetching one page for ever.
-  let seenOffset = -1;
+  // ends the loop instead of fetching one page for ever. Starts at the first
+  // URL's own offset (page one has none, so 0): a next-link back to it is a
+  // rewind, not a page we have yet to read.
+  let seenOffset = nextOffset(firstUrl) ?? 0;
   let url: PcoUrl | null = firstUrl;
   let rows = 0;
 
@@ -659,6 +661,11 @@ export class PcoHttp {
     const response = await fetch(pinnedToPco(url), {
       ...init,
       headers: this.pcoHeaders(acct, apiVersion),
+      // Every request here is a JSON API call to one fixed host and PCO answers it
+      // in place; a redirect would carry the Authorization header to wherever it
+      // points. (Attachment `open` is a POST that returns the temporary link in
+      // its body, so nothing legitimate redirects.) A 3xx is a failure, not a hop.
+      redirect: "error",
       // A fresh limit per attempt; it also bounds reading the body, which undici
       // aborts with the same TimeoutError when the signal fires mid-stream.
       signal: AbortSignal.timeout(timeoutMs),

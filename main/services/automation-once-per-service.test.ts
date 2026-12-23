@@ -28,6 +28,7 @@ const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js
 const { automationEngine } = await import("./automation-engine.js");
 const { automationLog } = await import("./automation-log.js");
 import type { PcoLiveDTO } from "../types/stage.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 type Held = {
   current: unknown;
@@ -68,7 +69,7 @@ async function poll(at: string, occ: Occ, item: { id: string; title: string } | 
   mock.timers.setTime(Date.parse(at));
   const live = snapshot(at, occ, item);
   await automationEngine.__handleBroadcast("pco:live", live, Date.parse(at));
-  await serviceTimelineRecorder.onLiveTick(live);
+  await serviceTimelineRecorder.onLiveTick(live, readForState(stageController.getState()));
 }
 
 async function onceRule(trigger: { id: string; params: Record<string, string | number> }): Promise<void> {
