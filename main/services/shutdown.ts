@@ -131,6 +131,9 @@ async function step(tag: string, what: string, work: Promise<unknown>, ms: numbe
   unfinished.push(what);
 }
 
+/** The highest exit code any caller of the way out has asked for. */
+let askedCode = 0;
+
 /**
  * After `delayMs`, the way out, then `exit`: with `code`, or 1 when recorded
  * rows were not confirmed written or a step of the archive's failed, so a
@@ -138,8 +141,13 @@ async function step(tag: string, what: string, work: Promise<unknown>, ms: numbe
  * all the same is said and exits 1. A restart's 1 does not keep the server
  * down: exitForRestart spawned the launchd kick before this, and the systemd
  * unit install.sh writes restarts it always.
+ *
+ * Two exits sharing one way out (a crash during a stop's) exit with the higher
+ * of their codes, whichever runs first: `code` is taken as this is called, not
+ * after the delay, so a stop's way out ending inside a crash's delay exits 1.
  */
 function exitAfterWayOut(code: number, delayMs: number, exit: (code: number) => void): void {
+  askedCode = Math.max(askedCode, code);
   armTimeout(() => {
     wayOut().then(
       ({ unwrittenRows, kept, failed }) => {
@@ -147,7 +155,7 @@ function exitAfterWayOut(code: number, delayMs: number, exit: (code: number) => 
         if (unwrittenRows > 0) why.push(`${scrub(unwrittenRows)} recorded row(s) were not confirmed written` + (kept ? "; kept for the next start" : ""));
         if (failed) why.push("a step of the archive's way out failed, as the [archive] lines above say");
         if (why.length > 0) console.error(`[server] exiting 1: ${why.join("; ")}`);
-        exit(why.length > 0 ? 1 : code);
+        exit(why.length > 0 ? 1 : askedCode);
       },
       (err: unknown) => {
         console.error(`[server] the way out failed: ${scrubError(err)}; exiting 1`);

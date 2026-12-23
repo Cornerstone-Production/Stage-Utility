@@ -35,8 +35,8 @@ interface Exited {
   kept: number;
 }
 
-/** Run the child with `env`, send it `signal` once it is READY, and read the disk after it exits. */
-async function sigterm(t: TestContext, env: Record<string, string>, signal: NodeJS.Signals = "SIGTERM"): Promise<Exited> {
+/** Run the child with `env`, send it `signal` once it is READY (and each of `then` that many ms after), and read the disk after it exits. */
+async function sigterm(t: TestContext, env: Record<string, string>, signal: NodeJS.Signals = "SIGTERM", then: [NodeJS.Signals, number][] = []): Promise<Exited> {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "shutdown-"));
   t.after(() => fs.rmSync(data, { recursive: true, force: true }));
   const child = spawn(process.execPath, ["--import", TSX, path.join(HERE, "fixtures", "shutdown-child.ts")], {
@@ -59,6 +59,7 @@ async function sigterm(t: TestContext, env: Record<string, string>, signal: Node
   await ready;
   const sent = Date.now();
   child.kill(signal);
+  for (const [next, ms] of then) setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill(next), ms);
   // Well past the way out's bound, it is taken as hung, as a supervisor would.
   const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
   assert.notEqual(code, "hung", `still running 30 s after ${signal}:\n${out}`);
@@ -204,6 +205,16 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a crash:\n${r.out}`);
     assert.match(r.out, /\[server\] uncaught exception/, r.out);
     assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
+    assert.equal(r.code, 1, r.out);
+  });
+
+  // Two exits sharing one way out once exited with whichever ran first: a
+  // crash during a stop's way out exited 0, and a crash loop's backoff never saw it.
+  test("a crash during a stop's way out joins it and exits 1", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGTERM", [["SIGUSR2", 1_000]]);
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], r.out);
+    assert.match(r.out, /\[server\] uncaught exception/, r.out);
+    assert.equal((r.out.match(/STOP CALLED/g) ?? []).length, 1, `two ways out ran:\n${r.out}`);
     assert.equal(r.code, 1, r.out);
   });
 });
