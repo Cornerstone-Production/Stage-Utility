@@ -240,6 +240,7 @@ const INNER: [string, string, (j: Json) => unknown, number][] = [
   ["a message group that is null or empty", "messaging.json", (j) => ({ ...j, groups: [null, {}] }), 0],
   ["a patch sheet that is null or empty", "patch.json", (j) => ({ ...j, sheets: [null, {}] }), 0],
   ["a per-service arrival record that is null", "attendance-history/100-200-0900.json", () => null, 0],
+  ["a screen that is null or empty", "settings.json", (j) => ({ ...j, outputs: [...(j.outputs ?? []), null, {}] }), 0],
   ["a per-service timeline that is null", "service-timeline/100-200-0900.json", () => null, 0],
   ["a slot list that is not a list", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": "x" }, b2: 5 }, overrides: { "display-1": { "200": 7 } } }), 0],
   ["a slot that is null, with a service type selected", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": [null] } } }), 0],

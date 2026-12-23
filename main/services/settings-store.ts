@@ -6,7 +6,8 @@ import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
 import { DEFAULT_BAPTISM_AUTO_START } from "./baptism-autostart.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
+import { isRecord } from "../types/is-record.js";
 import { ID_KINDS, initialFloor, isUsableFloor, MAX_ID_NUMBER, nextId, type IdKind } from "./id-allocator.js";
 import { scrub } from "./scrub.js";
 import { settingsRestoreCheck } from "./settings-restore-check.js";
@@ -184,6 +185,10 @@ export const DEFAULT_TAPER_WINDOW = { preMin: 60, postMin: 60 };
 const store = new DataStore<SettingsData>("settings.json", DEFAULT_SETTINGS, "config", {
   // Key by key, each with what its settings route applies: see the table there.
   restoreCheck: settingsRestoreCheck,
+  // A screen is found by its text id: a null one made every boot exit.
+  keep: keepUnreadableEntriesIn("settings.json", "stage-controller", {
+    outputs: (o) => (!isRecord(o) ? "not an object" : typeof o.id !== "string" ? "no id" : null),
+  }),
 });
 
 /** Keep the process-wide zone in step with what was just read or written. Every

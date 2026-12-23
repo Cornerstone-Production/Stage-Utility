@@ -44,6 +44,7 @@ for (const [file, good, missing] of LISTS) fs.writeFileSync(path.join(DIR, file)
 const FIELDS: [string, string, unknown, unknown, Record<string, unknown>][] = [
   ["host-names.json", "accepted", { name: "stage", acceptedAt: "2026-12-01T00:00:00.000Z" }, { acceptedAt: "2026-12-01T00:00:00.000Z" }, { dismissed: [] }],
   ["scores-favourites.json", "favourites", { teamId: "1", league: "mlb", name: "Good" }, { teamId: "2", league: "a-newer-league", name: "Newer" }, {}],
+  ["settings.json", "outputs", { id: "display-1", name: "Screen", viewId: null }, { name: "No id", viewId: null }, {}],
   ["video-feeds.json", "feeds", { id: "good", name: "Good", source: { kind: "embed", ref: "https://example.org/x" } }, { id: "no-source", name: "No source" }, {}],
 ];
 for (const [file, field, good, missing, rest] of FIELDS) fs.writeFileSync(path.join(DIR, file), JSON.stringify({ ...rest, [field]: [good, null, {}, missing] }));
@@ -109,6 +110,10 @@ describe("a list store's entries no reader can use", () => {
   const objects = {
     "host-names.json": async () => (await import("./host-names.js")).hostNamesConfigStore,
     "scores-favourites.json": async () => (await import("./scores-store.js")).scoresFavourites,
+    "settings.json": async () => {
+      const { settingsStore } = await import("./settings-store.js");
+      return { load: () => settingsStore.load(), save: (v: never) => settingsStore.patch({ outputs: (v as { outputs: never }).outputs }).then(() => undefined) };
+    },
     "video-feeds.json": async () => (await import("./video/feed-store.js")).videoFeedsStore,
   } as Record<string, () => Promise<{ load: () => Promise<unknown>; save: (v: never) => Promise<void> }>>;
   assert.deepEqual(Object.keys(objects), FIELDS.map(([f]) => f));
@@ -136,6 +141,7 @@ describe("a list store's entries no reader can use", () => {
     "rosstalk-targets.json: refused",
     "saved-colors.json: restored without them",
     "scores-favourites.json: restored without them",
+    "settings.json: refused",
     "video-feeds.json: refused",
     "wireless-connections.json: refused",
   ];

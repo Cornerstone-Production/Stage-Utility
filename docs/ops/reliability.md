@@ -335,9 +335,9 @@ what it held from that copy.
 
 A list the server reads at start-up can hold one entry it cannot use beside
 good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
-RossTalk or wireless entry with no `id` or no `config`, a rule with no `id`, a
-video feed with no `id` or `source`, a saved colour that is not text, a followed
-team this build cannot poll, and `null` in any of them. The server starts with
+RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
+with no `id`, a video feed with no `id` or `source`, a saved colour that is not
+text, a followed team this build cannot poll, and `null` in any of them. The server starts with
 the good entries in use and the bad one:
 
 - **left out** of the page, the panel and everything that sends,
@@ -355,7 +355,7 @@ Fix the entry in the file, or remove it, and restart.
 
 A backup carries the file as it is, the kept entry included, and a restore of it
 applies that store's rule to the entry. For OSC, RossTalk and wireless targets,
-rules, video feeds and accepted host names the restore is refused, naming the
+rules, screens, video feeds and accepted host names the restore is refused, naming the
 file and the entry (`the OSC targets entry 2's config must be an object`), and
 nothing is written; fix the entry on this server and take a new backup, or fix it
 in the backup. Saved colours and followed teams restore without it, said on a
