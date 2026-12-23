@@ -17,7 +17,7 @@ import { flushOnPageLeave } from "../lib/api";
 import { automationRegistryQuery } from "../lib/automation-registry";
 import { cn } from "../lib/cn";
 import { useOptionSources } from "../settings/sections/automation-option-sources";
-import { ActionParamsFields, seededParams } from "../settings/sections/rule-editor-dialog";
+import { ActionParamsFields, seededParams } from "../settings/sections/param-fields";
 import { pickerEntries, pickerHeadings } from "../settings/sections/automation-picker";
 import { COMPANION_PRESS, type PressTarget } from "./owned-press";
 
