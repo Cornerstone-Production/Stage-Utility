@@ -11,6 +11,7 @@ import { registerStore, type RenamedFrom, type StoreClass } from "./store-regist
 import { WriteQueue, atomicWrite } from "./write-queue.js";
 import { JsonParseError, parseJson } from "./parse-json.js";
 import { scrub, scrubError } from "./scrub.js";
+import { cutText } from "../types/is-record.js";
 
 export class StoreReadError extends Error {
   readonly code: string;
@@ -46,6 +47,81 @@ interface StoreOptions<T> {
 export interface KeepAside<T> {
   split: (parsed: T) => { value: T; kept: unknown };
   join: (value: T, kept: unknown) => unknown;
+}
+
+/**
+ * A list store's `keep` for entries no reader can use (a hand edit, an old file,
+ * a backup): `problem` says what is wrong with one, or null when it reads. Each
+ * is left out of what the store serves, named on one `[tag]` line (the file, its
+ * place, its id and name when it has text ones, and the problem), and written
+ * back at the place it held on every save, so an edit to the rest neither drops
+ * nor rewrites it. The line is said again only when a read finds a different set
+ * (a restore), not on every read.
+ */
+export function keepUnreadableEntries<E>(filename: string, tag: string, problem: (entry: unknown) => string | null): KeepAside<E[]> {
+  let said = "";
+  return {
+    split(parsed) {
+      const value: E[] = [];
+      const kept: { at: number; entry: unknown; why: string }[] = [];
+      parsed.forEach((entry, at) => {
+        const why = problem(entry);
+        if (why === null) value.push(entry);
+        else kept.push({ at, entry, why });
+      });
+      const named = kept.map(({ at, entry, why }) => `entry ${at + 1}${entryLabel(entry)}: ${why}`).join("; ");
+      if (named !== said && kept.length > 0) {
+        console.warn(`[${scrub(tag)}] ${scrub(filename)}: skipped ${scrub(kept.length)} entry(s) no reader can use, and kept them in the file as they are: ${scrub(named, 1000)}`);
+      }
+      said = named;
+      return kept.length === 0 ? { value: parsed, kept: undefined } : { value, kept: kept.map(({ at, entry }) => ({ at, entry })) };
+    },
+    join(value, kept) {
+      const out: unknown[] = [...value];
+      for (const { at, entry } of kept as { at: number; entry: unknown }[]) out.splice(Math.min(at, out.length), 0, entry);
+      return out;
+    },
+  };
+}
+
+/**
+ * keepUnreadableEntries for lists held in fields of an object store, one
+ * `problem` per field: what a field's list holds that no reader can use is kept
+ * aside and written back into that list, named on the line as `<file>'s <field>`.
+ * A field that is not a list is left to the store's own reading.
+ */
+export function keepUnreadableEntriesIn<T extends object>(filename: string, tag: string, fields: Record<string, (entry: unknown) => string | null>): KeepAside<T> {
+  const lists = Object.entries(fields).map(([field, problem]) => [field, keepUnreadableEntries<unknown>(`${filename}'s ${field}`, tag, problem)] as const);
+  return {
+    split(parsed) {
+      const value = { ...parsed } as Record<string, unknown>;
+      const kept: Record<string, unknown> = {};
+      for (const [field, list] of lists) {
+        const held = value[field];
+        if (!Array.isArray(held)) continue;
+        const split = list.split(held);
+        value[field] = split.value;
+        if (split.kept !== undefined) kept[field] = split.kept;
+      }
+      return Object.keys(kept).length === 0 ? { value: parsed, kept: undefined } : { value: value as T, kept };
+    },
+    join(value, kept) {
+      const out = { ...value } as Record<string, unknown>;
+      for (const [field, list] of lists) {
+        const held = (kept as Record<string, unknown>)[field];
+        if (held !== undefined) out[field] = list.join(Array.isArray(out[field]) ? (out[field] as unknown[]) : [], held);
+      }
+      return out;
+    },
+  };
+}
+
+/** ` (id "x", "Name")` for an entry with a text id or name, else nothing. */
+function entryLabel(entry: unknown): string {
+  if (typeof entry !== "object" || entry === null) return "";
+  const { id, name } = entry as Record<string, unknown>;
+  const parts = [typeof id === "string" ? `id ${JSON.stringify(cutText(id, 80))}` : "", typeof name === "string" ? JSON.stringify(cutText(name, 80)) : ""].filter(Boolean);
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 
 type JsonKind = "list" | "object" | "other";

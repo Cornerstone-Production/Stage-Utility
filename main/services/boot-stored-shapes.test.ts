@@ -44,6 +44,15 @@ const VALUES: [string, string][] = [
   ["null", "null"],
 ];
 
+/** Entries inside a file of the kind its store keeps, each booted only for the
+ *  files of that kind: an empty entry and one with nothing but an id and a name
+ *  (an OSC, RossTalk or wireless entry like that stopped every start, reading
+ *  `config` off it), and an empty or null value in an object. Sorted, one per line. */
+const ENTRY_VALUES: [string, string][] = [
+  ["a list of an empty entry and a bare one", "[{}, {\"id\": \"a\", \"name\": \"A\", \"enabled\": true}]"],
+  ["an object of an empty entry and a null one", "{\"a\": {}, \"b\": null}"],
+];
+
 /** Every file a store keeps, by the registry: a DataStore's file, and a keyed
  *  store's old single file (its per-service files are in INNER below). */
 const FILES = allStores()
@@ -106,14 +115,21 @@ const movesAside = (c: Case) => registered.get(c.file)?.kind === "file" && !keep
 const REWRITTEN = [
   "attendance-history.json holding an object it does not expect",
   "bar-config.json holding an object it does not expect",
+  "bar-config.json holding an object of an empty entry and a null one",
   "history-repairs.json holding an object it does not expect",
+  "history-repairs.json holding an object of an empty entry and a null one",
   "messages.json holding an object it does not expect",
+  "messages.json holding an object of an empty entry and a null one",
   "service-timeline.json holding an object it does not expect",
   "settings.json holding an object it does not expect",
+  "settings.json holding an object of an empty entry and a null one",
   "slots.json holding a list",
+  "slots.json holding a list of an empty entry and a bare one",
   "slots.json holding an object it does not expect",
+  "slots.json holding an object of an empty entry and a null one",
   "spl-history.json holding an object it does not expect",
   "views.json holding a list",
+  "views.json holding a list of an empty entry and a bare one",
 ];
 
 /** An empty dir after one start: a settled install, for INNER to copy. */
@@ -219,11 +235,17 @@ type Json = Record<string, any>;
 const customView = (objects: unknown[]) => ({ id: "pad", name: "Pad", kind: "custom", surface: "display", createdAt: "", layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects } });
 const INNER: [string, string, (j: Json) => unknown, number][] = [
   ["a sidebar that breaks its rules", "sidebar-config.json", () => ({ hidden: 5 }), 1],
+  ["a followed team that is null or empty", "scores-favourites.json", (j) => ({ ...j, favourites: [null, {}] }), 0],
+  ["a host name accepted or dismissed that is null or empty", "host-names.json", (j) => ({ ...j, accepted: [null, {}], dismissed: [null, {}] }), 0],
+  ["a message group that is null or empty", "messaging.json", (j) => ({ ...j, groups: [null, {}] }), 0],
+  ["a patch sheet that is null or empty", "patch.json", (j) => ({ ...j, sheets: [null, {}] }), 0],
   ["a per-service arrival record that is null", "attendance-history/100-200-0900.json", () => null, 0],
   ["a per-service timeline that is null", "service-timeline/100-200-0900.json", () => null, 0],
   ["a slot list that is not a list", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": "x" }, b2: 5 }, overrides: { "display-1": { "200": 7 } } }), 0],
   ["a slot that is null, with a service type selected", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": [null] } } }), 0],
   ["a view's layout object that is null", "views.json", (j) => [...(j as unknown as unknown[]), customView([null])], 0],
+  ["a stage plot venue, plot or background that is null or empty", "stageplots.json", (j) => ({ ...j, venues: [null, {}], plots: [null, {}], backgrounds: [null, {}] }), 0],
+  ["a video feed that is null or empty", "video-feeds.json", (j) => ({ ...j, feeds: [null, {}] }), 0],
   ["a view's layout object with a null config", "views.json", (j) => [...(j as unknown as unknown[]), customView([{ id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: null }])], 0],
 ];
 
@@ -249,6 +271,69 @@ describe("a shape inside a file that once stopped every start", { timeout: 300_0
   }
 });
 
+/**
+ * An entry its store cannot use, beside one it can, in a list read at boot. Each
+ * stopped every start (an OSC target, wireless connection or RossTalk target
+ * with no config), or was dropped by the next save (a null rule, a colour that
+ * is not text). The server must start with the good entry in use and the bad one
+ * not, name the bad one once on its store's line, and write it back where it
+ * was when the good one is edited through the API. Sorted, one per line: [what,
+ * file, entries, the list route and its ids, the edit, what the file holds
+ * after it].
+ */
+const G = "11111111-1111-4111-8111-111111111111";
+const B = "22222222-2222-4222-8222-222222222222";
+const RULE = { id: "r1", name: "Good", enabled: false, trigger: { id: "pco.item-change", params: {} }, action: { id: "companion.press", params: {} }, conditions: [], cooldownSec: 0, oncePerService: false };
+type Edit = { method: string; path: string; body: unknown };
+const KEPT_AT_BOOT: [string, string, unknown[], [string, (j: any) => string[]], Edit, (entries: any[]) => unknown[]][] = [
+  ["a RossTalk target with no config", "rosstalk-targets.json",
+    [{ id: G, name: "Good", enabled: false, config: { host: "192.0.2.10" } }, { id: B, name: "NoConfig", enabled: true }],
+    ["/api/rosstalk/targets", (j) => j.targets.map((t: Json) => t.id)], { method: "PATCH", path: `/api/rosstalk/targets/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["a colour that is not text", "saved-colors.json",
+    ["#112233", 42],
+    ["/api/state", (j) => j.savedColors], { method: "POST", path: "/api/saved-colors", body: { color: "#445566", keep: true } },
+    ([g, b]) => ["#445566", b, g]],
+  ["a rule that is null", "automation-rules.json",
+    [RULE, null],
+    ["/api/automation/rules", (j) => (j.rules ?? j).filter((r: Json) => !String(r.id).startsWith("builtin")).map((r: Json) => r.id)], { method: "PATCH", path: "/api/automation/rules/r1", body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["a wireless connection with no config", "wireless-connections.json",
+    [{ id: G, name: "Good", providerId: "none", enabled: false, config: { host: "192.0.2.10" } }, { id: B, name: "NoConfig", providerId: "none", enabled: false }],
+    ["/api/wireless/connections", (j) => j.map((c: Json) => c.id)], { method: "PATCH", path: `/api/wireless/connections/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["an OSC target with no config", "osc-targets.json",
+    [{ id: G, name: "Good", enabled: false, offMeansOff: true, config: { host: "192.0.2.10", port: 53000 } }, { id: B, name: "NoConfig", enabled: false, offMeansOff: true }],
+    ["/api/osc/targets", (j) => j.map((t: Json) => t.id)], { method: "PATCH", path: `/api/osc/targets/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+];
+
+describe("an entry its store cannot use, beside one it can, at boot", { timeout: 300_000 }, () => {
+  for (const [what, file, entries, [route, ids], edit, after] of KEPT_AT_BOOT) {
+    it(`${what} (${file}): starts, serves the good one only, names the bad one once, and a save keeps it in place`, { timeout: 300_000 }, async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-kept-"));
+      dirs.push(dir);
+      writeFileSync(path.join(dir, file), JSON.stringify(entries, null, 2));
+      let served: string[] = [];
+      let edited = 0;
+      const booted = await bootServer(dir, 120_000, undefined, async (port) => {
+        served = ids(await (await fetch(`http://127.0.0.1:${port}${route}`)).json());
+        const r = await fetch(`http://127.0.0.1:${port}${edit.path}`, { method: edit.method, headers: { "content-type": "application/json" }, body: JSON.stringify(edit.body) });
+        edited = r.status;
+        assert.ok(r.ok, `${edit.method} ${edit.path} answered ${r.status}: ${await r.text()}`);
+      });
+      assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
+      const good = entries[0] as Json | string;
+      assert.deepEqual(served, [typeof good === "string" ? good : good.id], `${route} served the wrong entries`);
+      assert.ok(edited >= 200 && edited < 300);
+      const lines = booted.output.split("\n").filter((l) => l.includes(`${file}: skipped 1 entry(s) no reader can use`));
+      assert.equal(lines.length, 1, `the skip was not said exactly once:\n${booted.output.slice(-3000)}`);
+      assert.match(lines[0]!, /entry 2/);
+      assert.deepEqual(JSON.parse(readFileSync(path.join(dir, file), "utf8")), after(entries), "the save did not write the bad entry back where it was");
+    });
+  }
+});
+
 describe("every store file, holding a shape no reader expects, at boot", { timeout: 900_000 }, () => {
   it("the registry is read: this is not an empty table", () => {
     // Floor only: the registry test owns the exact list of stores.
@@ -259,7 +344,10 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
   // Its own limit: the runner's per-test default (two minutes) is shorter than
   // this table takes under a full suite's load.
   it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
-    const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
+    const cases: Case[] = FILES.flatMap((file) => [
+      ...VALUES.map(([what, json]) => ({ file, what, json })),
+      ...ENTRY_VALUES.filter(([, json]) => keeps(file, json)).map(([what, json]) => ({ file, what, json })),
+    ]);
     const outcomes = await pool(cases, 2, (c) => run(c));
     const failures: string[] = [];
     const rewritten: string[] = [];

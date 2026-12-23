@@ -77,6 +77,19 @@ export function newTargetName(given: string | undefined, label: string, existing
   return firstFreeNumbered(label, (s) => names.has(s), existing.length + 1);
 }
 
+/**
+ * Why a stored OSC or RossTalk target, or wireless connection, is one its manager
+ * cannot use, or null when it can: each finds an entry by its text `id` and reads
+ * `config` off it unguarded, and a target with no config made every boot exit.
+ * The store keeps such an entry aside (keepUnreadableEntries).
+ */
+export function storedTargetProblem(entry: unknown): string | null {
+  if (!isRecord(entry)) return "not an object";
+  if (typeof entry.id !== "string") return "no id";
+  if (!isRecord(entry.config)) return "no config";
+  return null;
+}
+
 /** A target read from its store, not connected yet: the row it starts as in memory. */
 export function idleTarget<T extends object>(cfg: T): T & { connection: "disconnected"; message: null } {
   return { ...cfg, connection: "disconnected", message: null };

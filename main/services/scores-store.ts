@@ -9,10 +9,10 @@
 // be following the same teams.
 
 import { broadcast } from "./broadcaster.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
 import { asArray, asObject, checked } from "./restore-check.js";
 import { isHex6 } from "./settings-rules.js";
-import { isOneLine } from "../types/is-record.js";
+import { isOneLine, isRecord } from "../types/is-record.js";
 import { leagueById, type ScoreFavourite, type ScoresConfig } from "../types/scores.js";
 
 const DEFAULT: ScoresConfig = { favourites: [] };
@@ -31,11 +31,14 @@ const restoreCheck = checked((raw) => {
  * does not serve. Used by a restore; a save goes through checkFavourites.
  */
 export function keepKnownFavourites(list: readonly unknown[]): ScoreFavourite[] {
-  return list.filter(
-    (f): f is ScoreFavourite =>
-      typeof f === "object" && f !== null && typeof (f as ScoreFavourite).teamId === "string" &&
-      (f as ScoreFavourite).teamId !== "" && leagueById((f as ScoreFavourite).league) !== null,
-  );
+  return list.filter((f): f is ScoreFavourite => favouriteProblem(f) === null);
+}
+
+/** Why a stored favourite is not one this build can poll, or null. */
+function favouriteProblem(f: unknown): string | null {
+  if (!isRecord(f)) return "not an object";
+  if (typeof f.teamId !== "string" || f.teamId === "") return "no team id";
+  return leagueById(f.league as string) === null ? "a league this build does not know" : null;
 }
 
 /** The most teams one save may name, and the longest each text field may be. */
@@ -130,17 +133,18 @@ export function checkFavourites(
   return { favourites };
 }
 
-/** Read as a save would store it: a file whose `favourites` is not a list (a
- *  hand edit) read as undefined, and the poller's `.length` on it made every
- *  boot exit. In memory only; the file is not written. */
+/** A file whose `favourites` is not a list (a hand edit) read as none: the
+ *  poller's `.length` on it made every boot exit. In memory only; the file is not
+ *  written. A favourite in the list this build cannot poll is kept aside (`keep`). */
 function readable(stored: ScoresConfig): ScoresConfig {
-  if (Array.isArray(stored.favourites)) return { ...stored, favourites: keepKnownFavourites(stored.favourites) };
+  if (Array.isArray(stored.favourites)) return stored;
   console.warn("[scores] scores-favourites.json has no list of followed teams; following none until the next save");
   return { ...stored, favourites: [] };
 }
 
 export const scoresFavourites = new DataStore<ScoresConfig>("scores-favourites.json", DEFAULT, "config", {
   restoreCheck,
+  keep: keepUnreadableEntriesIn("scores-favourites.json", "scores", { favourites: favouriteProblem }),
   normalize: readable,
 });
 

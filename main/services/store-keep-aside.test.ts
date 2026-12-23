@@ -24,16 +24,41 @@ fs.writeFileSync(
   JSON.stringify({ items: ["clock"], mobileItems: "spacer", newer: { a: 1 }, schema: 0 }),
 );
 
+/**
+ * The list stores read at boot whose entries a reader dereferences, each seeded
+ * with a good entry and the three shapes that broke one: null, `{}`, and the
+ * entry missing what its reader cannot do without. Sorted by file, one per line:
+ * [file, good, missing a field].
+ */
+const LISTS: [string, unknown, unknown][] = [
+  ["automation-rules.json", { id: "r1", name: "Good", enabled: false, trigger: { id: "pco.item-change", params: {} }, action: { id: "companion.press", params: {} }, conditions: [] }, { name: "No id", enabled: false }],
+  ["osc-targets.json", { id: "o1", name: "Good", enabled: false, offMeansOff: true, config: { host: "192.0.2.10", port: 53000 } }, { id: "o2", name: "No config", enabled: true, offMeansOff: true }],
+  ["rosstalk-targets.json", { id: "t1", name: "Good", enabled: false, config: {} }, { id: "t2", name: "No config", enabled: true }],
+  ["saved-colors.json", "#112233", 42],
+  ["wireless-connections.json", { id: "w1", name: "Good", providerId: "none", enabled: false, config: {} }, { id: "w2", name: "No config", providerId: "none", enabled: false }],
+];
+for (const [file, good, missing] of LISTS) fs.writeFileSync(path.join(DIR, file), JSON.stringify([good, null, {}, missing]));
+
+/** The same, for lists held in a field of an object store. Sorted by file, one
+ *  per line: [file, field, good, missing a field, the rest of the file]. */
+const FIELDS: [string, string, unknown, unknown, Record<string, unknown>][] = [
+  ["host-names.json", "accepted", { name: "stage", acceptedAt: "2026-12-01T00:00:00.000Z" }, { acceptedAt: "2026-12-01T00:00:00.000Z" }, { dismissed: [] }],
+  ["scores-favourites.json", "favourites", { teamId: "1", league: "mlb", name: "Good" }, { teamId: "2", league: "a-newer-league", name: "Newer" }, {}],
+  ["video-feeds.json", "feeds", { id: "good", name: "Good", source: { kind: "embed", ref: "https://example.org/x" } }, { id: "no-source", name: "No source" }, {}],
+];
+for (const [file, field, good, missing, rest] of FIELDS) fs.writeFileSync(path.join(DIR, file), JSON.stringify({ ...rest, [field]: [good, null, {}, missing] }));
+
 const { viewsStore } = await import("./views-store.js");
 const { barConfigStore } = await import("./bar-config-store.js");
 const { restoreCheckFor } = await import("./stores.js");
 const { messagesStore } = await import("./messages-store.js");
+const { keepUnreadableEntries } = await import("./data-store.js");
 
 describe("views.json entries that are not views", () => {
   test("are left out of what a load serves, and written back by a save", async (t) => {
     const lines = captureConsole(t, "warn");
     assert.deepEqual(await viewsStore.load(), [VIEW]);
-    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] views.json holds 3 entry or entries")).length, 1, lines.join("\n"));
+    assert.equal(lines.filter((l) => l.startsWith("[stage-controller] views.json: skipped 3 entry(s)")).length, 1, lines.join("\n"));
     await viewsStore.save([{ ...VIEW, name: "Renamed" }] as never);
     assert.deepEqual(onDisk("views.json"), [{ ...VIEW, name: "Renamed" }, null, 5, { name: "no id" }]);
   });
@@ -43,6 +68,69 @@ describe("views.json entries that are not views", () => {
     const result = await restoreCheckFor("views.json")!([VIEW, null]);
     assert.equal(result.ok, true, JSON.stringify(result));
     assert.equal(lines.filter((l) => l.startsWith("[config-snapshot] restore: views.json entry 2")).length, 1, lines.join("\n"));
+  });
+});
+
+describe("a list store's entries no reader can use", () => {
+  const stores = {
+    "automation-rules.json": async () => {
+      const { automationStore } = await import("./automation-store.js");
+      return { load: () => automationStore.loadRules(), save: (v: unknown[]) => automationStore.saveRules(v as never) };
+    },
+    "osc-targets.json": async () => (await import("./osc-store.js")).oscStore,
+    "rosstalk-targets.json": async () => (await import("./rosstalk-store.js")).rosstalkTargets,
+    "saved-colors.json": async () => {
+      const { savedColorsStore } = await import("./saved-colors-store.js");
+      await savedColorsStore.init();
+      return { load: async () => savedColorsStore.all(), save: async () => void (await savedColorsStore.add("#112233")) };
+    },
+    "wireless-connections.json": async () => (await import("./wireless-store.js")).wirelessStore,
+  } as Record<string, () => Promise<{ load: () => Promise<unknown[]>; save: (v: unknown[]) => Promise<void> }>>;
+  assert.deepEqual(Object.keys(stores), LISTS.map(([f]) => f));
+
+  for (const [file, good, missing] of LISTS) {
+    test(`${file}: null, {} and an entry missing a field are left out, named once, and written back in place`, async (t) => {
+      const lines = captureConsole(t, "warn");
+      const store = await stores[file]!();
+      const read = await store.load();
+      assert.equal(read.length, 1, JSON.stringify(read));
+      assert.equal(typeof good === "string" ? read[0] : (read[0] as { id: unknown }).id, typeof good === "string" ? good : (good as { id: unknown }).id);
+      await store.load();
+      const said = lines.filter((l) => l.includes(`${file}: skipped 3 entry(s) no reader can use`));
+      assert.equal(said.length, 1, lines.join("\n"));
+      assert.match(said[0]!, /entry 2: (not an object|not text); entry 3: (no id|not text); entry 4/);
+      await store.save(read);
+      assert.deepEqual(onDisk(file).slice(1), [null, {}, missing], "a save dropped or rewrote what it could not read");
+    });
+  }
+
+  const objects = {
+    "host-names.json": async () => (await import("./host-names.js")).hostNamesConfigStore,
+    "scores-favourites.json": async () => (await import("./scores-store.js")).scoresFavourites,
+    "video-feeds.json": async () => (await import("./video/feed-store.js")).videoFeedsStore,
+  } as Record<string, () => Promise<{ load: () => Promise<unknown>; save: (v: never) => Promise<void> }>>;
+  assert.deepEqual(Object.keys(objects), FIELDS.map(([f]) => f));
+
+  for (const [file, field, good, missing] of FIELDS) {
+    test(`${file}'s ${field}: null, {} and an entry missing a field are left out, named once, and written back in place`, async (t) => {
+      const lines = captureConsole(t, "warn");
+      const store = await objects[file]!();
+      const read = (await store.load()) as Record<string, unknown[]>;
+      assert.deepEqual(read[field], [good]);
+      const said = lines.filter((l) => l.includes(`${file}'s ${field}: skipped 3 entry(s) no reader can use`));
+      assert.equal(said.length, 1, lines.join("\n"));
+      await store.save(read as never);
+      assert.deepEqual(onDisk(file)[field], [good, null, {}, missing], "a save dropped or rewrote what it could not read");
+    });
+  }
+
+  test("a kept entry goes back at the place it held, or at the end once the list is shorter", () => {
+    const keep = keepUnreadableEntries<string>("x.json", "x", (e) => (typeof e === "string" ? null : "not text"));
+    const { value, kept } = keep.split(["a", 1, "b", "c", 2] as never);
+    assert.deepEqual(value, ["a", "b", "c"]);
+    assert.deepEqual(keep.join(["a", "b", "c"], kept), ["a", 1, "b", "c", 2]);
+    assert.deepEqual(keep.join(["c", "b", "a"], kept), ["c", 1, "b", "a", 2]);
+    assert.deepEqual(keep.join([], kept), [1, 2]);
   });
 });
 

@@ -25,7 +25,8 @@
 import * as os from "node:os";
 
 import { broadcast } from "./broadcaster.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
+import { isRecord } from "../types/is-record.js";
 import { asArray, asObject, checked, optional, refuse } from "./restore-check.js";
 import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-rules.js";
 import { hostnameOf } from "./http-origin.js";
@@ -180,8 +181,8 @@ export class HostNames {
     const unreadable = this.configStore.unreadable();
     this.config = {
       enforce: cfg.enforce === true ? true : undefined,
-      accepted: Array.isArray(cfg.accepted) ? cfg.accepted.filter((a) => typeof a?.name === "string") : [],
-      dismissed: Array.isArray(cfg.dismissed) ? cfg.dismissed.filter((d) => typeof d === "string") : [],
+      accepted: Array.isArray(cfg.accepted) ? cfg.accepted : [],
+      dismissed: Array.isArray(cfg.dismissed) ? cfg.dismissed : [],
     };
     const seen = await this.seenStore.load();
     this.seen.clear();
@@ -603,7 +604,14 @@ const restoreCheck = checked((raw) => {
   };
 });
 
-export const hostNamesConfigStore = new DataStore<HostNamesConfig>("host-names.json", { accepted: [], dismissed: [] }, "config", { restoreCheck });
+export const hostNamesConfigStore = new DataStore<HostNamesConfig>("host-names.json", { accepted: [], dismissed: [] }, "config", {
+  restoreCheck,
+  // A name no list can show is kept in the file, not dropped by the next save.
+  keep: keepUnreadableEntriesIn("host-names.json", "security", {
+    accepted: (a) => (isRecord(a) && typeof a.name === "string" ? null : "no name"),
+    dismissed: (d) => (typeof d === "string" ? null : "not text"),
+  }),
+});
 export const hostNamesSeenStore = new DataStore<{ names: SeenName[] }>("host-names-seen.json", { names: [] }, "runtime");
 
 export const hostNames = new HostNames(hostNamesConfigStore, hostNamesSeenStore);

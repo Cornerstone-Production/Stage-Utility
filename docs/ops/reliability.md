@@ -331,6 +331,28 @@ it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
 line, and the store starts from its defaults and takes saves at once. Recover
 what it held from that copy.
 
+#### An entry a store cannot use
+
+A list the server reads at start-up can hold one entry it cannot use beside
+good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
+RossTalk or wireless entry with no `id` or no `config`, a rule with no `id`, a
+video feed with no `id` or `source`, a saved colour that is not text, a followed
+team this build cannot poll, and `null` in any of them. The server starts with
+the good entries in use and the bad one:
+
+- **left out** of the page, the panel and everything that sends,
+- **named once** on `/log` under the store's tag, with the file, its place in the
+  list, its id and name when it has them, and what is wrong with it,
+- **kept in the file as it is**, at the place it held. Every save of that list
+  writes it back, so nothing is lost until you fix or delete it by hand.
+
+```
+[osc] osc-targets.json: skipped 1 entry(s) no reader can use, and kept them in
+the file as they are: entry 2 (id "…", "Lectern"): no config
+```
+
+Fix the entry in the file, or remove it, and restart.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may

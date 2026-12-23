@@ -3,9 +3,9 @@
 // (connection/message/certificateChange) are never persisted.
 
 import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { checked, optional, targetEntries } from "./restore-check.js";
-import { WIRELESS_CONFIG_RULES } from "./target-list.js";
+import { WIRELESS_CONFIG_RULES, storedTargetProblem } from "./target-list.js";
 import { splitConfig } from "./wireless-credentials.js";
 
 export interface WirelessConnectionConfig {
@@ -25,7 +25,10 @@ export interface WirelessConnectionConfig {
  * added nothing else, in seven files. It had to be edited every time the store's
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
-export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless-connections.json", [], "config", {
+const FILE = "wireless-connections.json";
+
+export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [], "config", {
+  keep: keepUnreadableEntries(FILE, "wireless", storedTargetProblem),
   // PATCH /api/wireless/connections/:id: a text name and provider, a boolean
   // enabled, an object config — and a credential in the config never reaches
   // this file, which splitConfig keeps out on a save. A restore cannot write

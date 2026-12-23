@@ -7,7 +7,7 @@
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
 import { isDisplayKind, isLayoutRev, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
-import { DataStore, type KeepAside } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
 import { asArray, checked, fitRestoredName, restoredAround, type RestoreSay } from "./restore-check.js";
@@ -159,19 +159,11 @@ function isViewEntry(v: unknown): boolean {
 }
 
 /**
- * Entries of views.json that are not views (a hand edit, a restore), held aside
- * and written back after the views on every save: the list every reader and
- * every migration sees holds views only, and no save drops what it never read.
+ * Entries of views.json that are not views (a hand edit, a restore). Held aside and written back in place on every save, so
+ * the list every reader and every migration sees holds views only, and no save
+ * drops what it never read.
  */
-const keep: KeepAside<View[]> = {
-  split(parsed) {
-    const kept = parsed.filter((v) => !isViewEntry(v));
-    if (kept.length === 0) return { value: parsed, kept: undefined };
-    console.warn(`[stage-controller] views.json holds ${scrub(kept.length)} entry or entries that are not views; left out of every screen and kept in the file as they are`);
-    return { value: parsed.filter(isViewEntry), kept };
-  },
-  join: (views, kept) => [...views, ...(kept as unknown[])],
-};
+const keep = keepUnreadableEntries<View>("views.json", "stage-controller", (v) => (!isRecord(v) ? "not an object" : typeof v.id !== "string" ? "no id" : null));
 
 /**
  * Each view's layoutRev as the number layoutRevOf reads it ("3" is 3, else 0),

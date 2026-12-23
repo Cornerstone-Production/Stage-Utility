@@ -2,7 +2,7 @@
 // The palette is shared across browsers so an operator can edit from either device.
 
 import { isColorText } from "../types/css-color.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { asArray, checked, restoredAround } from "./restore-check.js";
 
 const DEFAULT: string[] = [];
@@ -18,7 +18,10 @@ const restoreCheck = checked((raw) => {
   return kept.slice(0, MAX_SAVED_COLORS);
 });
 
-const store = new DataStore<string[]>("saved-colors.json", DEFAULT, "config", { restoreCheck });
+const store = new DataStore<string[]>("saved-colors.json", DEFAULT, "config", {
+  restoreCheck,
+  keep: keepUnreadableEntries("saved-colors.json", "saved-colors", (c) => (typeof c === "string" ? null : "not text")),
+});
 
 let cache: string[] = DEFAULT;
 
@@ -33,8 +36,7 @@ export const MAX_SAVED_COLORS = 24;
 
 export const savedColorsStore = {
   async init(): Promise<void> {
-    const loaded = await store.load();
-    cache = Array.isArray(loaded) ? loaded.filter((c) => typeof c === "string") : [];
+    cache = await store.load();
   },
 
   all(): string[] {
@@ -44,7 +46,7 @@ export const savedColorsStore = {
   async add(color: string): Promise<{ colors: string[]; dropped: string | null }> {
     let dropped: string | null = null;
     cache = await store.update((current) => {
-      const next = [color, ...current.filter((c) => typeof c === "string" && c !== color)];
+      const next = [color, ...current.filter((c) => c !== color)];
       dropped = next.length > MAX_SAVED_COLORS ? next[next.length - 1]! : null;
       return next.slice(0, MAX_SAVED_COLORS);
     });
@@ -53,8 +55,7 @@ export const savedColorsStore = {
 
   async remove(color: string): Promise<string[]> {
     // The draft itself when the colour is not kept: update() skips the write only for that.
-    const drops = (c: unknown): boolean => typeof c !== "string" || c === color;
-    cache = await store.update((current) => (current.some(drops) ? current.filter((c) => !drops(c)) : current));
+    cache = await store.update((current) => (current.includes(color) ? current.filter((c) => c !== color) : current));
     return cache;
   },
 };

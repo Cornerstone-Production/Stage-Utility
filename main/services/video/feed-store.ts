@@ -1,6 +1,7 @@
 // main/services/video/feed-store.ts — the operator's feeds. Config: backed up.
 
-import { DataStore } from "../data-store.js";
+import { DataStore, keepUnreadableEntriesIn } from "../data-store.js";
+import { isRecord } from "../../types/is-record.js";
 import { asArray, asObject, checked, refuse, restoredAround } from "../restore-check.js";
 import { DEFAULT_VIDEO_PORTS, type VideoFeedsFile } from "../../types/video.js";
 import { audioFieldsOf } from "./audio-input.js";
@@ -49,7 +50,14 @@ export const videoFeedsStore = new DataStore<VideoFeedsFile>(
   "video-feeds.json",
   { feeds: [], ports: DEFAULT_VIDEO_PORTS },
   "config",
-  { restoreCheck },
+  {
+    restoreCheck,
+    // A feed is found by its id and read by its source's kind unguarded: a null
+    // one made every boot exit.
+    keep: keepUnreadableEntriesIn("video-feeds.json", "video", {
+      feeds: (f) => (!isRecord(f) ? "not an object" : typeof f.id !== "string" ? "no id" : !isRecord(f.source) ? "no source" : null),
+    }),
+  },
 );
 
 /** The file with every missing field defaulted. A file written by an older build
