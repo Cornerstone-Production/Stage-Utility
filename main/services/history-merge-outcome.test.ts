@@ -210,3 +210,33 @@ describe("two recordings with different primary readings", () => {
     assert.ok(lines.some((l) => /\[history-edit\] merge m-src -> m-tgt: 1 item\(s\) from the source never read LAeq/.test(l)), lines.join("\n"));
   });
 });
+
+// A reader told of rows the merge held (the Baptisms lane's push) that throws
+// once made the merge fail after the archive had moved. The merge is done by
+// then: it completes, and its reply names the reader that was not told, for the
+// History page to say a page may be out of date.
+describe("a reader that cannot be told of rows the merge held", () => {
+  it("does not fail the merge; the reply names it and the log says so", async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
+    await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
+    const { sampleArchive } = await import("./archive/sample-archive.js");
+    const off = sampleArchive.onHeldRowsWritten(() => {
+      throw new Error("a reader that fails on purpose");
+    });
+    t.after(off);
+    // A row recorded for the target while the merge holds its folder.
+    const real = sampleArchive.mergeInto.bind(sampleArchive);
+    t.mock.method(sampleArchive, "mergeInto", (source: Parameters<typeof real>[0], target: Parameters<typeof real>[1]) => {
+      sampleArchive.recordAttendance({ serviceKey: "m-tgt", serviceDate: "2026-09-20" }, { attendance: 1 });
+      return real(source, target);
+    });
+
+    const outcome = await mergeServiceRecords("m-src", "m-tgt");
+
+    assert.deepEqual(outcome.readersNotTold, ["2026-09-20_m-tgt (attendance)"], lines.join("\n"));
+    assert.deepEqual(outcome.merged, ["timeline"]);
+    assert.ok(!(await serviceTimelineStore.get("m-src")), "the merge finished: the source is gone");
+    assert.match(lines.join("\n"), /\[archive\] 2026-09-20_m-tgt: telling a reader that rows a hold kept back were written failed: a reader that fails on purpose/);
+  });
+});

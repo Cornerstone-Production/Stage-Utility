@@ -70,7 +70,10 @@ another says so when a hold is still open after 30 seconds. Once a merge's raw
 files are in place it holds nothing more: rows recorded while it writes the
 records go straight to disk. The Baptisms tab's timer lane does not wait on a
 hold: it waits at most 2 seconds for its own service's rows, draws what is on
-disk, and is drawn again when the presses held back are written.
+disk, and is drawn again when the presses held back are written. If that
+redraw cannot be sent, the merge or import still completes, an `[archive]` line
+says so, and the History page or the Data archive panel says that a page showing
+the service may be out of date until it is reloaded.
 
 A recording outranks the edit, so each has a deadline by which it must have
 begun writing, whether or not anything was recorded meanwhile. Past it, the disk
@@ -123,15 +126,58 @@ What happens then depends on where the merge or import has got:
   go where that folder's rows were merged, and to its own folder after.
 
 On the way out (a stop, a restart for an update or a config restore, or a
-crash), the server writes every row still queued or waiting, giving each step a
-few seconds. A merge or import that will not finish now is stopped and let go,
-and its rows written where they were recorded; one removing the folder it merged
-away sends that folder's rows into the service it was merged into; one in the
-middle of replacing a file writes them into a new rolled file beside it
-(`attendance.3.csv`), which every reader reads with the rest. Rows recorded after
-that, until the process exits, go the same way, so nothing the stopped work still
-has in flight can land over them. An `[archive]` line says so, and another says
-when rows could not be written in time and may be lost.
+crash), the server writes every row still queued or waiting. It waits up to 3
+seconds for a merge or import to let go of its folders. One that has not is
+stopped and let go, and its rows written where they were recorded; one removing
+the folder it merged away sends that folder's rows into the service it was
+merged into; one in the middle of replacing a file writes them into a new rolled
+file beside it (`attendance.3.csv`), which every reader reads with the rest.
+Rows recorded after that, until the process exits, go the same way, so nothing
+the stopped work still has in flight can land over them.
+
+Then it waits for the writes for as long as rows keep landing, rows recorded
+while it waits included: it stops waiting once every row's write has answered,
+when no row has landed for 5 seconds, or 12 seconds after it began, whichever
+comes first. A slow card that takes seconds per write still gets
+every row written; a disk that does not answer cannot hold the exit. A row
+counts as written only once its write has said so. An `[archive]` line says how
+many rows recorded during a hold were written, and, when any row was not
+confirmed, how many, after how long, why (refused by the disk, still being
+written when it stopped waiting, or held by a merge or import that began on the
+way out), and in which folders.
+
+Rows still not confirmed are then kept in `archive-exit-rows.jsonl` in the data
+directory, beside `archive/`, one row a line, and a stop exits 1. The next start
+writes them into their services' files before anything records, and removes the
+file only once they have landed (`recovered N row(s) left from the last
+shutdown`). A row already on disk is not written again, so a write that landed
+after all, or a start cut short halfway through, never doubles a row. The file
+holds each cell as the archive file would, so the check compares like with like.
+It counts copies, so it cannot tell a row that landed after all from a second,
+identical row recorded in the same millisecond: of two such rows, one on disk
+and one kept, the kept one is not written. A row that
+cannot be written yet leaves the file for the start after. A line that does not
+read (a write the exit cut off) is not written, and neither is a row for a
+service whose folder was there when the row was kept and is gone by the next
+start (merged away or deleted since), so the folder is not made again; a
+service whose folder was never made, because its first rows were the ones kept,
+has it made. Lines not written for either reason are set aside, and only those,
+in `archive-exit-rows.unreadable-<time>.jsonl` (when any line did not read) or
+`archive-exit-rows.no-folder-<time>.jsonl`, with `[archive]` lines naming the
+folders and the file.
+
+The app never deletes a set-aside file, and neither file is in a config backup
+or an archive export: it stays in the data directory until someone removes it.
+Each line is one row, in JSON. To write rows from it after all (a folder made
+again, a line mended by hand), rename it `archive-exit-rows.jsonl` and restart:
+the next start writes what it can, skips rows already on disk, and sets aside
+what it still cannot. Otherwise delete it once nobody needs those rows.
+`archive-exit-rows.jsonl` itself is not part of the archive either, so an archive
+export taken while it is still waiting does not have its rows. Keeping them is the last
+thing before the exit: if the disk refuses that write too, a line says the rows
+are lost; on a disk that hangs rather than refusing, that write hangs as the
+others did, and the process ends when the disk answers or its service manager
+kills it.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.

@@ -8,18 +8,23 @@
 // lets go. See docs/data-archive.md.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
-import { errnoCode, errorMessage } from "../errors.js";
+import { errnoCode, errorMessage, isNotFound } from "../errors.js";
+import { fileExists } from "../file-exists.js";
+import { parseJson } from "../parse-json.js";
+import { isRecord } from "../../types/is-record.js";
 import { scrub, scrubCause } from "../scrub.js";
-import { armTimeout, cleared } from "../timers.js";
+import { armTimeout, cleared, settles } from "../timers.js";
 import { atomicWrite } from "../write-queue.js";
-import { archiveRoot, serviceDirName, serviceDirPath } from "./archive-paths.js";
+import { archiveRoot, exitRowsFile, serviceDirName, serviceDirPath } from "./archive-paths.js";
 import { readArchiveRows, rolledFiles, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 import { CsvAppender, MAX_ROLL } from "./csv-appender.js";
-import { encodeRow } from "../csv.js";
+import { canonicalJson } from "../canonical-json.js";
+import { cellsUnder, encodeRow, parseRows } from "../csv.js";
 
 export interface ServiceCtx {
   serviceKey: string;
@@ -59,6 +64,76 @@ interface ParkedRow {
   at: number;
   /** The service it was recorded for, when a merge sends it into another (`ctx`). */
   recordedFor?: ServiceCtx;
+  /** Kept back by a hold. Every parked row is; a row the way out redirects beside a file may not be. */
+  held: boolean;
+}
+
+/** A row handed to a writer, until the write says it landed (track). */
+interface InFlight {
+  ctx: ServiceCtx;
+  base: string;
+  headers: string[];
+  row: Cell[];
+  held: boolean;
+  /** Its write answered that it did not land, on the way out (track). */
+  refused?: true;
+}
+
+/** What settleForExit counts while it runs. */
+interface Leaving {
+  /** Rows recorded while a merge or import held their folder, still to be written when it began or parked since. */
+  held: number;
+  heldWritten: number;
+  heldFolders: Set<string>;
+  /** Readers told of written held rows whose listener threw (writeHeld). */
+  listenerFailures: number;
+}
+
+/** What the way out wrote, for its caller to say and to exit on (shutdown.ts). */
+export interface ExitWrite {
+  /** Rows recorded while a merge or an import held their folder, written on the way out or still to be. */
+  held: number;
+  /** Of those, how many the disk confirmed. */
+  heldWritten: number;
+  /** How many folders those rows were held in. */
+  heldFolders: number;
+  /** Every row handed to a writer that the disk had not confirmed when the way out stopped waiting, held or not, by folder. */
+  unwritten: { folder: string; rows: number }[];
+  unwrittenRows: number;
+  /** What ended the wait: no row landing for writeStallMs, or writeBudgetMs in all. Null when every row landed. */
+  bound: "stall" | "budget" | null;
+  /** Real seconds from the start of settleForExit to its answer. */
+  seconds: number;
+  /** Readers told of written held rows whose listener threw meanwhile, each said on an [archive] line. */
+  listenerFailures: number;
+}
+
+/** One line of exitRowsFile: a row the way out could not confirm written, its cells as the file would hold them (fileCells). */
+interface KeptRow {
+  serviceKey: string;
+  serviceDate: string;
+  base: string;
+  headers: string[];
+  row: string[];
+  /** Its service's folder was on disk when it was kept. A folder gone by the next start was merged away or deleted, and is not made again. */
+  folderExisted: boolean;
+}
+
+/** What recoverExitRows did. */
+export interface ExitRowsRecovery {
+  /** Rows written from the file. */
+  recovered: number;
+  /** Rows in the file already on disk: a write the last process did not see finish, or a recovery cut short. */
+  alreadyOnDisk: number;
+  /** Rows that could not be written now; the file is kept for the next start. */
+  failed: number;
+  /** Rows for a folder that was there when they were kept and is gone now: not written, and the file is kept aside. */
+  folderGone: number;
+  /** Lines that would not read; the file is kept aside under this name. */
+  unreadable: number;
+  keptAs: string | null;
+  /** The file is there and could not be read: nothing was written, and it is left for the next start. */
+  readError: string | null;
 }
 
 /**
@@ -96,6 +171,8 @@ interface HoldOp {
   done: boolean;
   /** Resolves when it lets rows through (letThrough), so a flush waiting on it stops waiting. */
   through: Promise<void>;
+  /** Readers whose push for rows it held threw, as `<folder> (<source>)`: its caller's (withHold's `notTold`). */
+  notTold: string[];
   goThrough: () => void;
 }
 
@@ -160,8 +237,26 @@ export const MERGE_STOPPED =
  */
 export const holdLimits = { queueWaitMs: 5_000, mergeStartMs: 8_000, importServiceMs: 60_000, warnAfterMs: 30_000 };
 
-/** How long the way out waits, per step, for rows to land (settleForExit). */
-export const exitLimits = { waitMs: 3_000 };
+/**
+ * Bounds on the way out (settleForExit), each named for what it waits for.
+ * Exported so a test can shorten holdWaitMs; a test never shortens the write
+ * waits, since they are what decides whether rows reach the disk.
+ *
+ * - holdWaitMs: for a merge or an import to let go of its folders, before their
+ *   rows are taken from it anyway.
+ * - writeStallMs: the writes are waited for while rows keep landing; this long
+ *   with none landing, the disk is taken as not answering. Counted while the
+ *   process runs, so a stalled event loop is not mistaken for a stalled disk.
+ * - writeBudgetMs: from the start of settleForExit, however rows are landing,
+ *   so the way out stays inside shutdown.ts's EXIT_BOUND_MS.
+ *
+ * A healthy SSD writes 60,000 held rows in about 2 s. A slow card at 2.5 s an
+ * append writes three held rows in about 10 s, inside writeBudgetMs.
+ */
+export const exitLimits = { holdWaitMs: 3_000, writeStallMs: 5_000, writeBudgetMs: 12_000 };
+
+/** How often the way out checks whether rows are still landing. */
+const EXIT_TICK_MS = 250;
 
 /**
  * Where a folder settleForExit could not let go writes until the process
@@ -179,7 +274,6 @@ interface Beside {
   /** The file chosen for each `base` and header, so later rows append to it. */
   files: Map<string, string>;
   chain: Promise<void>;
-  failure: string | null;
 }
 
 /** The merge or import whose work is running here, so a withHold nested in it joins it. */
@@ -192,6 +286,17 @@ class SampleArchive {
   private seq = 0;
   private heldRowsWritten = new Set<(ctx: ServiceCtx, base: string) => void>();
   private exitRedirects = new Map<string, ExitRedirect>();
+  /** Every row handed to a writer that has not landed: what the way out reports, and keeps (see track). */
+  private inFlight = new Set<InFlight>();
+  /** Rows landed since start: the way out's sign that the disk is answering. */
+  private landings = 0;
+  /** Rows handed to a writer whose write has not answered yet (track). */
+  private unanswered = 0;
+  /** Resolves when `unanswered` next reaches 0 (drainForExit). */
+  private allAnswered: { promise: Promise<void>; resolve: () => void } | null = null;
+  /** Set while settleForExit runs. */
+  private leaving: Leaving | null = null;
+  private settling: Promise<ExitWrite> | null = null;
 
   /** The open service's writers, or null when nothing is recording. */
   private entry(ctx: ServiceCtx): ServiceEntry | null {
@@ -297,26 +402,51 @@ class SampleArchive {
    * The one path every recorded row takes. Onto the appender's chain, or, while
    * a merge or an import holds the folder, into memory until it lets go.
    */
-  private submit(ctx: ServiceCtx, base: string, headers: string[], row: Cell[], seq = this.seq++, at = Date.now()): void {
+  private submit(ctx: ServiceCtx, base: string, headers: string[], row: Cell[], seq = this.seq++, at = Date.now(), held = false): void {
     if (!ctx.serviceKey) return;
     const folder = serviceDirName(ctx.serviceKey, ctx.serviceDate);
     const exit = this.exitRedirects.get(folder);
     if (exit) {
-      if ("into" in exit) this.submit(exit.into, base, headers, row, seq, at);
-      else this.writeBeside(exit.beside, [{ seq, ctx, base, headers, row, at }]);
+      if ("into" in exit) this.submit(exit.into, base, headers, row, seq, at, held);
+      else this.writeBeside(exit.beside, [{ seq, ctx, base, headers, row, at, held }]);
       return;
     }
     const hold = this.holds.get(folder);
-    if (!hold) {
-      void this.appender(this.entry(ctx)!, base).append(headers, row);
+    if (hold && hold.op.phase !== "through") {
+      if (!held && this.leaving) {
+        this.leaving.held++;
+        this.leaving.heldFolders.add(folder);
+      }
+      hold.parked.push({ seq, ctx, base, headers, row, at, held: true });
       return;
     }
-    if (hold.op.phase === "through") {
-      const into = hold.movedTo ?? ctx;
-      void this.appender(this.entry(into)!, base).append(headers, row);
-      return;
-    }
-    hold.parked.push({ seq, ctx, base, headers, row, at });
+    // A merge `through` with its files sends a merged-away service's rows into the folder it was merged into.
+    const into = hold?.movedTo ?? ctx;
+    this.track([{ ctx: into, base, headers, row, held }], this.appender(this.entry(into)!, base).append(headers, row));
+  }
+
+  /**
+   * Count these rows in flight until their write says whether they landed. A
+   * row that failed is its writer's to report (it logged it), except on the
+   * way out, which keeps it with the rows still in flight: none of them is on
+   * disk, and the way out says so.
+   */
+  private track(rows: InFlight[], write: Promise<boolean>): void {
+    for (const r of rows) this.inFlight.add(r);
+    this.unanswered += rows.length;
+    void write.then((landed) => {
+      this.unanswered -= rows.length;
+      if (landed) this.landings += rows.length;
+      for (const r of rows) {
+        if (landed || !this.leaving) this.inFlight.delete(r);
+        else r.refused = true;
+        if (landed && r.held && this.leaving) this.leaving.heldWritten++;
+      }
+      if (this.unanswered === 0 && this.allAnswered) {
+        this.allAnswered.resolve();
+        this.allAnswered = null;
+      }
+    });
   }
 
   /**
@@ -335,11 +465,15 @@ class SampleArchive {
    * nested withHold throw). If it passes while the work is `writing`, the work
    * stops at its next endWrite. No `startBy`, no deadline.
    *
+   * A reader told of the held rows whose push throws does not fail the work:
+   * it is said on an [archive] line and added to `opts.notTold`, for the
+   * caller to report.
+   *
    * Holds do not exclude each other: two operations on one folder are
    * serialised by their caller (history-edit's queue). A withHold inside `fn`
    * joins this one, so mergeInto can hold what a merge already holds.
    */
-  async withHold<T>(folders: string[], fn: () => Promise<T>, opts: { stoppedMessage?: string; startBy?: number } = {}): Promise<T> {
+  async withHold<T>(folders: string[], fn: () => Promise<T>, opts: { stoppedMessage?: string; startBy?: number; notTold?: string[] } = {}): Promise<T> {
     const held = [...new Set(folders)].sort();
     const parent = opInHand.getStore();
     if (parent?.stopped) throw parent.stopped;
@@ -368,6 +502,7 @@ class SampleArchive {
       done: false,
       through,
       goThrough,
+      notTold: opts.notTold ?? [],
     };
     const holds = held.map((folder) => this.hold(folder, op));
     if (opts.startBy !== undefined) op.deadline = armTimeout(() => this.deadlinePassed(op), opts.startBy - Date.now());
@@ -440,7 +575,7 @@ class SampleArchive {
     op.phase = "through";
     const mine = [...this.holds.values()].filter((h) => h.op === op);
     const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo, recordedFor: p.ctx } : p)));
-    this.writeHeld(drained);
+    op.notTold.push(...this.writeHeld(drained));
     op.goThrough();
   }
 
@@ -514,23 +649,44 @@ class SampleArchive {
       hold.parked = [];
       done.push(hold);
     }
-    this.writeHeld(drained);
+    const notTold = this.writeHeld(drained);
+    for (const op of new Set(done.map((h) => h.op))) op.notTold.push(...notTold);
     for (const hold of done) hold.release();
   }
 
-  /** Hand rows a hold kept back to the writers, in the order they were recorded, and say whose they were: the service written into, and the one recorded for. */
-  private writeHeld(rows: ParkedRow[]): void {
+  /**
+   * Hand rows a hold kept back to the writers, in the order they were
+   * recorded, and say whose they were: the service written into, and the one
+   * recorded for. Returns the readers whose push threw, as `<folder>
+   * (<source>)`, for the merge or import that held them to report.
+   */
+  private writeHeld(rows: ParkedRow[]): string[] {
     rows.sort((a, b) => a.seq - b.seq);
-    for (const p of rows) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at);
+    for (const p of rows) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at, p.held);
+    const notTold: string[] = [];
     const said = new Set<string>();
     for (const p of rows) {
       for (const ctx of p.recordedFor ? [p.ctx, p.recordedFor] : [p.ctx]) {
         const key = `${ctx.serviceKey}\n${p.base}`;
         if (said.has(key)) continue;
         said.add(key);
-        for (const fn of this.heldRowsWritten) fn(ctx, p.base);
+        for (const fn of this.heldRowsWritten) {
+          // The rows are with their writers already: one reader's push that
+          // throws stops neither the next reader, nor the merge or import
+          // (whose work is done; it reports this), nor the way out (which
+          // counts it).
+          try {
+            fn(ctx, p.base);
+          } catch (err) {
+            const folder = serviceDirName(ctx.serviceKey, ctx.serviceDate);
+            console.error(`[archive] ${scrub(folder)}: telling a reader that rows a hold kept back were written failed: ${scrubCause(errorMessage(err))}`);
+            notTold.push(`${folder} (${p.base})`);
+            if (this.leaving) this.leaving.listenerFailures++;
+          }
+        }
       }
     }
+    return notTold;
   }
 
   /** Whether a merge or an import is working on this service's folder now. */
@@ -563,14 +719,7 @@ class SampleArchive {
       const mine = [...this.holds.values()].filter((h) => h.op === op && (folder === undefined || h.folder === folder));
       if (mine.length > 0) throw new Error(`flush() inside withHold on ${mine.map((h) => h.folder).join(", ")}, which it holds, would never return`);
     }
-    for (;;) {
-      // A merge `through` with its raw files writes every row at once: nothing of it to wait for.
-      const holds = (folder === undefined ? [...this.holds.values()] : [this.holds.get(folder)]).filter(
-        (h): h is Hold => h !== undefined && h.op.phase !== "through",
-      );
-      if (holds.length === 0) break;
-      await Promise.all(holds.map((h) => Promise.race([h.released, h.op.through])));
-    }
+    await this.holdsLetGo(folder);
     const waits: Promise<void>[] = [];
     for (const [f, exit] of this.exitRedirects) if ("beside" in exit && (folder === undefined || f === folder)) waits.push(exit.beside.chain);
     for (const e of this.services.values()) {
@@ -578,6 +727,18 @@ class SampleArchive {
       for (const a of e.appenders.values()) waits.push(a.settled());
     }
     await Promise.all(waits);
+  }
+
+  /** Resolves once no merge or import holds the folder (or any folder) without letting rows through. */
+  private async holdsLetGo(folder?: string): Promise<void> {
+    for (;;) {
+      // A merge `through` with its raw files writes every row at once: nothing of it to wait for.
+      const holds = (folder === undefined ? [...this.holds.values()] : [this.holds.get(folder)]).filter(
+        (h): h is Hold => h !== undefined && h.op.phase !== "through",
+      );
+      if (holds.length === 0) return;
+      await Promise.all(holds.map((h) => Promise.race([h.released, h.op.through])));
+    }
   }
 
   /**
@@ -600,10 +761,13 @@ class SampleArchive {
   }
 
   /**
-   * On the way out (server.ts's shutdown, exitForRestart): write every row
-   * still queued or held, so a restart loses none. Waits up to
-   * exitLimits.waitMs for merges and imports to let go and the writers to
-   * settle. A hold still open then belongs to work that will never finish:
+   * On the way out (a stop, a restart or a crash; shutdown.ts, exitForRestart):
+   * write every row still queued or held, so a restart loses none, and say
+   * truthfully what landed.
+   *
+   * First, if a merge or an import holds a folder, up to exitLimits.holdWaitMs
+   * for it to let go. A hold still open then belongs to work that will never
+   * finish, and its rows are taken from it:
    *
    * - `open` or `through`: let go; its rows go to their writers.
    * - `writing`, a merge removing the folder it merged away: that folder's rows
@@ -616,11 +780,43 @@ class SampleArchive {
    * recorded after this returns goes where the held ones went, never into the
    * file or folder the stopped work may still replace or remove.
    *
-   * Says what it did on [archive] lines. Never rejects: resolves the failure,
-   * or null when every row landed, for the caller to say before it exits.
+   * Then the writes, for as long as rows keep landing (drainForExit). What it
+   * reports is counted row by row from what each write answered, never from
+   * which of a timer and a write came first.
+   *
+   * Says what it did on [archive] lines. Never rejects. A second call while
+   * one runs (a signal during a restart's way out) gets the same answer.
    */
-  async settleForExit(): Promise<string | null> {
-    if (await settles(this.flush(), exitLimits.waitMs)) return null;
+  settleForExit(): Promise<ExitWrite> {
+    this.settling ??= this.settle().finally(() => (this.settling = null));
+    return this.settling;
+  }
+
+  private async settle(): Promise<ExitWrite> {
+    const started = Date.now();
+    const leaving: Leaving = { held: 0, heldWritten: 0, heldFolders: new Set(), listenerFailures: 0 };
+    for (const r of this.inFlight) {
+      if (!r.held) continue;
+      leaving.held++;
+      leaving.heldFolders.add(serviceDirName(r.ctx.serviceKey, r.ctx.serviceDate));
+    }
+    for (const h of this.holds.values()) {
+      leaving.held += h.parked.length;
+      if (h.parked.length > 0) leaving.heldFolders.add(h.folder);
+    }
+    // Stays set until keepUnwritten, the last step before the exit: a row whose
+    // write fails meanwhile is kept with the rest (track).
+    this.leaving = leaving;
+    if (this.holds.size > 0 && !(await settles(this.holdsLetGo(), exitLimits.holdWaitMs))) this.takeFromHolds(started);
+    const bound = await this.drainForExit(started + exitLimits.writeBudgetMs);
+    // A write that finished while the event loop was busy has its callback
+    // still to run: let it, so a row on disk is never reported as not.
+    await ioTurn();
+    return this.sayExit(started, bound);
+  }
+
+  /** settleForExit's holds that would not let go: stop their work, and send their rows to be written. */
+  private takeFromHolds(started: number): void {
     const left = [...this.holds.values()];
     const sides: Hold[] = [];
     const letGo: Hold[] = [];
@@ -638,8 +834,8 @@ class SampleArchive {
     }
     const waiting = left.reduce((n, h) => n + h.parked.length, 0);
     console.warn(
-      `[archive] on the way out: ${scrub(left.length)} folder(s) still held by a merge or import that will not finish; ` +
-        `writing the ${scrub(waiting)} row(s) recorded meanwhile` +
+      `[archive] on the way out: ${scrub(left.length)} folder(s) still held by a merge or import that will not finish after ` +
+        `${scrub(((Date.now() - started) / 1000).toFixed(1))} s; writing the ${scrub(waiting)} row(s) recorded meanwhile` +
         (sides.length > 0 ? `, those of a file being replaced into a new file beside it (${scrub(sides.map((h) => h.folder).join(", "))}).` : "."),
     );
     // The work holding them writes nothing more: a merge still reading would
@@ -652,38 +848,290 @@ class SampleArchive {
     // Off the hold first, so nothing lets these go a second time; redirected
     // before they are let go, so no row lands in between.
     for (const h of letGo) h.count = 1;
-    const besides = sides.map((h) => {
-      const beside: Beside = { dir: serviceDirPathOf(h.folder), busy: h.op.replacing, files: new Map(), chain: Promise.resolve(), failure: null };
+    for (const h of sides) {
+      const beside: Beside = { dir: serviceDirPathOf(h.folder), busy: h.op.replacing, files: new Map(), chain: Promise.resolve() };
       this.exitRedirects.set(h.folder, { beside });
       this.writeBeside(beside, h.parked);
       h.parked = [];
       h.count = 1;
-      return beside;
-    });
-    this.release([...letGo, ...sides]);
-    let failure: string | null = null;
-    const wrote = await settles(Promise.all(besides.map((b) => b.chain)), exitLimits.waitMs);
-    const refused = besides.find((b) => b.failure !== null);
-    if (refused) failure = `rows held for a file being replaced could not be written: ${refused.failure}`;
-    else if (!wrote) failure = `rows held for a file being replaced were still being written after ${Math.round(exitLimits.waitMs / 1000)} s`;
-    if (!(await settles(this.flush(), exitLimits.waitMs))) {
-      failure ??= `rows were still being written after ${Math.round(exitLimits.waitMs / 1000)} s; the disk is not answering`;
     }
-    if (failure) console.error(`[archive] on the way out: ${failure}. They may be lost.`);
-    return failure;
+    this.release([...letGo, ...sides]);
+  }
+
+  /**
+   * Wait while rows keep landing, until every row handed to a writer has had
+   * its answer, those handed over while this waits included (null); no row has
+   * landed for exitLimits.writeStallMs of the process running ("stall"); or
+   * `deadline` passes ("budget"). Not for rows a hold taken after the way out
+   * began keeps in memory: nothing says it will let go, and they are kept.
+   * Quiet time is counted in ticks, so an event loop stalled past the limit,
+   * with the writes done and their callbacks waiting, counts as one tick, not
+   * as a stalled disk.
+   */
+  private async drainForExit(deadline: number): Promise<ExitWrite["bound"]> {
+    let seen = this.landings;
+    let quietMs = 0;
+    for (;;) {
+      if (this.unanswered === 0) return null;
+      await settles(this.answered(), EXIT_TICK_MS);
+      if (this.unanswered === 0) return null;
+      if (this.landings !== seen) {
+        seen = this.landings;
+        quietMs = 0;
+      } else quietMs += EXIT_TICK_MS;
+      if (quietMs >= exitLimits.writeStallMs) return "stall";
+      if (Date.now() >= deadline) return "budget";
+    }
+  }
+
+  /** Resolves when every row handed to a writer has had its write's answer. */
+  private answered(): Promise<void> {
+    if (!this.allAnswered) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      this.allAnswered = { promise, resolve };
+    }
+    return this.allAnswered.promise;
+  }
+
+  /** What the way out wrote, from the rows' own answers, on [archive] lines. */
+  private sayExit(started: number, bound: ExitWrite["bound"]): ExitWrite {
+    const { held, heldWritten, heldFolders, listenerFailures } = this.leaving!;
+    const byFolder = new Map<string, number>();
+    for (const { folder } of this.unwrittenRows()) byFolder.set(folder, (byFolder.get(folder) ?? 0) + 1);
+    const unwritten = [...byFolder].sort(([a], [b]) => a.localeCompare(b)).map(([folder, rows]) => ({ folder, rows }));
+    const unwrittenRows = unwritten.reduce((n, u) => n + u.rows, 0);
+    const report: ExitWrite = {
+      held,
+      heldWritten,
+      heldFolders: heldFolders.size,
+      unwritten,
+      unwrittenRows,
+      bound: unwrittenRows === 0 ? null : bound,
+      seconds: Math.round((Date.now() - started) / 100) / 10,
+      listenerFailures,
+    };
+    const heldPart = `row(s) recorded while a merge or import held ${scrub(report.heldFolders)} folder(s)`;
+    if (unwrittenRows === 0) {
+      if (held > 0) console.log(`[archive] on the way out: wrote ${scrub(heldWritten)} ${heldPart}, in ${scrub(report.seconds)} s.`);
+      return report;
+    }
+    const heldLeft = held - heldWritten;
+    const others = unwrittenRows - heldLeft;
+    const which =
+      held === 0 ? `${scrub(others)} row(s) queued`
+      : heldLeft === 0 ? `wrote ${scrub(heldWritten)} of ${scrub(held)} ${heldPart}; ${scrub(others)} other row(s) queued`
+      : `wrote ${scrub(heldWritten)} of ${scrub(held)} ${heldPart}; the other ${scrub(heldLeft)}` + (others > 0 ? `, and ${scrub(others)} other row(s) queued,` : "");
+    // Why, from what each row's write answered: refused, still unanswered when
+    // the wait ended, or never handed to a writer (parked by a late hold).
+    const parked = [...this.holds.values()].reduce((n, h) => n + h.parked.length, 0);
+    const refused = [...this.inFlight].filter((r) => r.refused).length;
+    const waiting = unwrittenRows - parked - refused;
+    const why =
+      waiting === unwrittenRows ?
+        bound === "budget" ? ", the longest the way out waits for them"
+        : bound === "stall" ? " with no progress"
+        : ": recorded as the way out finished"
+      : refused === unwrittenRows ? ": the disk refused them, as the lines above say"
+      : parked === unwrittenRows ? ": a merge or import that began on the way out holds them"
+      : ": " +
+        [
+          refused > 0 ? `${scrub(refused)} refused by the disk, as the lines above say` : "",
+          waiting > 0 ? `${scrub(waiting)} still being written ${bound === "budget" ? "when the way out stopped waiting" : bound === "stall" ? "with no progress" : "as the way out finished"}` : "",
+          parked > 0 ? `${scrub(parked)} held by a merge or import that began on the way out` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+    console.error(
+      `[archive] on the way out: ${which} were not confirmed written after ${scrub(report.seconds)} s${why}: ` +
+        `${unwritten.map((u) => `${scrub(u.folder)} (${scrub(u.rows)})`).join(", ")}.`,
+    );
+    return report;
+  }
+
+  /**
+   * The last step of the way out (shutdown.ts), right before the exit: append
+   * every row not on disk to exitRowsFile, for recoverExitRows to write on the
+   * next start. Synchronous, because the process is about to exit, and because
+   * an asynchronous write would queue in libuv's pool behind the very writes
+   * that did not finish. On a disk that hangs rather than refusing, it hangs as
+   * those writes did, and the line before it says what it is doing; a process
+   * with writes stuck in the kernel cannot exit before they return anyway.
+   * Returns how many rows were not on disk, and whether they were kept.
+   */
+  keepUnwritten(): { rows: number; kept: boolean } {
+    this.leaving = null;
+    const rows = this.unwrittenRows();
+    if (rows.length === 0) return { rows: 0, kept: false };
+    const name = path.basename(exitRowsFile());
+    console.error(`[archive] on the way out: keeping the ${scrub(rows.length)} row(s) not confirmed written in ${scrub(name)}, to be written on the next start.`);
+    try {
+      mkdirSync(path.dirname(exitRowsFile()), { recursive: true });
+      const existed = new Map<string, boolean>();
+      const lines = rows.map(({ ctx, base, headers, row, folder }) => {
+        if (!existed.has(folder)) existed.set(folder, existsSync(serviceDirPathOf(folder)));
+        const kept: KeptRow = { serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row: fileCells(headers, row), folderExisted: existed.get(folder)! };
+        return JSON.stringify(kept) + "\n";
+      });
+      appendFileSync(exitRowsFile(), lines.join(""));
+      // Kept now, and no write will answer for a refused row again; one still
+      // unanswered leaves when it does (track), leaving being over.
+      for (const r of this.inFlight) if (r.refused) this.inFlight.delete(r);
+      return { rows: rows.length, kept: true };
+    } catch (err) {
+      console.error(`[archive] on the way out: ${scrub(name)} could not be written either, so those rows are lost: ${scrubCause(errorMessage(err))}`);
+      return { rows: rows.length, kept: false };
+    }
+  }
+
+  /** Every row not on disk: handed to a writer and not confirmed, or still parked by a hold (one taken after the way out let the others go). */
+  private unwrittenRows(): (InFlight & { folder: string })[] {
+    const out: (InFlight & { folder: string })[] = [];
+    for (const r of this.inFlight) out.push({ ...r, folder: serviceDirName(r.ctx.serviceKey, r.ctx.serviceDate) });
+    for (const h of this.holds.values()) for (const p of h.parked) out.push({ ...p, folder: h.folder });
+    return out;
+  }
+
+  /**
+   * On start, before anything records: write the rows the last way out kept
+   * (keepUnwritten) into their services' files, and only then remove the file.
+   *
+   * Safe to run again on the same file: a row already on disk is not written
+   * again, counting copies (a write the last process did not see finish may
+   * have landed after it, and a start cut short in the middle of this leaves the
+   * file to run again). A row that cannot be written now leaves the file for
+   * the next start. Lines that do not read, and rows for a folder that is
+   * gone, are written to a file set aside beside it, never deleted, before the
+   * file is removed. Says what it did on [archive] lines and returns it.
+   */
+  async recoverExitRows(): Promise<ExitRowsRecovery> {
+    const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, folderGone: 0, unreadable: 0, keptAs: null, readError: null };
+    const file = exitRowsFile();
+    const name = path.basename(file);
+    let text: string;
+    try {
+      text = await fs.readFile(file, "utf8");
+    } catch (err) {
+      if (isNotFound(err)) return out;
+      out.readError = scrubCause(errorMessage(err));
+      console.error(`[archive] ${scrub(name)} could not be read, so the rows the last shutdown left in it are not written yet: ${out.readError}`);
+      return out;
+    }
+    // Grouped by service and source: each group is checked against its own files.
+    const groups = new Map<string, KeptRow[]>();
+    // The lines not written (unreadable, or for a folder that is gone), set aside as they were.
+    const aside: string[] = [];
+    const lineOf = new Map<KeptRow, string>();
+    const lines = text.split("\n");
+    // A last line with no newline is one the last process did not finish writing.
+    if (lines.at(-1) !== "") {
+      out.unreadable++;
+      aside.push(lines.at(-1)! + "\n");
+    }
+    for (const line of lines.slice(0, -1)) {
+      const kept = keptRow(line);
+      if (!kept) {
+        out.unreadable++;
+        aside.push(line + "\n");
+        continue;
+      }
+      lineOf.set(kept, line);
+      const key = `${serviceDirName(kept.serviceKey, kept.serviceDate)}\n${kept.base}`;
+      const group = groups.get(key);
+      if (group) group.push(kept);
+      else groups.set(key, [kept]);
+    }
+    const writes: Promise<boolean>[] = [];
+    for (const group of groups.values()) {
+      const { serviceKey, serviceDate, base } = group[0]!;
+      const folder = serviceDirName(serviceKey, serviceDate);
+      let onDisk: ArchiveRow[];
+      try {
+        // A folder there when its rows were kept and gone now was merged away
+        // or deleted since: writing would make it again, bare. Its rows are set
+        // aside below. One never made yet is made.
+        if (group.some((k) => k.folderExisted) && !(await fileExists(serviceDirPath(serviceKey, serviceDate)))) {
+          const gone = group.filter((k) => k.folderExisted);
+          out.folderGone += gone.length;
+          for (const k of gone) aside.push(lineOf.get(k)! + "\n");
+          console.error(
+            `[archive] ${scrub(folder)}: ${scrub(gone.length)} row(s) left from the last shutdown were not written: the folder was there when they were kept and is gone now (merged away or deleted since).`,
+          );
+          group.splice(0, group.length, ...group.filter((k) => !k.folderExisted));
+          if (group.length === 0) continue;
+        }
+        onDisk = (await readArchiveRows(serviceDirPath(serviceKey, serviceDate), base)) ?? [];
+      } catch (err) {
+        console.error(`[archive] ${scrub(folder)}: ${scrubCause(errorMessage(err))}; its rows left from the last shutdown are not written yet.`);
+        out.failed += group.length;
+        continue;
+      }
+      // Copies of each row on disk that a kept row has not yet matched.
+      const unmatched = new Map<string, number>();
+      for (const r of onDisk) {
+        const k = canonicalJson(r);
+        unmatched.set(k, (unmatched.get(k) ?? 0) + 1);
+      }
+      const appender = this.appender(this.entry({ serviceKey, serviceDate })!, base);
+      for (const kept of group) {
+        // Keyed as a record, as the row read back is: canonicalJson does not
+        // depend on column order, which a column named like a number upsets.
+        const k = canonicalJson(Object.fromEntries(kept.headers.map((h, i) => [h, kept.row[i] ?? ""])));
+        const n = unmatched.get(k) ?? 0;
+        if (n > 0) {
+          unmatched.set(k, n - 1);
+          out.alreadyOnDisk++;
+        } else writes.push(appender.append(kept.headers, kept.row));
+      }
+    }
+    for (const landed of await Promise.all(writes)) {
+      if (landed) out.recovered++;
+      else out.failed++;
+    }
+    if (out.recovered + out.alreadyOnDisk > 0) {
+      console.log(
+        `[archive] recovered ${scrub(out.recovered)} row(s) left from the last shutdown` +
+          (out.alreadyOnDisk > 0 ? `; ${scrub(out.alreadyOnDisk)} more were already on disk` : "") +
+          ".",
+      );
+    }
+    try {
+      if (out.failed > 0) {
+        console.error(`[archive] ${scrub(out.failed)} row(s) left from the last shutdown could not be written; ${scrub(name)} is kept and tried again on the next start.`);
+      } else if (out.unreadable > 0 || out.folderGone > 0) {
+        // Only the lines not written, so nothing in it is on disk already;
+        // written and synced before the file they came from is removed.
+        out.keptAs = name.replace(/\.jsonl$/, `.${out.unreadable > 0 ? "unreadable" : "no-folder"}-${Date.now()}.jsonl`);
+        await atomicWrite(path.join(path.dirname(file), out.keptAs), aside.join(""));
+        await fs.rm(file);
+        const notWritten = [
+          out.unreadable > 0 ? `${scrub(out.unreadable)} line(s) could not be read and were not written` : "",
+          out.folderGone > 0 ? `${scrub(out.folderGone)} row(s) for a folder that is gone were not written` : "",
+        ];
+        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; they are kept in ${scrub(out.keptAs)}.`);
+      } else await fs.rm(file);
+    } catch (err) {
+      console.error(
+        `[archive] ${scrub(name)} could not be set aside or removed after its rows were written; the next start reads it again and writes none twice: ${scrubCause(errorMessage(err))}`,
+      );
+    }
+    return out;
   }
 
   /** Queue rows onto a folder's file beside the one being replaced, in the order they were recorded. Never rejects. */
   private writeBeside(beside: Beside, rows: ParkedRow[]): void {
     if (rows.length === 0) return;
-    beside.chain = beside.chain.then(() =>
-      appendBeside(beside, rows).catch((err: unknown) => {
-        // Said, and returned by settleForExit; a row recorded after it has
-        // returned has no caller left to hear, as an appender's own failure.
-        beside.failure ??= scrubCause(errorMessage(err));
-        console.error(`[archive] on the way out: rows for ${scrub(path.basename(beside.dir))} could not be written beside the file being replaced: ${scrubCause(errorMessage(err))}`);
-      }),
-    );
+    const landed = beside.chain
+      .then(() => appendBeside(beside, rows))
+      .then(
+        () => true,
+        (err: unknown) => {
+          console.error(`[archive] on the way out: rows for ${scrub(path.basename(beside.dir))} could not be written beside the file being replaced: ${scrubCause(errorMessage(err))}`);
+          return false;
+        },
+      );
+    beside.chain = landed.then(() => undefined);
+    this.track(rows.map(({ ctx, base, headers, row, held }) => ({ ctx, base, headers, row, held })), landed);
   }
 
   /** Record what this service produced, so an importer knows what to expect.
@@ -791,15 +1239,34 @@ class SampleArchive {
   }
 }
 
-/** Whether `p` settles within `ms`. */
-async function settles(p: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | null = null;
-  const late = new Promise<false>((resolve) => (timer = armTimeout(() => resolve(false), ms)));
+/** One line of exitRowsFile, or null when it is not one. */
+function keptRow(line: string): KeptRow | null {
+  let v: unknown;
   try {
-    return await Promise.race([p.then(() => true as const), late]);
-  } finally {
-    if (timer) clearTimeout(timer);
+    v = parseJson(line, "a kept row");
+  } catch {
+    return null; // a torn or damaged line: counted by the caller, which keeps the file
   }
+  if (!isRecord(v)) return null;
+  const { serviceKey, serviceDate, base, headers, row } = v;
+  if (typeof serviceKey !== "string" || serviceKey === "" || typeof serviceDate !== "string") return null;
+  if (!(ARCHIVE_SOURCES as readonly unknown[]).includes(base)) return null;
+  if (!Array.isArray(headers) || !Array.isArray(row) || headers.length !== row.length) return null;
+  if (!headers.every((h) => typeof h === "string") || !row.every((c) => typeof c === "string")) return null;
+  // Missing: taken as a folder not made yet, so its rows are written.
+  const { folderExisted = false } = v;
+  if (typeof folderExisted !== "boolean") return null;
+  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as string[], folderExisted };
+}
+
+/** A row's cells as its file holds them once written and read back: a number as its text, NaN as `NaN`, null as empty. */
+function fileCells(headers: string[], row: Cell[]): string[] {
+  return cellsUnder(headers, parseRows(encodeRow(row))[0] ?? []);
+}
+
+/** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run before this resolves. */
+function ioTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** The folder a hold names, as a path. */

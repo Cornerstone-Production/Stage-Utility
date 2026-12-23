@@ -19,7 +19,7 @@ tempDataDir("archive-hold-import-", { home: true });
 const { buildArchive, importArchive } = await import("./archive-bundle.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { sampleArchive } = await import("./sample-archive.js");
-const { serviceDirPath } = await import("./archive-paths.js");
+const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
 const { readArchiveRows } = await import("./archive-rows.js");
 
 const KEY = "st1:pL:t1", DATE = "2026-10-04";
@@ -112,4 +112,47 @@ test("an import holds one service's folder at a time: another service's row land
   }
   assert.ok(landed, "the hook never fired");
   assert.ok(landed.includes("61"), "a service the import had finished with was still held while it wrote another");
+});
+
+// A reader told of the rows the import held (the Baptisms lane's push) that
+// throws does not fail the import, whose files are in place by then: the
+// result names it, for the Data archive panel to say a page may be stale.
+test("a reader that cannot be told of rows an import held is named in its result, and the import completes", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const dir = serviceDirPath(KEY, DATE);
+  await splHistoryStore.upsert(record("Plan"));
+  spl(90);
+  await sampleArchive.flush();
+  const zip = await buildArchive();
+  spl(91);
+  await sampleArchive.flush();
+  await splHistoryStore.upsert(record("Plan (edited again)"));
+  const off = sampleArchive.onHeldRowsWritten(() => {
+    throw new Error("a reader that fails on purpose");
+  });
+  t.after(off);
+  const file = path.join(dir, "spl.csv");
+  const realRead = fsp.readFile;
+  let fired = false;
+  (fsp as any).readFile = async (p: unknown, ...r: unknown[]) => {
+    const out = await (realRead as any)(p, ...r);
+    if (!fired && String(p) === file && sampleArchive.isHeld(ctx)) {
+      fired = true;
+      spl(92); // parked: the import holds the folder
+    }
+    return out;
+  };
+  syncBuiltinESMExports();
+  let result;
+  try {
+    result = await importArchive(zip, { mode: "merge" });
+  } finally {
+    (fsp as any).readFile = realRead;
+    syncBuiltinESMExports();
+  }
+  await sampleArchive.flush();
+  assert.ok(fired, "the hook never fired while the import held the folder");
+  assert.deepEqual(result.readersNotTold, [`${serviceDirName(KEY, DATE)} (spl)`], lines.join("\n"));
+  assert.ok((await readArchiveRows(dir, "spl"))!.some((r) => r.dbA === "92"), "the held row did not land");
+  assert.match(lines.join("\n"), /telling a reader that rows a hold kept back were written failed: a reader that fails on purpose/);
 });

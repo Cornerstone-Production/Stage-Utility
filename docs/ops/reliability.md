@@ -75,6 +75,51 @@ last good and says so once on `/log`:
   `[companion] page variable … not read` line per outage, with a reminder if it
   keeps failing, and one when it reads again.
 
+## Stopping and restarting
+
+A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
+import or recall) and a crash all leave the same way, each step with its own
+bound, so a step that does not finish is named on `/log` and the next one runs:
+
+1. The services stop. What stops at once (pollers, integrations) stops first;
+   what then has to be waited for (closing the HTTP server, disconnecting
+   devices) runs beside the next step rather than ahead of it.
+2. The [data archive](../data-archive.md#what-it-keeps) writes what it still
+   holds: up to 3 seconds for a History merge or archive import to let go of
+   its folders, then for as long as rows keep landing, those recorded
+   meanwhile included, until every write has answered, none has landed for 5
+   seconds, or 12 seconds have passed.
+3. The services are waited for until 14 seconds from the start
+   (`[server] stopping the services did not finish within … s; exiting without
+   it`).
+4. The baptism timer's last save, up to 1.5 seconds.
+5. Rows the archive still has not written are kept for the next start (below).
+
+So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
+`main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
+for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
+naming any step that did not finish. A step that throws is said and the rest
+still run; rows not confirmed written are kept whatever threw. When recorded
+rows were not confirmed written or a step of the archive's way out failed, a
+`[server] exiting N: …` line says so, and a stop exits 1 rather than 0, so the
+service manager's own log shows an unclean stop. A restart exits 0 and a crash
+1 whatever the way out found: a restart that exited 1 would depend on every
+service manager relaunching after a failure, which nothing here shows for the
+Windows scheduled task, and the rows come back at the next start either way.
+A stop arriving during a crash's way out, or a crash during a stop's, exits 1.
+A stop arriving during a restart's way out makes it a stop: it exits 1 when
+rows were not confirmed written or a step failed, 0 otherwise.
+Rows not confirmed are kept in
+`archive-exit-rows.jsonl` and written on the next start ([What it
+keeps](../data-archive.md#what-it-keeps)).
+
+A service manager that stops the server waits before it kills it: systemd 90
+seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),
+launchd its default `ExitTimeOut` (the Homebrew service and the one-line macOS
+install set none), which `man launchd.plist` calls system-defined and which is
+usually given as 20 seconds. Both are longer than the way out. A Windows update ends the server with `Stop-Process -Force`, which
+gives it no chance to run any of this: what has not reached the disk is lost.
+
 ## Where your data lives
 
 `$STAGE_UTILITY_DATA` if set. Otherwise it depends on how the app was installed —
@@ -121,6 +166,7 @@ machine's history rather than how you set it up:
 |---|---|
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
+| `archive-exit-rows.jsonl` | raw samples a stop, restart or crash could not confirm written, there until the next start writes them into `archive/`; rows it could not write go to `archive-exit-rows.unreadable-<time>.jsonl` or `archive-exit-rows.no-folder-<time>.jsonl`, which the app never deletes and no backup or archive export carries ([What it keeps](../data-archive.md#what-it-keeps)) |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |
