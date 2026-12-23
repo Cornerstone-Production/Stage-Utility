@@ -367,3 +367,37 @@ describe("(h) a History merge that fails part-way over the corrections", () => {
     assert.deepEqual(notApplied(lines), [], lines.join("\n"));
   });
 });
+
+// Until the merge dialog can ask, a History merge keeps "counted" exactly as it
+// always has (the target's run wins), and says on the log which items' setting
+// on the source the merged record does not hold.
+describe("a History merge and the counted setting it does not keep", () => {
+  const countedLines = (lines: string[]) => lines.filter((l) => l.includes("counted setting"));
+
+  it("names an item left out of the timers on the source only", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("welcome", 0, 0, 300), { ...run("song", 1, 600, 900), title: "Opening Song" }]),
+      timeline(SRC, [{ ...run("song", 0, 605, 900), title: "Opening Song", counted: false, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.equal((await serviceTimelineStore.get(TGT))!.items[1]!.counted, undefined, "counted is merged as it always was");
+    assert.deepEqual(countedLines(lines), [
+      `[history] merge of ${SRC} into ${TGT}: the merged record does not keep the source's counted setting for Opening Song; set it again in Edit times if it should apply.`,
+    ]);
+  });
+
+  it("says nothing when the two agree", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [{ ...run("song", 0, 600, 900), counted: false, countedByOperator: true }]),
+      timeline(SRC, [{ ...run("song", 0, 605, 900), counted: false, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(countedLines(lines), []);
+  });
+});

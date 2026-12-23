@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, correctionFits, correctionInWindow, mergeRunsInTimeOrder, mergeRunsKeepingCorrections } from "./archive/merge-records.js";
+import { carryPrimaryReading, correctionFits, correctionInWindow, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
@@ -30,6 +30,7 @@ import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.j
 import {
   broadcastTimeline,
   clampItemTimeEdits,
+  logCountedNotKept,
   logNotAppliedByMerge,
   logOwnRemovedByMerge,
   logOrphanedItemTimeEdits,
@@ -1467,6 +1468,8 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       serviceTimelineStore.get(targetKey),
     ]);
     if (srcTl && tgtTl) {
+      // Which target run stands for each source run, before the merge renumbers them.
+      const standsFor = pairRuns(tgtTl.items, srcTl.items);
       const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       // The merged record's window: the target's start, the later end.
       const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
@@ -1478,6 +1481,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       logOrphanedItemTimeEdits(targetKey, "a merge", merged.orphaned);
       logOwnRemovedByMerge(sourceKey, targetKey, merged.ownRemoved);
       logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
+      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && (standsFor.get(r) ?? r).counted !== r.counted));
       const runs = (edits: ServiceItemTimeEdit[]) => edits.map((e) => `${e.itemId}#${e.sequence}`);
       if (merged.notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: runs(merged.notApplied) });
       const own = [...merged.orphaned, ...merged.ownRemoved];

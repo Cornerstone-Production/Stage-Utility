@@ -241,6 +241,18 @@ export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, remov
   );
 }
 
+/** Report, once per merge, the items whose counted setting on the source the
+ *  merged record does not hold. The merge keeps counted as it always has (the
+ *  target's run wins); until it can ask, the operator learns of it here. */
+export function logCountedNotKept(sourceKey: string, targetKey: string, runs: readonly ServiceTimelineItem[]): void {
+  if (runs.length === 0) return;
+  const items = [...new Set(runs.map((r) => r.title || r.itemId))];
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: the merged record does not keep the source's counted setting ` +
+      `for ${scrub(items.join(", "))}; set it again in Edit times if it should apply.`,
+  );
+}
+
 /** Report orphaned edits where they occur in a rebuild or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,
