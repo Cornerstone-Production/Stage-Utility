@@ -115,7 +115,7 @@ function isSchemeChar(c: string): boolean {
 
 /** Whether the `//` at `at` starts a URL's authority: after `scheme:`, or a bare `//`
  *  starting a word (what a cut through the scheme leaves). */
-function startsAuthority(text: string, at: number): boolean {
+function opensUrlAt(text: string, at: number): boolean {
   if (at === 0 || SPACE.has(text[at - 1]!) || PROSE_END.has(text[at - 1]!) || text[at - 1] === "(" || text[at - 1] === "=") return true;
   if (text[at - 1] !== ":") return false;
   let k = at - 2;
@@ -201,7 +201,7 @@ export function withoutUserinfo(text: string, open = false): string {
       i++;
       continue;
     }
-    if (c === "/" && text[i + 1] === "/" && startsAuthority(text, i)) {
+    if (c === "/" && text[i + 1] === "/" && opensUrlAt(text, i)) {
       wordIsUrl = true;
       const s = i + 2;
       let bEnd = s;
