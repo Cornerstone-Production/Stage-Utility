@@ -69,6 +69,7 @@ import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
+import { replyMessage } from "./reply-error.js";
 import { leftPlanService, serviceRunning, shouldRecordLive, type LeftPlanService } from "./live-service-gate.js";
 import { isStringList } from "../types/is-record.js";
 import { PCO_FAILURE_HOLD_MS, PcoReadCache } from "./pco-read-cache.js";
@@ -543,6 +544,18 @@ function readCaptionColors(stored: unknown): Record<string, string> {
     console.warn(`[settings] ${scrub(skipped.length)} saved caption color(s) are not a hex color and are left out: ${scrub(skipped.join(", "), 200)}`);
   }
   return Object.fromEntries(good);
+}
+
+/**
+ * A plan change that applied, and is followed and saved, but some of whose
+ * boards could not be read: each of those shows nothing until it is read again
+ * (StageController.whileFollowed). The routes answer it as the change it is,
+ * with the boards named (`unreadBoards`), not as a failure.
+ */
+export class BoardsNotRead extends Error {
+  constructor(readonly boards: { name: string; why: string }[]) {
+    super(`${boards.length === 1 ? "A board" : `${boards.length} boards`} could not be read: ${boards.map((b) => b.name).join(", ")}`);
+  }
 }
 
 export class StageController {
@@ -3224,7 +3237,7 @@ export class StageController {
         );
       }
       await slotsStore.saveMany([{ boardId, target: this.datedTarget(target), slots }]);
-      await this.loadBoard(boardId);
+      await this.loadBoard(boardId, { saved: true });
     }
     this.recomputeResolved();
     this.broadcast();
@@ -3307,7 +3320,7 @@ export class StageController {
 
   /** Re-read one board's rows from the store and broadcast. */
   private async refreshRawSlotsFor(boardId: string): Promise<StageState> {
-    await this.loadBoard(boardId);
+    await this.loadBoard(boardId, { saved: true });
     this.recomputeResolved();
     this.broadcast();
     return this.state;
@@ -3674,12 +3687,21 @@ export class StageController {
     await slotsStore.saveMany(writes.map((w) => ({ ...w, target: this.datedTarget(w.target) })));
     // Each board saved is read again, as a slot edit's is: a load already out
     // read it before this save, and began earlier, so this read wins over it.
-    for (const w of writes) await this.loadBoard(w.boardId);
+    // Every board saved is read again in one load, all of them made stale by
+    // the save before any is read; one that cannot be read shows nothing.
+    const unread = await this.loadBoards(writes.map((w) => w.boardId), { saved: true }).then(
+      () => null,
+      (err: unknown) => {
+        if (err instanceof BoardsNotRead) return err;
+        throw err;
+      },
+    );
     await this.loadShownBoards();
     const saved = writes.map((w) => [this.describeBoard(w.boardId), describeSlotsTarget(w.target)].join(" ")).join(", ");
     console.log(`[boards] saved ${scrub(writes.length)} board layout(s): ${scrub(saved)}`);
     this.recomputeResolved();
     this.broadcast();
+    if (unread) throw unread;
     return this.state;
   }
 
@@ -6905,8 +6927,14 @@ export class StageController {
     const pair = this.followed();
     const what = plan ? `plan ${plan.id} of type ${type?.id ?? "none"}` : `no plan of type ${type?.id ?? "none"}`;
     const failed = await this.saveFollowed(what);
-    await this.showFollowed(pair, plan);
+    // A board that could not be read is part of the change's answer; a save
+    // that failed is the worse news, and is the one thrown.
+    const shown = await this.showFollowed(pair, plan).then(
+      () => null,
+      (err: unknown) => ({ err }),
+    );
     if (failed) throw failed;
+    if (shown) throw shown.err;
   }
 
   /** The roster and boards of `pair`, each applied only while it is still
@@ -6944,52 +6972,95 @@ export class StageController {
    * load that began after this one (a slot edit's read of its board, a newer
    * roster read) is left as it is, so an older read finishing late never puts
    * back what was there before a newer one; a read that failed applies
-   * nothing and wins nothing, so an older good read still lands after it. A
-   * failure no newer success covers goes to `failed` when given, else is
-   * thrown once the rest is applied. Resolves to whether the pair held.
+   * nothing and wins nothing, so an older good read still lands after it.
+   *
+   * A failure no newer success covers goes to `failed` when given (the
+   * roster's). A board's is decided here: it keeps rows read for the pair
+   * followed (a failed re-read never blanks good rows), else, holding rows of
+   * another plan or rows made stale by a save (`saved`), it shows nothing until
+   * it is read again. Each is said on [slots] and thrown, once the rest are
+   * applied, as BoardsNotRead. Resolves to whether the pair held.
+   *
+   * `saved` names keys just written to disk: every load begun before this one
+   * read them as they were, so none of those may apply them after this.
    */
   private async whileFollowed<T>(
     pair: FollowedPair,
     domain: "board" | "roster",
     load: () => Promise<Map<string, KeyRead<T>>>,
     apply: (key: string, value: T) => void,
-    opts: { failed?: (key: string, err: unknown) => void; dropped?: (reads: Map<string, KeyRead<T>>) => void } = {},
+    opts: {
+      failed?: (key: string, err: unknown) => void;
+      dropped?: (reads: Map<string, KeyRead<T>>) => void;
+      empty?: T;
+      saved?: string[];
+    } = {},
   ): Promise<boolean> {
     const began = ++this.loadsBegun;
+    for (const key of opts.saved ?? []) {
+      this.loadedBy.set(`${domain}:${key}`, began);
+      this.loadedFor.delete(`${domain}:${key}`);
+    }
     const reads = await load();
     if (!isReadFor(pair, this.state)) {
       opts.dropped?.(reads);
       return false;
     }
-    let unhandled: { err: unknown } | null = null;
+    const followed = `${pair.serviceTypeId}:${pair.planId}`;
+    const unread: { name: string; why: string }[] = [];
     for (const [key, read] of reads) {
       const stamp = `${domain}:${key}`;
       const newer = (this.loadedBy.get(stamp) ?? 0) > began;
       if ("err" in read) {
         if (newer) continue;
-        if (opts.failed) opts.failed(key, read.err);
-        else unhandled ??= { err: read.err };
+        if (opts.failed) {
+          opts.failed(key, read.err);
+          continue;
+        }
+        const keeps = this.loadedFor.get(stamp) === followed;
+        if (!keeps && opts.empty !== undefined) {
+          apply(key, opts.empty);
+          this.loadedFor.set(stamp, followed);
+        }
+        const which = `"${this.describeBoard(key)}" (${key}) ${followed}`;
+        if (keeps) console.warn("[slots] a board could not be read again for the plan followed, so it keeps the rows it had:", scrub(which), scrubError(read.err));
+        else console.warn("[slots] a board could not be read for the plan followed, so it shows nothing until it is read again:", scrub(which), scrubError(read.err));
+        unread.push({ name: this.describeBoard(key), why: replyMessage(read.err) });
         continue;
       }
       if (newer) continue;
       this.loadedBy.set(stamp, began);
+      this.loadedFor.set(stamp, followed);
       apply(key, read.value);
     }
-    if (unhandled) throw unhandled.err;
+    if (unread.length > 0) throw new BoardsNotRead(unread);
     return true;
   }
-  /** Loads begun (whileFollowed), counted: each key remembers the one its value came from. */
+  /** Loads begun (whileFollowed), counted: each key remembers the one its value came from, and the pair it was read for. */
   private loadsBegun = 0;
   private readonly loadedBy = new Map<string, number>();
+  private readonly loadedFor = new Map<string, string>();
 
   /** One board's rows for the pair followed now, kept only while it still is. */
-  private loadBoard(boardId: string): Promise<boolean> {
+  private loadBoard(boardId: string, opts: { saved?: boolean } = {}): Promise<boolean> {
+    return this.loadBoards([boardId], opts);
+  }
+
+  /** These boards' rows for the pair followed now, in one load. `saved`: they
+   *  were just written to disk, so no read begun before this one may put their
+   *  old rows back. */
+  private loadBoards(boardIds: string[], opts: { saved?: boolean } = {}): Promise<boolean> {
     const pair = this.followed();
     return this.whileFollowed(
       pair,
       "board",
-      async () => new Map([[boardId, await keyRead(slotsStore.resolve(boardId, pair.serviceTypeId, pair.planId))]]),
+      async () => {
+        const reads = new Map<string, KeyRead<Slot[]>>();
+        for (const id of boardIds) reads.set(id, await keyRead(slotsStore.resolve(id, pair.serviceTypeId, pair.planId)));
+        return reads;
+      },
       (id, rows) => this.rawSlotsByBoard.set(id, rows),
+      { empty: [], saved: opts.saved ? boardIds : [] },
     );
   }
 
@@ -7090,6 +7161,7 @@ export class StageController {
       "board",
       () => this.readShownBoards(pair),
       (id, rows) => this.rawSlotsByBoard.set(id, rows),
+      { empty: [] },
     );
     // A board nothing shows any more is not kept.
     if (held) {

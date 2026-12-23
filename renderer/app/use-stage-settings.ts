@@ -211,8 +211,20 @@ export function useStageSettings(pinnedViewId?: string) {
   // so a swipe on a phone still scrolls (see usePointerSensors).
   const sensors = usePointerSensors();
 
+  /** A plan or service type change: made, and, when the server could not read
+   *  some boards for it (`unreadBoards`), one toast naming them. */
+  async function writePlanChange(channel: IpcChannel, payload: Record<string, unknown> | undefined, fail: string): Promise<boolean> {
+    const reply = await writeTo<StageState & { unreadBoards?: { name: string }[] }>(QUERY_KEYS.stageState, channel, payload, { fail });
+    const unread = reply?.unreadBoards ?? [];
+    if (unread.length > 0) {
+      const one = unread.length === 1;
+      toast.error(`The plan changed, but ${unread.map((b) => `"${b.name}"`).join(", ")} could not be read, so ${one ? "it shows" : "they show"} nothing until ${one ? "it is" : "they are"} read again.`);
+    }
+    return reply != null;
+  }
+
   async function handleServiceTypeChange(id: string) {
-    if (await writeState("stage:setServiceType", { id }, { fail: "Failed to set service type" })) {
+    if (await writePlanChange("stage:setServiceType", { id }, "Failed to set service type")) {
       queryClient.invalidateQueries({ queryKey: ["stage:listPlans"] });
     }
   }
@@ -222,11 +234,11 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   async function handlePlanChange(id: string) {
-    await writeState("stage:setPlan", { id }, { fail: "Failed to set plan" });
+    await writePlanChange("stage:setPlan", { id }, "Failed to set plan");
   }
 
   async function handleNextPlan() {
-    await writeState("stage:selectNextPlan", undefined, { fail: "Failed to select next plan" });
+    await writePlanChange("stage:selectNextPlan", undefined, "Failed to select next plan");
   }
 
   async function handleRefresh() {
