@@ -12,8 +12,12 @@
 //     recorded meets a target correction of that run), the merged records are
 //     deep-equal;
 //   - otherwise the only difference is corrections carried onto a target run
-//     that had none, from a source run that overlaps it in time, and that leave
-//     the run a span.
+//     that had none, from a source run that overlaps it in time (a run left
+//     open ends where its record ends), that leave the run a span inside the
+//     merged record's window.
+//
+// The pairs include runs left open, in records open (import only: History
+// refuses an open recording) and closed, and windows that differ.
 //
 // Seeded, so a failure names a pair that fails again.
 
@@ -29,52 +33,70 @@ tempDataDir("stage-merge-corrections-property-", { home: true });
 
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
-const { correctionFits, mergeItemRuns, mergeTimelineRecord } = await import("./archive/merge-records.js");
+const { correctionFits, correctionInWindow, mergeItemRuns, mergeTimelineRecord } = await import("./archive/merge-records.js");
 
 const T = Date.parse("2026-10-04T14:00:00.000Z");
 const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
 
-function generator(seed: number) {
+interface Shape {
+  /** Records still open (no end), which only an import meets: History refuses them. */
+  openRecords: boolean;
+  /** One in this many pairs is the same service seen by two machines; the rest
+   *  are unrelated recordings or a tail that starts later. */
+  sameServiceOneIn: number;
+}
+
+function generator(seed: number, shape: Shape) {
   const rnd = (n: number) => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return Math.floor((seed / 0x80000000) * n); // the high bits: an LCG's low bits cycle
   };
+  const sec = (stamp: string) => Date.parse(stamp) / 1000 - T / 1000;
   const side = (key: string, from: number, like?: ServiceTimelineItem[]): ServiceTimeline => {
     let t = from;
     const items: ServiceTimelineItem[] = like
-      // The same service seen by another machine: the same runs, a few seconds apart.
-      // Its own record may have run on past the other's end.
-      ? like.map((r) => ({ ...r, startedAt: iso(Date.parse(r.startedAt) / 1000 - T / 1000 + rnd(5)), endedAt: iso(Date.parse(r.endedAt!) / 1000 - T / 1000 + rnd(2) * rnd(60)) }))
+      // The same service seen by another machine: the same runs, a few seconds
+      // apart, its own run now and then going on past the other's end.
+      ? like.map((r) => ({ ...r, startedAt: iso(sec(r.startedAt) + rnd(5)), endedAt: r.endedAt == null ? null : iso(sec(r.endedAt) + rnd(2) * rnd(60)) }))
       : Array.from({ length: rnd(6) }, (_, i) => {
           const a = t + rnd(20);
           const b = a + 30 + rnd(300);
           t = b;
           return { itemId: "abc"[rnd(3)]!, title: "x", sequence: i, plannedLengthSec: 300, startedAt: iso(a), endedAt: iso(b), actualDurationSec: b - a };
         });
+    // A run left open: the item was still live when this record stopped.
+    const last = items[items.length - 1];
+    if (last && !like && rnd(4) === 0) Object.assign(last, { endedAt: null, actualDurationSec: null });
+    // Windows differ: a record that began a little earlier, and one that ends
+    // at its last run, a while after it, or (rarely) still open.
+    const lastEnd = Math.max(from + 60, ...items.map((i) => sec(i.endedAt ?? i.startedAt)));
+    const startedAt = iso(from - (rnd(3) === 0 ? rnd(600) : 0));
+    const endedAt = shape.openRecords && rnd(6) === 0 ? null : iso(lastEnd + (rnd(2) ? 0 : rnd(900)));
     const itemTimeEdits: ServiceItemTimeEdit[] = Array.from({ length: rnd(4) }, () => {
       // Mostly a run of its own; now and then one that names no run.
       const run = items.length && rnd(5) ? items[rnd(items.length)]! : null;
       const e: ServiceItemTimeEdit = { itemId: run?.itemId ?? "z", sequence: run?.sequence ?? 7, editedAt: iso(9000 + rnd(50)) };
-      const s = Date.parse(run?.startedAt ?? iso(from)) / 1000 - T / 1000;
-      const end = Date.parse(run?.endedAt ?? iso(from + 100)) / 1000 - T / 1000;
+      const s = sec(run?.startedAt ?? iso(from));
+      const end = sec(run?.endedAt ?? endedAt ?? iso(s + 100));
       const which = rnd(3);
-      // A start-only correction now and then close to its run's own end: on a
-      // shorter run of the same item elsewhere it would leave no span.
-      if (which !== 1) e.startedAt = iso(which === 0 && rnd(3) === 0 ? end - 1 - rnd(20) : s + rnd(3) * 10);
-      if (which !== 0) e.endedAt = iso(end - rnd(3) * 10);
+      // A start-only correction now and then close to its run's own end (on a
+      // shorter run of the item elsewhere it leaves no span), or before its
+      // record began; an end now and then past where its record ends.
+      if (which !== 1) e.startedAt = iso(which === 0 && rnd(3) === 0 ? end - 1 - rnd(20) : rnd(4) === 0 ? sec(startedAt) + 1 + rnd(30) : s + rnd(3) * 10);
+      if (which !== 0) e.endedAt = iso(rnd(4) === 0 ? end + 1 + rnd(120) : end - rnd(3) * 10);
       return e;
     });
     return {
       serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "S", seriesTitle: null,
-      serviceDate: "2026-10-04", serviceTimeId: key, serviceTimeStartsAt: iso(0), startedAt: iso(from), endedAt: iso(from + 3000),
+      serviceDate: "2026-10-04", serviceTimeId: key, serviceTimeStartsAt: iso(0), startedAt, endedAt,
       items, ...(itemTimeEdits.length ? { itemTimeEdits } : {}),
     };
   };
   return (): { target: ServiceTimeline; source: ServiceTimeline } => {
     const target = side("prop-tgt", 0);
-    // Half the time the same service from the start; half, a tail that starts later.
-    const kind = rnd(3);
-    const source = side("prop-src", kind === 2 ? 400 : 0, kind === 0 ? target.items : undefined);
+    const same = rnd(shape.sameServiceOneIn) === 0;
+    // Otherwise half the time from the start, half a tail that starts later.
+    const source = side("prop-src", same || rnd(2) ? 0 : 400, same ? target.items : undefined);
     // Now and then the source corrects a run both recorded as the target did,
     // or differently: the cases that are not one-sided.
     const te = target.itemTimeEdits ?? [];
@@ -126,8 +148,11 @@ function oneSided(target: ServiceTimeline, source: ServiceTimeline): boolean {
   return false;
 }
 
-const overlaps = (a: ServiceTimelineItem, b: ServiceTimelineItem) =>
-  Date.parse(a.startedAt) < Date.parse(b.endedAt!) && Date.parse(b.startedAt) < Date.parse(a.endedAt!);
+/** Where a run ended: its own end, or for one left open, its record's end; never for a record still open. */
+const endOf = (run: ServiceTimelineItem, rec: ServiceTimeline) =>
+  Date.parse(run.endedAt ?? rec.endedAt ?? "") || Number.POSITIVE_INFINITY;
+const overlaps = (a: ServiceTimelineItem, aRec: ServiceTimeline, b: ServiceTimelineItem, bRec: ServiceTimeline) =>
+  Date.parse(a.startedAt) < endOf(b, bRec) && Date.parse(b.startedAt) < endOf(a, aRec);
 
 /** The checks above, for one pair's merged record against its reference. */
 function judge(n: number, target: ServiceTimeline, source: ServiceTimeline, got: ServiceTimeline, ref: ServiceTimeline): "same" | "carried" {
@@ -147,16 +172,18 @@ function judge(n: number, target: ServiceTimeline, source: ServiceTimeline, got:
     const raw = target.items.find((i) => i.startedAt === onto.startedAt && i.itemId === onto.itemId);
     assert.ok(raw, `${pair}: carried onto a run the target did not record`);
     assert.ok(!refEdits.some((r) => r.sequence === e.sequence), `${pair}: carried onto a run that has its own`);
-    const from = source.items.find((i) => i.itemId === e.itemId && overlaps(i, raw) && (source.itemTimeEdits ?? []).some((s) => s.sequence === i.sequence && s.editedAt === e.editedAt));
+    const from = source.items.find((i) => i.itemId === e.itemId && overlaps(i, source, raw, target) && (source.itemTimeEdits ?? []).some((s) => s.sequence === i.sequence && s.editedAt === e.editedAt));
     assert.ok(from, `${pair}: carried from no source run at the same moment`);
     assert.ok(correctionFits(raw, e), `${pair}: carried a correction that leaves no span`);
+    // The merged record's own window: what the edit route would check it against.
+    assert.ok(correctionInWindow(got, raw, e), `${pair}: carried a correction outside the merged record's window`);
   }
   return extra.length ? "carried" : "same";
 }
 
 describe("carrying a one-sided correction changes nothing else (generated pairs)", () => {
   it("through an archive import's merge", () => {
-    const next = generator(20261223);
+    const next = generator(20261223, { openRecords: true, sameServiceOneIn: 3 });
     const seen = { same: 0, carried: 0 };
     for (let n = 0; n < 3000; n++) {
       const { target, source } = next();
@@ -169,7 +196,7 @@ describe("carrying a one-sided correction changes nothing else (generated pairs)
 
   it("through History's merge, on real stores", async (t) => {
     captureConsole(t, "log", "warn");
-    const next = generator(2026);
+    const next = generator(2026, { openRecords: false, sameServiceOneIn: 2 });
     const seen = { same: 0, carried: 0 };
     const merge = async (target: ServiceTimeline, source: ServiceTimeline) => {
       await serviceTimelineStore.upsert(target);
@@ -179,7 +206,7 @@ describe("carrying a one-sided correction changes nothing else (generated pairs)
       await serviceTimelineStore.delete(target.serviceKey);
       return out;
     };
-    for (let n = 0; n < 20; n++) {
+    for (let n = 0; n < 40; n++) {
       const { target, source } = next();
       const got = await merge(structuredClone(target), structuredClone(source));
       const ref = await merge(structuredClone(target), withoutCarry(target, source));
