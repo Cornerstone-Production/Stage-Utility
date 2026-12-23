@@ -366,12 +366,18 @@ in the backup. Saved colours and followed teams restore without it, said on a
 Each integration starts on its own at boot. One whose start throws (a bug, or
 something it read that it cannot use) does not stop the server: the others
 start, the server listens and `/log` stays reachable. Its row on the
-Integrations page shows an error, `did not start: …`, until the server restarts,
-whatever the row reports in between, and `/log` carries the reason once:
+Integrations page shows an error, `did not start: …`, whatever the row reports
+in between, and `/log` carries the reason once:
 
 ```
 [integration-manager] osc did not start: …
 ```
+
+The error stays until that integration is applied again and starts (a change to
+its settings, or switching it off and on), or the server restarts. OSC, RossTalk
+and wireless start by reading their list, so for those only a restart clears it,
+and until then a change to the list is refused with a 503 saying so: saving the
+empty list in memory would replace every stored target.
 
 Fix the cause the line names, then restart. What every page needs is not one of
 these: a failure reading settings, or starting the stage controller, still stops

@@ -448,10 +448,11 @@ class IntegrationManager {
    */
   private migrationNotes = new Map<string, string>();
   /**
-   * Integration id → why its start threw at boot. Kept until the server restarts,
-   * which is when startIntegration() runs again, and composed onto the row as an error by
-   * getStates, as migrationNotes are: a later report on the row, a list edit
-   * refreshing its summary, would otherwise paint over it.
+   * Integration id → why its start threw at boot. Composed onto the row as an
+   * error by getStates, as migrationNotes are, so a later report on the row cannot
+   * paint over it. Kept until the integration is applied again and that goes
+   * through (a config change, a switch), or for the OSC, RossTalk and wireless
+   * lists, whose start is what reads them, until the server restarts.
    */
   private startFailures = new Map<string, string>();
   /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
@@ -727,7 +728,12 @@ class IntegrationManager {
       sensource: () => this.applySensource(),
       "ross-tsl": () => this.applyRossTsl(),
     };
-    await appliers[id as ConnectionManagedId]?.();
+    const apply = appliers[id as ConnectionManagedId];
+    if (!apply) return;
+    await apply();
+    // Started now, whatever the boot's start did. The three list rows have no
+    // applier: their start reads the list, so only a restart starts them again.
+    this.startFailures.delete(id);
   }
 
   async setConfig(
@@ -1765,6 +1771,8 @@ class IntegrationManager {
         pcoHttp.configure(null, null);
         this.setConnectionState("planning-center", "disconnected", null);
       }
+      // Started now, whatever the boot's start did.
+      this.startFailures.delete("planning-center");
       return on;
     });
   }

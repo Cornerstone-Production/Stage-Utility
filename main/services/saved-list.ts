@@ -37,6 +37,16 @@ export async function pauseOwedSaves(): Promise<() => void> {
   };
 }
 
+/** An edit to a list whose start never read it: refused, since saving the list in
+ *  memory would replace the file with it. Declares 503, like an unreadable store. */
+export class ListNotLoadedError extends Error {
+  readonly status = 503;
+  constructor(noun: string) {
+    super(`the ${noun}s did not load when the server started, so no change to them is saved (it would replace what is stored); restart once the reason on /log is fixed`);
+    this.name = "ListNotLoadedError";
+  }
+}
+
 /** How an entry is taken out of service. */
 export type Withdrawal = "remove" | "disable";
 
@@ -69,8 +79,23 @@ export class SavedList<T extends { id: string; name: string }> {
    *  until it saves, not once per write that lands elsewhere. */
   private owedFailureSaid = false;
 
+  /** Set by loading() and cleared by loaded(): a start that threw in between left
+   *  the list in memory empty, not read. See ListNotLoadedError. */
+  private unread = false;
+
   constructor(private readonly opts: SavedListOptions<T>) {
     onAnyStoreSaved(() => this.saveOwed());
+  }
+
+  /** The manager's start is about to read the list from its store: until loaded(),
+   *  every edit is refused. */
+  loading(): void {
+    this.unread = true;
+  }
+
+  /** The list in memory is the store's now. */
+  loaded(): void {
+    this.unread = false;
   }
 
   /**
@@ -115,6 +140,7 @@ export class SavedList<T extends { id: string; name: string }> {
     // not clear it.
     const asked = this.seq;
     return this.queue.enqueue(async () => {
+      if (this.unread) throw new ListNotLoadedError(this.opts.noun);
       const current = this.opts.read();
       const next = await build(current);
       if (next === current) return;

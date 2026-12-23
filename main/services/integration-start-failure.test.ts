@@ -5,13 +5,17 @@
 // uncaught exception, and the process exited before it listened, on every
 // supervisor restart, so /log could not be read.
 //
-// The real server.ts in its own process (bootServer), with the OSC manager's
-// start made to throw by a preloaded module: init() cannot run in a unit test
-// (it starts the reconnect timers), and nothing stored makes a start throw
-// once the stores keep what they cannot use aside.
+// A start that threw before it read its list leaves that list empty in memory,
+// and saving it whole would replace every stored entry: an edit is refused
+// until a restart reads it, and the file is left as it was.
+//
+// The real server.ts in its own process (bootServer), with the OSC targets'
+// read made to throw by a preloaded module: only a fresh process shows the
+// server listening, and nothing stored makes a start throw once the stores keep
+// what they cannot use aside.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,19 +25,25 @@ import { bootServer } from "./fixtures/boot-server.js";
 const PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "throwing-start.ts");
 const dir = mkdtempSync(path.join(tmpdir(), "stage-start-failure-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
+const TARGETS = [
+  { id: "11111111-1111-4111-8111-111111111111", name: "Desk", enabled: false, offMeansOff: true, config: { host: "192.0.2.10", port: 53000 } },
+  { id: "33333333-3333-4333-8333-333333333333", name: "Media", enabled: false, offMeansOff: true, config: { host: "192.0.2.11", port: 53000 } },
+];
+writeFileSync(path.join(dir, "osc-targets.json"), JSON.stringify(TARGETS, null, 2));
 
 type Row = { id: string; connection: string; message: string | null };
 
-it("an integration whose start throws is its row's error, said once, and the server listens", { timeout: 300_000 }, async () => {
+it("an integration whose start throws is its row's error, said once, refuses edits, and the server listens", { timeout: 300_000 }, async () => {
   const rows: Row[][] = [];
+  const refused = { status: 0, text: "" };
   const booted = await bootServer(dir, 120_000, undefined, {
     preload: PRELOAD,
     whileUp: async (port) => {
       const states = async () => ((await (await fetch(`http://127.0.0.1:${port}/api/integrations`)).json()) as { states: Row[] }).states;
       rows.push(await states());
-      // A list edit refreshes the row's summary: the failure must outlast it.
       const added = await fetch(`http://127.0.0.1:${port}/api/osc/targets`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Added" }) });
-      assert.ok(added.ok, `adding a target answered ${added.status}`);
+      refused.status = added.status;
+      refused.text = await added.text();
       rows.push(await states());
     },
   });
@@ -44,6 +54,9 @@ it("an integration whose start throws is its row's error, said once, and the ser
   assert.match(said[0]!, /boom\\n\[osc\] forged line/);
   assert.equal(lines.filter((l) => l.startsWith("[osc] forged")).length, 0, "the failure's text forged a line");
   assert.ok(lines.some((l) => l.startsWith("[integration-manager] init complete")), "the integrations after it did not start");
+  assert.equal(refused.status, 503, `adding a target to the unread list answered ${JSON.stringify(refused)}`);
+  assert.match(refused.text, /did not load when the server started/);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "osc-targets.json"), "utf8")), TARGETS, "an edit to the unread list replaced the stored targets");
   for (const [i, states] of rows.entries()) {
     const osc = states.find((s) => s.id === "osc");
     assert.equal(osc?.connection, "error", `read ${i + 1}: ${JSON.stringify(osc)}`);

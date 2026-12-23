@@ -133,6 +133,7 @@ class OscManager {
 
   async init(): Promise<void> {
     console.log("[osc] init");
+    this.saved.loading();
     const settings = await settingsStore.load();
     this.feedbackPort = settings.oscFeedbackPort ?? 9000;
     const loaded = await oscStore.load();
@@ -140,6 +141,7 @@ class OscManager {
     if (unreadable) console.warn(`[osc] could not tell which targets osc-targets.json switches on: ${scrubCause(unreadable)}`);
     const cfgs = await this.bridgeBeta4(settings, loaded, switchedOn);
     this.targets = cfgs.map(idleTarget);
+    this.saved.loaded();
     this.ensureSendSocket();
     this.reapply();
     this.bindFeedback();

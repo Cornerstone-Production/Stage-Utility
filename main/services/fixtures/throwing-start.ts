@@ -1,9 +1,10 @@
 // throwing-start.ts — loaded before server.ts by bootServer's `preload`: the OSC
-// manager's start throws, as a bug in it would, with a newline in its message
-// to show the line it is said on cannot forge another.
+// targets cannot be read when the OSC manager starts, as a bug in reading them
+// would, with a newline in the message to show the line it is said on cannot
+// forge another. The manager's own start runs up to that read.
 
-import { oscManager } from "../osc-manager.js";
+import { oscStore } from "../osc-store.js";
 
-oscManager.init = async () => {
+oscStore.load = async () => {
   throw new Error("boom\n[osc] forged line");
 };

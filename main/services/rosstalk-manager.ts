@@ -93,8 +93,10 @@ class RossTalkManager {
   });
 
   async init(): Promise<void> {
+    this.saved.loading();
     const saved = await rosstalkTargets.load();
     this.targets = saved.map(idleTarget);
+    this.saved.loaded();
     this.simulate = (await rosstalkSettings.load()).simulate !== false;
     this.reapply();
   }

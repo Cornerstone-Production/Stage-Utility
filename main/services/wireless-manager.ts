@@ -89,6 +89,7 @@ class WirelessManager {
 
   async init(): Promise<void> {
     console.log("[wireless] init");
+    this.saved.loading();
     const settings = await settingsStore.load();
     // Not written back: the operator's saved value stays until they set one.
     const saved = settings.wirelessMeterRateMs;
@@ -126,6 +127,7 @@ class WirelessManager {
         };
       }),
     );
+    this.saved.loaded();
 
     // Use all providers' credential keys because a provider switch can leave cleartext under a schema without a password field.
     const legacy = configs.filter((cfg) => allCredentialKeys().some((k) => cfg.config[k]));
