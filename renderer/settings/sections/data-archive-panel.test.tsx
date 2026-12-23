@@ -325,3 +325,33 @@ test("a stopped replace that left services unwritten says to choose Replace mine
     /Import done: replaced 1, but 1 raw sample file was not imported, nor the records of 1 service: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again and choose Replace mine again to bring them in\./,
   );
 });
+
+// A failed write under Replace mine over a file this machine had leaves its own
+// copy, and the retry takes the service for identical (archive-bundle.test.ts).
+test("a failed write under Replace mine says a file this machine had keeps its own copy", async () => {
+  stubWith(PLAN, {
+    added: [],
+    merged: [],
+    replaced: ["a", "b"],
+    gapsRepaired: [],
+    gapRepairFailed: null,
+    rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }],
+  });
+  await pickFile();
+  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  await settle();
+  await settle();
+  assert.match(
+    document.body.textContent ?? "",
+    /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./,
+  );
+});
+
+test("a failed write under Merge does not say a file keeps its own copy", async () => {
+  const text = await mergeWith([{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }]);
+  assert.match(text, /Check disk space, then import again — keep the file\./);
+  assert.doesNotMatch(text, /keeps its own copy/);
+});

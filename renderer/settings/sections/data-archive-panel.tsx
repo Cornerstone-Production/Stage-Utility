@@ -243,6 +243,10 @@ export function DataArchivePanel() {
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
             `(${failed[0].reason}). The services are here; their samples are not. Check disk space, ` +
             `then import again — keep the file.` +
+            // A replaced service's records now match the archive's, so a retry
+            // takes it for identical and fills only what is missing: a file
+            // this machine already had keeps its own copy.
+            (choice === "replace" ? " A file this machine already had keeps its own copy; importing again brings in only the files missing here." : "") +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +

@@ -103,7 +103,10 @@ What happens then depends on where the merge or import has got:
   differs is not written, so a stopped Merge or Replace is not finished by it.
   A raw file whose write *failed* is different: the service's records land,
   so History shows it, and a retry brings that file in only if it is missing
-  here, not if it is there with this machine's older copy.
+  here, not if it is there with this machine's older copy (the panel says so
+  after a failed **Replace mine**). Choosing the file again after a stop lists
+  each service it left unwritten as the first time did, new or recorded
+  differently.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
   without leaving the file half-merged, so no row is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
