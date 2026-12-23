@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import { availableCount, retryHeld } from "@main/services/update/availability";
+import { autoApplyWaitSentence, availableCount, retryHeld } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
@@ -831,6 +831,11 @@ export function UpdatesPanel({
         {show("update-window") && drawsWindowRow(s, autoUpdate) && autoUpdateWindow ? (
           <p className="text-caption1 text-warn-11" data-auto-update-window>
             {windowedSchedule(autoUpdateWindow, timeZone)}
+          </p>
+        ) : null}
+        {show("update-mode") && drawsWindowRow(s, autoUpdate) && s?.autoApplyBlocked ? (
+          <p className="text-caption1 text-warn-11" data-auto-apply-blocked={s.autoApplyBlocked.why}>
+            {autoApplyWaitSentence(s.autoApplyBlocked)}
           </p>
         ) : null}
         {children}

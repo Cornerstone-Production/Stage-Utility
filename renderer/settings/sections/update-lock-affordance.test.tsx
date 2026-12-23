@@ -576,3 +576,17 @@ describe("a newer tag with no published release", () => {
     assert.match(document.body.textContent ?? "", /Up to date/);
   });
 });
+
+// Whatever holds automatic updates is said in one sentence with what clears it, while
+// an automatic mode is on: the schedule never stops silently.
+describe("automatic updates that wait", () => {
+  test("say why and what clears it, in an automatic mode only", async () => {
+    const blocked = { why: "record" } as const;
+    await mount({ restartPending: false, autoApplyBlocked: blocked }, { autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } });
+    assert.ok((document.body.textContent ?? "").includes("Automatic updates wait: the record of past updates could not be read and was set aside. The next update you start here resumes them."), document.body.textContent ?? "");
+    assert.equal(button("Update now").disabled, false, "the operator's own update is held by it");
+    cleanup();
+    await mount({ restartPending: false, autoApplyBlocked: blocked });
+    assert.doesNotMatch(document.body.textContent ?? "", /Automatic updates wait/, "said with automatic updates off");
+  });
+});

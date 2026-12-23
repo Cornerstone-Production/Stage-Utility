@@ -143,7 +143,7 @@ export class CheckoutCheck {
     // hand run with STAGE_UPDATE_ALLOW_UNSIGNED moves HEAD too, and is not offered.
     // What protects the install is the update itself: scripts/update-gate.ts and
     // scripts/verify-release.ts refuse a release without a verified signed manifest
-    // on every apply. The schedule never applies it either (retryHeld).
+    // on every apply. The schedule never applies it either (Updater.autoApplyRefusal).
     const unpublishedTag = releases ? await this.confirmNewest(reads, allTags, branch, currentTag) : null;
     const attempted = this.io.attempted();
     const tags = allTags.filter((t) => this.published.has(t) || this.foundByTag.has(t) || t === currentTag || (t === headTag && t === attempted));

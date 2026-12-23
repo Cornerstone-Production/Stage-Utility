@@ -745,7 +745,7 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
-    // The schedule never gets here with a release that failed (retryHeld), so this is the operator's Try again.
+    // The schedule never gets here with a release that failed (Updater.autoApplyRefusal), so this is the operator's Try again.
     const failed = this.getStatus().failedUpdate;
     if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
     const previous = await this.recordAttempt(tag, new Date().toISOString(), await this.isCheckout());
