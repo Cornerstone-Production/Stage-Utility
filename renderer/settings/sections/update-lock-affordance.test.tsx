@@ -585,7 +585,9 @@ describe("a newer tag with no published release", () => {
 });
 
 // Whatever holds automatic updates is said in one sentence with what clears it, while
-// an automatic mode is on: the schedule never stops silently.
+// an automatic mode is on: the schedule never stops silently. Where it sits (its inset
+// lined up with the rows above it) is checked in a browser, not here: jsdom loads no
+// stylesheet.
 describe("automatic updates that wait", () => {
   test("say why and what clears it, in an automatic mode only", async () => {
     const blocked = { why: "record" } as const;

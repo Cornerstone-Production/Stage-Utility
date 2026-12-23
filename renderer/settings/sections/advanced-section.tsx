@@ -788,7 +788,7 @@ export function UpdatesPanel({
         )}
 
         {show("update-mode") && autoUpdate.mode === "auto-install" ? (
-          <p className="text-caption1 text-fg-muted">
+          <p className="px-4 py-2 text-caption1 text-fg-muted">
             The new build is applied in the window and then waits. Displays keep running the old one
             until you press Restart, so an update can land on Saturday and be taken on Monday.
           </p>
@@ -830,12 +830,12 @@ export function UpdatesPanel({
           </Field>
         ) : null}
         {show("update-window") && drawsWindowRow(s, autoUpdate) && autoUpdateWindow ? (
-          <p className="text-caption1 text-warn-11" data-auto-update-window>
+          <p className="px-4 py-2 text-caption1 text-warn-11" data-auto-update-window>
             {windowedSchedule(autoUpdateWindow, timeZone)}
           </p>
         ) : null}
         {show("update-mode") && drawsWindowRow(s, autoUpdate) && s?.autoApplyBlocked ? (
-          <p className="text-caption1 text-warn-11" data-auto-apply-blocked={s.autoApplyBlocked.why}>
+          <p className="px-4 py-2 text-caption1 text-warn-11" data-auto-apply-blocked={s.autoApplyBlocked.why}>
             {autoApplyWaitSentence(s.autoApplyBlocked)}
           </p>
         ) : null}
