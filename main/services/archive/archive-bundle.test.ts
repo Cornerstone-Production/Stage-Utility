@@ -809,3 +809,24 @@ test("a directory entry in the zip is neither counted as a missing file nor writ
   delete entries[`archive/${dirName}/`];
   assert.equal(plan.identicalMissingFiles, (await inspectArchive(zipSync(entries))).identicalMissingFiles);
 });
+
+test("a manifest that lists a service twice counts its missing file once", async () => {
+  const key = "st1:pTwice:t1";
+  const dirName = "2026-11-11_st1-pTwice-t1";
+  await splHistoryStore.upsert(record(key, "2026-11-11"));
+  const dir = await writeRaw(dirName, "at,db\n2026-11-11T09:00:00.000Z,80\n");
+  const entries = unzipSync(await buildArchive());
+  const manifest = JSON.parse(new TextDecoder().decode(entries["manifest.json"]!)) as { services: { serviceKey: string }[] };
+  const once = manifest.services.find((s) => s.serviceKey === key)!;
+  manifest.services.push({ ...once });
+  entries["manifest.json"] = strToU8(JSON.stringify(manifest));
+  const twice = zipSync(entries);
+  await fs.rm(path.join(dir, "spl.csv"));
+  manifest.services.pop();
+  entries["manifest.json"] = strToU8(JSON.stringify(manifest));
+
+  const counted = (await inspectArchive(twice)).identicalMissingFiles;
+  assert.equal(counted, (await inspectArchive(zipSync(entries))).identicalMissingFiles, "the twice-listed service is counted twice");
+  const res = await importArchive(twice);
+  assert.deepEqual(res.filled.filter((k) => k === key), [key]);
+});

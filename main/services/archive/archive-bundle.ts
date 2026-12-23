@@ -617,11 +617,13 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
   }
   // An open one is in openServices already, as left out.
-  let identicalMissingFiles = 0;
+  // A Set: a manifest may list a service twice, and the import fills it once.
+  const missingFiles = new Set<string>();
   for (const s of present) {
     const open = openServices.some((o) => o.serviceKey === s.serviceKey);
-    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) identicalMissingFiles++;
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) missingFiles.add(s.serviceKey);
   }
+  const identicalMissingFiles = missingFiles.size;
 
   return {
     manifest,
