@@ -479,6 +479,7 @@ test("a merge whose write tears leaves this box's own CSV whole", async () => {
   });
 
   assert.ok(res.rawFilesFailed.some((f) => f.file.endsWith("spl.csv") && /ENOSPC/.test(f.reason)), JSON.stringify(res.rawFilesFailed));
+  assert.ok(res.rawFilesFailed.every((f) => f.keptHere === true), "the file this machine had is not marked as kept");
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the rows this box recorded survived the failed write");
   assert.deepEqual((await fs.readdir(dir)).filter((n) => n.endsWith(".tmp")), [], "no scratch file left beside it");
 });
@@ -638,6 +639,7 @@ test("a raw file whose write failed is brought in by the next import, and the on
   assert.ok(first.added.includes(key), JSON.stringify(first));
   assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
   assert.ok(!first.rawFilesFailed[0]!.stopped);
+  assert.ok(!first.rawFilesFailed[0]!.keptHere, "a file that was not here is marked as kept");
   assert.ok(await splHistoryStore.get(key), "the records did not land");
   await assert.rejects(fs.stat(file), /ENOENT/, "the torn write left a file behind");
   // The preview counts it, so the panel offers the import that brings it in.
@@ -684,6 +686,7 @@ test("Replace mine whose raw write failed over a file here leaves this machine's
   );
   assert.ok(first.replaced.includes(key), JSON.stringify(first));
   assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  assert.equal(first.rawFilesFailed[0]!.keptHere, true, "the file this machine had is not marked as kept");
   assert.equal((await splHistoryStore.get(key))!.planTitle, "Archived", "the records were not replaced");
   assert.equal(await fs.readFile(file, "utf8"), mine);
 
@@ -692,4 +695,62 @@ test("Replace mine whose raw write failed over a file here leaves this machine's
   assert.deepEqual(second.rawFilesFailed, []);
   assert.ok(second.skipped.includes(key), JSON.stringify(second));
   assert.equal(await fs.readFile(file, "utf8"), mine, "the known gap closed: update the panel's failed-write sentence and docs/data-archive.md");
+});
+
+// ── keptHere: which failed writes left this machine's own file ──
+//
+// The panel says "keeps its own copy" (Replace mine) or "holds this machine's
+// rows only" (Merge) only for a failed write over a file that was here. A
+// file that was not here is simply missing, and importing again fills it.
+
+/** A record and a spl.csv for `key`, archived; then `after` shapes this machine. */
+async function failedWrite(
+  key: string,
+  date: string,
+  mode: "skip" | "merge" | "replace",
+  after: (dir: string) => Promise<void>,
+): Promise<Awaited<ReturnType<typeof importArchive>>> {
+  const dirName = `${date}_${key.replaceAll(":", "-")}`;
+  await splHistoryStore.upsert(record(key, date, "Archived"));
+  const dir = await writeRaw(dirName, `at,db\n${date}T09:00:00.000Z,80\n`);
+  const zip = await buildArchive();
+  await after(dir);
+  let res!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      res = await importArchive(zip, { mode });
+    }),
+  );
+  assert.deepEqual(res.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  return res;
+}
+
+test("a failed write of a new service's file, an identical service's fill, or a merged service's absent file is not marked kept", async () => {
+  // New: neither record nor file here.
+  const fresh = await failedWrite("st1:pKeptNew:t1", "2026-11-02", "merge", async (dir) => {
+    await splHistoryStore.delete("st1:pKeptNew:t1");
+    await fs.rm(dir, { recursive: true });
+  });
+  // Identical: the record here, the file not.
+  const fill = await failedWrite("st1:pKeptFill:t1", "2026-11-03", "merge", async (dir) => {
+    await fs.rm(path.join(dir, "spl.csv"));
+  });
+  // Differing, merged: no such file here yet.
+  const merged = await failedWrite("st1:pKeptMerged:t1", "2026-11-04", "merge", async (dir) => {
+    await splHistoryStore.upsert(record("st1:pKeptMerged:t1", "2026-11-04", "Mine"));
+    await fs.rm(path.join(dir, "spl.csv"));
+  });
+  assert.ok(merged.merged.includes("st1:pKeptMerged:t1"), JSON.stringify(merged));
+  for (const res of [fresh, fill, merged]) assert.equal(res.rawFilesFailed[0]!.keptHere, undefined, JSON.stringify(res.rawFilesFailed));
+});
+
+test("a failed write over a file this machine has is marked kept, under Merge and under Replace mine", async () => {
+  for (const mode of ["merge", "replace"] as const) {
+    const key = `st1:pKeptOver-${mode}:t1`;
+    const res = await failedWrite(key, mode === "merge" ? "2026-11-05" : "2026-11-06", mode, async (dir) => {
+      await splHistoryStore.upsert(record(key, mode === "merge" ? "2026-11-05" : "2026-11-06", "Mine"));
+      await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-11-05T09:05:00.000Z,91\n");
+    });
+    assert.equal(res.rawFilesFailed[0]!.keptHere, true, `${mode}: ${JSON.stringify(res.rawFilesFailed)}`);
+  }
 });

@@ -200,9 +200,10 @@ export interface ImportResult {
   /** Raw archive files this import could not write, with the reason: a failure
    *  here must not abort the import, which goes on to the records, nor be
    *  invisible. `stopped` marks a file left out because the import stopped at
-   *  its deadline (IMPORT_STOPPED), not because its write failed. Empty on a
-   *  clean import. */
-  rawFilesFailed: { file: string; reason: string; stopped?: true }[];
+   *  its deadline (IMPORT_STOPPED), not because its write failed. `keptHere`
+   *  marks a failed write over a file this machine already had, which keeps
+   *  its own copy; one without it is missing here. Empty on a clean import. */
+  rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
   /** Services it would have added, merged or replaced whose raw files the stop
    *  left out: their records were not written either, so importing again in
    *  the same mode redoes each whole. In none of the four lists above. */
@@ -957,6 +958,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 // From the read of the file here to its rename, a row let in would be written over.
                 sampleArchive.beginWrite(dest);
                 attempted.add(name);
+                // Under the hold: a write that fails leaves this file as it was (atomicWrite).
+                const keptHere = await fileExists(dest);
                 try {
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
                   if (!isTouched) filled++;
@@ -966,7 +969,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
                   // format string (a `%s` would consume the reason).
                   console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
+                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
                 } finally {
                   sampleArchive.endWrite();
                 }

@@ -645,7 +645,7 @@ it left out with it; see
 is in none of the other four lists. `stoppedServices` lists the services an
 import stopped at its deadline left with raw files unwritten: their records were not written
 either, and they too are in none of the four lists.
-`rawFilesFailed` names archive members it could not write, and
+`rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
 `itemTimeEditsDropped` names per service any item time corrections whose run
 lost the merge — the local run wins, so the correction describing the run that
 did not survive goes with it. Both are empty on a clean import. `gapsRepaired`

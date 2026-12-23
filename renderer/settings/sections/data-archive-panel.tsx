@@ -75,7 +75,8 @@ interface ImportOutcome {
   /** Left out whole because their recording is open. */
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
-  rawFilesFailed?: { file: string; reason: string; stopped?: true }[];
+  /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
+  rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
   /** Services the stop left unwritten, records included: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
@@ -219,6 +220,9 @@ export function DataArchivePanel() {
       // full card every raw write fails and the samples behind these services are
       // simply absent, which nothing else would ever tell the operator.
       const failed = (body.rawFilesFailed ?? []).filter((f) => !f.stopped);
+      // A failed write over a file that was here: the two sentences below are
+      // about such a file. One that was not here is missing, and the retry fills it.
+      const kept = failed.some((f) => f.keptHere);
       // Left out because the disk was too slow and the import stopped: nothing
       // is wrong with the disk's space, and importing again brings them in.
       const stopped = (body.rawFilesFailed ?? []).length - failed.length;
@@ -253,11 +257,11 @@ export function DataArchivePanel() {
             // A replaced service's records now match the archive's, so a retry
             // takes it for identical and fills only what is missing: a file
             // this machine already had keeps its own copy.
-            (choice === "replace" ? " A file this machine already had keeps its own copy; importing again brings in only the files missing here." : "") +
+            (kept && choice !== "merge" ? " A file this machine already had keeps its own copy; importing again brings in only the files missing here." : "") +
             // A merged service's records land merged; the file that failed
             // keeps this machine's rows, and a retry whose merged record equals
             // the archive's fills only missing files.
-            (choice === "merge"
+            (kept && choice === "merge"
               ? " A file that failed holds this machine's rows only: the archive's rows for it are still in the archive file, and Rebuild from raw for that service would drop them from its record."
               : "") +
             stopNote +
