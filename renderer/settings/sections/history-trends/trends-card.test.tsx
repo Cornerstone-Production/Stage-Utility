@@ -1059,6 +1059,26 @@ describe("right-clicking to hide a service type", () => {
     assert.ok(entry, "hiding everything left no way back on the page at all");
     assert.equal(restored, 2, "Show all brought back only some of them");
   });
+
+  test("a type's tick in the menu hides it, and the same tick, picked again, brings it back", async () => {
+    // Each pick reads the hidden list as it stood when the menu was built, so a
+    // menu that kept an older list would hide it twice and never show it.
+    const view = await renderCard(twoTypes());
+    const tileShown = () => view.container.querySelector('[data-trend-tile="evening"]') != null;
+    await rightClick(view.container.querySelector('[data-trend-tile="weekend"]')!);
+    const tickedBefore = [...document.querySelectorAll("[role='menu'] button")].map((b) => b.textContent?.trim());
+    const first = await pickMenu("evening");
+    const afterHide = tileShown();
+    await rightClick(view.container.querySelector('[data-trend-tile="weekend"]')!);
+    const second = await pickMenu("evening");
+    const afterShow = tileShown();
+    view.unmount();
+
+    assert.ok(tickedBefore.includes("evening"), `no tick for the type: ${tickedBefore.join(", ")}`);
+    assert.ok(first && second, "the tick could not be clicked");
+    assert.equal(afterHide, false, "the first pick did not hide the type");
+    assert.equal(afterShow, true, "the second pick did not bring it back");
+  });
 });
 
 describe("while the page's history is still arriving", () => {
