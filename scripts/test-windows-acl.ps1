@@ -1158,15 +1158,24 @@ function Move-StateDirAside([string]$From, [string]$To) {
     [IO.File]::WriteAllText($racer, @'
 param([string]$StateDir, [string]$Out, [string]$Stop, [string]$Pause, [string]$Ack, [string]$Phase, [string]$Rounds)
 $ErrorActionPreference = 'SilentlyContinue'
-Add-Content -LiteralPath $Out -Value "started as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+# The test reads this log while the loop writes it, and the test's read can hold the
+# file for a moment. A line whose write loses that moment must be written again: with
+# errors silenced a lost line is gone for good, and the test would read a racer that
+# never noted it, or never stopped, as one that did not.
+function Append([string]$Line) {
+  for ($try = 1; $try -le 100; $try++) {
+    try { [IO.File]::AppendAllText($Out, $Line + "`r`n"); return $true } catch { Start-Sleep -Milliseconds 50 }
+  }
+  return $false
+}
+[void](Append "started as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)")
 $label = ''
 $seen = @{}
 $round = 0
 # Each thing once a phase: a line per attempt would slow the loop that must win a.
 function Note([string]$Text) {
   if ($seen.ContainsKey($Text)) { return }
-  $seen[$Text] = $true
-  Add-Content -LiteralPath $Out -Value "${label}: $Text"
+  if (Append "${label}: $Text") { $seen[$Text] = $true }
 }
 function Why($Err) {
   $e = $Err.Exception
@@ -1199,7 +1208,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
   $round++
   try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { }
 }
-Add-Content -LiteralPath $Out -Value 'stopped'
+[void](Append 'stopped')
 '@)
     # Lets the racing process in once the installer has written the token into a
     # state folder it made: a new one, and with $Asides folders moved aside by then.
@@ -1235,10 +1244,19 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       param([string]$label)
       return @((Read-Text $out) -split "\r?\n" | Where-Object { $_.StartsWith("${label}: ") } | ForEach-Object { $_.Substring($label.Length + 2) })
     }
+    # The racing process rewrites its counter in place, so a read can land between its
+    # truncating the file and writing the number: empty or cut short is read again,
+    # never taken as a count of nothing. A counter that names another phase, or does
+    # not exist yet, is a real 0.
     $roundsIn = {
       param([string]$label)
-      if ((Read-Text $rounds) -match ('^' + [regex]::Escape($label) + ' (\d+)$')) { return [int]$Matches[1] }
-      return 0
+      for ($try = 1; $try -le 50; $try++) {
+        $text = Read-Text $rounds
+        if ($text -match ('^' + [regex]::Escape($label) + ' (\d+)$')) { return [int]$Matches[1] }
+        if ($text -match '^\S+ \d+$' -or -not (Test-Path -LiteralPath $rounds)) { return 0 }
+        Start-Sleep -Milliseconds 20
+      }
+      throw "the racing process's round counter never read whole: '$text'"
     }
     # Whether the state folder is wholly the installer's, as it is when the racing
     # process got back in too late to matter: it and its token locked, it and
@@ -1275,9 +1293,15 @@ Add-Content -LiteralPath $Out -Value 'stopped'
         Remove-Job -Job $watch -Force
       }
       $last.Exit = $run.Exit
+      # The racing process is told to stop only once the test has seen it attempt
+      # three more rounds after the install ended, so that this holds however slowly
+      # the runner lets it go round. It is waited for, not hoped for: only a racing
+      # process that has stopped making attempts runs out the wait, and that is a
+      # failure of the race, never of how long it took.
       $after = & $roundsIn $label
-      $deadline = (Get-Date).AddSeconds(30)
-      while ((& $roundsIn $label) -lt $after + 3 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      $final = $after
+      $deadline = (Get-Date).AddSeconds(120)
+      while ($final -lt $after + 3 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100; $final = & $roundsIn $label }
       if ($run.Exit -ne 0) { Write-Output $run.Output }
       Test-That ($run.Exit -eq 0) "M ${label}: the install, with the racing process held back, ended (exit $($run.Exit))"
       Test-That ($how -eq 'let in') "M ${label}: the racing process was let in once the installer had made the token ($how)"
@@ -1292,7 +1316,7 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       }
       $log = & $noted $label
       Write-Output "M ${label}: the racing process: $($log -join '; ')"
-      Test-That ((& $roundsIn $label) -ge $after + 3) "M ${label}: the racing process went on for three rounds after the install ended ($after, then $(& $roundsIn $label))"
+      Test-That ($final -ge $after + 3) "M ${label}: the race was real: the racing process went on for three rounds after the install ended ($after, then $final)"
       Test-That ($log -contains 'token: UnauthorizedAccessException') "M ${label}: the racing process tried the token and was refused"
       Test-That ($log -contains 'open planted: UnauthorizedAccessException') "M ${label}: the racing process tried to create a file in the state folder and was refused"
       $got = @($log | Where-Object { $_ -in @('made the state folder', 'read the token') -or $_ -like 'opened *' })
@@ -1363,8 +1387,9 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       }
     } finally {
       [IO.File]::WriteAllText($stop, '')
-      $deadline = (Get-Date).AddSeconds(20)
+      $deadline = (Get-Date).AddSeconds(60)
       while ($started -and -not ((Read-Text $out) -match 'stopped') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+      $taskState = if ($started) { "$((Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).State); last result $((Get-ScheduledTaskInfo -TaskName $task -ErrorAction SilentlyContinue).LastTaskResult)" } else { 'never started' }
       if (Test-Path -LiteralPath $pause) { Remove-Item -LiteralPath $pause -Force }
       if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
@@ -1372,7 +1397,7 @@ Add-Content -LiteralPath $Out -Value 'stopped'
       }
       $log = Read-Text $out
       # Only a racer that ran until told to stop proves anything by not reading it.
-      Test-That ($started -and $log -match 'stopped') 'M: the racing process ran until the installs were done'
+      Test-That ($started -and $log -match 'stopped') "M: the racing process ran until the installs were done (task $taskState; log ends: $((($log -split "\r?\n") | Select-Object -Last 3) -join ' | '))"
       Test-That ($log -notmatch 'read the token') 'M: the racing account never read the token'
       Clear-KioskInstall
       Remove-LocalUser -Name $Hostile
