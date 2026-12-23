@@ -69,11 +69,13 @@ export function keepUnreadableEntries<E>(filename: string, tag: string, problem:
         if (why === null) value.push(entry);
         else kept.push({ at, entry, why });
       });
-      const named = kept.map(({ at, entry, why }) => `entry ${at + 1}${entryLabel(entry)}: ${why}`).join("; ");
-      if (named !== said && kept.length > 0) {
-        console.warn(`[${scrub(tag)}] ${scrub(filename)}: skipped ${scrub(kept.length)} entry(s) no reader can use, and kept them in the file as they are: ${scrub(named, 1000)}`);
+      // Said once per set of entries, not per place: a save that moves one (the
+      // list around it shortened) and the read after it are the same news.
+      const print = JSON.stringify(kept.map(({ entry, why }) => `${JSON.stringify(entry)} ${why}`).sort());
+      if (print !== said && kept.length > 0) {
+        console.warn(`[${scrub(tag)}] ${scrub(filename)}: skipped ${scrub(kept.length)} entry(s) no reader can use, and kept them in the file as they are: ${scrub(describeKept(kept), 1000)}`);
       }
-      said = named;
+      said = print;
       return kept.length === 0 ? { value: parsed, kept: undefined } : { value, kept: kept.map(({ at, entry }) => ({ at, entry })) };
     },
     join(value, kept) {
@@ -114,6 +116,12 @@ export function keepUnreadableEntriesIn<T extends object>(filename: string, tag:
       return out;
     },
   };
+}
+
+/** `entry 2 (id "x", "Name"): no config; …`: each entry a list keeps aside, as the
+ *  store's line and a restore's reply name it. */
+export function describeKept(kept: readonly { at: number; entry: unknown; why: string }[]): string {
+  return kept.map(({ at, entry, why }) => `entry ${at + 1}${entryLabel(entry)}: ${why}`).join("; ");
 }
 
 /** ` (id "x", "Name")` for an entry with a text id or name, else nothing. */
@@ -165,6 +173,9 @@ export class DataStore<T> {
   private filePath: string | null = null;
   // What options.keep took out of the last file read, written back on each save.
   private kept: unknown = undefined;
+  // Whether `kept` is what the file holds: false until a read has looked, so a
+  // save made before any read looks first rather than drop what it never saw.
+  private keptKnown = false;
   private writes = new WriteQueue();
   // Told after every write that landed. See onSaved().
   private savedListeners: ((previous: T | null, next: T) => void)[] = [];
@@ -208,6 +219,7 @@ export class DataStore<T> {
     }
     // A failure throws with the cache untouched: readers go on seeing what is on
     // disk, and the caller sees the error.
+    if (this.options.keep && !this.keptKnown) await this.readKept();
     const previous = this.cache;
     this.writesBegun++;
     this.writing++;
@@ -274,6 +286,7 @@ export class DataStore<T> {
       this.readFailure = null;
     }
     if (raw === null) {
+      this.forgetKept();
       this.cache = this.defaultValue;
       return this.cache;
     }
@@ -298,6 +311,7 @@ export class DataStore<T> {
       corrupt = `could not be parsed (corrupt${at})`;
     }
     if (corrupt !== null) {
+      this.forgetKept();
       // Install defaults before awaiting quarantine so a concurrent save can replace them.
       this.corruptLoad = true;
       this.cache = this.defaultValue;
@@ -341,9 +355,42 @@ export class DataStore<T> {
       const { value, kept } = this.options.keep.split(parsed);
       parsed = value;
       this.kept = kept;
+      this.keptKnown = true;
     }
     this.cache = this.options.normalize ? this.options.normalize(parsed) : parsed;
     return this.cache;
+  }
+
+  /** The file is gone or set aside: nothing of it is held to write back. */
+  private forgetKept(): void {
+    this.kept = undefined;
+    this.keptKnown = true;
+  }
+
+  /**
+   * What the file holds that `keep` sets aside, for a save made before any read
+   * (writeRaw): read in the write queue, so nothing lands between. A file that is
+   * not there, or does not parse as the kind this store keeps, holds nothing to
+   * keep; one that cannot be read is left to the write, which fails on it too.
+   */
+  private async readKept(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(await this.getFilePath(), "utf-8");
+    } catch (err) {
+      if (isNotFound(err)) this.forgetKept();
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = parseJson(raw, this.filename);
+    } catch {
+      return this.forgetKept();
+    }
+    const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+    if (!kinds.includes("other") && !kinds.includes(jsonKind(parsed))) return this.forgetKept();
+    this.kept = this.options.keep!.split(parsed as T).kept;
+    this.keptKnown = true;
   }
 
   /** Record a failed read, saying so once per run of failures rather than on

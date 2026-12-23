@@ -53,7 +53,7 @@ const { viewsStore } = await import("./views-store.js");
 const { barConfigStore } = await import("./bar-config-store.js");
 const { restoreCheckFor } = await import("./stores.js");
 const { messagesStore } = await import("./messages-store.js");
-const { keepUnreadableEntries } = await import("./data-store.js");
+const { DataStore, keepUnreadableEntries } = await import("./data-store.js");
 
 describe("views.json entries that are not views", () => {
   test("are left out of what a load serves, and written back by a save", async (t) => {
@@ -158,6 +158,52 @@ describe("a list store's entries no reader can use", () => {
     assert.deepEqual(keep.join(["a", "b", "c"], kept), ["a", 1, "b", "c", 2]);
     assert.deepEqual(keep.join(["c", "b", "a"], kept), ["c", 1, "b", "a", 2]);
     assert.deepEqual(keep.join([], kept), [1, 2]);
+  });
+});
+
+describe("the keep mechanism, through a store that reads and writes its file", () => {
+  const ok = (e: unknown) => (typeof e === "object" && e !== null && typeof (e as { id?: unknown }).id === "string" ? null : "no id");
+  let n = 0;
+  const fresh = (contents: unknown) => {
+    const file = `kept-mechanism-${n++}.json`;
+    fs.writeFileSync(path.join(DIR, file), JSON.stringify(contents));
+    return { file, store: new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) }) };
+  };
+
+  test("names what it keeps once per boot: a reload of the same file, or of a save that moved it, says nothing new", async (t) => {
+    const lines = captureConsole(t, "warn");
+    const { file, store } = fresh([{ id: "a" }, { id: "b" }, null]);
+    await store.load();
+    await store.reload();
+    // Both good entries removed: the kept one moves from entry 3 to entry 1.
+    await store.update(() => []);
+    assert.deepEqual(onDisk(file), [null]);
+    await store.reload();
+    assert.equal(lines.filter((l) => l.includes(`${file}: skipped`)).length, 1, lines.join("\n"));
+    fs.writeFileSync(path.join(DIR, file), JSON.stringify([{ id: "a" }, null, 5]));
+    await store.reload();
+    assert.equal(lines.filter((l) => l.includes(`${file}: skipped`)).length, 2, "a file holding a different set was not named");
+  });
+
+  test("a save before any read keeps what the file holds", async () => {
+    const { file, store } = fresh([{ id: "a" }, null]);
+    await store.save([{ id: "x" }]);
+    assert.deepEqual(onDisk(file), [{ id: "x" }, null]);
+  });
+
+  test("a reload onto a file that is gone, or will not parse, forgets what the old one held", async () => {
+    const { file, store } = fresh([{ id: "a" }, null]);
+    await store.load();
+    fs.rmSync(path.join(DIR, file));
+    await store.reload();
+    await store.save([{ id: "x" }]);
+    assert.deepEqual(onDisk(file), [{ id: "x" }], "the old file's kept entry came back into a new one");
+    const other = fresh([{ id: "a" }, null]);
+    await other.store.load();
+    fs.writeFileSync(path.join(DIR, other.file), "{ not json");
+    await other.store.reload();
+    await other.store.save([{ id: "y" }]);
+    assert.deepEqual(onDisk(other.file), [{ id: "y" }]);
   });
 });
 

@@ -155,7 +155,12 @@ export function checkViewFields(raw: Record<string, unknown>, bad: ViewFieldProb
 
 /** An entry of views.json a reader can take as a view: an object with a text id. */
 function isViewEntry(v: unknown): boolean {
-  return isRecord(v) && typeof v.id === "string";
+  return viewProblem(v) === null;
+}
+
+/** Why an entry of views.json is not one a reader can take as a view, or null. */
+function viewProblem(v: unknown): string | null {
+  return !isRecord(v) ? "not an object" : typeof v.id !== "string" ? "no id" : null;
 }
 
 /**
@@ -163,7 +168,7 @@ function isViewEntry(v: unknown): boolean {
  * the list every reader and every migration sees holds views only, and no save
  * drops what it never read.
  */
-const keep = keepUnreadableEntries<View>("views.json", "stage-controller", (v) => (!isRecord(v) ? "not an object" : typeof v.id !== "string" ? "no id" : null));
+const keep = keepUnreadableEntries<View>("views.json", "stage-controller", viewProblem);
 
 /**
  * Each view's layoutRev as the number layoutRevOf reads it ("3" is 3, else 0),
