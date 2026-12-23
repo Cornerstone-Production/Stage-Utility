@@ -749,7 +749,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
   });
 
-  it("1.32.0 corrects exactly the archive import trailers", () => {
+  it("1.32.0 corrects exactly these trailers", () => {
     // Matched by subject, sorted, one per line: a wrong SHA cannot satisfy it.
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
@@ -758,6 +758,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+      "fix(updater): a restart onto an unfinished build says the pages are the old release's",
     ]);
   });
 
