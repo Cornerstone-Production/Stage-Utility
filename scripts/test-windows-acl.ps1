@@ -1135,8 +1135,11 @@ function Move-StateDirAside([string]$From, [string]$To) {
   #      installer moves aside: let in only once the token is in the new one
   #
   # The racing process notes each thing it did, and each refusal by its exception,
-  # once per phase; a phase it never ran proves nothing, so b and r each require
-  # refusals, and rounds after the install ended.
+  # once per phase, and counts its rounds in a file the test reads whole. A phase it
+  # never ran proves nothing, so b and r each require refusals and a count: ten rounds
+  # between the token and the end of the install, and three more after the test has
+  # seen it end, which the test waits for. The race is proved by what the racing
+  # process attempted, and the test never asks how long it ran.
   Invoke-Case 'M. a standard user racing install after install plants nothing and reads no token' {
     Clear-KioskInstall
     Publish-Launcher $Original
@@ -1206,7 +1209,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
     Note 'read the token'
   } catch { Note "token: $(Why $_)" }
   $round++
-  # TEMPORARY RED PROOF: counter not written
+  try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { }
 }
 [void](Append 'stopped')
 '@)
@@ -1275,9 +1278,12 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
       return $true
     }
     # b and r: the racing process held until the installer has made the token, then
-    # racing the rest of the install and three rounds past it. Its exit goes in $last,
-    # as what it writes is the checks' output.
+    # racing the rest of the install and past it. What proves it a race is what the
+    # racing process counted: $RaceRounds attempts between the token and the end of the
+    # install, and three more once the test has seen the install end. Never how long
+    # it ran. Its exit goes in $last, as what it writes is the checks' output.
     $last = @{ Exit = 0 }
+    $RaceRounds = 10
     $installFirst = {
       param([string]$label, [int]$asides)
       if (Test-Path -LiteralPath $ready) { Remove-Item -LiteralPath $ready -Force }
@@ -1287,6 +1293,9 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
         while (-not (Test-Path -LiteralPath $ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         if (-not (Test-Path -LiteralPath $ready)) { throw "the watcher for phase $label did not start" }
         $run = Invoke-Installer
+        # The racing process was let in when the token appeared, so what it has
+        # counted since is its attempts while the installer was still running.
+        $during = & $roundsIn $label
         Disable-KioskTask
         $how = if (Wait-Job -Job $watch -Timeout 5) { (Receive-Job -Job $watch) -join ' ' } else { 'never let in: still watching' }
       } finally {
@@ -1300,7 +1309,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
       # failure of the race, never of how long it took.
       $after = & $roundsIn $label
       $final = $after
-      $deadline = (Get-Date).AddSeconds(120)
+      $deadline = (Get-Date).AddSeconds(30)
       while ($final -lt $after + 3 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100; $final = & $roundsIn $label }
       if ($run.Exit -ne 0) { Write-Output $run.Output }
       Test-That ($run.Exit -eq 0) "M ${label}: the install, with the racing process held back, ended (exit $($run.Exit))"
@@ -1316,6 +1325,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
       }
       $log = & $noted $label
       Write-Output "M ${label}: the racing process: $($log -join '; ')"
+      Test-That ($during -ge $RaceRounds) "M ${label}: the race was real: the racing process attempted $RaceRounds rounds while the installer ran ($during)"
       Test-That ($final -ge $after + 3) "M ${label}: the race was real: the racing process went on for three rounds after the install ended ($after, then $final)"
       Test-That ($log -contains 'token: UnauthorizedAccessException') "M ${label}: the racing process tried the token and was refused"
       Test-That ($log -contains 'open planted: UnauthorizedAccessException') "M ${label}: the racing process tried to create a file in the state folder and was refused"
@@ -1387,7 +1397,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
       }
     } finally {
       [IO.File]::WriteAllText($stop, '')
-      $deadline = (Get-Date).AddSeconds(60)
+      $deadline = (Get-Date).AddSeconds(20)
       while ($started -and -not ((Read-Text $out) -match 'stopped') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
       $taskState = if ($started) { "$((Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).State); last result $((Get-ScheduledTaskInfo -TaskName $task -ErrorAction SilentlyContinue).LastTaskResult)" } else { 'never started' }
       if (Test-Path -LiteralPath $pause) { Remove-Item -LiteralPath $pause -Force }
