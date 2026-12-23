@@ -60,6 +60,79 @@ quiet. A manifest that cannot be written is said on an `[spl-recorder]` line. Th
 rows are on disk regardless and nothing reads them through it; the folder keeps
 its older manifest, or none, until the service closes again or is merged.
 
+A History merge that rewrites a service's folder holds it until it finishes; an
+archive import holds each service's folder only while it writes that service's
+files. Rows recorded for that service meanwhile wait in memory and are
+written, in the order they were recorded, the moment it lets go, whether it
+succeeded or failed; a merge writes those of the service it removed into the one
+it kept. An `[archive]` line says how many rows waited and for how long, and
+another says so when a hold is still open after 30 seconds. Once a merge's raw
+files are in place it holds nothing more: rows recorded while it writes the
+records go straight to disk. The Baptisms tab's timer lane does not wait on a
+hold: it waits at most 2 seconds for its own service's rows, draws what is on
+disk, and is drawn again when the presses held back are written.
+
+A recording outranks the edit, so each has a deadline by which it must have
+begun writing, whether or not anything was recorded meanwhile. Past it, the disk
+is taken as not answering:
+
+- **A merge**: 8 seconds from when it reaches the front of the History edits'
+  queue. A merge of two 12-hour services takes well under a second on an SSD
+  and a few seconds on a Raspberry Pi's SD card. One that waited more than 5
+  seconds behind another edit is refused before it starts, with nothing
+  touched: `409` "History is busy with another change. Try again in a moment."
+  Together, 13 seconds at most, so the answer comes before the browser gives
+  up at 15.
+- **An import**: 60 seconds for each service's files, from when it takes that
+  service's folder, about ten times the slowest healthy service on an SD card.
+  Checked between files, so the files of that service already written stay.
+
+What happens then depends on where the merge or import has got:
+
+- **Still reading, or between files**: it stops there, its rows are written, and
+  it answers `503`, that it was stopped because the disk was too slow to answer
+  and nothing recorded was lost. A stopped merge has changed nothing; run it
+  again. A stopped import lists each raw file it did not write, and the Data
+  archive panel says they were left out, not that they failed. The `[archive]`
+  line says the same. A service with any raw file left out keeps its records
+  as they were too (`stoppedServices`), so import the archive again with the
+  same choice (the panel says which): the retry finds each such service still
+  differing and redoes it whole, its files written before the stop included,
+  so a file this machine already had is replaced or merged as the first run
+  would have, and no row lands twice. Under **Keep mine** a service that
+  differs is not written, so a stopped Merge or Replace is not finished by it.
+  A raw file whose write *failed* is different: the service's records land,
+  so History shows it, and a retry brings that file in only if it is missing
+  here, not if it is there with this machine's older copy. The result marks a
+  failed write over a file that was here (`keptHere`), and only then does the
+  panel say more than to import again: under **Merge** the records land
+  merged while that file holds this machine's rows only, so **Rebuild from
+  raw** for the service would drop the archive's rows from its record (a
+  Merge retry merges the file again only while the merged record still
+  differs from the archive's); under the other two choices it says the file
+  keeps this machine's copy. Choosing the file again after a stop lists
+  each service it left unwritten as the first time did, new or recorded
+  differently.
+- **Replacing a file, or removing the folder it merged away**: it cannot stop
+  without leaving the file half-merged, so no row is dropped. They keep waiting,
+  an `[archive]` line says how many every 30 seconds, and they are written when
+  it finishes. A service that comes live on either service a merge has held past
+  its deadline records from then on (an `[archive]` line says so); the merge
+  then leaves that service's records as they are and stops with an error naming
+  what had merged. The rows that service records while the folder is still held
+  go where that folder's rows were merged, and to its own folder after.
+
+On the way out (a stop, a restart for an update or a config restore, or a
+crash), the server writes every row still queued or waiting, giving each step a
+few seconds. A merge or import that will not finish now is stopped and let go,
+and its rows written where they were recorded; one removing the folder it merged
+away sends that folder's rows into the service it was merged into; one in the
+middle of replacing a file writes them into a new rolled file beside it
+(`attendance.3.csv`), which every reader reads with the rest. Rows recorded after
+that, until the process exits, go the same way, so nothing the stopped work still
+has in flight can land over them. An `[archive]` line says so, and another says
+when rows could not be written in time and may be lost.
+
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
 
@@ -86,7 +159,36 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown.
+count shown. A service already here and identical takes only the raw files this
+machine does not have, and leaves every file it has as it is; an `[archive]` line
+names the service and how many files came in. Choosing the file counts such
+services ("2 services here are missing raw files; importing brings them in."),
+so the import is offered for them alone, and the result says whose files it
+brought in (`filled`).
+
+**A service that is recording is left out.** An import writes nothing of a
+service whose recording is open on this machine, in any mode, a new service
+included: not its records, raw files or baptism sessions, nor the raw files an
+identical one is missing. That holds for a service whose only part in the
+import is its baptism sessions, too (one already here and identical, or one
+that differs under **Keep mine**). Open means a recorder
+has its record open, the people count is still sampling it after it ended (the
+emptying-room taper, an hour by default), or a baptism session on it was
+started and not finished. The rest of the archive imports. The screen counts
+such services when the file is chosen, and again in the result, saying why in
+plain words (for the taper, when the service ended and when the count stops),
+and leaves their baptism sessions out of the count it would add; the result
+lists each with why (`leftOut`), and an `[archive]` line names it and says the
+same. One more `[archive]` line counts the baptism sessions an import added, and
+those it left out with such a service. Import the archive again once it has stopped. A service that starts recording while an
+import runs is left out the same way, unless the import had already begun
+writing it: its rows then wait for its raw files and are written after them
+(above).
+
+An import waits for a History edit or merge already in progress.
+While it runs, from the upload to the end, a History edit or merge, a Baptisms
+**Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
+when it finishes." rather than waiting behind it.
 
 **Do not import an archive exported before a History merge.** The import does not
 know about merges, so the service that was merged away arrives as new and comes
@@ -95,6 +197,9 @@ into; with **Merge**, that service's raw rows are added again. Deleting the
 returned service in History removes it from History and trends, but its raw
 samples stay in the archive and nothing in the app removes them. Export a fresh
 archive after merging.
+
+Finish a stopped merge (press **Merge** again) before importing an archive. Importing an older archive in
+between can bring the merged-away service's raw samples back, and the merge then counts them twice.
 
 Merge is for one service recorded on two machines, neither with the whole thing. It
 unions plan items, attendance samples and raw rows, keeping the local entry on any
@@ -149,8 +254,8 @@ for a source recorded under another metric, on a `[history-edit]` line.
 A record exported while its service was still recording arrives open. The import
 closes it as the server closes an orphan at startup: at the last moment its own
 stamps or an in-service people count show the service running, never at the time
-of the import. A service a recorder on this server is writing is left open. Each
-close is a `[history]` line.
+of the import. One a recorder on this server began writing after the import
+reached it is left open. Each close is a `[history]` line.
 
 History lists a service by its timeline or its attendance record, so a service that
 arrives with sound-level readings and neither is kept but does not appear there. The
@@ -228,9 +333,11 @@ an archive, and it treats the raw layer differently in each direction:
 
 - **An archive exported before a merge still holds the source.** Importing it
   brings the source back; see [Export and import](#export-and-import).
-- **Merging two recordings moves the raw rows.** The source's CSVs are rewritten
-  into the target's directory, chronologically and widened to the union of both
-  column sets, and the source directory is removed. Not optional: SPL rebuilds
+- **Merging two recordings moves the raw rows.** The source's rows are written
+  into the target's `spl.csv` (and the others by source) beside the target's own,
+  chronologically and widened to the union of both column sets, and the source
+  directory is removed. The target's rolled files (`spl.2.csv`, …) are left as
+  they are: readers walk rows in time order whatever file they are in. Not optional: SPL rebuilds
   its record from these rows after a restart, so a merge that left them behind
   reverted itself the next time the box came up. Every file on both sides is
   read first, so one that cannot be read refuses the merge with nothing moved.
@@ -276,7 +383,7 @@ them again from the rows underneath, each from its own file:
 | Record | Derived from | How |
 |---|---|---|
 | Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line. When `spl.csv` holds fewer readings than the record (rows a merge moved away while a recording outran it, or a raw file an import could not write), the record is kept as stored and an `[spl-history]` line says so; a recorder resuming the service after a restart does the same |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 

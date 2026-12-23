@@ -71,6 +71,7 @@ import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/e
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
+import { exitOnSignals } from "./main/services/shutdown.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
@@ -210,8 +211,8 @@ console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl(
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
-async function shutdown(signal: string): Promise<void> {
-  console.log(`[server] received ${scrub(signal)}, shutting down...`);
+// What stops the services; shutdown.ts writes what is left and exits.
+exitOnSignals(async () => {
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();
@@ -228,25 +229,8 @@ async function shutdown(signal: string): Promise<void> {
   tslService.stop();
   oscManager.stop();
   messagesService.stop();
-  try {
-    await remoteServer.stop();
-    await deviceManager.stop();
-  } finally {
-    // A press in the last 800ms is still waiting on the timer's debounced save.
-    // Last, once nothing can press anything, and even if a stop above threw. A
-    // deliberate exception to the catch-rethrows-or-returns rule, like the
-    // timer's own emitRaw(): shutdown has to reach process.exit, so the failure
-    // is said on /log and shutdown carries on.
-    await baptismTimerService.flush().catch((err) => {
-      console.error("[baptism-timer] state not saved before shutdown:", scrubError(err));
-    });
-  }
-  console.log("[server] shutdown complete");
-  process.exit(0);
-}
-
-const shutdownFailed = (err: unknown): void => console.error("[server] shutdown failed:", scrubError(err));
-process.on("SIGTERM", () => { shutdown("SIGTERM").catch(shutdownFailed); });
-process.on("SIGINT",  () => { shutdown("SIGINT").catch(shutdownFailed); });
+  await remoteServer.stop();
+  await deviceManager.stop();
+});
 
 // Crash handlers are registered at the top of this file, above the awaits.

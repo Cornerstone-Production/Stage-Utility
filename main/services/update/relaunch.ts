@@ -10,6 +10,7 @@ import { FORMULA, kickstartLabel, serviceLabel } from "./homebrew-strategy.js";
 import { launchctlProbe, resolveDaemonLabel, type LabelProbe } from "./launchd-label.js";
 import type { SpawnPlan } from "./strategy.js";
 import { armTimeout } from "../timers.js";
+import { sampleArchive } from "../archive/sample-archive.js";
 import { getUserDataPath } from "../app-paths.js";
 import { errorMessage } from "../errors.js";
 import { scrub } from "../scrub.js";
@@ -139,7 +140,10 @@ export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps
         "manager is known for this install kind. Start it again by hand.",
     );
   }
-  armTimeout(() => (deps.exit ? deps.exit(code) : process.exit(code)), delayMs);
+  // Rows a recorder queued, or a merge or import held, are written first
+  // (settleForExit is bounded and never rejects).
+  const settle = deps.settle ?? (() => sampleArchive.settleForExit());
+  armTimeout(() => void settle().finally(() => (deps.exit ? deps.exit(code) : process.exit(code))), delayMs);
   return prep;
 }
 
@@ -151,6 +155,8 @@ export interface ExitDeps extends Omit<RelaunchDeps, "kickStep"> {
   now: number;
   warn: Pick<Console, "warn">;
   exit: (code: number) => void;
+  /** What runs between the delay and the exit: the archive's last writes. */
+  settle: () => Promise<unknown>;
 }
 
 /** A systemd or launchd fingerprint takes precedence over install kind.

@@ -98,6 +98,12 @@ class BaptismTimerService {
     return this.state;
   }
 
+  /** A session on this service was started and not finished (nor reset). A
+   *  finished one is idle, though Undo can reopen it. */
+  sessionOpenFor(serviceKey: string): boolean {
+    return this.state.phase !== "idle" && this.state.serviceKey === serviceKey;
+  }
+
   /** finalize() broadcasts before addSession settles; flush so a reload on that push sees the session. */
   async listSessions(): Promise<BaptismSession[]> {
     await baptismStore.flush();
@@ -691,3 +697,11 @@ class BaptismTimerService {
 }
 
 export const baptismTimerService = new BaptismTimerService();
+
+// A lane read that would not wait for a merge or an import holding the folder
+// (GET /api/baptism/lane) showed it without the presses held back. When they
+// are written, the same push a press makes has the Baptisms tab read it again.
+sampleArchive.onHeldRowsWritten((ctx, base) => {
+  const state = baptismTimerService.getState();
+  if (base === "baptism" && state.serviceKey === ctx.serviceKey) broadcast("baptism:state", state);
+});
