@@ -355,3 +355,28 @@ test("a failed write under Merge does not say a file keeps its own copy", async 
   assert.match(text, /Check disk space, then import again — keep the file\./);
   assert.doesNotMatch(text, /keeps its own copy/);
 });
+
+// The panel offers an import only when it would add or change a service
+// (willChange). Keep mine over services that only differ has nothing to do, so
+// its retry of a stopped Replace cannot be started here, and the "Nothing
+// changed — everything in that file was already here." toast is not reached
+// that way.
+test("Keep mine with only services that differ offers no import and sends nothing", async () => {
+  await pickFile();
+  assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
+  assert.ok(screen.getByRole("button", { name: "Close" }));
+  assert.deepEqual(imports, []);
+});
+
+// Known gap, pinned: after a failed raw write the records are here, so the
+// service reads as identical and the panel offers no import to bring its
+// missing file in, although the failed-write toast says to import again. The
+// per-file fill runs only when the same archive also holds something new or
+// differing (or through POST /api/archive/import).
+test("a file of only identical services offers no import", async () => {
+  stubWith({ ...PLAN, differingServices: [], identicalServices: PLAN.differingServices }, {});
+  await pickFile();
+  assert.match(document.body.textContent ?? "", /2 services already here and unchanged\./);
+  assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
+  assert.ok(screen.getByRole("button", { name: "Close" }));
+});

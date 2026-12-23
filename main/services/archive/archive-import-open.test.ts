@@ -475,6 +475,35 @@ test("the baptism sessions of a service that is not open are added in every mode
   }
 });
 
+test("a baptism session of an open service the archive's manifest does not list is left out, named from the session", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  // No record of it in the stores, so the manifest does not list it: only its session is in the archive.
+  for (const s of STORES) await s.delete(live.key);
+  await baptismStore.addSession(sessionOf(live, "b-unlisted"));
+  const zip = await buildArchive();
+  await baptismStore.deleteSession("b-unlisted");
+  const manifest = JSON.parse(new TextDecoder().decode(unzipSync(zip)["manifest.json"]!)) as { services: { serviceKey: string }[] };
+  assert.ok(!manifest.services.some((s) => s.serviceKey === live.key), "the manifest lists the service");
+
+  const inspected = await callRoute(archiveRoutes, "/api/archive/inspect", { method: "POST", raw: zip });
+  const plan = inspected.json as { openServices: { serviceKey: string; reason: string; inEveryMode: boolean; newBaptismSessions: number }[] };
+  assert.deepEqual(
+    plan.openServices.map((o) => `${o.serviceKey} ${o.reason} ${o.inEveryMode} ${o.newBaptismSessions}`),
+    [`${live.key} recording true 1`],
+  );
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    const out = await importAs(zip, mode);
+    assert.deepEqual(leftOut(out), [`${live.key} recording`], mode);
+    // The session's start, in the app's zone, and its title (none).
+    assert.equal(out.leftOut[0]!.serviceDate, live.date);
+    assert.equal(out.leftOut[0]!.label, null);
+    assert.ok(!(await baptismStore.listSessions()).some((x) => x.id === "b-unlisted"), `the session was imported under ${mode}`);
+  }
+  assert.ok(lines.some((l) => l.startsWith(`[archive] import: left out ${live.key} (${live.date}): it is recording right now`)), lines.join("\n"));
+});
+
 // ── The last check before a service's first record, with no raw folder ──
 
 test("a service with no raw files in the archive that goes live before its first record is left out", async (t) => {
