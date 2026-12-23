@@ -1,0 +1,12 @@
+[
+  {
+    "commit": "f394192cb",
+    "betaOnly": true,
+    "reason": "Says the leave-outs 4c209b4aa introduced in this cycle."
+  },
+  {
+    "commit": "4d1905bcd",
+    "betaOnly": false,
+    "reason": "The failed-write message after a Merge promised that importing again repairs the file on v1.31.1 too; the commit carries the trailer by mistake."
+  }
+]
