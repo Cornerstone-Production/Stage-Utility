@@ -378,7 +378,7 @@ describe("release.yml", () => {
    * so each of the two is held to refusing an unsigned release on its own. A prerelease
    * when the version is one, as FIRST_SIGNED is.
    */
-  function runCreate(populate: () => void, version = "1.2.3"): { status: number | null; err: string; attached: string[]; check: { status: number | null; out: string } } {
+  function runCreate(populate: () => void, version = "1.2.3"): { status: number | null; err: string; attached: string[]; check: { status: number | null; out: string; summary: string } } {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sign-bin-"));
     cutting = version;
     try {
@@ -405,15 +405,16 @@ describe("release.yml", () => {
       const checked = spawnSync("bash", ["-c", check!.run!], {
         cwd: tree,
         encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64" },
+        env: { PATH: process.env.PATH ?? "", V: version, PRE: pre, RELEASE_RESULT: "success", GATE_RESULT: "success", PUBLISHED: "false", RUNNER_TEMP: tmp, ARCHES: "arm64 x86_64", GITHUB_STEP_SUMMARY: path.join(tree, "summary.md") },
       });
+      const summary = fs.existsSync(path.join(tree, "summary.md")) ? fs.readFileSync(path.join(tree, "summary.md"), "utf8") : "";
       const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env });
       const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
       return {
         status: r.status,
         err: chosen.stderr + chosen.stdout + r.stderr + r.stdout,
         attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort(),
-        check: { status: checked.status, out: checked.stdout + checked.stderr },
+        check: { status: checked.status, out: checked.stdout + checked.stderr, summary },
       };
     } finally {
       cutting = "1.2.3";
@@ -470,6 +471,9 @@ describe("release.yml", () => {
     // A beta: the check stops it too, and never says it was published without anything.
     it(`publishes nothing, and says why, for ${label}`, () => {
       const r = runCreate(populate, "1.2.3-beta.4");
+      // The run page's summary says it: not published, never "published without".
+      assert.doesNotMatch(r.check.summary, /published without/);
+      assert.match(r.check.summary, /^\[release\] v1\.2\.3-beta\.4 is not published: .+a release is published signed or not at all, a beta included/m);
       assert.equal(r.check.status, 1, r.check.out);
       assert.doesNotMatch(r.check.out, /published without/);
       const stopped = CHECK_UNSIGNED.exec(r.check.out);
@@ -482,6 +486,28 @@ describe("release.yml", () => {
       assert.deepEqual(r.attached, [], "gh release create is not run");
     });
   }
+
+  // The choose step writes the manifest from COMMIT, the release job's output. With none it
+  // cannot, so nothing of the set is attached and the marker the check and the create stop
+  // on is written; a second run in the same RUNNER_TEMP with a whole set clears it.
+  it("attaches no signature set and marks the release unsigned when the release job handed over no commit, and clears the mark once one signs", () => {
+    tagged(LAUNCHER);
+    installSigner();
+    installManifest();
+    payload("dist/stage-utility-1.2.3-linux-x64.tar.gz", "x");
+    sigOf("kiosk-windows.ps1", LAUNCHER);
+    sigOf("release-commit.txt", manifestOf());
+    const marker = path.join(tmp, "release-unsigned");
+    const chose = (commit: string) => {
+      const r = spawnSync("bash", ["-c", choose!.run!], { cwd: tree, encoding: "utf8", env: { PATH: process.env.PATH ?? "", V: "1.2.3", COMMIT: commit, RUNNER_TEMP: tmp } });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return fs.readFileSync(path.join(tmp, "release-assets"), "utf8").split("\n").filter(Boolean);
+    };
+    assert.deepEqual(chose(""), ["dist/stage-utility-1.2.3-linux-x64.tar.gz"], "a set attached with no commit to check the manifest against");
+    assert.match(fs.readFileSync(marker, "utf8"), /^the release manifest could not be written for v1\.2\.3 at ''$/m);
+    assert.ok(chose(taggedCommit()).some((a) => a.endsWith("release-commit.txt.sig")), "a whole set is attached once the commit is given");
+    assert.ok(!fs.existsSync(marker), "the unsigned mark outlived a run that signed");
+  });
 
   // The release FIRST_SIGNED names is the one every git install starts verifying at, and
   // scripts/release-first-signed.ts stops every later cut while it has no signed manifest.
