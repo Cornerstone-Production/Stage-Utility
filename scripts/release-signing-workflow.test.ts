@@ -713,7 +713,40 @@ globalThis.fetch = async (input) => {
     });
   }
 
+  // Which advice each manifest gets. The signature is checked first, over the bytes as
+  // they came: one signed by the key but not exactly its line is a verdict (set
+  // FIRST_SIGNED), however it differs; one whose signature does not verify is a verdict
+  // when it has a manifest's shape, and a rerun when it is no manifest at all, or its
+  // signature is empty.
+  const line = (c: string) => `v1.2.3 ${c}\n`;
+  const signed = (bytes: (c: string) => string) => (c: string) => ({ "release-commit.txt": bytes(c), "release-commit.txt.sig": KEY.sign(bytes(c)) });
   const unsigned = (bytes: (c: string) => string) => (c: string) => ({ "release-commit.txt": bytes(c), "release-commit.txt.sig": KEY.sign("other bytes") });
+  for (const [label, assets, advice] of [
+    ["signed by the key with a second line", signed((c) => `${line(c)}extra\n`), "set"],
+    ["signed by the key with a leading newline", signed((c) => `\n${line(c)}`), "set"],
+    ["signed by the key with no trailing newline", signed((c) => `v1.2.3 ${c}`), "set"],
+    ["signed by the key with CRLF", signed((c) => `v1.2.3 ${c}\r\n`), "set"],
+    ["signed by the key with uppercase hex", signed((c) => `v1.2.3 ${c.toUpperCase()}\n`), "set"],
+    ["of a manifest's shape with a garbage signature", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": crypto.randomBytes(384) }), "set"],
+    ["of a manifest's shape signed by another key", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": OTHER_KEY.sign(line(c)) }), "set"],
+    ["of a manifest's shape with a zero-byte signature", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": "" }), "rerun"],
+    ["unsigned HTML", unsigned(() => "<!DOCTYPE html><html><body>Bad gateway</body></html>\n"), "rerun"],
+    ["unsigned and empty", unsigned(() => ""), "rerun"],
+    ["unsigned with a second line", unsigned((c) => `${line(c)}extra\n`), "rerun"],
+    ["unsigned with a leading newline", unsigned((c) => `\n${line(c)}`), "rerun"],
+  ] as const) {
+    it(`a FIRST_SIGNED manifest ${label} stops the cut, saying to ${advice === "set" ? "set FIRST_SIGNED" : "rerun"}`, () => {
+      const r = cut("1.2.4", assets);
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      if (advice === "set") {
+        assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest does not verify against scripts\/kiosk\/release-signing\.pub\.pem in this tree \(.+\)\. Set FIRST_SIGNED to v1\.2\.4, the release this run cuts$/);
+      } else {
+        assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest could not be checked \(release-commit\.txt(\.sig)? for v1\.2\.3 came back empty or unreadable \(\d+ bytes?(, starts '.+')?\)\)\. Rerun this job$/);
+        assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+      }
+    });
+  }
 
   // What a body that is no manifest starts with reaches the run's log. It cannot start a
   // workflow command of its own, or reach the terminal.
