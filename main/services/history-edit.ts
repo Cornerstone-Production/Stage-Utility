@@ -1626,8 +1626,11 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
   await leg("baptism sessions", async () => {
     // Re-tag the source's sessions in the flat store, and the one the timer
     // holds, which is saved there only when it finishes. The CSV moved with the archive.
-    const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
+    // The timer first: a Finish between the two saves its session under the key
+    // the timer holds, which is then already the target. The other way round it
+    // saved under the source, after the re-key had passed it by.
     const timerMoved = await baptismTimerService.moveService(sourceKey, targetKey);
+    const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
     if (rekeyedSessions.size > 0 || timerMoved) outcome.moved.push("baptism sessions");
     if (rekeyedSessions.size > 0) {
       // reload-on-baptism-change.ts listens for baptism:rebuilt.

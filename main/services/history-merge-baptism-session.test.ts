@@ -29,6 +29,7 @@ const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { baptismTimerService } = await import("./baptism-timer-service.js");
 const { interceptAddSession } = await import("./baptism-save-harness.js");
+const { mergeServiceRecords, MergePartlyFailedError } = await import("./history-edit.js");
 await loadLiveConsumers();
 
 type Rec = { serviceKey: string; serviceTimeId: string | null; endedAt: string | null };
@@ -138,4 +139,56 @@ test("a session on another service is left where it is", async (t) => {
 
   assert.equal(baptismTimerService.getState().serviceKey, other);
   assert.equal((await baptismStore.loadCurrent())?.serviceKey, other);
+});
+
+// The merge moves the timer's session and re-keys the saved ones in two steps.
+// A Finish between them saves the session under the key the timer holds then:
+// the source's if the re-key came first and the move after, which the re-key had
+// already passed by. The timer moves first, so a Finish between ends under the target.
+test("a Finish between the merge's two baptism steps saves the session under the target", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  const saves = interceptAddSession(baptismStore);
+  const realRekey = baptismStore.rekeyServiceKey.bind(baptismStore);
+  let finished = false;
+  t.mock.method(baptismStore, "rekeyServiceKey", async (from: string, to: string) => {
+    const out = await realRekey(from, to);
+    finished = true;
+    baptismTimerService.finish(); // lands right after the re-key
+    await saves.settled();
+    return out;
+  });
+  try {
+    await merge(source, target);
+  } finally {
+    saves.restore();
+  }
+  assert.ok(finished, "setup: the re-key never ran");
+  assert.deepEqual(await sessionsOf(target), [1], "the session did not end under the target");
+  assert.deepEqual(await sessionsOf(source), []);
+});
+
+// moveService's save is tried at once; when it fails, the merge says it stopped
+// there and the timer's own delayed save must still write the moved state.
+test("a failed save of the moved timer state is reported by the merge and written by the retry", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  const realSave = baptismStore.saveCurrent.bind(baptismStore);
+  let failed = 0;
+  t.mock.method(baptismStore, "saveCurrent", async (state: Parameters<typeof realSave>[0]) => {
+    if (state?.serviceKey === target && failed++ === 0) throw new Error("disk full");
+    return realSave(state);
+  });
+
+  await assert.rejects(
+    mergeServiceRecords(source, target),
+    (err: Error) => err instanceof MergePartlyFailedError && /stopped at the baptism sessions record/.test(err.message),
+  );
+  assert.equal(failed, 1);
+
+  const deadline = Date.now() + 5_000;
+  while ((await baptismStore.loadCurrent())?.serviceKey !== target && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal((await baptismStore.loadCurrent())?.serviceKey, target, `the retry never wrote the moved state\n${lines.join("\n")}`);
 });
