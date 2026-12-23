@@ -42,7 +42,7 @@ type Mutable = {
   broadcast: () => void;
   currentPlanSortDate: string | null;
   loadAllViewRawSlots: (serviceTypeId: string | null, planId: string | null) => Promise<void>;
-  applyPlan: (plan: { id: string; title: string; seriesTitle: string | null; sortDate: string | null; dates: string | null }) => Promise<void>;
+  applyFollowed: (type: { id: string; name: string } | null, plan: { id: string; title: string; seriesTitle: string | null; sortDate: string | null; dates: string | null }) => Promise<void>;
   fetchTeamMembers: (serviceTypeId: string, planId: string) => Promise<void>;
   rawSlotsByBoard: Map<string, Slot[]>;
   reads: PcoReadCache;
@@ -67,7 +67,7 @@ let realLog: typeof console.log;
 
 before(() => {
   ctl.broadcast = () => {};
-  // Neither of these may reach a socket in a unit test. applyPlan pulls the
+  // Neither of these may reach a socket in a unit test. applyFollowed pulls the
   // roster, which without credentials would still build and send a PCO request.
   ctl.fetchTeamMembers = async () => {};
   realLog = console.log;
@@ -208,7 +208,7 @@ describe("changing plan within a service type", () => {
     await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
     await slotsStore.setOverride(VIEW, PLAN_B, TYPE, [slot("next-week", "02")], "2026-09-20T14:00:00Z");
 
-    await ctl.applyPlan({ id: PLAN_B, title: "Sep 20", seriesTitle: null, sortDate: "2026-09-20T14:00:00Z", dates: "September 20, 2026" });
+    await ctl.applyFollowed({ id: TYPE, name: "Sunday" }, { id: PLAN_B, title: "Sep 20", seriesTitle: null, sortDate: "2026-09-20T14:00:00Z", dates: "September 20, 2026" });
 
     assert.equal(
       ctl.rawSlotsByBoard.get(VIEW)?.[0]?.id,
@@ -223,7 +223,7 @@ describe("changing plan within a service type", () => {
     await ctl.loadAllViewRawSlots(TYPE, PLAN_A);
     assert.equal(ctl.rawSlotsByBoard.get(VIEW)?.[0]?.id, "this-week");
 
-    await ctl.applyPlan({ id: PLAN_B, title: "Sep 20", seriesTitle: null, sortDate: "2026-09-20T14:00:00Z", dates: "September 20, 2026" });
+    await ctl.applyFollowed({ id: TYPE, name: "Sunday" }, { id: PLAN_B, title: "Sep 20", seriesTitle: null, sortDate: "2026-09-20T14:00:00Z", dates: "September 20, 2026" });
 
     assert.equal(
       ctl.rawSlotsByBoard.get(VIEW)?.[0]?.id,
