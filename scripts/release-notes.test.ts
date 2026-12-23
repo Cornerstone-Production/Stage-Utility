@@ -749,15 +749,24 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
   });
 
-  it("1.32.0 corrects exactly the archive import trailers", () => {
+  it("1.32.0 corrects exactly these trailers", () => {
     // Matched by subject, sorted, one per line: a wrong SHA cannot satisfy it.
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
+      "fix(history): say why a merge did not apply a time correction, in words true for every cause",
       "fix(history): the Data archive panel says which services an import leaves out while they record",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+    ]);
+  });
+
+  it("1.32.0 leaves out exactly the merge's counted carry, which a later commit reverts", () => {
+    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
+    assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
+      "fix(history): merging keeps the target's left-out item left out on a run the source adds",
+      "fix(history): merging two services keeps an item left out of the timers left out",
     ]);
   });
 
