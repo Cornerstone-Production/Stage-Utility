@@ -82,6 +82,27 @@ export interface StagedWrite {
   discard(): Promise<void>;
 }
 
+const TEMP_PREFIX = ".";
+const TEMP_SUFFIX = ".tmp";
+
+/** The scratch name atomicWrite stages `base` under: `.<base>.<pid>.<n>.tmp`, beside the target. */
+function writeTempName(base: string, pid: number, n: number): string {
+  return `${TEMP_PREFIX}${base}.${pid}.${n}${TEMP_SUFFIX}`;
+}
+
+/**
+ * Whether a file name is atomicWrite's scratch file, a write in flight or the
+ * leftover of one that died. A reader that lists a directory skips these: the
+ * rename can take the name away between the listing and the read.
+ */
+export function isWriteTempName(name: string): boolean {
+  return (
+    name.startsWith(TEMP_PREFIX) &&
+    name.endsWith(TEMP_SUFFIX) &&
+    /\.\d+\.\d+$/.test(name.slice(0, name.length - TEMP_SUFFIX.length))
+  );
+}
+
 /**
  * atomicWrite's first half: the temp file written and fsynced, the target not
  * touched. For a writer that must have every one of several files staged before
@@ -93,7 +114,7 @@ export async function stageWrite(
   opts: { mode?: number } = {},
 ): Promise<StagedWrite> {
   const dir = path.dirname(filePath);
-  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${++counter}.tmp`);
+  const tmp = path.join(dir, writeTempName(path.basename(filePath), process.pid, ++counter));
   // Never leave scratch behind on a failed write — on a full disk that is the
   // one thing that makes the next attempt fail too.
   const discard = () => fs.rm(tmp, { force: true }).catch(() => {});
