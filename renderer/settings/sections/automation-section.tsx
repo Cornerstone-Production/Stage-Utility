@@ -19,7 +19,7 @@ import type { AutomationOutcome, Rule } from "@main/types/automation";
 import { uniquePvpLayerNames } from "@main/types/pvp";
 import { fieldsNeedAttention, type RuleIssue } from "@main/services/automation-param-validation";
 import type { CueStateRow } from "@main/services/cue-states";
-import { labelFor, ruleMatchesSearch } from "./rule-search";
+import { labelFor, ruleMatchesSearch, specOf } from "./rule-search";
 import { CUE_USAGE_KEY, namesFor, screenNames, useCueUsage, usesOf, type CueUse } from "./cue-usage";
 import { BelongsToButton, OwnedRows } from "./automation-owned";
 import { HomeAssistantChip, UsedOn, VoiceChip } from "./automation-chips";
@@ -445,8 +445,8 @@ function RuleRow({
   onChanged: () => void;
 }) {
   const formerNames = rule.trigger.id === CALL_TRIGGER_ID ? parseAliases(rule.trigger.params) : [];
-  const trigger = registry.triggers.find((t) => t.id === rule.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === rule.action.id) ?? null;
+  const trigger = specOf(registry.triggers, rule.trigger.id) ?? null;
+  const action = specOf(registry.actions, rule.action.id) ?? null;
   const isCue = rule.trigger.id === CALL_TRIGGER_ID;
   const cueName = String(rule.trigger.params.name ?? "");
   const hidden = isHiddenFromHome(rule.trigger.params);

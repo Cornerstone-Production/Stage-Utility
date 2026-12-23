@@ -102,6 +102,7 @@ import {
 import { CompanionPressFields } from "./companion-cues";
 import { homeEntity, homeImpact, impactQuestion, makeAutomatic, makeManual, setAside, type SetAside } from "./rule-conversion";
 import { NOT_PICKED_TRIGGERS, PickerField } from "./automation-picker";
+import { specOf } from "./rule-search";
 import { logFailure } from "../../lib/report-failure";
 
 // ── Registry shapes (functions are stripped server-side) ──────────────────────
@@ -142,7 +143,7 @@ export interface Registry {
 export function specLookupFor(registry: Registry): StepSpecLookup {
   return (kind, id) => {
     const list = kind === "trigger" ? registry.triggers : kind === "condition" ? registry.conditions : registry.actions;
-    const spec = list.find((s) => s.id === id);
+    const spec = specOf(list, id);
     return spec ? { label: spec.label, params: spec.params } : null;
   };
 }
@@ -1161,8 +1162,8 @@ export function RuleEditorBody({
    *  still to be picked. Null when it is not being converted. */
   leavingCue?: string | null;
 }) {
-  const trigger = registry.triggers.find((t) => t.id === draft.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === draft.action.id) ?? null;
+  const trigger = specOf(registry.triggers, draft.trigger.id) ?? null;
+  const action = specOf(registry.actions, draft.action.id) ?? null;
   const isCue = draft.trigger.id === CALL_TRIGGER_ID;
   const triggerIssues = Object.fromEntries(
     issues.filter((i) => i.step === "trigger").map((i) => [i.key, i.message]),
@@ -1274,7 +1275,7 @@ export function RuleEditorBody({
   const conditionRows = (skipGuard: boolean) =>
     draft.conditions.map((c, i) => {
       if (skipGuard && c.id === SERVICE_GUARD_CONDITION_ID) return null;
-      const spec = registry.conditions.find((x) => x.id === c.id);
+      const spec = specOf(registry.conditions, c.id);
       return (
         <div key={`${c.id}-${i}`} className="rounded-md border border-line px-2 py-1">
           <div className="flex items-center gap-2">
@@ -1322,7 +1323,7 @@ export function RuleEditorBody({
           onChange={(id) =>
             setDraft({
               ...draft,
-              action: { id, params: seededParams("action", id, registry.actions.find((a) => a.id === id)?.params ?? []) },
+              action: { id, params: seededParams("action", id, specOf(registry.actions, id)?.params ?? []) },
             })
           }
         />
@@ -1464,7 +1465,7 @@ export function RuleEditorBody({
           onChange={(id) =>
             setDraft({
               ...draft,
-              trigger: { id, params: seededParams("trigger", id, registry.triggers.find((t) => t.id === id)?.params ?? []) },
+              trigger: { id, params: seededParams("trigger", id, specOf(registry.triggers, id)?.params ?? []) },
             })
           }
         />
@@ -1515,7 +1516,7 @@ export function RuleEditorBody({
           placeholder="Add…"
           ariaLabel="Add condition"
           onChange={(id) => {
-            const params = seededParams("condition", id, registry.conditions.find((c) => c.id === id)?.params ?? []);
+            const params = seededParams("condition", id, specOf(registry.conditions, id)?.params ?? []);
             setDraft({ ...draft, conditions: [...draft.conditions, { id, params }] });
           }}
         />

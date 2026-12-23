@@ -63,7 +63,10 @@ export function ruleMatchesSearch(
   return ruleSearchText(rule, triggerLabel, actionLabel, usedOn).includes(needle);
 }
 
+/** The spec with this id, or undefined when the id is not (yet) known. */
+export const specOf = <S extends { id: string }>(specs: readonly S[], id: string): S | undefined => specs.find((s) => s.id === id);
+
 /** A spec list's label for one id, or undefined when the id is not (yet) known. */
 export function labelFor(specs: readonly SpecLike[], id: string): string | undefined {
-  return specs.find((s) => s.id === id)?.label;
+  return specOf(specs, id)?.label;
 }
