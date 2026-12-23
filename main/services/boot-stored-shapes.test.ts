@@ -308,55 +308,77 @@ describe("a list all of whose entries are kept aside is not a first run", { time
     });
   }
 
-  /** settings.json in a state that once read as a first run, beside the operator's
-   *  three views. Sorted, one per line: [what, the edit of the settled file]. */
-  const SETTINGS_STATES: [string, (dir: string) => void][] = [
-    ["corrupt", (d) => writeFileSync(path.join(d, "settings.json"), "{ not json")],
-    ["holding no outputs key", (d) => {
-      const { outputs: _outputs, ...rest } = JSON.parse(readFileSync(path.join(d, "settings.json"), "utf8")) as Json;
-      writeFileSync(path.join(d, "settings.json"), JSON.stringify(rest));
-    }],
-    ["holding outputs: []", (d) => writeFileSync(path.join(d, "settings.json"), JSON.stringify({ ...(JSON.parse(readFileSync(path.join(d, "settings.json"), "utf8")) as Json), outputs: [] }))],
-    ["missing", (d) => rmSync(path.join(d, "settings.json"))],
+  /**
+   * Start-up never replaces screens or views it did not create. Every pair of a
+   * views.json state and a settings.json state, booted twice: a file set aside as
+   * corrupt on the first boot is missing on the second, which is where the
+   * screens used to be replaced. Sorted, one per line.
+   */
+  const SCREENS_HELD = VIEWS.slice(0, 2).map((v, i) => ({ id: `${i + 1}`, name: v.name, viewId: v.id }));
+  const KEPT_VIEW = { name: "No id", kind: "custom" };
+  const VIEWS_FILE: [string, string | null][] = [
+    ["corrupt", "[{ not json"],
+    ["empty, 0 bytes", ""],
+    ["holding no views, []", "[]"],
+    ["holding only a view kept aside", JSON.stringify([KEPT_VIEW])],
+    ["holding the operator's views", JSON.stringify(VIEWS)],
+    ["missing", null],
   ];
-  for (const [what, edit] of SETTINGS_STATES) {
-    it(`settings.json ${what}: views.json keeps every one of the operator's views`, { timeout: 300_000 }, async () => {
-      const from = await settledInstall();
-      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-      dirs.push(dir);
-      for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
-      writeFileSync(path.join(dir, "views.json"), JSON.stringify(VIEWS, null, 2));
-      edit(dir);
-      const booted = await bootServer(dir, 120_000);
-      assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
-      const after = (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as unknown[]).map((v) => JSON.stringify(v));
-      for (const v of VIEWS) assert.ok(after.includes(JSON.stringify(v)), `views.json lost or changed ${JSON.stringify(v)}:\n${after.join("\n")}`);
-      assert.ok(!booted.output.includes("legacy display(s)"), "the first-run migration ran");
-    });
+  const SETTINGS_FILE: [string, (settled: Json) => string | null][] = [
+    ["corrupt", () => "{ not json"],
+    ["from before views (displays only)", () => JSON.stringify({ displays: [{ id: "display-1", name: "Lobby", kind: "slots" }, { id: "display-2", name: "Stage", kind: "slots" }] })],
+    ["holding no outputs key", ({ outputs: _o, ...rest }) => JSON.stringify(rest)],
+    ["holding outputs: []", (j) => JSON.stringify({ ...j, outputs: [] })],
+    ["holding screens", (j) => JSON.stringify({ ...j, outputs: SCREENS_HELD })],
+    ["missing", () => null],
+  ];
+  for (const [views, viewsFile] of VIEWS_FILE) {
+    for (const [settingsWhat, settingsFile] of SETTINGS_FILE) {
+      it(`views.json ${views}, settings.json ${settingsWhat}: two starts replace nothing they did not create`, { timeout: 300_000 }, async () => {
+        const from = await settledInstall();
+        const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-pairs-"));
+        dirs.push(dir);
+        for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
+        const settled = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
+        const write = (file: string, body: string | null) => (body === null ? rmSync(path.join(dir, file), { force: true }) : writeFileSync(path.join(dir, file), body));
+        write("views.json", viewsFile);
+        write("settings.json", settingsFile(settled));
+        const viewsNow = () => (existsSync(path.join(dir, "views.json")) ? (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as Json[]) : null);
+        const outputsNow = () => {
+          try {
+            return (JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json).outputs as unknown;
+          } catch {
+            return "unreadable";
+          }
+        };
+        const copyHolds = (file: string, bytes: string) => copiesOf(dir, file).some((c) => c.includes(".corrupt-") && readFileSync(path.join(dir, c), "utf8") === bytes);
+        for (const boot of [1, 2]) {
+          const booted = await bootServer(dir, 120_000);
+          const at = `after start ${boot}`;
+          assert.equal(booted.ended, "listening", `${at}: did not start:\n${booted.output.slice(-3000)}`);
+          const v = viewsNow();
+          if (viewsFile === JSON.stringify(VIEWS)) for (const view of VIEWS) assert.ok(v?.some((x) => JSON.stringify(x) === JSON.stringify(view)), `${at}: views.json lost or changed ${view.name}: ${JSON.stringify(v)}`);
+          if (viewsFile === JSON.stringify([KEPT_VIEW])) assert.ok(v?.some((x) => JSON.stringify(x) === JSON.stringify(KEPT_VIEW)), `${at}: the kept view is gone: ${JSON.stringify(v)}`);
+          if (settingsWhat === "holding screens") assert.deepEqual(outputsNow(), SCREENS_HELD, `${at}: the screens were replaced`);
+          if (settingsWhat === "corrupt") assert.ok(copyHolds("settings.json", "{ not json"), `${at}: no copy holds the corrupt settings.json`);
+          if (viewsFile === "[{ not json" || viewsFile === "") {
+            assert.ok(copyHolds("views.json", viewsFile), `${at}: no copy holds the corrupt views.json`);
+            // The first start skips (the copy is the operator's to recover), and says so.
+            if (boot === 1) {
+              assert.ok(!v?.some((x) => x.name === "Display 1"), `${at}: a first run wrote Display 1 beside a views.json set aside as corrupt`);
+              assert.ok(booted.output.includes("[stage-controller] views.json was set aside as corrupt; start-up migrations of views and screens skipped"), `${at}: the skip was not said`);
+            }
+          }
+        }
+        // A true first run (nothing stored on either side) still sets up.
+        const fresh = viewsFile === null || viewsFile === "[]" || viewsFile === "" || viewsFile === "[{ not json";
+        if (fresh && settingsWhat !== "holding screens") {
+          const names = (viewsNow() ?? []).map((x) => x.name);
+          assert.ok(settingsWhat.startsWith("from before views") ? names.includes("Lobby") && names.includes("Stage") : names.includes("Display 1"), `a first run did not set up: ${JSON.stringify(names)}`);
+        }
+      });
+    }
   }
-
-  it("a new install (no settings.json, no views.json) still gets Display 1", { timeout: 300_000 }, async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-    dirs.push(dir);
-    const booted = await bootServer(dir, 120_000);
-    assert.equal(booted.ended, "listening");
-    const views = JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as Json[];
-    assert.ok(views.some((v) => v.name === "Display 1"), JSON.stringify(views));
-    assert.ok(booted.output.includes("migrated 1 legacy display(s)"));
-  });
-
-  it("an install from before views (screens only as settings.json's displays, no views.json) is migrated", { timeout: 300_000 }, async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-    dirs.push(dir);
-    writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ displays: [{ id: "display-1", name: "Lobby", kind: "slots" }, { id: "display-2", name: "Stage", kind: "slots" }] }));
-    const booted = await bootServer(dir, 120_000);
-    assert.equal(booted.ended, "listening");
-    const views = JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as Json[];
-    assert.deepEqual(["Lobby", "Stage"].map((n) => views.some((v) => v.name === n)), [true, true], JSON.stringify(views));
-    const outputs = (JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json).outputs as Json[];
-    assert.deepEqual(outputs.map((o) => o.id), ["display-1", "display-2"]);
-    assert.ok(booted.output.includes("migrated 2 legacy display(s)"));
-  });
 });
 
 /**

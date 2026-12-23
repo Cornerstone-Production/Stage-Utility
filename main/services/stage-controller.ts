@@ -1012,33 +1012,40 @@ export class StageController {
     const storedViews = await viewsStore.load();
     const storedOutputs = settings.outputs;
 
-    // Either file unreadable is served as its defaults, which every pass below
-    // reads as a first run: it would rebuild the screens from the legacy
-    // displays and patch them over the real ones in settings.json. Show what
-    // could be read and change nothing; the passes run on the next start that
-    // reads both.
-    // A file set aside as corrupt is served as its defaults too, and its copy holds
-    // the operator's setup: no more a first run than a file that cannot be read.
+    // Start-up never replaces screens or views it did not create. Only a server
+    // holding neither (views.json with no views and none kept aside, and
+    // settings.json with no screens and none kept aside) is a first run, which
+    // writes both. In every other state nothing in views.json or
+    // settings.json's screens is written here, and one line says what was found.
+    //
+    // A file that cannot be read, or that was set aside as corrupt, is served as
+    // its defaults, which would read as a first run: the passes are skipped.
     const unreadable =
       viewsStore.refusingSaves()?.message ??
       settingsStore.refusingSaves()?.message ??
       (viewsStore.loadedFromCorrupt ? "views.json was set aside as corrupt" : settingsStore.loadedFromCorrupt() ? "settings.json was set aside as corrupt" : null);
     if (unreadable) {
       console.error(
-        `[stage-controller] ${scrubCause(unreadable)}; start-up migrations of views and screens skipped until a restart reads it`,
+        `[stage-controller] ${scrubCause(unreadable)}; start-up migrations of views and screens skipped, and neither file is written by them. ` +
+          "To bring back what it held, restore a backup, or the copy its [data-store] line names",
       );
       return { views: storedViews, outputs: storedOutputs ?? [] };
     }
 
-    // Only a views.json holding nothing (no views, and none kept aside) is a first
-    // run, which writes it. Whatever settings.json holds (no screens, no outputs
-    // key, no file at all) the operator's views are never replaced.
     if (storedViews.length > 0 || viewsStore.keepsAside()) {
       const views = await viewsStore.update((current) => {
         const retuned = retuneEmbedFontSize(current);
         return retuned.changed > 0 ? retuned.views : current;
       });
       return this.applySurfaceMigration(views, storedOutputs ?? []);
+    }
+
+    if ((storedOutputs?.length ?? 0) > 0 || settingsStore.keepsAside()) {
+      console.warn(
+        `[stage-controller] settings.json holds ${scrub(storedOutputs?.length ?? 0)} screen(s) but views.json holds no views; nothing is written at start-up. ` +
+          "To bring the views back, restore a backup, or a views.json.corrupt- copy if one is beside it",
+      );
+      return { views: storedViews, outputs: storedOutputs ?? [] };
     }
 
     // First run: migrate from the legacy `displays` array (or the default).

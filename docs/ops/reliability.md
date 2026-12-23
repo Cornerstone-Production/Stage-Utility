@@ -331,6 +331,14 @@ it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
 line, and the store starts from its defaults and takes saves at once. Recover
 what it held from that copy.
 
+Start-up never replaces screens or views it did not create. Only a server with
+no views and no screens stored is set up as new (Display 1, or the screens of a
+pre-views install). With `views.json` or `settings.json` set aside as corrupt,
+the start-up passes over views and screens are skipped and say so; with screens
+in `settings.json` and no views in `views.json` (a corrupt one set aside on an
+earlier start, say), nothing is written and a `[stage-controller]` line says
+what was found. Restore a backup, or put the copy back, to bring them back.
+
 #### An entry a store cannot use
 
 A list the server reads at start-up can hold one entry it cannot use beside

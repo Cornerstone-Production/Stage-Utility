@@ -212,6 +212,10 @@ function storedFloor(floors: SettingsData["idFloors"], kind: IdKind): number {
 }
 
 export const settingsStore = {
+  /** Whether settings.json holds screens kept aside: see DataStore.keepsAside. */
+  keepsAside(): boolean {
+    return store.keepsAside();
+  },
   /** Whether this process found settings.json unparseable and set it aside: see DataStore.loadedFromCorrupt. */
   loadedFromCorrupt(): boolean {
     return store.loadedFromCorrupt;
