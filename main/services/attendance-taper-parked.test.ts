@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
 
 import type { ServiceAttendance } from "../types/stage.js";
-import { makeLive } from "./fixtures/live-dto.js";
+import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-attendance-taper-", { home: true });
@@ -65,7 +65,7 @@ async function tick(atMs: number, itemId: string, opts: { since?: number; servic
     serviceEnded: opts.serviceEnded ?? false,
     beforeServiceStart: false,
   });
-  await attendanceRecorder.onLiveTick(live);
+  await attendanceRecorder.onLiveTick(live, readForState(stageController.getState()));
 }
 
 /** No item live, Planning Center counting down to occurrence `occ` at `startsAt`. */
@@ -84,7 +84,7 @@ async function preserviceTick(atMs: number, occ: string, startsAt: number): Prom
     nextItemTitle: null,
     serviceTimeId: occ,
     serviceTimeStartsAt: iso(startsAt),
-  }));
+  }), readForState(stageController.getState()));
 }
 
 /** A service, then the operator steps past SERVICE END and leaves it there. */

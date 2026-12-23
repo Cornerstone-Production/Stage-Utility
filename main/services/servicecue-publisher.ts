@@ -70,8 +70,9 @@ import type { DeployHook } from "./servicecue-deployer.js";
 import { resolvePublishTarget } from "./publish-target.js";
 import type { PublishOrigin } from "./servicecue-publish-rules.js";
 import type { ServiceCuePublishSettings } from "./servicecue-publish-store.js";
+import { isReadFor } from "../types/live.js";
 import type {
-  PcoLiveDTO,
+  PlanLive,
   ServiceCueConfig,
   ServiceCueLayout,
   ServiceCueRundownDTO,
@@ -158,7 +159,8 @@ export interface PublishSource {
   state(): StageState;
   /** The zone the app's clocks run in: what the page is told, never the state's own null. */
   timeZone(): string;
-  live(): PcoLiveDTO | null;
+  /** The last live reading and the plan it was read for. */
+  live(): PlanLive | null;
   spl(): ServiceSplHistory | null;
   serviceTypes(): Promise<ServiceTypeDTO[]>;
   upcoming(days: number): Promise<UpcomingPlansDTO>;
@@ -1176,9 +1178,12 @@ export class ServiceCuePublisher {
       case "stage:state-changed":
         return publicState(source.state(), source.timeZone());
       case "pco:live": {
-        const live = source.live();
+        // The reading is public only while the plan it was READ FOR is followed and offered. The followed plan alone is
+        // not enough: a reading kept across a switch, or a read of the old plan landing after it, would go out under the new.
+        const reading = source.live();
         const followed = source.state();
-        return live && this.publishes(run, followed.serviceTypeId, followed.planId) ? publicLive(live) : null;
+        const current = reading && isReadFor(reading, followed);
+        return current && this.publishes(run, reading.serviceTypeId, reading.planId) ? publicLive(reading.live) : null;
       }
       case "spl:history": {
         const recording = source.spl();
