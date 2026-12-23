@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
-import { KeyedQueue, WriteQueue, atomicWrite } from "./write-queue.js";
+import { KeyedQueue, WriteQueue, atomicWrite, isWriteTempName, stageWrite } from "./write-queue.js";
 
 /** A promise settled from outside, to hold a queue's first job open. */
 function gate(): { open: () => void; wait: Promise<void> } {
@@ -220,4 +220,20 @@ describe("atomicWrite", () => {
     assert.equal(lines.length, 1, lines.join("\n"));
     assert.match(lines[0]!, /^\[atomic-write\] .*EINVAL/);
   });
+});
+
+test("isWriteTempName recognises the names stageWrite makes and not a neighbour", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-wtn-"));
+  try {
+    const staged = await stageWrite(path.join(dir, "manifest.json"), "{}");
+    const [name] = await fs.readdir(dir);
+    assert.match(name!, /^\.manifest\.json\.\d+\.\d+\.tmp$/);
+    assert.equal(isWriteTempName(name!), true);
+    await staged.discard();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+  for (const other of ["manifest.json", "spl.csv", "a.tmp", ".hidden", ".x.tmp", ".x.1.tmp", "x.1.2.tmp", ".manifest.json.held"]) {
+    assert.equal(isWriteTempName(other), false, other);
+  }
 });
