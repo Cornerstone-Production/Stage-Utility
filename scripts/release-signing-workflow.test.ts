@@ -568,7 +568,7 @@ describe("release.yml checks FIRST_SIGNED before it tags", () => {
 
   /** The step's shell on a checkout with FIRST_SIGNED v1.2.3 and, when `published` is
    *  given, a v1.2.3 tag whose release publishes what it returns for the tagged commit. */
-  function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>, { unreachable = false } = {}) {
+  function cut(version: string, published?: (commit: string) => Record<string, Buffer | string>, { unreachable = false, answers }: { unreachable?: boolean; answers?: { status: number; body: string } } = {}) {
     const g = (args: string[]) => {
       const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: tree, encoding: "utf8" });
       assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
@@ -602,6 +602,7 @@ describe("release.yml checks FIRST_SIGNED before it tags", () => {
 const assets = ${JSON.stringify(assets)};
 globalThis.fetch = async (input) => {
   if (${unreachable}) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+  if (${JSON.stringify(answers ?? null)}) return new Response(${JSON.stringify(answers?.body ?? "")}, { status: ${answers?.status ?? 200} });
   const url = String(input);
   if (url.startsWith(${JSON.stringify(ASSET)})) {
     const file = assets + "/" + url.slice(${ASSET.length});
@@ -676,4 +677,87 @@ globalThis.fetch = async (input) => {
       "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (could not download release-commit.txt for v1.2.3 (ECONNRESET)). Rerun this job",
     );
   });
+
+  // Only a 404 says the manifest is not there. Any other failure from GitHub is GitHub (or
+  // a limit, or a proxy) and says nothing about the release, so the advice is to rerun,
+  // never to move FIRST_SIGNED.
+  for (const status of [503, 403, 429]) {
+    it(`refuses, saying to rerun and to set nothing, when GitHub answers HTTP ${status}`, () => {
+      const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n` }), { answers: { status, body: "" } });
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      assert.equal(
+        said,
+        `FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (could not download release-commit.txt for v1.2.3 (HTTP ${status})). Rerun this job`,
+      );
+      assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+    });
+  }
+
+  // A 200 that is not the manifest (an empty body, a proxy's or an error page's HTML) is
+  // GitHub or the network in the way, not a release that was signed wrongly: still
+  // refused, with the rerun advice.
+  for (const [label, body, came] of [
+    ["an empty body", "", "0 bytes"],
+    ["an HTML error page", "<html><body>Bad gateway</body></html>", "37 bytes, starts '?html??body?Bad gateway?/body??/html?'"],
+  ] as const) {
+    it(`refuses, saying to rerun and to set nothing, when GitHub answers 200 with ${label}`, () => {
+      const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n` }), { answers: { status: 200, body } });
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      assert.equal(
+        said,
+        `FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (release-commit.txt for v1.2.3 came back empty or unreadable (${came})). Rerun this job`,
+      );
+      assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+    });
+  }
+
+  // Which advice each manifest gets. The signature is checked first, over the bytes as
+  // they came: one signed by the key but not exactly its line is a verdict (set
+  // FIRST_SIGNED), however it differs; one whose signature does not verify is a verdict
+  // when it has a manifest's shape, and a rerun when it is no manifest at all, or its
+  // signature is empty.
+  const line = (c: string) => `v1.2.3 ${c}\n`;
+  const signed = (bytes: (c: string) => string) => (c: string) => ({ "release-commit.txt": bytes(c), "release-commit.txt.sig": KEY.sign(bytes(c)) });
+  const unsigned = (bytes: (c: string) => string) => (c: string) => ({ "release-commit.txt": bytes(c), "release-commit.txt.sig": KEY.sign("other bytes") });
+  for (const [label, assets, advice] of [
+    ["signed by the key with a second line", signed((c) => `${line(c)}extra\n`), "set"],
+    ["signed by the key with a leading newline", signed((c) => `\n${line(c)}`), "set"],
+    ["signed by the key with no trailing newline", signed((c) => `v1.2.3 ${c}`), "set"],
+    ["signed by the key with CRLF", signed((c) => `v1.2.3 ${c}\r\n`), "set"],
+    ["signed by the key with uppercase hex", signed((c) => `v1.2.3 ${c.toUpperCase()}\n`), "set"],
+    ["of a manifest's shape with a garbage signature", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": crypto.randomBytes(384) }), "set"],
+    ["of a manifest's shape signed by another key", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": OTHER_KEY.sign(line(c)) }), "set"],
+    ["of a manifest's shape with a zero-byte signature", (c: string) => ({ "release-commit.txt": line(c), "release-commit.txt.sig": "" }), "rerun"],
+    ["unsigned HTML", unsigned(() => "<!DOCTYPE html><html><body>Bad gateway</body></html>\n"), "rerun"],
+    ["unsigned and empty", unsigned(() => ""), "rerun"],
+    ["unsigned with a second line", unsigned((c) => `${line(c)}extra\n`), "rerun"],
+    ["unsigned with a leading newline", unsigned((c) => `\n${line(c)}`), "rerun"],
+  ] as const) {
+    it(`a FIRST_SIGNED manifest ${label} stops the cut, saying to ${advice === "set" ? "set FIRST_SIGNED" : "rerun"}`, () => {
+      const r = cut("1.2.4", assets);
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      if (advice === "set") {
+        assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest does not verify against scripts\/kiosk\/release-signing\.pub\.pem in this tree \(.+\)\. Set FIRST_SIGNED to v1\.2\.4, the release this run cuts$/);
+      } else {
+        assert.match(said, /^FIRST_SIGNED in main\/services\/release-tags\.ts is v1\.2\.3, whose signed manifest could not be checked \(release-commit\.txt(\.sig)? for v1\.2\.3 came back empty or unreadable \(\d+ bytes?(, starts '.+')?\)\)\. Rerun this job$/);
+        assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+      }
+    });
+  }
+
+  // What a body that is no manifest starts with reaches the run's log. It cannot start a
+  // workflow command of its own, or reach the terminal.
+  for (const [label, body] of [["a newline and a workflow command", "\n::error::x\n"], ["an escape sequence", "\x1b[31m::set-output name=x::y\x1b[0m"]] as const) {
+    it(`shows a body that starts with ${label} inert`, () => {
+      const r = cut("1.2.4", unsigned(() => body));
+      assert.equal(r.status, 1, r.out);
+      assert.equal(r.out.match(/::error/g)?.length, 1, r.out);
+      assert.doesNotMatch(r.out, /::error::x|::set-output/);
+      assert.ok(!r.out.includes("\x1b"), "an escape reached the log");
+      assert.match(REFUSED.exec(r.out)?.[1] ?? r.out, /came back empty or unreadable \(\d+ bytes, starts '[^']*'\)\)\. Rerun this job$/);
+    });
+  }
 });
