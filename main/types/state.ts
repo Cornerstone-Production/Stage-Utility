@@ -381,7 +381,16 @@ export interface UpdateStatus {
    *  was for, when it failed (`lastResult` has why), and whether the operator
    *  dismissed the notice. The schedule does not apply that release again; only the
    *  operator does. Absent otherwise. */
-  failedUpdate?: { tag: string; failedAt: string; dismissed: boolean };
+  failedUpdate?: {
+    tag: string;
+    failedAt: string;
+    dismissed: boolean;
+    /** The server restarted onto that release's code while its build had not
+     *  finished (build/.built-rev does not name the commit it runs): these pages
+     *  are still the build of `pagesFrom`, the release it updated from (null when
+     *  that is not known). Not dismissible. */
+    halfInstalled?: { pagesFrom: string | null };
+  };
   /** The newest tag on the track, newer than what runs, that GitHub lists no
    *  published release for (looked up by its tag when the list's page does not
    *  show it). Not offered; the panel names it. Absent otherwise. */

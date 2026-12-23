@@ -470,6 +470,20 @@ describe("after a failed update", () => {
     assert.equal(button("Try again").disabled, false, "the release that never finished building was not offered");
   });
 
+  test("after a restart onto the half-built release, says so, dismissed or not, and offers Try again", async () => {
+    const half = { ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0 };
+    const said = "The server restarted on v9.9.10 but its build did not finish, so these pages are still v9.9.9's. Try again to finish the update.";
+    for (const dismissed of [false, true]) {
+      cleanup();
+      await mount({ ...half, failedUpdate: { ...failed.failedUpdate, dismissed, halfInstalled: { pagesFrom: "v9.9.9" } } });
+      const text = document.body.textContent ?? "";
+      assert.ok(text.includes(said), `dismissed=${dismissed}: ${text}`);
+      assert.match(text, /v9\.9\.10 did not finish installing/);
+      assert.doesNotMatch(text, /v9\.9\.10 available/);
+      assert.equal(button("Try again").disabled, false);
+    }
+  });
+
   test("Dismiss hides the notice; the release stays offered", async () => {
     await mount(failed);
     fireEvent.click(button("Dismiss"));

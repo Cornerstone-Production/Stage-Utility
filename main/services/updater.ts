@@ -297,7 +297,32 @@ export class Updater {
   private failedUpdate(result: UpdateStatus["lastResult"]): UpdateStatus["failedUpdate"] {
     const attempt = updateNoticesStore.peek()?.lastAttempt;
     if (!attempt || !result || result.ok || !isThisRunsResult(result.finishedAt, Date.parse(attempt.at))) return undefined;
-    return { tag: attempt.tag, failedAt: result.finishedAt, dismissed: attempt.dismissed };
+    // Running the failed release's code (a restart onto the moved tree) while the
+    // last finished build is not of it: the pages are still the release it left.
+    const halfInstalled = releaseTagOf(this.version()) === attempt.tag && this.builtForHead === false;
+    return {
+      tag: attempt.tag,
+      failedAt: result.finishedAt,
+      dismissed: attempt.dismissed,
+      ...(halfInstalled ? { halfInstalled: { pagesFrom: attempt.from } } : {}),
+    };
+  }
+
+  /** Whether the last finished install and build (build/.built-rev, written by the
+   *  update script only once both succeed) is of the commit HEAD names; null when
+   *  not known (not a checkout, or git could not say). Read by each check. */
+  private builtForHead: boolean | null = null;
+
+  private async readBuiltForHead(): Promise<boolean | null> {
+    const head = await this.git(["rev-parse", "HEAD"]).catch(() => "");
+    if (!head) return null;
+    try {
+      return fs.readFileSync(path.join(REPO_ROOT, "build", ".built-rev"), "utf8").split("\n")[0].trim() === head;
+    } catch (err) {
+      // No record: no install and build has finished since the update script last removed it.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw err;
+    }
   }
 
   /** Hide the failed-update notice. The release is still offered, and still not
@@ -321,9 +346,11 @@ export class Updater {
       // getStatus reads the last attempt synchronously; this read fills the store.
       await updateNoticesStore.load();
       // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
-      found = (await this.isCheckout())
+      const checkout = await this.isCheckout();
+      found = checkout
         ? { fields: await this.checkout.check(), error: null }
         : await this.packaged.check(this.version());
+      this.builtForHead = checkout ? await this.readBuiltForHead() : null;
     } catch (err) {
       console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
       found = { fields: {}, error: replyText(errorMessage(err)) };

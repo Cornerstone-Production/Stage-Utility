@@ -86,6 +86,7 @@ function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () 
     if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
     if (a.startsWith("describe")) return head();
     if (a === "rev-parse --short HEAD") return "abc1234";
+    if (a === "rev-parse HEAD") return "f".repeat(40);
     if (a.startsWith("rev-parse --short")) return "def5678";
     if (a === "show -s --format=%cI HEAD") return "2026-08-12T00:00:00Z";
     if (a.startsWith("show -s")) return "2026-08-13T00:00:00Z";
@@ -758,6 +759,26 @@ describe("a checkout after an update that failed", () => {
     assert.equal(retryHeld(s), true);
     const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, retryHeld: retryHeld(s), releasesUnread: false, now: { weekday: 0, hour: 3 } });
     assert.deepEqual(decision, { apply: false, why: "failed" }, "the schedule would apply a release the list does not name");
+  });
+
+  // A restart onto the moved tree runs the failed release's code from source, while
+  // the pages are whatever the last finished build left: build/.built-rev names the
+  // commit that build finished on, and the failed run removed it.
+  it("after a restart onto the half-built release, says the pages are still the old release's", async (t: TestContext) => {
+    await failedOnce(t);
+    await updateNoticesStore.reload();
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.rmSync(builtRev, { force: true });
+    const s = await make([], NEW.slice(1)).checkForUpdate();
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, "a restart onto an unfinished build read as installed");
+    // Built in full for what runs: nothing half about it.
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    assert.equal((await make([], NEW.slice(1)).checkForUpdate()).failedUpdate?.halfInstalled, undefined);
+    // Still on the old release: the pages are its own.
+    fs.rmSync(builtRev, { force: true });
+    assert.equal((await make([], OLD.slice(1)).checkForUpdate()).failedUpdate?.halfInstalled, undefined);
   });
 
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {

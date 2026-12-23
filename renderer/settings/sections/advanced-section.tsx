@@ -312,6 +312,8 @@ export function UpdatesPanel({
   // The release on offer failed to install: Update now reads Try again, and stays
   // offered after a restart onto the half-installed tree, which counts nothing behind.
   const tryAgain = retryHeld(s);
+  // Running the failed release's code over the previous release's pages (a restart before its build finished).
+  const half = s?.failedUpdate?.halfInstalled ? s.failedUpdate : null;
   const offered = available > 0 || tryAgain;
   const running = s ? (s.currentTag ?? `v${s.version}`) : null;
   // GitHub's releases list cannot be read: nothing new can be offered, so "Up to date" would be a guess.
@@ -500,6 +502,8 @@ export function UpdatesPanel({
               <FieldLabel>
                 {!s
                   ? "Checking for updates…"
+                  : half
+                    ? <><span className="font-mono">{half.tag}</span> did not finish installing</>
                   : offered
                     ? s.tagBased && s.targetTag
                       ? <><span className="font-mono">{s.targetTag}</span> available</>
@@ -567,6 +571,16 @@ export function UpdatesPanel({
                   the new build was already live. Showing both left the operator
                   reading "Update installed successfully" directly above "Last
                   update failed" for the same run. */}
+              {half && !updating ? (
+                // Not dismissible: until the update finishes, every page here is the older build.
+                <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
+                  <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0 flex-1">
+                    The server restarted on <span className="font-mono">{half.tag}</span> but its build did not finish, so these pages are{" "}
+                    {half.halfInstalled?.pagesFrom ? <>still <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "from an earlier version"}. Try again to finish the update.
+                  </span>
+                </p>
+              ) : null}
               {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok && !s.failedUpdate?.dismissed ? (
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />

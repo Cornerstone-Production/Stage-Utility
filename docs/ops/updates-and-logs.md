@@ -306,8 +306,13 @@ checkout now names: `Running v1.31.0`, the release that failed still offered, an
 the run's output. The notice stays until an update succeeds or the operator dismisses
 it, and survives a restart: the release is recorded in `update-notices.json` in the
 data dir as the update starts, and the verdict is in `update-result.json`. A server
-restarted onto the half-installed release reads that release as running, and still
-offers it.
+restarted onto the half-installed release runs that release's code from source while
+the pages are still the last finished build's (`build/.built-rev`, which the update
+script writes only once the install and build both succeed, does not name the commit
+it runs). The panel then says `v1.32.0 did not finish installing` and `The server
+restarted on v1.32.0 but its build did not finish, so these pages are still
+v1.31.0's. Try again to finish the update.`, which Dismiss does not hide, and offers
+**Try again**.
 
 **Try again**, which **Update now** becomes for the release that failed, runs that
 release again (`[updater] trying v1.32.0 again by hand; it failed at <time>`). It is
