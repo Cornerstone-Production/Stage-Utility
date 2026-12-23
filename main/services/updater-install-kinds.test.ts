@@ -833,6 +833,26 @@ describe("a checkout after an update that failed", () => {
     });
   }
 
+  // Every write in a launch can fail; none may leave a state that lets the schedule
+  // retry the release that failed, or names the wrong one. The worst pair: the record
+  // is written, the launch throws, and the put-back fails too.
+  it("a Try again whose launch throws and whose put-back fails still holds the failed release", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    (u as unknown as { deps: { spawn: unknown } }).deps.spawn = () => {
+      throw new Error("spawn bash EAGAIN");
+    };
+    const real = updateNoticesStore.update.bind(updateNoticesStore);
+    let writes = 0;
+    t.mock.method(updateNoticesStore, "update", (async (...args: Parameters<typeof real>) => {
+      if (++writes === 2) throw new Error("EIO: the put-back failed");
+      return real(...args);
+    }) as typeof real);
+    await assert.rejects(() => u.applyUpdate(), /could not be put back/);
+    const s = u.getStatus();
+    assert.equal(s.failedUpdate?.tag, NEW, "the failed release lost its name");
+    assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
+  });
+
   it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     const s = await u.dismissFailedUpdate();

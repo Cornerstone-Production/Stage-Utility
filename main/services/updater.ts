@@ -446,17 +446,29 @@ export class Updater {
    */
   private async recordAttempt(tag: string | null, at: string, checkout: boolean): Promise<UpdateAttempt | null | undefined> {
     if (!checkout) return undefined;
-    // A Try again of the release whose update failed: the pages are still the build of
-    // the release the first attempt started from, whatever this process runs now (after
-    // a restart onto the half-built tree it runs the failed release's code).
+    // A Try again of the release whose update failed keeps that record whole but for
+    // its dismissal: its `from`, since the pages are still the build of the release the
+    // first attempt started from, whatever this process runs now (after a restart onto
+    // the half-built tree it runs the failed release's code); and its `at`, so the
+    // failure on file stays this record's until the new run writes its own result.
+    //
+    // The invariant every write in a launch keeps: whichever of them fails, what is
+    // left never lets the schedule retry a release whose update failed, and never names
+    // a failure by the wrong release. The writes are this record (failing refuses the
+    // run, nothing changed), the result's clearing (only once the spawn succeeded:
+    // RunMonitor.follow), and the record's put-back when the launch throws
+    // (launchRecorded). A failed put-back of a Try again leaves this same record,
+    // failure and hold intact; of a newer release, it leaves that release recorded and
+    // the older failure unnamed, but the older one is no longer what the schedule
+    // would apply, and the newer one never failed.
     const retrying = tag !== null && this.getStatus().failedUpdate?.tag === tag;
     const running = this.status.currentTag ?? releaseTagOf(this.version());
     let previous: UpdateAttempt | null = null;
     try {
       await updateNoticesStore.update((cur) => {
         previous = cur.lastAttempt;
-        const from = retrying && cur.lastAttempt?.tag === tag ? cur.lastAttempt.from : running;
-        return { ...cur, lastAttempt: tag ? { tag, at, from, dismissed: false } : null };
+        const same = retrying && cur.lastAttempt?.tag === tag ? cur.lastAttempt : null;
+        return { ...cur, lastAttempt: tag ? { tag, at: same?.at ?? at, from: same ? same.from : running, dismissed: false } : null };
       });
     } catch (err) {
       logUpdateEvent(`did not start the update${tag ? ` to ${tag}` : ""}: could not record which release it installs — ${scrubError(err)}`);
