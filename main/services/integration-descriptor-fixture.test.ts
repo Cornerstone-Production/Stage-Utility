@@ -18,8 +18,14 @@ const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
 
 /** What the dialog renders from, stripped of nothing — a placeholder or a help
  *  string that drifts is a fixture describing a dialog that does not exist. */
-function shape(d: { id: string; inbound?: boolean; description?: string; configSchema: unknown[] }) {
-  return { id: d.id, inbound: d.inbound ?? false, description: d.description ?? "", configSchema: d.configSchema };
+function shape(d: { id: string; inbound?: boolean; enabledByList?: boolean; description?: string; configSchema: unknown[] }) {
+  return {
+    id: d.id,
+    inbound: d.inbound ?? false,
+    enabledByList: d.enabledByList ?? false,
+    description: d.description ?? "",
+    configSchema: d.configSchema,
+  };
 }
 
 /** The number fields in a descriptor, by key. Only for the failure message

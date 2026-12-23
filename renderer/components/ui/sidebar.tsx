@@ -77,7 +77,6 @@ export function Sidebar({ className, children, ...props }: SidebarProps) {
 //
 // Props-based API:
 //   <SidebarList
-//     items={SECTIONS}
 //     selectedItem={activeSection}
 //     onSelectedItemChange={setActiveSection}
 //     getItemKey={(s) => s.id}
@@ -86,7 +85,6 @@ export function Sidebar({ className, children, ...props }: SidebarProps) {
 //   </SidebarList>
 
 interface SidebarListProps<T = unknown> {
-  items?: T[];
   selectedItem?: T;
   onSelectedItemChange?: (item: T) => void;
   getItemKey?: (item: T) => string;
@@ -95,7 +93,6 @@ interface SidebarListProps<T = unknown> {
 }
 
 export function SidebarList<T = unknown>({
-  items: _items,
   selectedItem,
   onSelectedItemChange,
   getItemKey,
@@ -148,10 +145,6 @@ interface SidebarListItemProps extends Omit<React.ButtonHTMLAttributes<HTMLButto
   icon?: React.ReactNode;
   /** Label text. */
   title?: string;
-  /** Label text (alternative to title). */
-  label?: string;
-  /** Override active state (bypasses context). */
-  isActive?: boolean;
   /**
    * Accessible name, when the visible label does not carry the whole meaning —
    * a row with a badge reads as "Advanced, update available", because the dot
@@ -173,8 +166,6 @@ export function SidebarListItem({
   item,
   icon,
   title,
-  label,
-  isActive: isActiveProp,
   ariaLabel,
   badge,
   className,
@@ -186,7 +177,7 @@ export function SidebarListItem({
   const chrome = React.use(SidebarChromeContext);
   const railed = chrome.collapsed && !chrome.isMobile;
 
-  const isActive = isActiveProp ?? (() => {
+  const isActive = (() => {
     if (!ctx || item === undefined) return false;
     if (ctx.getItemKey && ctx.selectedItem !== undefined) {
       try {
@@ -206,7 +197,6 @@ export function SidebarListItem({
     chrome.closeDrawer?.();
   }
 
-  const displayLabel = title ?? label;
 
   const button = (
     <button
@@ -221,7 +211,7 @@ export function SidebarListItem({
         className,
       )}
       aria-current={isActive ? "page" : undefined}
-      aria-label={ariaLabel ?? (railed ? displayLabel : undefined)}
+      aria-label={ariaLabel ?? (railed ? title : undefined)}
       onClick={handleClick}
       {...props}
     >
@@ -230,7 +220,7 @@ export function SidebarListItem({
           {icon}
         </span>
       )}
-      {displayLabel && <span className={cn("truncate", railed && "sr-only")}>{displayLabel}</span>}
+      {title && <span className={cn("truncate", railed && "sr-only")}>{title}</span>}
       {badge && (
         <span
           aria-hidden="true"
@@ -247,7 +237,7 @@ export function SidebarListItem({
   );
 
   // In the collapsed rail, show the label as a hover tooltip instead.
-  if (railed && displayLabel) {
+  if (railed && title) {
     return (
       <TooltipPrimitive.Root>
         <TooltipPrimitive.Trigger asChild>{button}</TooltipPrimitive.Trigger>
@@ -257,7 +247,7 @@ export function SidebarListItem({
             sideOffset={8}
             className="z-50 select-none rounded-md bg-gray-12 px-2 py-1 text-caption1 font-medium text-gray-1 shadow-md"
           >
-            {displayLabel}
+            {title}
           </TooltipPrimitive.Content>
         </TooltipPrimitive.Portal>
       </TooltipPrimitive.Root>

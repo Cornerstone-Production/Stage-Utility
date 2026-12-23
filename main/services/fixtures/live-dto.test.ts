@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { feedLiveTick, LIVE_TICK_ORDER, loadLiveConsumers, makeLive } from "./live-dto.js";
+import { feedLiveTick, LIVE_TICK_ORDER, loadLiveConsumers, makeLive, readForState } from "./live-dto.js";
 import { tempDataDir } from "./temp-data-dir.js";
 
 tempDataDir("stage-live-dto-", { home: true });
@@ -23,7 +23,7 @@ await loadLiveConsumers();
 /** Spy on the four consumers; the returned list fills in call order. */
 function spyOnConsumers(t: TestContext): string[] {
   const seen: string[] = [];
-  const spy = (name: string, target: { onLiveTick(l: unknown): Promise<void> }): void => {
+  const spy = (name: string, target: { onLiveTick(l: never, readFor: never): Promise<void> }): void => {
     t.mock.method(target, "onLiveTick", async () => {
       seen.push(name);
     });
@@ -39,7 +39,8 @@ function spyOnConsumers(t: TestContext): string[] {
 describe("live-dto fixture", () => {
   it("feeds the consumers in the order the real poller does", async (t) => {
     const seen = spyOnConsumers(t);
-    (livePoller as unknown as { act(live: unknown): void }).act(makeLive({ mode: "item", currentItemId: "x" }));
+    const reading = { ...readForState(stageController.getState()), live: makeLive({ mode: "item", currentItemId: "x" }) };
+    (livePoller as unknown as { act(reading: unknown): void }).act(reading);
     const real = [...seen];
     seen.length = 0;
     await feedLiveTick(makeLive());

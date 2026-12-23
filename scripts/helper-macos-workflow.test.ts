@@ -64,7 +64,7 @@ const job = doc.jobs["swift"];
 const gateJob = doc.jobs["gate"];
 const LOCAL = SELECT_XCODE.replace("select-xcode", "changed-files");
 const action = parse(fs.readFileSync(SELECT_XCODE_FILE, "utf8")) as Action;
-const releaseHelper = (parse(fs.readFileSync(RELEASE, "utf8")) as Workflow).jobs["helper"];
+const releaseJobs = (parse(fs.readFileSync(RELEASE, "utf8")) as Workflow).jobs;
 
 /** Run `script` with bash in `cwd`, `bin` first on the PATH. */
 function run(script: string, cwd: string, bin: string, env: Record<string, string> = {}) {
@@ -359,12 +359,15 @@ describe("the release build selects the Xcode the CI selects", () => {
     // commit whose workflow runs (`$/`): the action it uses is the one in the tree it builds.
     for (const [name, steps, build, ref] of [
       ["helper-macos.yml", job.steps ?? [], "./test.sh", SELECT_XCODE],
-      ["release.yml", releaseHelper.steps ?? [], "build-app.sh", SELECT_XCODE.replace("$/", "./")],
+      // release.yml builds through its helper-arch action, which runs build-app.sh, on the
+      // helper job's runner and on its Intel fallback.
+      ["release.yml helper", releaseJobs["helper"].steps ?? [], "./.github/actions/helper-arch", SELECT_XCODE.replace("$/", "./")],
+      ["release.yml helper-fallback", releaseJobs["helper-fallback"].steps ?? [], "./.github/actions/helper-arch", SELECT_XCODE.replace("$/", "./")],
     ] as const) {
       const uses = steps.map((s) => s.uses ?? "");
       const checkout = uses.findIndex((u) => u.startsWith("actions/checkout@"));
       const select = uses.indexOf(ref);
-      const built = steps.findIndex((s) => s.run?.includes(build));
+      const built = steps.findIndex((s) => s.run?.includes(build) || s.uses === build);
       assert.ok(checkout >= 0, `${name} checks out`);
       assert.ok(select > checkout, `${name} selects the Xcode after checkout`);
       assert.ok(built > select, `${name} builds after it selects the Xcode`);

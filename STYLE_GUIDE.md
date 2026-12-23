@@ -40,8 +40,8 @@ material.
 
 - **Tailwind v4** (`@tailwindcss/vite`), configured **in CSS** — no
   `tailwind.config.js`. The theme lives in an `@theme { … }` block in
-  `renderer/styles.css`, with `@source` globs pointing at `main/`, `settings/`,
-  `components/`, `lib/`.
+  `renderer/styles.css`. Class scanning is Tailwind's automatic source detection
+  from the repo root; there are no `@source` globs.
 - Class merging uses **`cn()`** (`renderer/lib/cn.ts` = `clsx` + `tailwind-merge`).
 - Standard breakpoints; the app hinges mobile↔desktop on **`sm:` (640px)** (plus `max-sm:`).
 
@@ -63,8 +63,6 @@ needs emphasis). There is no separate display/brand face.
 
 | Class | Size / LH | Notes |
 |---|---|---|
-| `text-large-title` | 34 / 41 | |
-| `text-title1` | 28 / 34 | |
 | `text-title2` | 22 / 28 | |
 | `text-title3` | 20 / 25 | section headings |
 | `text-headline` | 17 / 22, **600** | strong label |
@@ -93,7 +91,7 @@ The two-tier structure:
   Tailwind. **Neutral = Radix `slate`** (a subtly cool, blue-tinted gray — the
   AV/instrument register, *not* warm cream). Slate is aliased onto the `--color-gray-*`
   names so existing `gray-*` utilities go cool-neutral in one place, no call-site churn.
-  Blue/green/red/yellow/orange/amber round out the palette. A couple of brand
+  Blue/green/red/yellow/amber round out the palette. A couple of brand
   primitives (`--live-9: #22c55e` emerald, `--live-11: #86efac`) sit here too.
 - **Tier 2 — semantic vars** (`--su-*`), the layer everything actually consumes:
 
@@ -119,7 +117,7 @@ The two-tier structure:
 `info`) declare steps 9 and 11 and nothing else, `accent` declares no numbered step
 (`text-accent`, `hover:text-accent-hover`), and the Radix scales declare 1–12 as
 utilities. Only gray and amber also declare the alpha steps `a1`–`a12` as utilities;
-`--blue-a1`… exist as variables, with no utility. Tailwind's own palette
+`--blue-a1`… are not loaded at all. Tailwind's own palette
 (`bg-red-500`) also compiles, and nothing in the app uses it. A tint is the status
 fill at an opacity: `border-danger-9/30 bg-danger-9/12`, not `border-red-a6 bg-red-a3`.
 A class or `var(--…)` naming a step that is not declared is dropped silently, so the
@@ -390,7 +388,7 @@ repo generic while letting any deployment look like itself.
 
 | Area | File |
 |---|---|
-| Tokens, fonts, type scale, `.su-card` material, `.glass-*` legacy | `renderer/styles.css` |
+| Tokens, fonts, type scale, `.su-card` material | `renderer/styles.css` |
 | Theme boot (no-flash) | `index.html` (`.kiosk`), `settings-window.html` (`.dark`) |
 | UI primitives | `renderer/components/ui/*` |
 | Accent picker | `renderer/settings/sections/branding-section.tsx` |
@@ -408,9 +406,3 @@ repo generic while letting any deployment look like itself.
 - **Phase 4 — custom-layout editor polish.** The dense `layout-editor.tsx` still needs
   the material-ramp + accent + field-grouping treatment (group the ~17 flat style
   fields; surface presets on the new ramp; Layers-panel tidy). No behavior change planned.
-- **`.glass-*` holdouts.** The legacy `.glass-card` / `.glass-dark` / `.glass-sheen`
-  utilities remain defined in `renderer/styles.css` but are effectively unused now that
-  the kiosk cards migrated to `.su-card` (`slot-panel.tsx` even documents deliberately
-  skipping `.glass-card`). They're pending removal once confirmed dead. (The
-  `glass-green/red/amber` entries in `layout-editor.tsx` are preset *labels*, not the CSS
-  utility.)

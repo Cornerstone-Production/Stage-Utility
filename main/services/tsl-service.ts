@@ -106,6 +106,7 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
       this.refreshTimer = setInterval(() => {
         if (this.connected) this.sendAll(sensourceService.getLatest());
       }, REFRESH_MS);
+      this.refreshTimer.unref(); // a scoreboard refresh is never what keeps the process alive
     }
   }
 

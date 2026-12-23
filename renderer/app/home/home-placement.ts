@@ -172,7 +172,7 @@ export function placeAt(
  * the flow routes around it.
  */
 export function resizeCard(cards: readonly LayoutObject[], id: string, size: HomeCardSize): LayoutObject[] {
-  const next = cards.map((o) => (o.id === id ? { ...o, home: { ...o.home, size } } : o));
+  const next = setSize(cards, id, size);
   const card = next.find((o) => o.id === id);
   if (!card || !isPlaced(card)) return next;
   return placeAt(next, id, colOf(card)!, rowOf(card)!);

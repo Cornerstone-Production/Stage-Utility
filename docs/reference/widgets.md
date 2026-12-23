@@ -16,8 +16,8 @@ different on Home than on a wall, it says so below.
   settings it supports.
 
 A widget whose integration is not set up draws a dash rather than disappearing, so
-a screen does not silently lose a tile when a device goes offline. The palette can
-hide those: **Hide widgets whose integration is not set up**.
+a screen does not silently lose a tile when a device goes offline. The widget shelf can
+hide those: **Hide what is not set up**.
 
 A status readout also draws that dash on a screen that has just loaded, until its
 source answers for the first time. Offline, No recorder, No teams followed,

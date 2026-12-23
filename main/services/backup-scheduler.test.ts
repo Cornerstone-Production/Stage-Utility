@@ -103,6 +103,13 @@ test("a keep of zero still leaves one — never prune everything", async () => {
   assert.equal((await fs.readdir(dir)).length, 1);
 });
 
+test("a destination that cannot be listed throws rather than reading as empty", async () => {
+  // Read as empty, a folder the server cannot list was never pruned, and nothing said so.
+  const file = path.join(dataDir, "prune-not-a-folder");
+  await fs.writeFile(file, "x");
+  await assert.rejects(prune(file, "config-", 10, ".json"), /ENOTDIR/);
+});
+
 test("a missing destination is not an error", async () => {
   assert.deepEqual(await prune(path.join(dataDir, "nope"), "config-", 10, ".json"), []);
 });
@@ -210,3 +217,34 @@ test("a schedule change made while a backup runs is kept, and a second Back up n
   assert.ok(again.lastRunAt, "a second Back up now answered the schedule from before the run");
   assert.deepEqual(again, ran);
 });
+
+// ── A run whose prune fails ────────────────────────────────────────────────
+
+for (const [what, spoil] of [
+  // Writable but not listable: a drop-box share. The new copy lands; the listing fails.
+  ["cannot list the folder", (dir: string) => fs.chmod(dir, 0o300)],
+  // An entry named like an old copy that is a folder: rm without recursive refuses it.
+  ["cannot remove an old copy", (dir: string) => fs.mkdir(path.join(dir, "config-2020-01-01T00-00-00-000.json"))],
+] as const) {
+  test(`a backup that lands but ${what} is recorded as written, and the log says what was not removed`, async (t) => {
+    // Recorded as failed, lastRunAt stayed put, so every 15-minute check wrote one
+    // more copy the same prune could not remove, and Settings said it had failed.
+    const { backupScheduler } = await import("./backup-scheduler.js");
+    const { captureConsole } = await import("./fixtures/capture-console.js");
+    const lines = captureConsole(t, "warn", "log");
+    const dir = await fs.mkdtemp(path.join(dataDir, "prune-fails-"));
+    await backupScheduler.setSchedule({ enabled: false, includeArchive: false, keep: 1, destination: dir });
+    backupScheduler.stop();
+    await spoil(dir);
+    t.after(() => fs.chmod(dir, 0o700));
+
+    const after = await backupScheduler.runNow();
+
+    assert.equal(after.lastError, null, `a written backup was recorded as failed: ${after.lastError}`);
+    assert.ok(after.lastRunAt, "a written backup must advance lastRunAt");
+    assert.ok(
+      lines.some((l) => l.startsWith("[backup] the backup was written, but older config-*.json copies") && l.includes("could not be removed")),
+      `no [backup] line said the prune failed:\n${lines.join("\n")}`,
+    );
+  });
+}

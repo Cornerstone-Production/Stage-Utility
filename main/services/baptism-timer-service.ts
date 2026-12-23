@@ -28,7 +28,7 @@ import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 import { sampleArchive } from "./archive/sample-archive.js";
 import { scrub, scrubError } from "./scrub.js";
 import { cleared } from "./timers.js";
-import type { PcoLiveDTO } from "../types/live.js";
+import { isReadFor, type LiveReadFor, type PcoLiveDTO } from "../types/live.js";
 
 function idleState(mode: BaptismMode): BaptismState {
   return {
@@ -140,7 +140,10 @@ class BaptismTimerService {
    * `autoStartedFrom` records what did it, so the operator can see the timer did
    * not start itself out of nowhere and can reset if it was wrong.
    */
-  async onLiveTick(live: PcoLiveDTO): Promise<void> {
+  async onLiveTick(live: PcoLiveDTO, readFor: LiveReadFor): Promise<void> {
+    // A reading of a plan no longer followed (the operator switched after the
+    // read): this tick is skipped, the live item it remembers included.
+    if (!isReadFor(readFor, stageController.getState())) return;
     if (!inLiveItem(live)) {
       this.liveItem = null;
       return;
@@ -150,8 +153,11 @@ class BaptismTimerService {
 
     const [settings, triggers] = await Promise.all([
       settingsStore.get(),
-      baptismTriggersStore.get(stageController.getState().planId),
+      baptismTriggersStore.get(readFor.planId),
     ]);
+    // Again after those reads: a session started now is named for the plan
+    // followed, and must be the plan whose item started it.
+    if (!isReadFor(readFor, stageController.getState())) return;
     const action = autoStartAction({
       itemId: live.currentItemId,
       itemTitle: live.label,

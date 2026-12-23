@@ -106,3 +106,30 @@ test("a pick made before the new plan's bindings load does not clear its saved b
     globalThis.fetch = realFetch;
   }
 });
+
+test("picking either end posts both bindings, and Not set clears only that end", async () => {
+  const current = { planId: "plan-1" };
+  const posts: unknown[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = stub(current, posts);
+  try {
+    const view = render(React.createElement(BaptismTriggersPanel));
+    const selects = () => [...view.container.querySelectorAll("select")] as HTMLSelectElement[];
+    await eventually(() => assert.equal(selects()[1]?.value, "b1", "plan 1's bindings never loaded"));
+
+    await act(async () => { fireEvent.change(selects()[0], { target: { value: "__none__" } }); });
+    await eventually(() => assert.equal(posts.length, 1, "the testimony pick was not saved"));
+    assert.deepEqual(posts[0], { planId: "plan-1", testimonyItemId: null, baptismItemId: "b1" });
+    assert.equal(selects()[0].value, "");
+
+    await act(async () => { fireEvent.change(selects()[1], { target: { value: "__none__" } }); });
+    await eventually(() => assert.equal(posts.length, 2));
+    assert.deepEqual(posts[1], { planId: "plan-1", testimonyItemId: null, baptismItemId: null });
+
+    await act(async () => { fireEvent.change(selects()[0], { target: { value: "t1" } }); });
+    await eventually(() => assert.equal(posts.length, 3));
+    assert.deepEqual(posts[2], { planId: "plan-1", testimonyItemId: "t1", baptismItemId: null });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

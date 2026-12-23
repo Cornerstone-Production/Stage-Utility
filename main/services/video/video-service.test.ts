@@ -814,9 +814,9 @@ test("a relay that stops answering warns once per outage; recovery logs once aft
     await pollOnce();
     await pollOnce();
     await pollOnce();
-    assert.equal(
-      lines.filter((l) => l.includes("not answering")).length,
-      1,
+    assert.deepEqual(
+      lines.filter((l) => l.includes("not answering")),
+      ["[video] the relay is not answering: ECONNREFUSED"],
       "three failed polls of the same outage must warn once, not three times",
     );
 
@@ -830,7 +830,11 @@ test("a relay that stops answering warns once per outage; recovery logs once aft
 
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
     await pollOnce();
-    assert.equal(lines.filter((l) => l.includes("answering again")).length, 1, "a success held past the settle window is");
+    assert.deepEqual(
+      lines.filter((l) => l.includes("answering again")),
+      ["[video] the relay is answering again after 3 failed attempts (2 min)"],
+      "a success held past the settle window is",
+    );
   } finally {
     await videoService.detachRelay();
   }
@@ -2282,7 +2286,7 @@ test("a seen-store write that rejects still lets the poll publish its transition
     // The transition reached the wire even though its seen-store write
     // rejected underneath it — the poll's critical path was never aborted.
     assert.equal(videoService.current().feeds.find((f) => f.id === id)?.status.state, "live");
-    assert.equal(lines.filter((l) => l.includes("could not save the last-seen time")).length, 1);
+    assert.deepEqual(lines.filter((l) => l.includes("could not save the last-seen time")), ["[video] could not save the last-seen time: disk full"]);
 
     await pollOnce(); // same outage, retried — must not warn a second time
     assert.equal(lines.filter((l) => l.includes("could not save the last-seen time")).length, 1);
@@ -2290,7 +2294,9 @@ test("a seen-store write that rejects still lets the poll publish its transition
     failWrites = false;
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
     await pollOnce();
-    assert.equal(lines.filter((l) => l.includes("saving the last-seen time is working again")).length, 1);
+    assert.deepEqual(lines.filter((l) => l.includes("saving the last-seen time is working again")), [
+      "[video] saving the last-seen time is working again after 2 failed attempts (2 min)",
+    ]);
   } finally {
     store.update = realUpdate;
     await videoService.detachRelay();
@@ -2537,6 +2543,11 @@ test("once the relay's API has answered, a reconcile failure is news, and the ne
     fail = true;
     await videoService.reconcileRelay();
     assert.equal(failures(), 2, "a failure after the run closed is a new outage, and news again");
+    assert.deepEqual(lines.filter((l) => l.includes("could not reconcile") || l.includes("reconciling the relay is working again")), [
+      "[video] could not reconcile the relay: relay unreachable",
+      "[video] reconciling the relay is working again after 1 failed attempt (under a minute)",
+      "[video] could not reconcile the relay: relay unreachable",
+    ]);
   } finally {
     await videoService.detachRelay();
   }
@@ -3096,18 +3107,18 @@ test("a kick failure opens the push-kick outage, and a kick succeeding past the 
 
   try {
     await videoService.newPushPassword(id); // the kick throws — opens the run
-    assert.equal(
-      lines.filter((l) => l.includes("could not kick the previous publisher")).length,
-      1,
+    assert.deepEqual(
+      lines.filter((l) => l.includes("could not kick the previous publisher")),
+      ["[video] could not kick the previous publisher: relay unreachable"],
       "expected the failure itself to open the outage",
     );
 
     fail = false;
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000); // past the settle window
     await videoService.newPushPassword(id); // the kick succeeds now
-    assert.equal(
-      lines.filter((l) => l.includes("kicking a publisher is working again")).length,
-      1,
+    assert.deepEqual(
+      lines.filter((l) => l.includes("kicking a publisher is working again")),
+      ["[video] kicking a publisher is working again after 1 failed attempt (2 min)"],
       "a kick succeeding past the settle window must announce the recovery — deleting the ok() call leaves this at 0",
     );
   } finally {

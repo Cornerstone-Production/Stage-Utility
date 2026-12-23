@@ -205,7 +205,8 @@ export function carryItemTimeEdits(
     carried.add(edit);
     out.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
   }
-  return { edits: out, orphaned: edits.filter((e) => !carried.has(e)) };
+  // byRun, not `edits`: a duplicate that lost to the last one was superseded, not orphaned.
+  return { edits: out, orphaned: [...byRun.values()].filter((e) => !carried.has(e)) };
 }
 
 /**

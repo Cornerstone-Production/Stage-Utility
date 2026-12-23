@@ -1274,10 +1274,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return post<T>("/api/baptism/reset");
     case "baptism:dismissSaveError":
       return post<T>("/api/baptism/dismiss-save-error");
-    case "baptism:deleteSession": {
-      const id = p.id as string;
-      return del<T>(`/api/baptism/sessions/${encodeURIComponent(id)}`);
-    }
+    case "baptism:deleteSession":
+      return del<T>(`/api/baptism/sessions/${encodeURIComponent(p.id as string)}`);
     case "baptism:getTriggers":
       return apiFetch<T>(`/api/baptism/triggers?planId=${encodeURIComponent(String(p.planId ?? ""))}`);
     case "baptism:setTriggers":
@@ -1384,15 +1382,11 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "config:saveSnapshot":
       return post<T>("/api/config/snapshots", { name: p.name });
 
-    case "config:recallSnapshot": {
-      const id = p.id as string;
-      return post<T>(`/api/config/snapshots/${encodeURIComponent(id)}/recall`, { replacesOriginal: p.replacesOriginal === true, override: p.override === true });
-    }
+    case "config:recallSnapshot":
+      return post<T>(`/api/config/snapshots/${encodeURIComponent(p.id as string)}/recall`, { replacesOriginal: p.replacesOriginal === true, override: p.override === true });
 
-    case "config:deleteSnapshot": {
-      const id = p.id as string;
-      return del<T>(`/api/config/snapshots/${encodeURIComponent(id)}`);
-    }
+    case "config:deleteSnapshot":
+      return del<T>(`/api/config/snapshots/${encodeURIComponent(p.id as string)}`);
 
     case "config:import":
       return post<T>("/api/config/import", { bundle: p.bundle, replacesOriginal: p.replacesOriginal === true, override: p.override === true });
@@ -1493,10 +1487,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "presets:list":
       return apiFetch<T>("/api/presets");
 
-    case "presets:delete": {
-      const id = p.id as string;
-      return del<T>(`/api/presets/${encodeURIComponent(id)}`);
-    }
+    case "presets:delete":
+      return del<T>(`/api/presets/${encodeURIComponent(p.id as string)}`);
 
     case "presets:import":
       return post<T>("/api/presets/import", p);
@@ -1504,10 +1496,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "presets:reorder":
       return post<T>("/api/presets/reorder", { ids: p.ids });
 
-    case "presets:rename": {
-      const id = p.id as string;
-      return patch<T>(`/api/presets/${encodeURIComponent(id)}`, { name: p.name });
-    }
+    case "presets:rename":
+      return patch<T>(`/api/presets/${encodeURIComponent(p.id as string)}`, { name: p.name });
 
     case "presets:overwrite": {
       const id = p.id as string;
@@ -1522,18 +1512,12 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/video/probe");
     case "video:addFeed":
       return post<T>("/api/video/feeds", p);
-    case "video:updateFeed": {
-      const id = p.id as string;
-      return patch<T>(`/api/video/feeds/${encodeURIComponent(id)}`, p.patch);
-    }
-    case "video:removeFeed": {
-      const id = p.id as string;
-      return del<T>(`/api/video/feeds/${encodeURIComponent(id)}`);
-    }
-    case "video:feedUsage": {
-      const id = p.id as string;
-      return apiFetch<T>(`/api/video/feeds/${encodeURIComponent(id)}/usage`);
-    }
+    case "video:updateFeed":
+      return patch<T>(`/api/video/feeds/${encodeURIComponent(p.id as string)}`, p.patch);
+    case "video:removeFeed":
+      return del<T>(`/api/video/feeds/${encodeURIComponent(p.id as string)}`);
+    case "video:feedUsage":
+      return apiFetch<T>(`/api/video/feeds/${encodeURIComponent(p.id as string)}/usage`);
     case "video:pushAddress": {
       const id = p.id as string;
       // `protocol`, when given, previews another protocol's address
@@ -1541,10 +1525,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       const query = p.protocol ? `?protocol=${encodeURIComponent(p.protocol as string)}` : "";
       return apiFetch<T>(`/api/video/feeds/${encodeURIComponent(id)}/push${query}`);
     }
-    case "video:newPushPassword": {
-      const id = p.id as string;
-      return post<T>(`/api/video/feeds/${encodeURIComponent(id)}/push/new-password`);
-    }
+    case "video:newPushPassword":
+      return post<T>(`/api/video/feeds/${encodeURIComponent(p.id as string)}/push/new-password`);
     case "video:setPorts":
       return patch<T>("/api/video/ports", p);
     case "video:ffmpeg":
@@ -1561,15 +1543,11 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "views:add":
       return post<T>("/api/views", p);
 
-    case "views:rename": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { name: p.name });
-    }
+    case "views:rename":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { name: p.name });
 
-    case "views:setKind": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { kind: p.kind });
-    }
+    case "views:setKind":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { kind: p.kind });
 
 
     case "views:setLayout": {
@@ -1580,25 +1558,17 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return patch<T>(`/api/views/${encodeURIComponent(id)}`, body);
     }
 
-    case "views:setSlotsLayout": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { slotsLayout: p.slotsLayout });
-    }
+    case "views:setSlotsLayout":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { slotsLayout: p.slotsLayout });
 
-    case "views:setServiceCueLayout": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { serviceCueLayoutId: p.serviceCueLayoutId });
-    }
+    case "views:setServiceCueLayout":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { serviceCueLayoutId: p.serviceCueLayoutId });
 
-    case "views:setShowInSidebar": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { showInSidebar: p.showInSidebar });
-    }
+    case "views:setShowInSidebar":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { showInSidebar: p.showInSidebar });
 
-    case "views:setHideChrome": {
-      const id = p.id as string;
-      return patch<T>(`/api/views/${encodeURIComponent(id)}`, { hideChrome: p.hideChrome });
-    }
+    case "views:setHideChrome":
+      return patch<T>(`/api/views/${encodeURIComponent(p.id as string)}`, { hideChrome: p.hideChrome });
 
     // Both lists, always together: the server refuses one without the other,
     // because a request carrying half of them is a client that has lost state
@@ -1619,10 +1589,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       // Returns { slots, roster, reason? }.
       return post<T>("/api/views/resolve-slots", { slots: p.slots, target: p.target });
 
-    case "views:duplicate": {
-      const id = p.id as string;
-      return post<T>(`/api/views/${encodeURIComponent(id)}/duplicate`, { name: p.name, copyBoards: p.copyBoards });
-    }
+    case "views:duplicate":
+      return post<T>(`/api/views/${encodeURIComponent(p.id as string)}/duplicate`, { name: p.name, copyBoards: p.copyBoards });
 
     case "update:notices":
       return apiFetch<T>("/api/update/notices");
@@ -1656,10 +1624,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "views:reorder":
       return post<T>("/api/views/reorder", { ids: p.ids });
 
-    case "views:remove": {
-      const id = p.id as string;
-      return del<T>(`/api/views/${encodeURIComponent(id)}${p.ifUnshown ? "?ifUnshown=1" : ""}`);
-    }
+    case "views:remove":
+      return del<T>(`/api/views/${encodeURIComponent(p.id as string)}${p.ifUnshown ? "?ifUnshown=1" : ""}`);
 
     // ── Layout templates ──────────────────────────────────────────────────
     case "layoutTemplates:list":
@@ -1676,10 +1642,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return patch<T>(`/api/layout-templates/${encodeURIComponent(id)}`, bodyPatch);
     }
 
-    case "layoutTemplates:delete": {
-      const id = p.id as string;
-      return del<T>(`/api/layout-templates/${encodeURIComponent(id)}`);
-    }
+    case "layoutTemplates:delete":
+      return del<T>(`/api/layout-templates/${encodeURIComponent(p.id as string)}`);
 
     // ── Layout groups (reusable object/container library) ──────────────────
     case "layoutGroups:list":
@@ -1688,19 +1652,15 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "layoutGroups:save":
       return post<T>("/api/layout-groups", { name: p.name, object: p.object });
 
-    case "layoutGroups:delete": {
-      const id = p.id as string;
-      return del<T>(`/api/layout-groups/${encodeURIComponent(id)}`);
-    }
+    case "layoutGroups:delete":
+      return del<T>(`/api/layout-groups/${encodeURIComponent(p.id as string)}`);
 
     // ── Outputs (physical screens + routing) ──────────────────────────────
     case "outputs:add":
       return post<T>("/api/outputs", p);
 
-    case "outputs:rename": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { name: p.name });
-    }
+    case "outputs:rename":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { name: p.name });
 
     // "" clears the friendly URL. Rejections come back as a 400 with the reason
     // (reserved page, already taken, bad characters) — the caller surfaces it.
@@ -1712,50 +1672,32 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "icons:setIcon":
       return post<T>("/api/icon-glyph", { key: p.key, glyph: p.glyph });
 
-    case "outputs:setSlug": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { slug: p.slug });
-    }
+    case "outputs:setSlug":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { slug: p.slug });
 
-    case "outputs:setView": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { viewId: p.viewId, expectSurface: p.expectSurface });
-    }
+    case "outputs:setView":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { viewId: p.viewId, expectSurface: p.expectSurface });
 
-    case "outputs:setLocked": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { locked: p.locked });
-    }
+    case "outputs:setLocked":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { locked: p.locked });
 
-    case "outputs:setHideTopBar": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { hideTopBar: p.hideTopBar });
-    }
+    case "outputs:setHideTopBar":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { hideTopBar: p.hideTopBar });
 
-    case "outputs:setTextSize": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { textSize: p.textSize });
-    }
+    case "outputs:setTextSize":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { textSize: p.textSize });
 
-    case "outputs:setRotation": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { rotation: p.rotation });
-    }
+    case "outputs:setRotation":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { rotation: p.rotation });
 
-    case "outputs:setVideoMode": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { videoMode: p.videoMode });
-    }
+    case "outputs:setVideoMode":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { videoMode: p.videoMode });
 
-    case "outputs:setAllowHls": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { allowHls: p.allowHls });
-    }
+    case "outputs:setAllowHls":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { allowHls: p.allowHls });
 
-    case "outputs:setGroups": {
-      const id = p.id as string;
-      return patch<T>(`/api/outputs/${encodeURIComponent(id)}`, { groups: p.groups });
-    }
+    case "outputs:setGroups":
+      return patch<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`, { groups: p.groups });
 
     case "history:editWindow":
       return post<T>("/api/history/window", p);
@@ -1778,10 +1720,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "layout:uploadImage":
       return post<T>("/api/layout-images", { dataUrl: p.dataUrl });
 
-    case "outputs:remove": {
-      const id = p.id as string;
-      return del<T>(`/api/outputs/${encodeURIComponent(id)}`);
-    }
+    case "outputs:remove":
+      return del<T>(`/api/outputs/${encodeURIComponent(p.id as string)}`);
 
     case "outputs:reorder":
       return post<T>("/api/outputs/reorder", { ids: p.ids });
@@ -1794,20 +1734,14 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "integrations:list":
       return apiFetch<T>("/api/integrations");
 
-    case "integrations:setConfig": {
-      const id = p.id as string;
-      return post<T>(`/api/integrations/${encodeURIComponent(id)}/config`, { config: p.config });
-    }
+    case "integrations:setConfig":
+      return post<T>(`/api/integrations/${encodeURIComponent(p.id as string)}/config`, { config: p.config });
 
-    case "integrations:setEnabled": {
-      const id = p.id as string;
-      return post<T>(`/api/integrations/${encodeURIComponent(id)}/enabled`, { enabled: p.enabled });
-    }
+    case "integrations:setEnabled":
+      return post<T>(`/api/integrations/${encodeURIComponent(p.id as string)}/enabled`, { enabled: p.enabled });
 
-    case "integrations:test": {
-      const id = p.id as string;
-      return post<T>(`/api/integrations/${encodeURIComponent(id)}/test`);
-    }
+    case "integrations:test":
+      return post<T>(`/api/integrations/${encodeURIComponent(p.id as string)}/test`);
 
     // ── YouTube device-flow connect ──────────────────────────────────────
     case "youtube:connectStart":
@@ -1835,25 +1769,17 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "wireless:addConnection":
       return post<T>("/api/wireless/connections", p);
 
-    case "wireless:updateConnection": {
-      const id = p.id as string;
-      return patch<T>(`/api/wireless/connections/${encodeURIComponent(id)}`, { patch: p.patch });
-    }
+    case "wireless:updateConnection":
+      return patch<T>(`/api/wireless/connections/${encodeURIComponent(p.id as string)}`, { patch: p.patch });
 
-    case "wireless:removeConnection": {
-      const id = p.id as string;
-      return del<T>(`/api/wireless/connections/${encodeURIComponent(id)}`);
-    }
+    case "wireless:removeConnection":
+      return del<T>(`/api/wireless/connections/${encodeURIComponent(p.id as string)}`);
 
-    case "wireless:testConnection": {
-      const id = p.id as string;
-      return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/test`);
-    }
+    case "wireless:testConnection":
+      return post<T>(`/api/wireless/connections/${encodeURIComponent(p.id as string)}/test`);
 
-    case "wireless:trustCertificate": {
-      const id = p.id as string;
-      return post<T>(`/api/wireless/connections/${encodeURIComponent(id)}/trust-certificate`, { sha256: p.sha256 });
-    }
+    case "wireless:trustCertificate":
+      return post<T>(`/api/wireless/connections/${encodeURIComponent(p.id as string)}/trust-certificate`, { sha256: p.sha256 });
 
     // The picker list (id + label, including channels that have never reported).
     case "wireless:listChannels":
@@ -1880,20 +1806,14 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "osc:addTarget":
       return post<T>("/api/osc/targets", p);
 
-    case "osc:updateTarget": {
-      const id = p.id as string;
-      return patch<T>(`/api/osc/targets/${encodeURIComponent(id)}`, { patch: p.patch });
-    }
+    case "osc:updateTarget":
+      return patch<T>(`/api/osc/targets/${encodeURIComponent(p.id as string)}`, { patch: p.patch });
 
-    case "osc:removeTarget": {
-      const id = p.id as string;
-      return del<T>(`/api/osc/targets/${encodeURIComponent(id)}`);
-    }
+    case "osc:removeTarget":
+      return del<T>(`/api/osc/targets/${encodeURIComponent(p.id as string)}`);
 
-    case "osc:testTarget": {
-      const id = p.id as string;
-      return post<T>(`/api/osc/targets/${encodeURIComponent(id)}/test`);
-    }
+    case "osc:testTarget":
+      return post<T>(`/api/osc/targets/${encodeURIComponent(p.id as string)}/test`);
 
     case "automation:registry": return apiFetch("/api/automation/registry");
     case "automation:rules": return apiFetch("/api/automation/rules");
@@ -2079,7 +1999,6 @@ if (POLL_TRANSPORT) console.log("[api] transport: poll every 2s (?transport=poll
 // including hydrated-channels.test.ts, which pins the list against the server.
 export { HYDRATED_CHANNELS };
 
-const hydratedSet = HYDRATED_SET;
 /** Last payload seen per hydrated channel, for replay to late subscribers. */
 const lastPayload = new Map<string, unknown>();
 
@@ -2089,7 +2008,7 @@ const lastPayload = new Map<string, unknown>();
  *  channels again so the removal channel is asked for: a snapshot, or a frame
  *  that lands after its last reader left, changes no subscription that would. */
 function cacheFrame(channel: string, payload: unknown): void {
-  if (hydratedSet.has(channel)) {
+  if (HYDRATED_SET.has(channel)) {
     const fresh = !lastPayload.has(channel);
     lastPayload.set(channel, payload);
     if (fresh && hasRemovalChannel(channel)) {
@@ -2972,7 +2891,7 @@ export function onNotification(
   // Deferred to a microtask so a caller cannot receive it synchronously during
   // its own render, same as the direct path always has.
   const replayCached = () => {
-    if (hydratedSet.has(channel) && lastPayload.has(channel)) {
+    if (HYDRATED_SET.has(channel) && lastPayload.has(channel)) {
       const cached = lastPayload.get(channel);
       queueMicrotask(() => cb(cached, true));
     }

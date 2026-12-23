@@ -11,7 +11,7 @@
 // palette PRESENTS a type, not part of what the type is. The spec carries the
 // label, group and blurb, which every surface needs.
 
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useState } from "react";
 import {
   BoxIcon, SquareIcon, ImageIcon, SparklesIcon, TypeIcon, ClockIcon, TimerIcon,
   TagIcon, ListIcon, ListOrderedIcon, GaugeIcon, PaperclipIcon, MonitorIcon,
@@ -32,8 +32,6 @@ import {
 
 import { LAYOUT_OBJECTS, PALETTE_GROUP_ORDER, widgetMatchesQuery, type PaletteGroup } from "../main/layout-objects";
 import { cn } from "../lib/cn";
-import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
-import { Checkbox } from "../components/ui/checkbox";
 
 /** Icon per type. A full Record so a new object cannot appear as a blank tile. */
 export const ICONS: Record<LayoutObjectType, LucideIcon> = {
@@ -135,148 +133,8 @@ export interface PaletteProps {
   types: LayoutObjectType[];
   /** Adding by click, for anyone who would rather not drag. */
   onAdd: (t: LayoutObjectType) => void;
-  /** A drag has begun; the canvas listens for the drop. */
-  onDragStart: (t: LayoutObjectType) => void;
-  onDragEnd: () => void;
-  /**
-   * A widget dragged onto the canvas with a FINGER, released at this client
-   * point.
-   *
-   * HTML5 drag and drop — which is what `onDragStart`/`onDragEnd` above serve —
-   * has no touch implementation in any browser, so on an iPad the palette could
-   * only ever be tapped. This is the same gesture done in pointer events; the
-   * caller turns the point into canvas fractions and runs the SAME placement
-   * code the drop handler runs, so a finger and a mouse land a widget in the
-   * same place with the same size and the same container nesting.
-   *
-   * Absent → the palette is tap-only (the picker over a drawn box, which has no
-   * canvas to drop onto).
-   */
-  onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
   /** Types whose integration is not set up — dimmed, still usable. */
   dimmed?: Set<LayoutObjectType>;
-  /** Hide types whose integration is not set up. Lives here rather than on the
-   *  toolbar: a filter belongs beside the list it filters, and the toolbar had
-   *  three controls all answering "what can I add?". */
-  hideUnconfigured?: boolean;
-  onToggleHideUnconfigured?: () => void;
-}
-
-/** The drag half of a palette tile: HTML5 drag for a mouse, pointer events for a
- *  finger, and the click that a finger drag must not also fire. Shared by the
- *  list Palette and the editor's widget shelf so a tile behaves the same on both. */
-export interface PaletteDragHandlers {
-  onDragStart: (t: LayoutObjectType) => void;
-  onDragEnd: () => void;
-  onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
-}
-
-export function usePaletteDrag({ onDragStart, onDragEnd, onDropAt }: PaletteDragHandlers) {
-  // What is under the finger right now, so a touch drag is visible. A mouse drag
-  // gets the browser's own drag image from HTML5 DnD; a pointer drag gets nothing
-  // unless it is drawn, and a widget that travels invisibly is a gesture the
-  // operator cannot aim.
-  const [ghost, setGhost] = useState<{ label: string; x: number; y: number } | null>(null);
-  // A finger drag ends with a pointerup on the button, and the browser follows it
-  // with a click. Without this the widget is placed at the drop point AND added
-  // again at the default spot.
-  const dragged = useRef(false);
-  // The drag in flight, so it can be unbound if the palette closes under it —
-  // which it does: dropping a widget can collapse a narrow layout's palette, and
-  // a popover picker is dismissed while the finger is still down. Left bound, the
-  // next move would setGhost into an unmounted component.
-  const paletteGesture = useRef<GestureHandle | null>(null);
-  useEffect(() => () => {
-    paletteGesture.current?.cancel();
-    paletteGesture.current = null;
-  }, []);
-
-  /**
-   * Press → drag → drop, in pointer events, for a finger.
-   *
-   * Mouse is left alone: it already has HTML5 drag and drop, which carries a
-   * drag image and a copy cursor that this cannot reproduce. A press that never
-   * travels `TOUCH_SLOP_PX` is not a drag at all — nothing is captured, nothing
-   * is drawn, and the click that follows adds the widget the way a tap always
-   * has.
-   */
-  function startTouchDrag(e: ReactPointerEvent<HTMLElement>, t: LayoutObjectType) {
-    // Cleared on every press, not only by the click that consumes it. A drag the
-    // system cancels is followed by no click at all, and a flag left standing
-    // would swallow the next tap on any tile in the list.
-    dragged.current = false;
-    if (!onDropAt || e.pointerType === "mouse" || e.button !== 0 || !e.isPrimary) return;
-    const el = e.currentTarget;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    let moved = false;
-    paletteGesture.current = bindGesture(el, e.pointerId, {
-      move: (ev) => {
-        if (!moved) {
-          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < TOUCH_SLOP_PX) return;
-          moved = true;
-          dragged.current = true;
-          onDragStart(t);
-        }
-        setGhost({ label: LAYOUT_OBJECTS[t].label, x: ev.clientX, y: ev.clientY });
-      },
-      end: (ev, cancelled) => {
-        paletteGesture.current = null;
-        setGhost(null);
-        if (!moved) return;
-        onDragEnd();
-        // A cancelled drag places nothing. The caller ignores a point outside the
-        // canvas, so letting go over the palette or the inspector is a no-op too.
-        if (!cancelled) onDropAt(t, ev.clientX, ev.clientY);
-      },
-    });
-  }
-
-  /** Everything a tile button needs to be clicked, dragged and touch-dragged. */
-  function tileProps(t: LayoutObjectType, onAdd: (t: LayoutObjectType) => void) {
-    return {
-      draggable: true as const,
-      // Click adds, drag places. Both reach the same code, so a
-      // keyboard user is not stuck with a gesture they cannot make.
-      onClick: (e: ReactMouseEvent<HTMLElement>) => {
-        // The click that trails a finger drag. See `dragged`. A keyboard activation
-        // (detail 0) is never that click, whatever the flag says — the same rule as
-        // use-press-drag's claimClick.
-        if (dragged.current) {
-          dragged.current = false;
-          if (e.detail !== 0) return;
-        }
-        onAdd(t);
-      },
-      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => startTouchDrag(e, t),
-      onDragStart: (e: DragEvent<HTMLElement>) => {
-        // Firefox refuses to start a drag without data on the transfer.
-        e.dataTransfer.setData("text/plain", t);
-        e.dataTransfer.effectAllowed = "copy";
-        onDragStart(t);
-      },
-      onDragEnd,
-      // pan-y, not none: the list must still scroll under a finger. A drag onto
-      // the canvas travels sideways out of a side list, which this leaves to us.
-      // Where the list sits ABOVE or BELOW the canvas the drag is vertical and
-      // the browser scrolls instead; tapping to add is the way in.
-      style: { touchAction: onDropAt ? ("pan-y" as const) : undefined },
-    };
-  }
-
-  /** What the finger is carrying. Fixed to the viewport and pointer-events
-   *  none, so it never becomes the drop target for its own gesture. */
-  const ghostEl = ghost ? (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none fixed z-50 rounded-md border border-line-strong bg-popover px-2 py-1 text-caption2 text-fg shadow-lg"
-      style={{ left: ghost.x, top: ghost.y, transform: "translate(-50%, -140%)" }}
-    >
-      {ghost.label}
-    </div>
-  ) : null;
-
-  return { tileProps, ghostEl };
 }
 
 /** The tinted icon tile, in the colour of the widget's group. */
@@ -295,14 +153,13 @@ export function WidgetIcon({ type, className, iconClassName }: { type: LayoutObj
   );
 }
 
-export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed, hideUnconfigured, onToggleHideUnconfigured }: PaletteProps) {
+export function Palette({ types, onAdd, dimmed }: PaletteProps) {
   // The palette is a browse, and browsing every group is the wrong job when you
   // already know the widget's name — which is most of the time, after the first
   // week. Home's add-widget sheet already had this box; the predicate behind it
   // is shared (widgetMatchesQuery), so the same words find the same widgets on
   // both surfaces rather than two filters drifting apart.
   const [q, setQ] = useState("");
-  const { tileProps, ghostEl } = usePaletteDrag({ onDragStart, onDragEnd, onDropAt });
 
   const byGroup = PALETTE_GROUP_ORDER.map((g) => ({
     group: g,
@@ -326,16 +183,6 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
           "placeholder:text-fg-subtle outline-none focus-visible:ring-2 focus-visible:ring-focus",
         )}
       />
-      {onToggleHideUnconfigured && (
-        <label className="flex cursor-pointer items-center gap-2 px-2 py-1.5 text-caption2 text-fg-muted">
-          <Checkbox
-            checked={hideUnconfigured ?? false}
-            onCheckedChange={() => onToggleHideUnconfigured()}
-            className="size-3.5"
-          />
-          Hide widgets whose integration is not set up
-        </label>
-      )}
       {byGroup.length === 0 && (
         <p className="p-3 text-caption2 text-fg-subtle">
           Nothing matches the current filter.
@@ -352,7 +199,13 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
               <button
                 key={t}
                 type="button"
-                {...tileProps(t, onAdd)}
+                draggable
+                onClick={() => onAdd(t)}
+                onDragStart={(e) => {
+                  // Firefox refuses to start a drag without data on the transfer.
+                  e.dataTransfer.setData("text/plain", t);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
                 title={spec.blurb}
                 className={cn(
                   "flex w-full cursor-grab items-start gap-2.5 rounded-md px-2 py-1.5 text-left",
@@ -375,7 +228,6 @@ export function Palette({ types, onAdd, onDragStart, onDragEnd, onDropAt, dimmed
           })}
         </div>
       ))}
-      {ghostEl}
     </div>
   );
 }

@@ -93,7 +93,9 @@ A plan whose service Planning Center still reports running, in one of its items
 and not parked past its SERVICE END header, is never treated as over: neither the
 rollover nor a refresh moves off it, however far past its planned end the service
 runs. That holds on a stale live reading too, while its service is within 12 hours
-of now. It is the same test the recorders use. The rollover comes once Live leaves
+of now. It is the same test the recorders use. A tick with no reading of the
+followed plan, because the operator switched plans while it was read, decides
+nothing: the next tick reads the plan followed now. The rollover comes once Live leaves
 the plan's items or reaches SERVICE END, with no time limit; while it waits, it
 says so once per plan: `[stage-controller] auto rollover waits: plan <id> ended
 <N> min ago, Planning Center still reports it live (item <title>)`, and Home's
