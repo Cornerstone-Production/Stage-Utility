@@ -551,8 +551,8 @@ gh secret delete RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility
 
 The delete matters even though the environment secret overrides a repository secret of
 the same name in the jobs that name `environment: release`: the repository copy stays
-readable by a workflow on any branch until it is deleted. The last command fails when
-there is no repository copy, which is the state wanted. To check,
+readable by a workflow on any branch until it is deleted. With no repository copy there
+is nothing to delete, and the last command can be skipped. To check,
 `gh secret list --repo Cornerstone-Production/Stage-Utility` lists no
 `RELEASE_SIGNING_KEY`, and `gh secret list --env release --repo
 Cornerstone-Production/Stage-Utility` lists it.
