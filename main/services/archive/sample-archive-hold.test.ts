@@ -16,7 +16,7 @@ tempDataDir("sample-archive-hold-");
 
 const { sampleArchive, holdLimits, exitLimits } = await import("./sample-archive.js");
 const { serviceDirName, serviceDirPath } = await import("./archive-paths.js");
-const { parseRows } = await import("../csv.js");
+const { encodeRow, parseRows } = await import("../csv.js");
 
 const DATE = "2026-09-13";
 const HDR = "at,attendance,occupancy,rawAttendance";
@@ -479,7 +479,7 @@ test("on the way out, rows parked by a hold taken after it began are reported un
   assert.match(lines.join("\n"), /not confirmed written after \d+(\.\d)? s: a merge or import that began on the way out holds them: 2026-09-13_exit-late-hold \(1\)\./);
   const kept = sampleArchive.keepUnwritten();
   assert.deepEqual(kept, { rows: 1, kept: true });
-  assert.match(await fsp.readFile(keptFile(), "utf8"), /"row":\["[^"]+",91,91,91\]/);
+  assert.match(await fsp.readFile(keptFile(), "utf8"), /"row":\["[^"]+","91","91","91"\]/);
   await fsp.rm(keptFile());
 });
 
@@ -488,7 +488,7 @@ test("on the way out, rows parked by a hold taken after it began are reported un
 // write the last process did not see land, or a recovery cut short) is not
 // written twice, and a line that does not read keeps the file, renamed.
 const keptLine = (key: string, n: number) =>
-  JSON.stringify({ serviceKey: key, serviceDate: DATE, base: "attendance", headers: HDR.split(","), row: [`${DATE}T15:00:0${n}.000Z`, n, n, n] }) + "\n";
+  JSON.stringify({ serviceKey: key, serviceDate: DATE, base: "attendance", headers: HDR.split(","), row: [`${DATE}T15:00:0${n}.000Z`, String(n), String(n), String(n)] }) + "\n";
 const keptFile = () => path.join(process.env.STAGE_UTILITY_DATA!, "archive-exit-rows.jsonl");
 
 test("recovering kept rows writes only those not already on disk, then removes the file", async (t) => {
@@ -550,4 +550,64 @@ test("kept rows that cannot be written now leave the file for the next start", a
   await sampleArchive.flush();
   assert.deepEqual([next.recovered, next.alreadyOnDisk], [2, 0]);
   assert.deepEqual(await values(K), ["1", "2"]);
+});
+
+/** Record through a disk that refuses every append, and keep what the way out could not write, as the last exit would. Returns the kept lines, parsed. */
+async function keptThroughRefusingDisk(record: () => void): Promise<{ headers: string[]; row: unknown[] }[]> {
+  const real = fsp.appendFile;
+  (fsp as any).appendFile = async () => {
+    throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  };
+  syncBuiltinESMExports();
+  try {
+    record();
+    await sampleArchive.settleForExit();
+    assert.equal(sampleArchive.keepUnwritten().kept, true);
+  } finally {
+    (fsp as any).appendFile = real;
+    syncBuiltinESMExports();
+  }
+  return (await fsp.readFile(keptFile(), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+}
+
+/** Put a recorded row on disk as its write would have, had it landed after all: its cells as recorded, after the kept row's stamp. */
+async function landedAfterAll(key: string, base: string, kept: { headers: string[]; row: unknown[] }, recorded: (string | number)[]) {
+  const dir = serviceDirPath(key, DATE);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, `${base}.csv`), encodeRow(kept.headers) + encodeRow([kept.row[0] as string, ...recorded]));
+}
+
+// A row the last process kept and that landed after all is not written twice,
+// whatever its cells or column names. The replay once compared a kept row by
+// its header's order with a row on disk by its record's key order, which puts
+// a column named like a number first; and kept a NaN reading as null, which
+// the file holds as NaN.
+for (const [what, key, metrics, recorded] of [
+  // Columns sorted as recordSpl sorts them: 125, 63, LAeq.
+  ["a column named like a number", "kept-int-columns", { LAeq: 90, "63": 70, "125": 71 }, ["i1", "Song", 71, 70, 90]],
+  ["a reading that is not a number", "kept-nan", { LAeq: Number.NaN }, ["i1", "Song", Number.NaN]],
+] as const) {
+  test(`a kept row that landed after all is not written twice: ${what}`, async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const [kept] = await keptThroughRefusingDisk(() => sampleArchive.recordSpl(ctxOf(key), "i1", "Song", metrics));
+    await landedAfterAll(key, "spl", kept!, [...recorded]);
+    const r = await sampleArchive.recoverExitRows();
+    await sampleArchive.flush();
+    const onDisk = parseRows(await fsp.readFile(path.join(serviceDirPath(key, DATE), "spl.csv"), "utf8")).slice(1);
+    assert.deepEqual([r.recovered, r.alreadyOnDisk, onDisk.length], [0, 1, 1], `${JSON.stringify(onDisk)}\n${lines.join("\n")}`);
+  });
+}
+
+// Two identical rows can both be real (two automation events in one
+// millisecond). Copies are counted: one on disk matches one kept, and the
+// other kept is written. A row on disk matched by its value alone would drop it.
+test("recovering counts copies: of two identical kept rows, one already on disk, the other is written", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-twins";
+  await seed(K, [`${DATE}T15:00:01.000Z,1,1,1`]);
+  await fsp.writeFile(keptFile(), keptLine(K, 1) + keptLine(K, 1));
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.alreadyOnDisk], [1, 1], lines.join("\n"));
+  assert.deepEqual(await values(K), ["1", "1"]);
 });

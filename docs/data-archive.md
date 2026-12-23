@@ -148,7 +148,11 @@ directory, beside `archive/`, one row a line, and the exit is 1. The next start
 writes them into their services' files before anything records, and removes the
 file only once they have landed (`recovered N row(s) left from the last
 shutdown`). A row already on disk is not written again, so a write that landed
-after all, or a start cut short halfway through, never doubles a row. A row that
+after all, or a start cut short halfway through, never doubles a row. The file
+holds each cell as the archive file would, so the check compares like with like.
+It counts copies, so it cannot tell a row that landed after all from a second,
+identical row recorded in the same millisecond: of two such rows, one on disk
+and one kept, the kept one is not written. A row that
 cannot be written yet leaves the file for the start after; a line that does not
 read (a write the exit cut off) leaves it renamed
 `archive-exit-rows.unreadable-<time>.jsonl`, never deleted, with an `[archive]`

@@ -106,13 +106,13 @@ export interface ExitWrite {
   listenerFailures: number;
 }
 
-/** One line of exitRowsFile: a row the way out could not confirm written. */
+/** One line of exitRowsFile: a row the way out could not confirm written, its cells as the file would hold them (fileCells). */
 interface KeptRow {
   serviceKey: string;
   serviceDate: string;
   base: string;
   headers: string[];
-  row: Cell[];
+  row: string[];
 }
 
 /** What recoverExitRows did. */
@@ -946,7 +946,10 @@ class SampleArchive {
     console.error(`[archive] on the way out: keeping the ${scrub(rows.length)} row(s) not confirmed written in ${scrub(name)}, to be written on the next start.`);
     try {
       mkdirSync(path.dirname(exitRowsFile()), { recursive: true });
-      const lines = rows.map(({ ctx, base, headers, row }) => JSON.stringify({ serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row } satisfies KeptRow) + "\n");
+      const lines = rows.map(
+        ({ ctx, base, headers, row }) =>
+          JSON.stringify({ serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row: fileCells(headers, row) } satisfies KeptRow) + "\n",
+      );
       appendFileSync(exitRowsFile(), lines.join(""));
       // Kept now, and no write will answer for a refused row again; one still
       // unanswered leaves when it does (track), leaving being over.
@@ -1020,14 +1023,12 @@ class SampleArchive {
       // Copies of each row on disk that a kept row has not yet matched.
       const unmatched = new Map<string, number>();
       for (const r of onDisk) {
-        const k = JSON.stringify(Object.entries(r));
+        const k = rowKey(Object.keys(r), Object.values(r));
         unmatched.set(k, (unmatched.get(k) ?? 0) + 1);
       }
       const appender = this.appender(this.entry({ serviceKey, serviceDate })!, base);
       for (const kept of group) {
-        // The cells as the file holds them once written: a number as its text, null as empty.
-        const cells = parseRows(encodeRow(kept.row))[0] ?? [];
-        const k = JSON.stringify(kept.headers.map((h, i) => [h, cells[i] ?? ""]));
+        const k = rowKey(kept.headers, kept.row);
         const n = unmatched.get(k) ?? 0;
         if (n > 0) {
           unmatched.set(k, n - 1);
@@ -1194,8 +1195,24 @@ function keptRow(line: string): KeptRow | null {
   if (typeof serviceKey !== "string" || serviceKey === "" || typeof serviceDate !== "string") return null;
   if (!(ARCHIVE_SOURCES as readonly unknown[]).includes(base)) return null;
   if (!Array.isArray(headers) || !Array.isArray(row) || headers.length !== row.length) return null;
-  if (!headers.every((h) => typeof h === "string") || !row.every((c) => c === null || typeof c === "string" || typeof c === "number")) return null;
-  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as Cell[] };
+  if (!headers.every((h) => typeof h === "string") || !row.every((c) => typeof c === "string")) return null;
+  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as string[] };
+}
+
+/** A row's cells as its file holds them once written and read back: a number as its text, NaN as `NaN`, null as empty. */
+function fileCells(headers: string[], row: Cell[]): string[] {
+  const cells = parseRows(encodeRow(row))[0] ?? [];
+  return headers.map((_, i) => cells[i] ?? "");
+}
+
+/**
+ * A row as one string, whatever order its columns come in, for the replay's
+ * "already on disk" count: a row read back (archiveFileRows) enumerates a
+ * column named like a number before the rest, and a kept row is in its
+ * header's order. Both sides are built here, from the cells the file holds.
+ */
+function rowKey(headers: string[], cells: string[]): string {
+  return JSON.stringify(headers.map((h, i) => [h, cells[i] ?? ""]).sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0)));
 }
 
 /** One turn of the event loop's I/O phase: callbacks of writes that finished while it was busy run before this resolves. */
