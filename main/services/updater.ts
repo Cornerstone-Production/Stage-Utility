@@ -204,6 +204,9 @@ export class Updater {
   /** GitHub's releases list could not be read at the last try: since when, and when it last could. */
   private releasesUnreadable: UpdateStatus["releasesUnreadable"] = undefined;
   private releasesReadAt: string | null = null;
+  /** The one time a check stamps everything it learns with, while it runs: when it
+   *  read the releases and when it checked are the same moment, not two clocks. */
+  private checkAt: string | null = null;
 
   /**
    * Every read of the releases list, the check's and a track switch's. Whether it
@@ -217,12 +220,12 @@ export class Updater {
       releases = await (this.deps.fetchReleases ?? fetchReleases)();
     } catch (err) {
       if (!this.releasesUnreadable) {
-        this.releasesUnreadable = { since: new Date().toISOString(), lastReadAt: this.releasesReadAt };
+        this.releasesUnreadable = { since: this.checkAt ?? new Date().toISOString(), lastReadAt: this.releasesReadAt };
         logUpdateEvent(`cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can — ${scrubCause(errorMessage(err))}`);
       }
       throw err;
     }
-    this.releasesReadAt = new Date().toISOString();
+    this.releasesReadAt = this.checkAt ?? new Date().toISOString();
     if (this.releasesUnreadable) {
       this.releasesUnreadable = undefined;
       logUpdateEvent("GitHub's releases can be read again; checking for updates as usual");
@@ -293,6 +296,8 @@ export class Updater {
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
+    const checkAt = new Date().toISOString();
+    this.checkAt = checkAt;
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
       // getStatus reads the last attempt synchronously; this read fills the store.
@@ -309,13 +314,15 @@ export class Updater {
       ...this.status,
       ...found.fields,
       version: this.version(),
-      lastCheckedAt: new Date().toISOString(),
+      lastCheckedAt: checkAt,
       // Read now, not at the start: an apply can launch while the check
       // awaits, and the phase is then the run's. The result is kept, since a
       // failed or deferred-restart apply leaves this process to pin from it.
       phase: this.phase === "updating" ? "updating" : "idle",
       error: found.error,
     };
+    // A track switch's read after this is stamped with its own time.
+    if (this.checkAt === checkAt) this.checkAt = null;
     this.broadcast();
     return this.getStatus();
   }

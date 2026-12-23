@@ -185,7 +185,14 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       clearReleaseCache();
       let doFetch: FetchLike = listing(["v1.27.0", "v1.26.0"]);
       const tags = ["v1.27.0", "v1.26.0"];
-      const u = new Updater({ git: fakeGit(tags), fetchReleases: () => fetchReleases(doFetch), version: () => "1.26.0" });
+      // git that takes a few milliseconds after the read, as a real one does: a check
+      // stamped twice (once at the read, once at the end) is then always told apart.
+      const slowGit = fakeGit(tags);
+      const git = async (args: string[]) => {
+        if (args[0] === "describe") await new Promise((r) => setTimeout(r, 5));
+        return slowGit(args);
+      };
+      const u = new Updater({ git, fetchReleases: () => fetchReleases(doFetch), version: () => "1.26.0" });
       const before = await u.checkForUpdate();
       assert.equal(before.targetTag, "v1.27.0");
       // A newer tag lands while GitHub cannot be read.
@@ -195,7 +202,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       assert.equal(during.targetTag, "v1.27.0", `${name}: offered a tag nothing confirmed, or dropped the one that was`);
       assert.equal(during.releasesBehind, 1);
       assert.ok(during.releasesUnreadable, `${name}: the status does not say the releases cannot be read`);
-      assert.equal(during.releasesUnreadable?.lastReadAt, before.lastCheckedAt);
+      assert.equal(during.releasesUnreadable?.lastReadAt, before.lastCheckedAt, "one check stamped its read and its end at two times");
       clearReleaseCache();
       doFetch = listing(["v1.28.0", "v1.27.0", "v1.26.0"]);
       const after = await u.checkForUpdate();
