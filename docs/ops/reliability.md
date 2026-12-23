@@ -99,12 +99,15 @@ So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
 `main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
 for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
 naming any step that did not finish. A step that throws is said and the rest
-still run; rows not confirmed written are kept whatever threw. The exit is 1
-rather than 0 (a crash's is 1 regardless) when recorded rows were not
-confirmed written or a step of the archive's way out failed, so the service
-manager's own log shows an unclean stop. A restart that exits 1 still comes
-back: the launchd kick is spawned before the way out, and the systemd unit
-`install.sh` writes restarts always. Rows not confirmed are kept in
+still run; rows not confirmed written are kept whatever threw. When recorded
+rows were not confirmed written or a step of the archive's way out failed, a
+`[server] exiting N: …` line says so, and a stop exits 1 rather than 0, so the
+service manager's own log shows an unclean stop. A restart exits 0 and a crash
+1 whatever the way out found: a restart that exited 1 would depend on every
+service manager relaunching after a failure, which nothing here shows for the
+Windows scheduled task, and the rows come back at the next start either way.
+A stop arriving during a crash's way out, or a crash during a stop's, exits 1.
+Rows not confirmed are kept in
 `archive-exit-rows.jsonl` and written on the next start ([What it
 keeps](../data-archive.md#what-it-keeps)).
 

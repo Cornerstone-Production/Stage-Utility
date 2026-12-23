@@ -134,48 +134,57 @@ async function step(tag: string, what: string, work: Promise<unknown>, ms: numbe
 
 /** The highest exit code any caller of the way out has asked for. */
 let askedCode = 0;
+/** A stop (exitOnSignals) is among the callers: only a stop exits 1 for what the way out found. */
+let stopAsked = false;
 
 /**
- * After `delayMs`, the way out, then `exit`: with `code`, or 1 when recorded
- * rows were not confirmed written or a step of the archive's failed, so a
- * supervisor's own log shows it. Exits from both arms: a way out that rejects
- * all the same is said and exits 1. A restart's 1 does not keep the server
- * down: exitForRestart spawned the launchd kick before this, and the systemd
- * unit install.sh writes restarts it always.
+ * After `delayMs`, the way out, then `exit` with `code`. When recorded rows
+ * were not confirmed written or a step of the archive's failed, a [server]
+ * line says so, and a stop (`isStop`) exits 1, so a supervisor's own log shows
+ * an unclean stop. A restart or a crash exits with the code it asked for
+ * whatever the way out found: nothing in the repo shows every service manager
+ * relaunching after a self-exit of 1, and a server left down is worse than a
+ * quiet exit code; the rows are in the spill file and written at the next
+ * start either way. Exits from both arms: a way out that rejects is said too.
  *
- * Two exits sharing one way out (a crash during a stop's) exit with the higher
- * of their codes, whichever runs first: `code` is taken as this is called, not
- * after the delay, so a stop's way out ending inside a crash's delay exits 1.
+ * Two exits sharing one way out (a crash during a stop's, or a stop during a
+ * crash's) exit with the highest code either asks for, whichever runs first:
+ * `code` is taken as this is called, not after the delay, so a stop's way out
+ * ending inside a crash's delay exits 1.
  */
-function exitAfterWayOut(code: number, delayMs: number, exit: (code: number) => void): void {
+function exitAfterWayOut(code: number, delayMs: number, exit: (code: number) => void, isStop = false): void {
   askedCode = Math.max(askedCode, code);
+  stopAsked ||= isStop;
   armTimeout(() => {
     wayOut().then(
       ({ unwrittenRows, kept, failed }) => {
         const why: string[] = [];
         if (unwrittenRows > 0) why.push(`${scrub(unwrittenRows)} recorded row(s) were not confirmed written` + (kept ? "; kept for the next start" : ""));
         if (failed) why.push("a step of the archive's way out failed, as the [archive] lines above say");
-        if (why.length > 0) console.error(`[server] exiting 1: ${why.join("; ")}`);
-        exit(why.length > 0 ? 1 : askedCode);
+        const exitCode = Math.max(askedCode, stopAsked && why.length > 0 ? 1 : 0);
+        if (why.length > 0) console.error(`[server] exiting ${scrub(exitCode)}: ${why.join("; ")}`);
+        exit(exitCode);
       },
       (err: unknown) => {
-        console.error(`[server] the way out failed: ${scrubError(err)}; exiting 1`);
-        exit(1);
+        const exitCode = Math.max(askedCode, stopAsked ? 1 : 0);
+        console.error(`[server] the way out failed: ${scrubError(err)}; exiting ${scrub(exitCode)}`);
+        exit(exitCode);
       },
     );
   }, delayMs);
 }
 
-/** On SIGTERM or SIGINT: the way out, then exit 0, or 1 as exitAfterWayOut says. */
+/** On SIGTERM or SIGINT: the way out, then exit 0, or 1 when it did not write everything (exitAfterWayOut). */
 export function exitOnSignals(stop: () => Promise<void>): void {
   stopServices = stop;
   const shutdown = (signal: string): void => {
     console.log(`[server] received ${scrub(signal)}, shutting down...`);
-    exitAfterWayOut(0, 0, (code) => process.exit(code));
+    exitAfterWayOut(0, 0, (code) => process.exit(code), true);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-// A restart or a crash (exitForRestart) leaves the same way, after its delay.
-setWayOut(exitAfterWayOut);
+// A restart or a crash (exitForRestart) leaves the same way, after its delay,
+// with the code it asked for.
+setWayOut((code, delayMs, exit) => exitAfterWayOut(code, delayMs, exit));

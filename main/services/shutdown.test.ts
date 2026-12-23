@@ -187,25 +187,31 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
   // exited 0 with three held rows neither on disk nor kept. A listener that
   // throws no longer stops the writes, so its rows land; a settle that throws
   // writes nothing, so its rows are kept. Either way it is said and exits 1.
-  for (const [how, signal, extra] of [
-    ["a stop", "SIGTERM", {}],
-    ["a restart", "SIGUSR2", { CHILD_EXIT: "restart" }],
+  for (const [how, signal, extra, code] of [
+    ["a stop", "SIGTERM", {}, 1],
+    // A restart exits as it was asked whatever the way out found: nothing in
+    // the repo shows every service manager relaunching after a self-exit of 1.
+    ["a restart", "SIGUSR2", { CHILD_EXIT: "restart" }, 0],
   ] as const) {
-    test(`${how}: a reader's listener that throws on the way out is said, every row lands, and it exits 1`, async (t) => {
+    test(`${how}: a reader's listener that throws on the way out is said, every row lands, and it exits ${code}`, async (t) => {
       const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_HOLD_WAIT_MS: "200", CHILD_BREAK: "listener", ...extra }, signal);
       assert.deepEqual([r.values, r.kept], [["1", "2", "3", "4"], 0], r.out);
       assert.match(r.out, /\[archive\] 2026-12-20_shutdown-child: telling a reader that rows a hold kept back were written failed: a listener that fails on purpose/, r.out);
-      assert.match(r.out, /\[server\] exiting 1: a step of the archive's way out failed, as the \[archive\] lines above say/, r.out);
-      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, new RegExp(`\\[server\\] exiting ${code}: a step of the archive's way out failed, as the \\[archive\\] lines above say`), r.out);
+      assert.equal(r.code, code, r.out);
       assert.ok(r.ms < EXIT_BOUND_MS + 1_200, `the way out took ${r.ms} ms:\n${r.out}`);
     });
 
-    test(`${how}: a settleForExit that throws keeps every row not on disk, is said, and exits 1`, async (t) => {
+    test(`${how}: a settleForExit that throws keeps every row not on disk, is said, and exits ${code}`, async (t) => {
       const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_BREAK: "settle", ...extra }, signal);
       assert.deepEqual([r.values, r.kept], [["1"], 3], r.out);
       assert.match(r.out, /\[archive\] on the way out: writing the rows failed: Error: a settle that fails on purpose/, r.out);
-      assert.match(r.out, /\[server\] exiting 1: 3 recorded row\(s\) were not confirmed written; kept for the next start; a step of the archive's way out failed, as the \[archive\] lines above say/, r.out);
-      assert.equal(r.code, 1, r.out);
+      assert.match(
+        r.out,
+        new RegExp(`\\[server\\] exiting ${code}: 3 recorded row\\(s\\) were not confirmed written; kept for the next start; a step of the archive's way out failed, as the \\[archive\\] lines above say`),
+        r.out,
+      );
+      assert.equal(r.code, code, r.out);
       assert.ok(r.ms < EXIT_BOUND_MS + 1_200, `the way out took ${r.ms} ms:\n${r.out}`);
     });
   }
@@ -220,6 +226,23 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
 
   // Two exits sharing one way out once exited with whichever ran first: a
   // crash during a stop's way out exited 0, and a crash loop's backoff never saw it.
+  // A restart on a disk that does not answer: it exits 0 as asked, the rows
+  // are kept for the next start, and the same line as a stop's says so.
+  test("a restart on a disk that does not answer keeps the rows, says so, and still exits 0", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "never", CHILD_HOLD_WAIT_MS: "200", CHILD_EXIT: "restart" }, "SIGUSR2");
+    assert.deepEqual([r.values, r.kept], [["1"], 3], r.out);
+    assert.match(r.out, /\[server\] exiting 0: 3 recorded row\(s\) were not confirmed written; kept for the next start/, r.out);
+    assert.equal(r.code, 0, r.out);
+  });
+
+  // The other order: a stop asks 0, and must not lower a crash's 1 that came first.
+  test("a SIGTERM during a crash's way out joins it, and it still exits 1", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGUSR2", [["SIGTERM", 1_000]]);
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], r.out);
+    assert.equal((r.out.match(/STOP CALLED/g) ?? []).length, 1, `two ways out ran:\n${r.out}`);
+    assert.equal(r.code, 1, r.out);
+  });
+
   test("a crash during a stop's way out joins it and exits 1", async (t) => {
     const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGTERM", [["SIGUSR2", 1_000]]);
     assert.deepEqual(r.values, ["1", "2", "3", "4"], r.out);
