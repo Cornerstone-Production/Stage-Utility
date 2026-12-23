@@ -400,3 +400,27 @@ test("one identical service missing a raw file reads in the singular", async () 
   assert.match(document.body.textContent ?? "", /1 service here is missing raw files; importing brings them in\./);
   assert.ok(screen.getByRole("button", { name: "Fill in 1" }));
 });
+
+// An archive whose only news is baptism sessions said they would be added and
+// offered no import to add them.
+test("a file whose only news is baptism sessions offers the import, and says what it added", async () => {
+  stubWith(
+    { ...PLAN, differingServices: [], identicalServices: PLAN.differingServices, newBaptismSessions: 3 },
+    { added: [], merged: [], replaced: [], baptismSessionsAdded: 3, gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  assert.match(document.body.textContent ?? "", /3 baptism sessions would be added\./);
+  fireEvent.click(screen.getByRole("button", { name: "Add 3 baptism sessions" }));
+  await settle();
+  await settle();
+  assert.deepEqual(imports, ["skip"]);
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Import done: added 3 baptism sessions\./);
+  assert.doesNotMatch(text, /Nothing changed/);
+});
+
+test("baptism sessions beside a new service are named after it on the button", async () => {
+  stubWith({ ...PLAN, newServices: [{ serviceKey: "n", serviceDate: "2026-02-01", label: null }], newBaptismSessions: 1 }, {});
+  await pickFile();
+  assert.ok(screen.getByRole("button", { name: "Add 1, 1 baptism session" }));
+});

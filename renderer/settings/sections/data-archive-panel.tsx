@@ -71,6 +71,7 @@ interface ImportOutcome {
   replaced: string[];
   /** Identical services whose missing raw files it brought in. */
   filled?: string[];
+  baptismSessionsAdded?: number;
   /** Left out whole because their recording is open. */
   leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
@@ -211,6 +212,7 @@ export function DataArchivePanel() {
         body.merged.length > 0 && `merged ${body.merged.length}`,
         body.replaced.length > 0 && `replaced ${body.replaced.length}`,
         (body.filled?.length ?? 0) > 0 && `brought in the missing raw files of ${plural(body.filled!.length, "service")}`,
+        (body.baptismSessionsAdded ?? 0) > 0 && `added ${plural(body.baptismSessionsAdded!, "baptism session")}`,
       ].filter(Boolean);
       // A raw-file failure does not abort the import — the summary records are
       // already applied — but it must not read as a clean success either. On a
@@ -311,9 +313,9 @@ export function DataArchivePanel() {
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
   const leftOutNow = open.filter((o) => o.inEveryMode || choice !== "skip");
   const missingFiles = pending?.plan.identicalMissingFiles ?? 0;
-  const willChange = fresh + affected + missingFiles;
   // A left-out service's sessions are left out with it.
   const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
+  const willChange = fresh + affected + missingFiles + Math.max(0, sessionsAdded);
 
   return (
     <FieldSet flat data-setting-id="data-archive">
@@ -399,6 +401,8 @@ export function DataArchivePanel() {
                       fresh > 0 && `Add ${fresh}`,
                       affected > 0 && `${choice === "merge" ? "merge" : "replace"} ${affected}`,
                       missingFiles > 0 && `fill in ${missingFiles}`,
+                      // After a count of services, the sessions name themselves; alone, they are added.
+                      sessionsAdded > 0 && `${fresh > 0 || affected > 0 || missingFiles > 0 ? "" : "add "}${plural(sessionsAdded, "baptism session")}`,
                     ]
                       .filter(Boolean)
                       .join(", ")
