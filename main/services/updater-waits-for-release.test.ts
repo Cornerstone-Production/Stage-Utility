@@ -233,6 +233,13 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       headers: { get: (n: string) => (n === "x-ratelimit-remaining" ? "0" : n === "x-ratelimit-reset" ? "1893456000" : null) },
     }),
     "garbage body": async () => ({ ok: true, status: 200, text: async () => "<html>not json" }),
+    // GitHub's secondary rate limit: a 403 with Retry-After and no used-up quota header.
+    "403 secondary rate limit": async () => ({
+      ok: false,
+      status: 403,
+      text: async () => '{"message":"You have exceeded a secondary rate limit."}',
+      headers: { get: (n: string) => (n.toLowerCase() === "retry-after" ? "60" : null) },
+    }),
   };
   const listing = (tags: string[]): FetchLike => async (url) => ({
     ok: true,
@@ -274,7 +281,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       assert.equal(during.targetTag, "v1.27.0", `${name}: offered a tag nothing confirmed, or dropped the one that was`);
       assert.equal(during.releasesBehind, 1);
       assert.ok(during.checkIncomplete, `${name}: the status does not say the releases cannot be read`);
-      const cause = { timeout: { cause: "no-answer" }, "503": { cause: "error", status: 503 }, "403 rate limit": { cause: "rate-limit" }, "garbage body": { cause: "unreadable" } }[name];
+      const cause = { timeout: { cause: "no-answer" }, "503": { cause: "error", status: 503 }, "403 rate limit": { cause: "rate-limit" }, "garbage body": { cause: "unreadable" }, "403 secondary rate limit": { cause: "rate-limit" } }[name];
       const { since: _since, lastCompleteAt: _last, ...why } = during.checkIncomplete ?? {};
       assert.deepEqual(why, cause, `${name}: read as the wrong cause`);
       assert.equal(during.checkIncomplete?.lastCompleteAt, before.lastCheckedAt, "one check stamped its read and its end at two times");

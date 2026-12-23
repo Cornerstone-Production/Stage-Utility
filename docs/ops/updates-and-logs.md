@@ -189,7 +189,7 @@ check has completed since the server started.` when none has):
 |---|---|
 | GitHub: no answer within 15 seconds, or no connection | `GitHub did not answer.` |
 | GitHub: an error status | `GitHub answered with an error (503).`, the status code alone |
-| GitHub: a rate limit (a 403 saying the hourly quota is used up, or a 429) | `GitHub is limiting requests from this network; it will be tried again.` |
+| GitHub: a rate limit (a 403 saying the hourly quota is used up, a 403 with `Retry-After`, GitHub's secondary rate limit, or a 429) | `GitHub is limiting requests from this network; it will be tried again.` |
 | GitHub: an answer that is not what was asked for (does not parse, is over 4 MB, redirects) | `GitHub's answer could not be read.` |
 | The `git fetch` of the track's tags | `the release tags could not be fetched.` |
 | Anything else the check threw | `the update check failed.` |

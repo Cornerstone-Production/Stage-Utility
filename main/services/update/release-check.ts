@@ -237,12 +237,16 @@ export class GitHubReadError extends Error {
   }
 }
 
-/** A non-success answer as the failure a read throws: a used-up quota (a 403 that
- *  says so, or a 429) is a rate limit, anything else an error with its status. */
+/** A non-success answer as the failure a read throws: a rate limit (a 403 saying
+ *  the hourly quota is used up; a 429; a 403 with Retry-After, GitHub's secondary
+ *  rate limit) or an error with its status. Read from the headers, never the text. */
 function refusedAnswer(res: { status: number; headers?: { get(n: string): string | null } }, prefix: string, what = ""): GitHubReadError {
   const quota = res.status === 403 ? rateLimitMessage(res) : null;
   if (quota) return new GitHubReadError(`${prefix}: ${quota}`, "rate-limit");
-  if (res.status === 429) return new GitHubReadError(`${prefix}: GitHub answered 429${what}`, "rate-limit");
+  const retryAfter = res.headers?.get("retry-after");
+  if (res.status === 429 || (res.status === 403 && retryAfter)) {
+    return new GitHubReadError(`${prefix}: GitHub answered ${res.status}${what}, a rate limit${retryAfter ? ` (retry after ${Number.parseInt(retryAfter, 10) || "?"} s)` : ""}`, "rate-limit");
+  }
   return new GitHubReadError(`${prefix}: GitHub answered ${res.status}${what}`, "error", res.status);
 }
 
