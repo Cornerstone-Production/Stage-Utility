@@ -6770,26 +6770,29 @@ export class StageController {
     // roster cannot be failed by it; both are awaited before this returns.
     const tagRead = this.prepTags.refresh();
     try {
-      const fetched = await pcoServicesApi.listTeamMembers(
-        serviceTypeId,
-        planId,
+      const read = await pcoServicesApi.listTeamMembers(serviceTypeId, planId).then(
+        (fetched) => ({ fetched }),
+        (err: unknown) => ({ err }),
       );
       // The plan can move WHILE this request is in flight — auto plan-mode rolls
       // from the 9am plan to the 11am one, and inside a service window the roster
-      // tick is firing every minute, so the two overlap by design. Writing a
-      // resolved-too-late roster here would put the previous service's names on
-      // every stage display until the next tick. A stale success is discarded,
-      // not applied.
-      if (this.state.serviceTypeId !== serviceTypeId || this.state.planId !== planId) {
+      // tick is firing every minute, so the two overlap by design. A late answer
+      // either way is about a plan the screens no longer follow: a success would
+      // put the previous service's names on every stage display, and a failure
+      // blanked the new plan's. Discarded, not applied.
+      if (!isReadFor({ serviceTypeId, planId }, this.state)) {
         console.log(
-          `[stage-controller] discarding a roster for a plan that is no longer selected (${scrub(key)})`,
+          `[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`,
         );
         return;
       }
-      this.teamMembers = fetched;
-      this.teamMembersKey = key;
-      console.log(`[stage-controller] fetched ${scrub(this.teamMembers.length)} team members`);
-    } catch (err) {
+      if ("fetched" in read) {
+        this.teamMembers = read.fetched;
+        this.teamMembersKey = key;
+        console.log(`[stage-controller] fetched ${scrub(this.teamMembers.length)} team members`);
+        return;
+      }
+      const err = read.err;
       // Offline is not "nobody is scheduled". This used to clear the roster, and
       // the caller re-resolves every slot straight afterwards — so a 30-second
       // network blip during the hourly refresh blanked every name and photo on
