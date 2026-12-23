@@ -17,6 +17,7 @@ import {
   overlaidTimeline,
   rekeyItemTimeEdits,
 } from "./history-item-times.js";
+import { mergeRunsInTimeOrder } from "./archive/merge-records.js";
 import { rebuildTimelineRecord, type EventRow } from "./archive/rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 
@@ -447,5 +448,66 @@ describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
     const edit = { itemId: "ghost", sequence: 2, endedAt: END, editedAt: END };
     const rec = record([item({ itemId: "a", sequence: 0 })], [edit]);
     assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), rec.items).orphaned, [edit]);
+  });
+
+  // The binding names a run both records have the way the run union does: the
+  // item's nth run in each record's own order. Were the two rules to differ
+  // (pairing by sequence, say), a correction would bind to a run the union
+  // drops and be reported as not applied, or land on a run the union replaced.
+  // Judged by which runs the real union keeps, never by a copy of the pairing.
+  test("a correction binds to the run mergeRunsInTimeOrder keeps (generated pairs)", () => {
+    let seed = 20261223;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const side = (): ServiceTimeline => {
+      const items = Array.from({ length: rnd(6) }, () =>
+        item({ itemId: "abc"[rnd(3)]!, sequence: 0, startedAt: new Date(Date.parse(START) + rnd(10) * 60_000).toISOString() }),
+      );
+      // Distinct sequences, often in another order than the array's.
+      const seqs = items.map((_, i) => i).sort(() => rnd(3) - 1);
+      items.forEach((it, i) => (it.sequence = seqs[i]!));
+      return record(items);
+    };
+    const correct = (rec: ServiceTimeline, every: boolean, endedAt: string) => {
+      rec.itemTimeEdits = rec.items
+        .filter(() => every || rnd(2) === 0)
+        .map((it) => ({ itemId: it.itemId, sequence: it.sequence, endedAt, editedAt: END }));
+    };
+    let carried = 0;
+    let lost = 0;
+    for (let n = 0; n < 2000; n++) {
+      const kept = side();
+      const incoming = side();
+      // Half the pairs: the kept record corrects every run of its own, so each
+      // incoming correction of a run the union drops loses to it.
+      const keptCorrects = n % 2 === 0;
+      if (keptCorrects) correct(kept, true, START);
+      correct(incoming, false, END);
+      const incomingEdits = incoming.itemTimeEdits ?? [];
+      // Read before the union, which renumbers the runs in place.
+      const runOf = new Map(incomingEdits.map((e) => [e, incoming.items.find((i) => i.sequence === e.sequence)!]));
+      const bound = bindItemTimeEdits(kept, incoming);
+      const merged = mergeRunsInTimeOrder(kept.items, incoming.items);
+      const { edits, orphaned } = rekeyItemTimeEdits(bound, merged);
+      const droppedRun = (e: (typeof incomingEdits)[number]) => !merged.includes(runOf.get(e)!);
+      const lostToKept = incomingEdits.filter(droppedRun);
+      const pair = JSON.stringify({ kept, incoming });
+      if (keptCorrects) {
+        assert.deepEqual(orphaned, lostToKept, `pair ${n}: not applied must be exactly those whose run the union dropped: ${pair}`);
+      } else {
+        assert.deepEqual(orphaned, [], `pair ${n}: nothing to lose to, so every correction is kept: ${pair}`);
+        // Each lands on its own run where the union kept it, and on the kept
+        // record's run of that item only where the union dropped its own.
+        assert.equal(edits.length, incomingEdits.length, pair);
+        for (const e of edits) assert.equal(merged[e.sequence]!.itemId, e.itemId, pair);
+        const ontoOwn = edits.filter((e) => incoming.items.includes(merged[e.sequence]!)).length;
+        assert.equal(ontoOwn, incomingEdits.length - lostToKept.length, pair);
+      }
+      carried += edits.length;
+      lost += orphaned.length;
+    }
+    assert.ok(carried > 1000 && lost > 100, `the generator exercised both (${carried} carried, ${lost} not applied)`);
   });
 });

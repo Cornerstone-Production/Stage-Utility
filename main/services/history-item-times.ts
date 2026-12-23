@@ -99,6 +99,24 @@ export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
 
+/** A record's runs of each item, in the order the record lists them: the nth
+ *  entry is the item's nth run, the pairing a merge (`mergeItemRuns`) and a
+ *  rebuild use to say two records' runs are the same run. */
+function runsByItemId(items: readonly ServiceTimelineItem[]): Map<string, ServiceTimelineItem[]> {
+  const runs = new Map<string, ServiceTimelineItem[]>();
+  for (const i of items) {
+    const list = runs.get(i.itemId);
+    if (list) list.push(i);
+    else runs.set(i.itemId, [i]);
+  }
+  return runs;
+}
+
+/** Two corrections that set the same times. When each was made is not part of it. */
+function sameCorrection(a: ServiceItemTimeEdit, b: ServiceItemTimeEdit): boolean {
+  return a.startedAt === b.startedAt && a.endedAt === b.endedAt;
+}
+
 /**
  * Bind each record's edits to the ITEM OBJECTS they describe, before anything
  * renumbers them.
@@ -109,21 +127,43 @@ export function broadcastTimeline(record: ServiceTimeline): void {
  * silently land on the wrong item. `mergeItemRuns` returns the same object
  * references it was given, so object identity is the one handle that survives
  * the renumber.
+ *
+ * `kept` is the record whose runs the merge keeps (the target); `incoming` the
+ * one merged into it. A run both recorded is the same itemId's nth run in each,
+ * and the merge keeps `kept`'s, so an incoming correction of it is bound to
+ * `kept`'s run: kept when that run has none, one copy when it has the same, and
+ * returned unbound when it has a different one (the target's own wins). Of two
+ * corrections of one run in one record the last wins, as in overlaidTimeline;
+ * the earlier is superseded, not unbound.
  */
-export function bindItemTimeEdits(...records: ServiceTimeline[]): BoundItemTimeEdits {
-  const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
+export function bindItemTimeEdits(kept: ServiceTimeline, incoming?: ServiceTimeline): BoundItemTimeEdits {
   const unbound: ServiceItemTimeEdit[] = [];
-  for (const rec of records) {
+  const own = (rec: ServiceTimeline) => {
+    const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
       if (item) byItem.set(item, edit);
       else unbound.push(edit);
     }
+    return byItem;
+  };
+  const byItem = own(kept);
+  if (!incoming) return { byItem, unbound };
+
+  const keptRuns = runsByItemId(kept.items);
+  const incomingRuns = runsByItemId(incoming.items);
+  for (const [item, edit] of own(incoming)) {
+    const counterpart = keptRuns.get(item.itemId)?.[incomingRuns.get(item.itemId)!.indexOf(item)];
+    const onto = counterpart ?? item; // no counterpart: the merge adds this run, and its correction rides along
+    const there = byItem.get(onto);
+    if (!there) byItem.set(onto, edit);
+    else if (!sameCorrection(there, edit)) unbound.push(edit);
   }
   return { byItem, unbound };
 }
 
-/** Edits bound to item objects, and those whose run was not in their own record. */
+/** Edits bound to item objects, and those not bound: their run was not in their
+ *  own record, or the kept record's run has a different correction. */
 export interface BoundItemTimeEdits {
   byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
   unbound: ServiceItemTimeEdit[];
@@ -131,7 +171,7 @@ export interface BoundItemTimeEdits {
 
 /** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
  *  item did not survive the merge, or that never bound, is returned orphaned
- *  for the caller to log. */
+ *  for the caller to log as not applied. */
 export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
   const edits: ServiceItemTimeEdit[] = [];
   const landed = new Set<ServiceItemTimeEdit>();
@@ -185,12 +225,7 @@ export function carryItemTimeEdits(
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const priorRuns = new Map<string, ServiceTimelineItem[]>();
-  for (const i of prior.items) {
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
-  }
+  const priorRuns = runsByItemId(prior.items);
 
   const out: ServiceItemTimeEdit[] = [];
   const carried = new Set<ServiceItemTimeEdit>();
