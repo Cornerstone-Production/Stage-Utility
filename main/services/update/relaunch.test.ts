@@ -334,7 +334,7 @@ describe("a crash loop at boot backs off", () => {
         now: at,
         warn: quiet,
         // The way out has its own tests (shutdown.test.ts); here only the streak.
-        settle: async () => {},
+        leave: (c, _delayMs, exit) => exit(c),
         exit: (c) => void exited.push(c),
       });
       return { spawned, exited };
@@ -365,7 +365,7 @@ describe("a crash loop at boot backs off", () => {
       },
       log: { log: () => {}, error: () => {} },
       warn: { warn: (m: string) => void warned.push(m) },
-      settle: async () => {},
+      leave: (c, _delayMs, exit) => exit(c),
       exit: (c) => void exited.push(c),
     });
     assert.match(prep.failure ?? "", /the relaunch could not be arranged \(spawn E2BIG\)/);
@@ -378,6 +378,7 @@ describe("a crash loop at boot backs off", () => {
   // here: rows a recorder queued, or a merge or import held, are written first.
   it("exitForRestart writes the archive's last rows before it exits, by default through the way out a signal takes", async (t) => {
     const { sampleArchive } = await import("../archive/sample-archive.js");
+    await import("../shutdown.js"); // registers the way out, as server.ts's import of it does
     const order: string[] = [];
     let settled!: () => void;
     const settling = new Promise<void>((resolve) => (settled = resolve));
@@ -387,18 +388,23 @@ describe("a crash loop at boot backs off", () => {
       order.push("settled");
       return null;
     });
+    let exited!: () => void;
+    const exiting = new Promise<void>((resolve) => (exited = resolve));
     exitForRestart(0, 0, {
       kind: "git",
       platform: "linux",
       env: {},
       log: { log: () => {}, error: () => {} },
       warn: quiet,
-      exit: (c) => void order.push(`exit ${c}`),
+      exit: (c) => {
+        order.push(`exit ${c}`);
+        exited();
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(order, ["settle"], "exited before the archive's rows were written");
     settled();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await exiting; // the rest of the way out (the baptism timer's save) takes its own time
     assert.deepEqual(order, ["settle", "settled", "exit 0"]);
   });
 

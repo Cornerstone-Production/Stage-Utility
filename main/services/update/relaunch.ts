@@ -140,16 +140,28 @@ export function exitForRestart(delayMs: number, code = 0, deps: Partial<ExitDeps
     );
   }
   // The way out a SIGTERM takes (shutdown.ts): the services stopped, the
-  // archive's rows written, each step bounded, and it never rejects. Rows it
-  // could not write are said on its [archive] line; the restart goes ahead
-  // with `code` all the same, since a server left down records nothing.
-  // Imported here, not at the top: shutdown.ts reaches the recorders, and this
-  // module is imported by modules they import, so a static import is a cycle
-  // that leaves a recorder class undefined while it loads. server.ts has
-  // loaded shutdown.ts long before anything restarts.
-  const settle = deps.settle ?? (async () => (await import("../shutdown.js")).wayOut());
-  armTimeout(() => void settle().finally(() => (deps.exit ? deps.exit(code) : process.exit(code))), delayMs);
+  // archive's rows written, each step bounded. Registered by shutdown.ts as it
+  // loads rather than imported here: shutdown.ts reaches the recorders, and
+  // this module is imported by modules they import, so an import is a cycle
+  // that leaves a recorder class undefined while it loads.
+  const exit = deps.exit ?? ((c: number) => process.exit(c));
+  const leave = deps.leave ?? leaveThenExit;
+  if (leave) leave(code, delayMs, exit);
+  else {
+    console.error("[relaunch] exiting without the way out: shutdown.ts never registered it, so rows the archive still holds are not written");
+    armTimeout(() => exit(code), delayMs);
+  }
   return prep;
+}
+
+/** The way out, then the exit: after `delayMs`, exit through `exit` with `code`. */
+export type LeaveThenExit = (code: number, delayMs: number, exit: (code: number) => void) => void;
+
+let leaveThenExit: LeaveThenExit | null = null;
+
+/** shutdown.ts registers its way out here as it loads; exitForRestart leaves through it. */
+export function setWayOut(fn: LeaveThenExit): void {
+  leaveThenExit = fn;
 }
 
 /**
@@ -180,8 +192,8 @@ export interface ExitDeps extends Omit<RelaunchDeps, "kickStep"> {
   now: number;
   warn: Pick<Console, "warn">;
   exit: (code: number) => void;
-  /** What runs between the delay and the exit: the way out (shutdown.ts wayOut). */
-  settle: () => Promise<unknown>;
+  /** The way out and the exit after it; the one shutdown.ts registers (setWayOut) when unset. */
+  leave: LeaveThenExit;
 }
 
 /** A systemd or launchd fingerprint takes precedence over install kind.

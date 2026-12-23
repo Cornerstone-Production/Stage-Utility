@@ -9,8 +9,9 @@
 
 import { baptismTimerService } from "./baptism-timer-service.js";
 import { sampleArchive, type ExitWrite } from "./archive/sample-archive.js";
-import { settles } from "./timers.js";
+import { armTimeout, settles } from "./timers.js";
 import { scrub, scrubError } from "./scrub.js";
+import { setWayOut } from "./update/relaunch.js";
 
 /**
  * The longest the way out takes, from its start to the exit. Anything that
@@ -123,3 +124,9 @@ export function exitOnSignals(stop: () => Promise<void>): void {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
+
+// A restart or a crash (exitForRestart) leaves the same way: after its delay,
+// the way out, then its exit. Rows the way out could not write are said on its
+// [archive] line; the restart goes ahead with `code` all the same, since a
+// server left down records nothing.
+setWayOut((code, delayMs, exit) => armTimeout(() => void wayOut().finally(() => exit(code)), delayMs));
