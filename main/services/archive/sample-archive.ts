@@ -818,7 +818,10 @@ async function appendBeside(beside: Beside, rows: ParkedRow[]): Promise<void> {
   const groups = new Map<string, ParkedRow[]>();
   for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
     const key = `${r.base}\n${r.headers.join(",")}`;
-    groups.set(key, [...(groups.get(key) ?? []), r]);
+    // Pushed, not copied per row: a hold stuck for a day parks ~100,000 rows.
+    const group = groups.get(key);
+    if (group) group.push(r);
+    else groups.set(key, [r]);
   }
   await fs.mkdir(dir, { recursive: true });
   for (const [key, group] of groups) {
