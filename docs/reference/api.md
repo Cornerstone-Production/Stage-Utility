@@ -628,19 +628,22 @@ same dispatcher.
 | GET / POST | `/api/backup/schedule` | The automatic-backup schedule. `POST` takes any of `{enabled, includeArchive, destination, intervalDays, keep}`; a `destination` that is not blank and not an absolute path, is over 1,024 characters, or holds a control character (a line break included) is `400` and nothing is saved. A change saved while a backup runs is kept when the run records its result |
 | POST | `/api/backup/run` | Run one now. Answers the schedule, with `lastError` set when the run failed; a call while a backup is already running starts no second one and answers when that one finishes, with its result; `409` while a restore is landing or the server is restarting after one, running nothing |
 | GET | `/api/archive/export` | The raw sample archive as a zip. `X-Archive-Findings` counts what an import of it would flag or refuse; each is on an `[archive] export:` log line. Never refused for them |
-| POST | `/api/archive/inspect` | Read a zip and report what it holds: `newServices`, `identicalServices`, `differingServices`, `newBaptismSessions`, and `openServices`, the new or differing ones whose recording is open now, each `{serviceKey, serviceDate, label, reason}` as in the import's `leftOut` (an import leaves out the new ones in any mode, the differing ones under `merge` or `replace`). Writes nothing. Refuses what the import refuses, with the same `400` |
+| POST | `/api/archive/inspect` | Read a zip and report what it holds: `newServices`, `identicalServices`, `differingServices`, `newBaptismSessions`, and `openServices`, the new or differing ones whose recording is open now, each as in the import's `leftOut` (an import leaves out the new ones in any mode, the differing ones under `merge` or `replace`). `newBaptismSessions` counts every session new to this server, an open service's included; each `openServices` entry's own `newBaptismSessions` is what leaving it out takes off that count. Writes nothing. Refuses what the import refuses, with the same `400` |
 | POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent; any other value is `400`, before the zip is read). `409` while another import runs |
 
 The import answers what it did and, separately, what it could not do:
 `added`, `merged`, `replaced` and `skipped` list service keys, and `leftOut`
 the services it left out whole because their recording is open, each
-`{serviceKey, serviceDate, label, reason}`, `reason` being `recording` (a
-recorder has its record open), `taper` (the people count still samples it after
-it ended) or `baptism` (a baptism session on it is running); see
+`{serviceKey, serviceDate, label, reason, newBaptismSessions}`, `reason` being
+`recording` (a recorder has its record open), `taper` (the people count still
+samples it after it ended; the entry adds `endedAt` and `countingUntil`, ISO
+times, the service's end and when the count stops) or `baptism` (a baptism
+session on it is running), and `newBaptismSessions` the archive's sessions of
+it left out with it; see
 [Export and import](../data-archive.md#export-and-import). A left-out service
 is in none of the other four lists. `stoppedServices` lists the services an
-import stopped at its deadline left with raw files unwritten: their records were
-not written either, and they too are in none of the four lists.
+import stopped at its deadline left with raw files unwritten: their records were not written
+either, and they too are in none of the four lists.
 `rawFilesFailed` names archive members it could not write, and
 `itemTimeEditsDropped` names per service any item time corrections whose run
 lost the merge — the local run wins, so the correction describing the run that

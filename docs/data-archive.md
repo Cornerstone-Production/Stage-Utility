@@ -161,9 +161,11 @@ identical one is missing. Open means a recorder
 has its record open, the people count is still sampling it after it ended (the
 emptying-room taper, an hour by default), or a baptism session on it was
 started and not finished. The rest of the archive imports. The screen counts
-such services when the file is chosen, and again in the result; the result
-lists each with why (`leftOut`), and an `[archive]` line names it. Import the
-archive again once it has stopped. A service that starts recording while an
+such services when the file is chosen, and again in the result, saying why in
+plain words (for the taper, when the service ended and when the count stops),
+and leaves their baptism sessions out of the count it would add; the result
+lists each with why (`leftOut`), and an `[archive]` line names it and says the
+same. Import the archive again once it has stopped. A service that starts recording while an
 import runs is left out the same way, unless the import had already begun
 writing it: its rows then wait for its raw files and are written after them
 (above).

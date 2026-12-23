@@ -195,13 +195,13 @@ test("before the import, the services recording now are counted as left out, and
   await pickFile();
   let text = document.body.textContent ?? "";
   // Keep mine: only the new one would have been written.
-  assert.match(text, /1 service has a baptism session running and would be left out; import again after the session is finished\./);
+  assert.match(text, /1 service would be left out: a baptism session for it is in progress; import again after the session is finished\./);
   assert.doesNotMatch(text, /recording right now/);
   assert.doesNotMatch(text, /would be added|No services in that file are new/);
 
   fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
   text = document.body.textContent ?? "";
-  assert.match(text, /1 service is recording right now and would be left out; import again after it ends\./);
+  assert.match(text, /1 service would be left out: it is recording right now; import again after it ends\./);
   fireEvent.click(screen.getByRole("button", { name: "Replace 1" }));
   await settle();
   text = document.body.textContent ?? "";
@@ -220,8 +220,80 @@ test("after the import, a service left out because it is recording is named with
   });
   await mergeAll();
   const text = document.body.textContent ?? "";
-  assert.match(text, /Import done\. Left out 1 service that is recording right now; import again after it ends\./);
+  assert.match(text, /Import done\. Left out 1 service: it is recording right now; import again after it ends\./);
   assert.doesNotMatch(text, /Nothing changed/);
+});
+
+const { setDisplayHourCycle, setDisplayTimeZone } = await import("../../lib/clock-format.js");
+
+/** The import's answer leaves out these services; the text the panel shows after. */
+async function leftOutAfterImport(leftOut: unknown[]): Promise<string> {
+  stubWith(PLAN, { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut });
+  await mergeAll();
+  return document.body.textContent ?? "";
+}
+
+const TAPER = {
+  serviceKey: "a",
+  serviceDate: "2026-01-04",
+  label: "Morning",
+  reason: "taper",
+  endedAt: "2026-01-04T17:02:00.000Z",
+  countingUntil: "2026-01-04T18:02:00.000Z",
+};
+
+test("a service left out in its attendance taper names when it ended and when the count stops, in the app's zone", async (t) => {
+  // A zone that is not the host's, so a host-clock format reads wrong here.
+  setDisplayTimeZone({ timezone: "Pacific/Kiritimati" });
+  setDisplayHourCycle("24h");
+  t.after(() => setDisplayTimeZone(null));
+  const text = await leftOutAfterImport([TAPER]);
+  // 17:02Z is 07:02 the next day on Kiritimati (UTC+14).
+  assert.match(text, /Left out 1 service: the service ended at 07:02 and is still counting attendance until 08:02; import again after that\./);
+});
+
+test("a service left out for its baptism session says so in plain words", async () => {
+  const text = await leftOutAfterImport([{ serviceKey: "a", serviceDate: "2026-01-04", label: null, reason: "baptism" }]);
+  assert.match(text, /Left out 1 service: a baptism session for it is in progress; import again after the session is finished\./);
+});
+
+test("several services left out for different reasons get one sentence per reason, counted, in the plural where it is", async (t) => {
+  setDisplayTimeZone({ timezone: "UTC" });
+  setDisplayHourCycle("24h");
+  t.after(() => setDisplayTimeZone(null));
+  const text = await leftOutAfterImport([
+    { serviceKey: "r1", serviceDate: "2026-01-04", label: null, reason: "recording" },
+    { serviceKey: "b1", serviceDate: "2026-01-04", label: null, reason: "baptism" },
+    TAPER,
+    { serviceKey: "r2", serviceDate: "2026-01-11", label: null, reason: "recording" },
+    { serviceKey: "b2", serviceDate: "2026-01-11", label: null, reason: "baptism" },
+  ]);
+  assert.match(
+    text,
+    /Import done\. Left out 2 services: they are recording right now; import again after they end\. Left out 1 service: the service ended at 17:02 and is still counting attendance until 18:02; import again after that\. Left out 2 services: a baptism session for each is in progress; import again after the sessions are finished\./,
+  );
+});
+
+// A left-out service's baptism sessions are left out with it: the count before
+// the import leaves them out exactly when the chosen mode leaves the service out.
+test("the baptism sessions of a service that would be left out are not counted as added", async () => {
+  stubWith(
+    {
+      ...OPEN_PLAN,
+      newBaptismSessions: 5,
+      openServices: [
+        { ...OPEN_PLAN.openServices[0], newBaptismSessions: 1 },
+        { ...OPEN_PLAN.openServices[1], newBaptismSessions: 2 },
+      ],
+    },
+    { added: [], merged: [], replaced: [], gapsRepaired: [], gapRepairFailed: null, leftOut: [] },
+  );
+  await pickFile();
+  // Keep mine: only the new service (2 sessions) is left out.
+  assert.match(document.body.textContent ?? "", /3 baptism sessions would be added\./);
+  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  // Replace mine: the differing one recording now (1 session) is left out too.
+  assert.match(document.body.textContent ?? "", /2 baptism sessions would be added\./);
 });
 
 test("a stopped replace that left services unwritten says to choose Replace mine again", async () => {

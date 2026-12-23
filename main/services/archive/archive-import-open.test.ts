@@ -45,6 +45,8 @@ const { attendanceRecorder } = await import("../attendance-recorder.js");
 const { serviceTimelineRecorder } = await import("../service-timeline-recorder.js");
 const { baptismTimerService } = await import("../baptism-timer-service.js");
 const { baptismStore } = await import("../baptism-store.js");
+const { DEFAULT_TAPER_WINDOW } = await import("../settings-store.js");
+const { clockOf } = await import("../app-timezone.js");
 await loadLiveConsumers();
 
 type Rec = { serviceKey: string; serviceDate: string; planTitle?: string | null };
@@ -192,9 +194,14 @@ for (const mode of ["replace", "merge"] as const) {
     const zip = await archiveTakenMidService(live, other, recorded());
     await baptismStore.deleteSession(session.id);
     const before = await snapshot(live.key, live.date);
+    const inspected = await callRoute(archiveRoutes, "/api/archive/inspect", { method: "POST", raw: zip });
+    const plan = inspected.json as { newBaptismSessions: number; openServices: { serviceKey: string; newBaptismSessions: number }[] };
 
     const out = await importAs(zip, mode);
 
+    // The preview's count less the left-out service's sessions is what the import added.
+    assert.deepEqual(plan.openServices.map((s) => `${s.serviceKey} ${s.newBaptismSessions}`), [`${live.key} 1`]);
+    assert.equal((out as unknown as { baptismSessionsAdded: number }).baptismSessionsAdded, plan.newBaptismSessions - 1);
     assert.deepEqual(await snapshot(live.key, live.date), before, "the live service's raw files or records changed");
     assert.deepEqual(leftOut(out), [`${live.key} recording`]);
     const entry = out.leftOut[0]!;
@@ -269,8 +276,8 @@ test("a service whose baptism session was finished is replaced as before", async
   assert.equal((await splHistoryStore.get(live.key))!.planTitle, "Archived");
 });
 
-test("a service still counting people after it ended (the taper) is left out", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+test("a service still counting people after it ended (the taper) is left out, with when it ended and when the count stops", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
   const live = await tick(nextPlan());
   release(t, live.key);
   const zip = await archiveTakenMidService(live, "st1:pOther-taper:t1", recorded());
@@ -286,6 +293,20 @@ test("a service still counting people after it ended (the taper) is left out", a
 
   assert.deepEqual(leftOut(out), [`${live.key} taper`]);
   assert.deepEqual(await snapshot(live.key, live.date), before);
+  // The service's own end, and that end plus the taper window.
+  const endedAt = (attendanceRecorder as unknown as { current: { endedAt: string } }).current.endedAt;
+  const entry = out.leftOut[0] as unknown as { endedAt: string; countingUntil: string };
+  assert.equal(entry.endedAt, endedAt);
+  assert.equal(Date.parse(entry.countingUntil) - Date.parse(endedAt), DEFAULT_TAPER_WINDOW.postMin * 60_000);
+  assert.ok(
+    lines.some((l) =>
+      l.includes(
+        `left out ${live.key} (${live.date}): it ended at ${clockOf(Date.parse(endedAt))} and is still counting attendance until ` +
+          `${clockOf(Date.parse(entry.countingUntil))}, so none of it was imported; import the archive again after that.`,
+      ),
+    ),
+    lines.join("\n"),
+  );
 });
 
 test("a service that goes live after the import planned it, before its files, is left out", async (t) => {
@@ -357,6 +378,7 @@ test("inspect lists the services an import would leave out, with why", async (t)
   assert.equal(res.status, 200, res.body);
   const plan = res.json as { differingServices: { serviceKey: string }[]; openServices: { serviceKey: string; reason: string }[] };
   assert.deepEqual(plan.openServices.map((s) => `${s.serviceKey} ${s.reason}`), [`${live.key} recording`]);
+  assert.equal((plan.openServices[0] as unknown as { newBaptismSessions: number }).newBaptismSessions, 0);
   // Still listed as differing: under Keep mine it is skipped like any other.
   assert.ok(plan.differingServices.some((s) => s.serviceKey === live.key));
 });

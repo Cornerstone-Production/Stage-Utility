@@ -27,6 +27,7 @@ import {
   confirm,
   toast,
 } from "../../components/ui";
+import { formatClock } from "../../lib/clock-format";
 import { logFailure } from "../../lib/report-failure";
 import { settingText } from "./advanced-settings";
 import { postArchive } from "./data-archive-request";
@@ -42,10 +43,12 @@ interface ServiceMeta {
 type Choice = "skip" | "merge" | "replace";
 
 /** A service an import leaves out whole because its recording is open
- *  (recordingOpen in history-edit.ts). */
-interface LeftOut extends ServiceMeta {
-  reason: "recording" | "taper" | "baptism";
-}
+ *  (LeftOutService in archive-bundle.ts): its baptism sessions with it, and
+ *  for a taper, when it ended and when the count stops (ISO). */
+type LeftOut = ServiceMeta & { newBaptismSessions?: number } & (
+    | { reason: "recording" | "baptism" }
+    | { reason: "taper"; endedAt: string; countingUntil: string }
+  );
 
 interface ImportPlan {
   newServices: ServiceMeta[];
@@ -108,36 +111,40 @@ function summarise(services: ServiceMeta[]): string {
   return rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.join(", ");
 }
 
-/** Why a service was left out, as "1 service is …" / "2 services are …" goes
- *  on, and when importing again brings it in. */
-const LEFT_OUT: Record<LeftOut["reason"], { one: string; many: string; after: [string, string] }> = {
-  recording: { one: "is recording right now", many: "are recording right now", after: ["it ends", "they end"] },
-  taper: {
-    one: "is still counting people after it ended",
-    many: "are still counting people after they ended",
-    after: ["the count stops", "the count stops"],
-  },
-  baptism: {
-    one: "has a baptism session running",
-    many: "have a baptism session running",
-    after: ["the session is finished", "the sessions are finished"],
-  },
-};
+/** Why, in plain words, after "Left out 1 service: " or "1 service would be
+ *  left out: ", and when importing again brings it in. A taper is the one
+ *  service the people count is still sampling, so it names its own times. */
+function leftOutWhy(group: LeftOut[]): string {
+  const one = group.length === 1;
+  const first = group[0]!;
+  switch (first.reason) {
+    case "recording":
+      return one
+        ? "it is recording right now; import again after it ends."
+        : "they are recording right now; import again after they end.";
+    case "baptism":
+      return one
+        ? "a baptism session for it is in progress; import again after the session is finished."
+        : "a baptism session for each is in progress; import again after the sessions are finished.";
+    case "taper": {
+      const until = group.reduce((m, s) => (s.reason === "taper" && s.countingUntil > m ? s.countingUntil : m), "");
+      return one
+        ? `the service ended at ${formatClock(first.endedAt)} and is still counting attendance until ${formatClock(first.countingUntil)}; import again after that.`
+        : `the services have ended and are still counting attendance until ${formatClock(until)}; import again after that.`;
+    }
+  }
+}
 
-/** One sentence per reason: "Left out 1 service that is recording right now;
- *  import again after it ends." or, before the import, "1 service is
- *  recording right now and would be left out; …". */
+/** One sentence per reason, in a fixed order: "Left out 1 service: it is
+ *  recording right now; import again after it ends." or, before the import,
+ *  "1 service would be left out: …". */
 function leftOutText(services: LeftOut[], when: "done" | "would"): string {
-  return (Object.keys(LEFT_OUT) as LeftOut["reason"][])
+  return (["recording", "taper", "baptism"] as const)
     .map((reason) => {
-      const n = services.filter((s) => s.reason === reason).length;
-      if (n === 0) return "";
-      const why = LEFT_OUT[reason];
-      const state = n === 1 ? why.one : why.many;
-      const again = `import again after ${why.after[n === 1 ? 0 : 1]}.`;
-      return when === "done"
-        ? `Left out ${plural(n, "service")} that ${state}; ${again}`
-        : `${plural(n, "service")} ${state} and would be left out; ${again}`;
+      const group = services.filter((s) => s.reason === reason);
+      if (group.length === 0) return "";
+      const n = plural(group.length, "service");
+      return when === "done" ? `Left out ${n}: ${leftOutWhy(group)}` : `${n} would be left out: ${leftOutWhy(group)}`;
     })
     .filter(Boolean)
     .join(" ");
@@ -293,6 +300,8 @@ export function DataArchivePanel() {
   const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
   const leftOutNow = open.filter((o) => newKeys.has(o.serviceKey) || choice !== "skip");
   const willChange = fresh + affected;
+  // A left-out service's sessions are left out with it.
+  const sessionsAdded = (pending?.plan.newBaptismSessions ?? 0) - leftOutNow.reduce((n, o) => n + (o.newBaptismSessions ?? 0), 0);
 
   return (
     <FieldSet flat data-setting-id="data-archive">
@@ -331,8 +340,7 @@ export function DataArchivePanel() {
                   ? `${plural(fresh, "service")} would be added.`
                   : newKeys.size === 0 && "No services in that file are new to this machine."}
                 {identical > 0 && ` ${plural(identical, "service")} already here and unchanged.`}
-                {pending.plan.newBaptismSessions > 0 &&
-                  ` ${plural(pending.plan.newBaptismSessions, "baptism session")} would be added.`}
+                {sessionsAdded > 0 && ` ${plural(sessionsAdded, "baptism session")} would be added.`}
               </span>
 
               {leftOutNow.length > 0 && (
