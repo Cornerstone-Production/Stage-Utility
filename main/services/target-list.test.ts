@@ -20,6 +20,7 @@ import {
   fitTargetEntry,
   newTargetName,
   parseTargetPatch,
+  storedTargetProblem,
   targetName,
 } from "./target-list.js";
 
@@ -133,4 +134,15 @@ describe("each target store's restore", () => {
       assert.ok(warns[0]!.startsWith(`[config-snapshot] restore: target t1's host in ${list} was `), warns[0]);
     });
   }
+});
+
+describe("a stored target with no config", () => {
+  // Switched off or on, it is kept aside, named on its store's line: the OSC,
+  // RossTalk and wireless panels read every listed target's config (the RossTalk
+  // panel's host, port and family), and RossTalk's Test and send read it on a
+  // target whatever its switch, so listing one would break the panel.
+  test("is kept aside whether it is switched on or off", () => {
+    for (const enabled of [true, false]) assert.equal(storedTargetProblem({ id: "t", name: "Hand-made", enabled }), "no config");
+    assert.equal(storedTargetProblem({ id: "t", name: "Fine", enabled: false, config: {} }), null);
+  });
 });
