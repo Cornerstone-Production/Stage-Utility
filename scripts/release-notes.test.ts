@@ -749,12 +749,14 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
   });
 
-  it("1.32.0 corrects exactly the archive import trailers", () => {
+  it("1.32.0 corrects exactly the archive import and plan-switch trailers", () => {
     // Matched by subject, sorted, one per line: a wrong SHA cannot satisfy it.
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
       "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix(pco): a roster read discarded after a plan switch still says on /log when it failed, and why",
+      "fix(slots): a stray saved-layouts entry stays where it is on import, and is said once however it moves",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
