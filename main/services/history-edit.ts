@@ -1596,10 +1596,12 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
 
   // ── Baptism sessions ──
   await leg("baptism sessions", async () => {
-    // Re-tag the source's sessions in the flat store. The CSV moved with the archive.
+    // Re-tag the source's sessions in the flat store, and the one the timer
+    // holds, which is saved there only when it finishes. The CSV moved with the archive.
     const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
+    const timerMoved = await baptismTimerService.moveService(sourceKey, targetKey);
+    if (rekeyedSessions.size > 0 || timerMoved) outcome.moved.push("baptism sessions");
     if (rekeyedSessions.size > 0) {
-      outcome.moved.push("baptism sessions");
       // reload-on-baptism-change.ts listens for baptism:rebuilt.
       broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
     }

@@ -876,7 +876,10 @@ rolled its tail into the next occurrence — can be merged back together, in eit
 direction. Attendance is stored per-service, so the two curves are re-expressed
 against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
-at the later of the two recordings' ends.
+at the later of the two recordings' ends. The baptism sessions of the recording
+merged away move with it, the one the Baptisms timer is still running included:
+it finishes under the recording it was merged into, and a save-failure note for
+it offers Rebuild from raw for that one. The log says so on a `[baptism]` line.
 
 A merge is refused while either recording is live, or still open through a
 Planning Center outage (see

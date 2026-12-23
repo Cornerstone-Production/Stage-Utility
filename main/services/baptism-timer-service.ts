@@ -104,6 +104,32 @@ class BaptismTimerService {
     return this.state.phase !== "idle" && this.state.serviceKey === serviceKey;
   }
 
+  /**
+   * A History merge moved service `from` onto `to`. The session the timer holds
+   * for `from`, running or finished and still undoable, and each failed save
+   * naming it follow: the session finishes under the service that now has its
+   * raw rows, and Rebuild from raw is offered for that one. Saved at once; a
+   * failed save is tried again on the timer's own delay, and thrown. True when
+   * anything moved.
+   */
+  async moveService(from: string, to: string): Promise<boolean> {
+    const s = this.state;
+    const errors = s.saveErrors ?? [];
+    if (from === to || (s.serviceKey !== from && !errors.some((e) => e.serviceKey === from))) return false;
+    this.state = {
+      ...s,
+      serviceKey: s.serviceKey === from ? to : s.serviceKey,
+      saveErrors: errors.map((e) => (e.serviceKey === from ? { ...e, serviceKey: to } : e)),
+    };
+    this.commit();
+    console.log(`[baptism] a History merge moved the timer's session from ${scrub(from)} to ${scrub(to)}`);
+    await this.flush().catch((err: unknown) => {
+      this.schedulePersist();
+      throw err;
+    });
+    return true;
+  }
+
   /** finalize() broadcasts before addSession settles; flush so a reload on that push sees the session. */
   async listSessions(): Promise<BaptismSession[]> {
     await baptismStore.flush();

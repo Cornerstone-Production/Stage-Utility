@@ -1,0 +1,141 @@
+// A History merge re-keyed the baptism sessions already saved for the service
+// merged away, but not the one the timer was still running: that session kept
+// the key it took at start and was saved under it at Finish, a key that no
+// longer names a recording, so it fell off the merged service's History page.
+// The timer's session, and any failed save naming the merged-away service,
+// now follow the merge to its target.
+//
+// Driven through the real merge route, the real recorders opened and closed by
+// live ticks, and the real timer and store.
+
+import { strict as assert } from "node:assert";
+import { test, type TestContext } from "node:test";
+
+import { captureConsole } from "./fixtures/capture-console.js";
+import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+tempDataDir("history-merge-baptism-", { home: true });
+
+const { historyRoutes } = await import("./routes/history-routes.js");
+const { callRoute } = await import("./routes/route-harness.js");
+const { splHistoryStore } = await import("./spl-history-store.js");
+const { attendanceStore } = await import("./attendance-store.js");
+const { serviceTimelineStore } = await import("./service-timeline-store.js");
+const { baptismStore } = await import("./baptism-store.js");
+const { stageController } = await import("./stage-controller.js");
+const { splRecorder } = await import("./spl-recorder.js");
+const { attendanceRecorder } = await import("./attendance-recorder.js");
+const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
+const { baptismTimerService } = await import("./baptism-timer-service.js");
+const { interceptAddSession } = await import("./baptism-save-harness.js");
+await loadLiveConsumers();
+
+type Rec = { serviceKey: string; serviceTimeId: string | null; endedAt: string | null };
+type Recorder = { forget(key: string): boolean; cancelPersist(): void };
+const RECORDERS = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as Recorder[];
+const STORES = [splHistoryStore, attendanceStore, serviceTimelineStore] as unknown as {
+  get(k: string): Promise<Rec | null>;
+  upsert(r: Rec): Promise<void>;
+}[];
+
+let n = 0;
+
+async function tick(planId: string, item: string | null): Promise<void> {
+  (stageController as unknown as { getState(): unknown }).getState = () => ({
+    serviceTypeId: "st1",
+    serviceTypeName: "Sunday",
+    planId,
+    planTitle: "Baptisms",
+    planSeriesTitle: null,
+  });
+  const now = new Date().toISOString();
+  await feedLiveTick(
+    item
+      ? makeLive({ mode: "item", currentItemId: item, label: item, liveStartAt: now, serverNow: now, currentItemTitle: item, serviceTimeId: "t1", serviceTimeStartsAt: now })
+      : makeLive({ mode: "none", serverNow: now }),
+  );
+  for (const r of RECORDERS) r.cancelPersist();
+}
+
+/**
+ * Service `source` recorded with a baptism session started on it, and closed
+ * (the session still running); a closed service `target` the same day.
+ */
+async function sessionOutlivesItsService(t: TestContext): Promise<{ source: string; target: string }> {
+  const plan = `pBap${++n}`;
+  await tick(plan, "i1");
+  const source = serviceTimelineRecorder.getOpenRecord()!.serviceKey;
+  baptismTimerService.setMode("per-person");
+  baptismTimerService.start();
+  baptismTimerService.baptized();
+  await tick(plan, null);
+  const target = `st1:${plan}:t2`;
+  for (const store of STORES) {
+    const r = await store.get(source);
+    assert.ok(r, "setup: the source was not saved as it closed");
+    await store.upsert({ ...r, serviceKey: target, serviceTimeId: "t2" });
+  }
+  t.after(() => {
+    for (const r of RECORDERS) for (const k of [source, target]) r.forget(k);
+    baptismTimerService.reset();
+  });
+  return { source, target };
+}
+
+async function merge(sourceKey: string, targetKey: string): Promise<void> {
+  const res = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey, targetKey } });
+  assert.equal(res.status, 200, res.body);
+}
+
+const sessionsOf = async (key: string) => (await baptismTimerService.listSessions()).filter((s) => s.serviceKey === key).map((s) => s.people.length);
+
+test("a session running across a merge of its service finishes under the target, with the target's sessions", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  assert.equal(baptismTimerService.getState().serviceKey, source);
+
+  await merge(source, target);
+
+  assert.equal(baptismTimerService.getState().serviceKey, target);
+  assert.equal((await baptismStore.loadCurrent())?.serviceKey, target, "the move was not saved");
+  baptismTimerService.finish();
+  assert.deepEqual(await sessionsOf(target), [1]);
+  assert.deepEqual(await sessionsOf(source), []);
+});
+
+test("a failed save naming the merged-away service follows it, so Rebuild from raw is offered for the target", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  const failing = interceptAddSession(baptismStore, () => Promise.reject(new Error("disk full")));
+  try {
+    baptismTimerService.finish();
+    await failing.settled();
+  } finally {
+    failing.restore();
+  }
+  assert.deepEqual(baptismTimerService.getState().saveErrors?.map((e) => e.serviceKey), [source]);
+
+  await merge(source, target);
+
+  assert.deepEqual(baptismTimerService.getState().saveErrors?.map((e) => e.serviceKey), [target]);
+});
+
+test("a session on another service is left where it is", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const { source, target } = await sessionOutlivesItsService(t);
+  baptismTimerService.reset();
+  // The next service is recording, and a session runs on it.
+  await tick(`pBap${++n}`, "i1");
+  const other = serviceTimelineRecorder.getOpenRecord()!.serviceKey;
+  baptismTimerService.start();
+  await baptismTimerService.flush();
+  t.after(() => {
+    for (const r of RECORDERS) r.forget(other);
+  });
+
+  await merge(source, target);
+
+  assert.equal(baptismTimerService.getState().serviceKey, other);
+  assert.equal((await baptismStore.loadCurrent())?.serviceKey, other);
+});
