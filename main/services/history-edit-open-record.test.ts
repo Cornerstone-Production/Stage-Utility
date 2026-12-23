@@ -1,0 +1,314 @@
+// A History edit of a service whose record is still open, when no live item
+// has come from Planning Center within the gap (an outage longer than ten
+// minutes), went through: "live" meant open AND ticked lately. The edit forgot
+// the open record, and when Planning Center came back the recorder wrote it
+// again. Merged away, the service reappeared and its raw rows ended up across
+// two folders; any other edit was written over by the recorder's next save.
+//
+// Every edit path is refused while a recorder holds the record open, with a
+// sentence that says why and how it clears: a tick that closes the record, or
+// a restart (a fresh process holds no record open). A service ticking now keeps
+// its own refusal, unchanged.
+//
+// Driven through the real routes, with the real recorders opened and closed by
+// live ticks, on a clock the test moves. Each recorder's debounced save is
+// cancelled after a tick and the test saves what that save would have, so no
+// timer writes between two snapshots it compares. A restart is the recorders
+// letting go of every key, as a fresh process starts: they are module
+// singletons, so a new instance cannot be put behind the routes.
+
+import { strict as assert } from "node:assert";
+import { test, type TestContext } from "node:test";
+import fsp from "node:fs/promises";
+import * as path from "node:path";
+
+import { captureConsole } from "./fixtures/capture-console.js";
+import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const DATA = tempDataDir("history-edit-open-", { home: true });
+
+const { historyRoutes } = await import("./routes/history-routes.js");
+const { statusRoutes } = await import("./routes/status-routes.js");
+const { callRoute } = await import("./routes/route-harness.js");
+const { replyMessage, replyStatus } = await import("./reply-error.js");
+const { ServiceIsLiveError, STILL_RECORDING_NO_PCO, recordingOpen } = await import("./history-edit.js");
+const { sensourceService } = await import("./sensource-service.js");
+const { sampleArchive } = await import("./archive/sample-archive.js");
+const { readArchiveRows } = await import("./archive/archive-rows.js");
+const { serviceDirPath } = await import("./archive/archive-paths.js");
+const { canonicalJson } = await import("./canonical-json.js");
+const { splHistoryStore } = await import("./spl-history-store.js");
+const { attendanceStore } = await import("./attendance-store.js");
+const { serviceTimelineStore } = await import("./service-timeline-store.js");
+const { baptismStore } = await import("./baptism-store.js");
+const { stageController } = await import("./stage-controller.js");
+const { splRecorder } = await import("./spl-recorder.js");
+const { attendanceRecorder } = await import("./attendance-recorder.js");
+const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
+const { baptismTimerService } = await import("./baptism-timer-service.js");
+await loadLiveConsumers();
+
+type Rec = { serviceKey: string; serviceDate: string; serviceTimeId: string | null; endedAt: string | null };
+type Recorder = { getOpenRecord(): Rec | null; forget(key: string): boolean; cancelPersist(): void };
+const RECORDERS = [splRecorder, attendanceRecorder, serviceTimelineRecorder] as unknown as Recorder[];
+const STORES = [splHistoryStore, attendanceStore, serviceTimelineStore] as unknown as {
+  get(k: string): Promise<Rec | null>;
+  upsert(r: Rec): Promise<void>;
+}[];
+
+const MIN = 60_000;
+let clock = Date.UTC(2026, 8, 20, 15);
+
+/** Fake Date for one case, six hours after the last, so no case resumes another's service. */
+function useClock(t: TestContext): void {
+  clock += 6 * 60 * MIN;
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+}
+function advance(t: TestContext, ms: number): void {
+  clock += ms;
+  t.mock.timers.setTime(clock);
+}
+
+let n = 0;
+
+/** A tick with item `i1` live on `planId`. */
+async function tick(planId: string): Promise<void> {
+  (stageController as unknown as { getState(): unknown }).getState = () => ({
+    serviceTypeId: "st1",
+    serviceTypeName: "Sunday",
+    planId,
+    planTitle: "Live",
+    planSeriesTitle: null,
+  });
+  const now = new Date().toISOString();
+  await feedLiveTick(
+    makeLive({
+      mode: "item",
+      currentItemId: "i1",
+      label: "Song",
+      lengthSec: 300,
+      liveStartAt: now,
+      serverNow: now,
+      currentItemTitle: "Song",
+      serviceTimeId: "t1",
+      serviceTimeStartsAt: now,
+    }),
+  );
+  for (const r of RECORDERS) r.cancelPersist();
+}
+
+/** Planning Center left the service: each recorder closes and saves its record. */
+async function stoppedTick(): Promise<void> {
+  await feedLiveTick(makeLive({ mode: "none", serverNow: new Date().toISOString() }));
+  for (const r of RECORDERS) r.cancelPersist();
+}
+
+interface Scene {
+  live: string;
+  other: string;
+  date: string;
+}
+
+/**
+ * A service recording (`live`, open in every recorder, its records saved as
+ * the debounced save would, raw rows and a baptism.csv written), and a closed
+ * service the same day (`other`) to merge with.
+ */
+async function scene(t: TestContext): Promise<Scene> {
+  const plan = `pOpen${++n}`;
+  await tick(plan);
+  const open = RECORDERS.map((r) => structuredClone(r.getOpenRecord()));
+  assert.ok(open.every(Boolean), "the tick opened no record");
+  const { serviceKey: live, serviceDate: date } = open[0]!;
+  const other = `st1:${plan}:t2`;
+  for (const [i, r] of open.entries()) {
+    await STORES[i]!.upsert(r!);
+    await STORES[i]!.upsert({ ...r!, serviceKey: other, serviceTimeId: "t2", endedAt: new Date(Date.now() - 30 * MIN).toISOString() });
+  }
+  for (const v of [80, 81]) sampleArchive.recordSpl({ serviceKey: live, serviceDate: date }, "i1", "Song", { dbA: v });
+  sampleArchive.recordSpl({ serviceKey: other, serviceDate: date }, "i1", "Song", { dbA: 60 });
+  // A baptism session pressed and reset during the service: baptism.csv has rows.
+  baptismTimerService.start();
+  baptismTimerService.reset();
+  await sampleArchive.flush();
+  t.after(() => {
+    for (const r of RECORDERS) for (const k of [live, other]) r.forget(k);
+    baptismTimerService.reset();
+  });
+  return { live, other, date };
+}
+
+/** Every raw file under the archive and every record of both services, as text. */
+async function snapshot(s: Scene): Promise<string> {
+  await sampleArchive.flush();
+  const files: Record<string, string> = {};
+  const root = path.join(DATA, "archive");
+  for (const dir of (await fsp.readdir(root)).sort()) {
+    for (const f of (await fsp.readdir(path.join(root, dir))).sort()) {
+      files[`${dir}/${f}`] = await fsp.readFile(path.join(root, dir, f), "utf8");
+    }
+  }
+  const records = await Promise.all([s.live, s.other].flatMap((k) => STORES.map((store) => store.get(k))));
+  return canonicalJson({ files, records, sessions: await baptismStore.listSessions() });
+}
+
+interface Answer {
+  status: number;
+  error: string | null;
+  code: string | null;
+}
+
+/** One request, answered as the dispatcher answers a throw that declares its status (remote-server.ts). */
+async function send(route: typeof historyRoutes, url: string, opts: Parameters<typeof callRoute>[2]): Promise<Answer> {
+  try {
+    const res = await callRoute(route, url, opts);
+    const body = res.json as { error?: string; code?: string } | null;
+    return { status: res.status ?? 0, error: body?.error ?? null, code: body?.code ?? null };
+  } catch (err) {
+    if (typeof (err as { status?: unknown }).status !== "number") throw err;
+    return { status: replyStatus(err), error: replyMessage(err), code: (err as { code?: string }).code ?? null };
+  }
+}
+
+/** Every route that changes a service's records or raw files, and the action each names. */
+const PATHS: { name: string; action: string; call(s: Scene): Promise<Answer> }[] = [
+  { name: "delete (attendance route)", action: "deleted", call: (s) => send(historyRoutes, `/api/attendance/history/${encodeURIComponent(s.live)}`, { method: "DELETE" }) },
+  { name: "delete (timeline route)", action: "deleted", call: (s) => send(historyRoutes, `/api/service-timeline/${encodeURIComponent(s.live)}`, { method: "DELETE" }) },
+  { name: "delete (sound-level route)", action: "deleted", call: (s) => send(statusRoutes, `/api/spl/history/${encodeURIComponent(s.live)}`, { method: "DELETE" }) },
+  {
+    name: "window",
+    action: "re-windowed",
+    call: (s) => send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt: new Date(Date.now() - 60 * MIN).toISOString() } }),
+  },
+  { name: "recalc", action: "recalculated", call: (s) => send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } }) },
+  { name: "rebuild from raw", action: "rebuilt", call: (s) => send(historyRoutes, "/api/history/rebuild", { method: "POST", body: { serviceKey: s.live } }) },
+  {
+    name: "item counted",
+    action: "edited",
+    call: (s) => send(historyRoutes, "/api/history/item-counted", { method: "POST", body: { serviceKey: s.live, itemId: "i1", counted: false } }),
+  },
+  {
+    name: "item times",
+    action: "edited",
+    call: async (s) => {
+      const tl = (await serviceTimelineStore.get(s.live))!;
+      const run = tl.items[0]!;
+      return send(historyRoutes, "/api/history/item-times", {
+        method: "POST",
+        body: { serviceKey: s.live, itemId: run.itemId, sequence: run.sequence, startedAt: run.startedAt },
+      });
+    },
+  },
+  { name: "baptism-only rebuild", action: "rebuilt", call: (s) => send(historyRoutes, "/api/baptism/rebuild", { method: "POST", body: { serviceKey: s.live } }) },
+  { name: "merge, as the source", action: "merged", call: (s) => send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.live, targetKey: s.other } }) },
+  { name: "merge, as the target", action: "merged", call: (s) => send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.other, targetKey: s.live } }) },
+];
+
+test("open, with no tick in 11 minutes: every edit path is refused, says why, logs once, and changes nothing", async (t) => {
+  useClock(t);
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const s = await scene(t);
+  advance(t, 11 * MIN);
+  const before = await snapshot(s);
+
+  for (const p of PATHS) {
+    const a = await p.call(s);
+    assert.deepEqual(a, { status: 409, error: STILL_RECORDING_NO_PCO, code: null }, p.name);
+  }
+
+  assert.equal(await snapshot(s), before, "a refused edit changed a record or a raw file");
+  const refusals = lines.filter((l) => l.startsWith(`[history] ${s.live}: refused to be `));
+  assert.equal(refusals.length, PATHS.length, refusals.join("\n"));
+  assert.ok(refusals.every((l) => l.endsWith("its record is still open and no live item has come from Planning Center in 10 minutes")), refusals[0]);
+});
+
+test("ticking now: every edit path keeps its own refusal, unchanged", async (t) => {
+  useClock(t);
+  captureConsole(t, "log", "warn", "error", "info");
+  const s = await scene(t);
+  advance(t, 9 * MIN);
+  const before = await snapshot(s);
+
+  for (const p of PATHS) {
+    const a = await p.call(s);
+    assert.deepEqual(a, { status: 409, error: new ServiceIsLiveError(p.action).message, code: "live" }, p.name);
+  }
+  assert.equal(await snapshot(s), before);
+});
+
+for (const p of PATHS) {
+  test(`${p.name}: goes through once a tick closes the record`, async (t) => {
+    useClock(t);
+    captureConsole(t, "log", "warn", "error", "info");
+    const s = await scene(t);
+    advance(t, 11 * MIN);
+    assert.equal((await p.call(s)).error, STILL_RECORDING_NO_PCO);
+    await stoppedTick();
+    const a = await p.call(s);
+    assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  });
+
+  test(`${p.name}: goes through after a restart`, async (t) => {
+    useClock(t);
+    captureConsole(t, "log", "warn", "error", "info");
+    const s = await scene(t);
+    advance(t, 11 * MIN);
+    assert.equal((await p.call(s)).error, STILL_RECORDING_NO_PCO);
+    // A fresh process: no recorder holds the record, which is still open on disk.
+    for (const r of RECORDERS) r.forget(s.live);
+    assert.equal((await serviceTimelineStore.get(s.live))?.endedAt, null);
+    const a = await p.call(s);
+    assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  });
+}
+
+test("a live service merged away during a Planning Center outage is refused, so it is not split when Planning Center returns", async (t) => {
+  useClock(t);
+  captureConsole(t, "log", "warn", "error", "info");
+  const s = await scene(t);
+  advance(t, 11 * MIN);
+
+  const merge = await send(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: s.live, targetKey: s.other } });
+
+  // Planning Center comes back on the same service and a reading is written.
+  await tick(`pOpen${n}`);
+  sampleArchive.recordSpl({ serviceKey: s.live, serviceDate: s.date }, "i1", "Song", { dbA: 82 });
+  await sampleArchive.flush();
+  const dbA = async (k: string) => ((await readArchiveRows(serviceDirPath(k, s.date), "spl")) ?? []).map((r) => r.dbA);
+  // One service's readings in one folder: merged, the first two went to the
+  // other service's folder and the third to a source the recorder re-created.
+  assert.deepEqual({ live: await dbA(s.live), other: await dbA(s.other) }, { live: ["80", "81", "82"], other: ["60"] });
+  assert.equal(serviceTimelineRecorder.getOpenRecord()?.serviceKey, s.live);
+  for (const k of [s.live, s.other]) assert.ok(await serviceTimelineStore.get(k), `${k} has no timeline record`);
+  assert.equal(merge.error, STILL_RECORDING_NO_PCO);
+});
+
+// The taper is not refused: the edit's forget() drops the attendance
+// recorder's copy, and the taper only ever samples into the record it holds,
+// so nothing it does after the edit can write over it. The taper's remaining
+// samples are not taken, which the edit's own result already stands for.
+test("an edit in the attendance taper goes through, and the taper writes nothing over it", async (t) => {
+  useClock(t);
+  captureConsole(t, "log", "warn", "error", "info");
+  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: 300, occupancy: 250 } }));
+  const s = await scene(t);
+  await tick(`pOpen${n}`); // a sample, so the record covered a service
+  await stoppedTick();
+  advance(t, MIN);
+  await stoppedTick(); // a taper sample
+  assert.equal(recordingOpen(s.live), "taper");
+
+  const endedAt = new Date(Date.now() - 30_000).toISOString();
+  const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt } });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  const edited = canonicalJson(await attendanceStore.get(s.live));
+
+  advance(t, MIN);
+  await stoppedTick(); // the next taper tick
+  const held = attendanceRecorder as unknown as { getCurrent(): unknown; persistTimer: unknown };
+  assert.equal(held.getCurrent(), null, "the recorder still holds a copy of the edited record");
+  assert.equal(held.persistTimer, null, "a save is queued over the edit");
+  assert.equal(canonicalJson(await attendanceStore.get(s.live)), edited);
+  assert.equal((await attendanceStore.get(s.live))?.endedAt, endedAt);
+});

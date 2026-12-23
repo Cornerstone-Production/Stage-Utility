@@ -878,7 +878,9 @@ against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
 at the later of the two recordings' ends.
 
-A merge is refused while either recording is live. If Planning Center brings
+A merge is refused while either recording is live, or still open through a
+Planning Center outage (see
+[Editing a recording in History](../data-archive.md#editing-a-recording-in-history)). If Planning Center brings
 either occurrence live while a merge is running, the recorders wait for it to
 finish and pick the service up on their next tick: the one merged away starts
 as a new recording rather than resuming the one just removed. Each recorder

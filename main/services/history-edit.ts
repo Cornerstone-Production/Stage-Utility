@@ -40,7 +40,7 @@ import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
-import { clampItemsToWindow, closeTimelineItem, laterEnd, whileMerging } from "./service-recorder.js";
+import { clampItemsToWindow, closeTimelineItem, laterEnd, SERVICE_GAP_MS, whileMerging } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 
@@ -120,9 +120,28 @@ export function isServiceLive(serviceKey: string): boolean {
   return RECORDERS.some((r) => r.isRecording(serviceKey));
 }
 
-/** Refuse live edits because the next recorder tick would re-create the record after forget(). */
+/** What an edit of a service whose record is open, with no live item ticked lately, is told. */
+export const STILL_RECORDING_NO_PCO =
+  "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back, or after a restart.";
+
+/**
+ * Refuse to edit a service a recorder holds open. Live (ticking) says so.
+ * Open with no tick within the gap (a Planning Center outage) is refused too:
+ * the edit would forget the open record, and when Planning Center comes back
+ * the recorder writes it again, so a merged-away service reappears and its
+ * rows split across two folders. It clears when a tick closes the record, or
+ * at a restart, which starts with no record open. An attendance taper or a
+ * baptism session still running does not refuse: forget() ends the taper
+ * without a write after the edit, and a merge moves the session (mergeHeld).
+ */
 export function assertNotLive(serviceKey: string, action: string): void {
   if (isServiceLive(serviceKey)) throw new ServiceIsLiveError(action);
+  if (recordingOpen(serviceKey) === "recording") {
+    console.warn(
+      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes`,
+    );
+    throw new Refused(STILL_RECORDING_NO_PCO, 409);
+  }
 }
 
 /**

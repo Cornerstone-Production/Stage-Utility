@@ -341,7 +341,14 @@ an archive, and it treats the raw layer differently in each direction:
   in the log.
 - **A service that is recording right now cannot be edited at all.** The
   recorder holds the same record, so any change races its next write. History
-  refuses until the service ends.
+  refuses until the service ends. That holds through a Planning Center outage
+  too: with no live item for ten minutes the record is still open, and an edit
+  is refused with "This service is still being recorded and Planning Center is
+  not answering." It clears when Planning Center reports again and the
+  recorder closes the record, or at a restart, which starts with no record
+  open. The server log has a `[history]` line for each refusal. Neither the
+  people count still sampling the room after the service ended nor a baptism
+  session still running refuses an edit.
 - **Nor can one whose record could not be read.** Every edit rewrites the
   record from what it read, so History refuses until the file reads and the
   server restarts.
