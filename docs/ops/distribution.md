@@ -350,7 +350,8 @@ at `npm version`. Two ways out:
   they have until the next release's run updates the tap.
 
 - **Release the next version.** When a missing file was never built or signed, it
-  cannot be published by hand (the signing key is only in the `release` environment).
+  cannot be published by hand (the signing key is a secret of the `release` environment
+  only).
   Leave the tag unpublished, which no server updates to, and land the next releasable
   change on `main`: it releases as the next patch, measured from this tag, with every
   asset. Its notes are generated from this tag too, so add what the unpublished
@@ -395,7 +396,7 @@ another commit must each be refused.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in
-the `RELEASE_SIGNING_KEY` secret. That job installs and runs nothing from npm: it checks
+the `RELEASE_SIGNING_KEY` secret of the `release` environment. That job installs and runs nothing from npm: it checks
 out the tag, signs the launcher as the tagged blob (`git show v<version>:…`) and the
 helper's zips from the helper job's artifact, and verifies each signature against the
 committed public key. The artifacts job checks the set again before it attaches it: one
@@ -467,7 +468,7 @@ Release signing: RELEASE_SIGNING_KEY is not a PEM private key openssl can read.
 Release signing: the signature of <probe> does not verify against scripts/kiosk/release-signing.pub.pem: RELEASE_SIGNING_KEY is not the private half of the committed public key.
 ```
 
-Set the `RELEASE_SIGNING_KEY` secret ([The release signing
+Set the `RELEASE_SIGNING_KEY` secret of the `release` environment ([The release signing
 key](#the-release-signing-key)), then press **Re-run failed jobs** on that run, or on
 `beta` let the next hour's run take it (`gh workflow run release.yml --ref beta` runs it
 now). Nothing was tagged, so nothing is cut twice.
@@ -525,7 +526,9 @@ between the check and the create; tag rulesets are the control for that.
 
 ## The release signing key
 
-The private key exists only as the GitHub Actions secret `RELEASE_SIGNING_KEY`. The
+The private key exists only as the secret `RELEASE_SIGNING_KEY` of the `release`
+environment, read only by the jobs that name `environment: release` (the release, sign
+and artifacts jobs). The
 public half is `scripts/kiosk/release-signing.pub.pem`, the one copy in the tree; the
 server serves it to the installers and never has the private half.
 
@@ -534,12 +537,12 @@ tags, in a step that nothing from npm has run before, so a missing or wrong key 
 release with nothing pushed, and the `sign` job's signing step signs with it. No other
 step, job or workflow-level environment sees it.
 
-To make a key pair (once, on a trusted machine) and set the secret:
+To make a key pair (once, on a trusted machine) and set the environment secret:
 
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release-signing.key.pem
 openssl pkey -in release-signing.key.pem -pubout -out scripts/kiosk/release-signing.pub.pem
-gh secret set RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret set RELEASE_SIGNING_KEY --env release --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
 ```
 
 Commit the public key, then keep the private key offline (a password manager, or
