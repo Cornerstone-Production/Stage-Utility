@@ -19,7 +19,7 @@ describe("selectStrategy", () => {
 
   it("passes the platform through to the strategy it builds", () => {
     const win = selectStrategy("git", "win32", all, "C:\\app");
-    const plan = win!.plan({ track: "main", checkout: false, deferRestart: false, version: null, env: {} });
+    const plan = win!.plan({ track: "main", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} });
     assert.equal(plan.command, "powershell.exe");
   });
 

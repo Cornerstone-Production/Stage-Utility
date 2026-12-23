@@ -14,6 +14,10 @@
 #   STAGE_UPDATE_BRANCH      branch to pull (default: current branch)
 #   STAGE_UPDATE_TAG         release tag to land on; empty = follow the branch tip
 #   STAGE_UPDATE_TAG_COMMIT  the commit GitHub names for that tag; empty = unchecked
+#   STAGE_UPDATE_STEP_DOWN   a track switch's target, which may be older than the
+#                            installed version (set by the server's switchTrack only)
+#   STAGE_UPDATE_ALLOW_UNSIGNED  1 = allow a tag older than the installed version or
+#                            than the first signed release (set by hand, never by the server)
 #   STAGE_UPDATE_NODE_DIR    dir holding node/npm, prepended to PATH
 #   STAGE_UPDATE_SERVER_PID  server pid to signal on success, while it is still that process
 #   STAGE_UPDATE_RESULT      path to write the JSON result file
@@ -160,10 +164,11 @@ stop_server() {
 }
 SERVER_ID="$(server_identity)"
 
+# `write_result true unchanged`: finished, and nothing was moved, installed or restarted.
 write_result() {
-  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
-    "$1" "$RESULT" "$LOG" 2>/dev/null || true
-  persist_run "$([ "$1" = "true" ] && echo success || echo FAILED)"
+  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log,...(process.argv[4]==="unchanged"?{unchanged:true}:{})}))' \
+    "$1" "$RESULT" "$LOG" "${2:-}" 2>/dev/null || true
+  persist_run "$([ "$1" = "true" ] && { [ "${2:-}" = unchanged ] && echo "nothing to do" || echo success; } || echo FAILED)"
 }
 
 {
@@ -171,41 +176,118 @@ write_result() {
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. TAG is resolved by the
   # server, which orders versions properly — a shell `sort -V` ranks a prerelease
-  # above its own release. Empty TAG = the track has never released, so follow the
-  # tip rather than refusing to update at all. A TAG that is set and missing fails.
+  # above its own release. Empty TAG = the server pinned no release: the tip is followed
+  # only by a hand run with the override (scripts/update-gate.ts). A TAG that is set
+  # and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
   git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on: the release the server pinned, or the tip a
+  # hand run with the override follows. Resolved once, here. Every check below (the
+  # commit GitHub names, the release check, the signature) is of this commit, and the
+  # move goes to it by sha, never by name: a name is read again at the move, and a
+  # concurrent `git fetch --tags --force` (the server's own update check, or a second
+  # run) can move a tag in between, which would install a commit nothing checked.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
-  if [ -n "$TAG" ] && ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-    echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
-    write_result false; exit 1
+  if [ -n "$TAG" ]; then
+    TARGET="$TAG"
+    WANT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" || {
+      echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
+      write_result false; exit 1
+    }
+  else
+    TARGET="origin/$BRANCH"
+    WANT="$(git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}")" || {
+      echo "[update] $TARGET does not name a commit after the fetch - refusing; nothing was changed"
+      write_result false; exit 1
+    }
   fi
   # `fetch --tags --force` takes whatever origin says the tag is, so the commit
   # GitHub names for it (passed by the server when it could read it) has the
   # final say. A mismatch is a tag moved or served from somewhere else.
   TAG_COMMIT="${STAGE_UPDATE_TAG_COMMIT:-}"
-  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ]; then
-    HAVE="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"
-    if [ "$HAVE" != "$TAG_COMMIT" ]; then
-      echo "[update] release tag $TAG is at ${HAVE:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
-      write_result false; exit 1
+  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ] && [ "$WANT" != "$TAG_COMMIT" ]; then
+    echo "[update] release tag $TAG is at ${WANT:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
+    write_result false; exit 1
+  fi
+  # A checkout already past the newest release (commits on top of it, none released
+  # yet) has nothing to install: a fast-forward cannot go back, and this is not a
+  # failure. Told from a rollback by the installed version (HEAD:package.json, the tree
+  # the box runs now): past the release it is still that release's version, while a
+  # rollback runs a newer one.
+  if [ -n "$TAG" ] && [ -z "${STAGE_UPDATE_CHECKOUT:-}" ] && [ "$(git rev-parse HEAD)" != "$WANT" ] &&
+    git merge-base --is-ancestor "$WANT" HEAD; then
+    RUNNING="$(git show HEAD:package.json 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).version??""))}catch{}})' 2>/dev/null)"
+    if [ -n "$RUNNING" ] && [ "v${RUNNING#v}" = "$TAG" ]; then
+      echo "[update] this install is newer than $TAG, the latest release; it will update at the next one - nothing was changed"
+      write_result true unchanged; exit 0
     fi
   fi
-  TARGET="${TAG:-origin/$BRANCH}"
+  # May this box move to $TAG at all (scripts/update-gate.ts: no older version, no
+  # unsigned release, no unverified tip without the override), and is it ours?
+  # Any doubt refuses: there is no path past a check that could not be made.
+  if GATE="$(node --no-warnings "$REPO/scripts/update-gate.ts" "$BRANCH" "$TAG" 2>&1)"; then GATE_RC=0; else GATE_RC=$?; fi
+  [ -z "$GATE" ] || printf '%s\n' "$GATE"
+  # Only a decision goes ahead: 0 (verify the release) or 3 (unverified, saying why on a
+  # line that starts with "[update] ", as update.ps1 requires too). A refusal (1) says
+  # why the same way. Anything else, either of those silent, or any other status (a
+  # node too old to run it, a crash), is a check that did not decide, and refuses on a
+  # line /log shows.
+  case "$GATE_RC" in
+    0) ;;
+    1 | 3) [[ $'\n'$GATE == *$'\n[update] '* ]] || GATE_RC="undecided $GATE_RC" ;;
+    *) GATE_RC="undecided $GATE_RC" ;;
+  esac
+  # Fail closed: an unverified go-ahead is only ever for a hand run with the override,
+  # a pinned release and a branch tip alike. Any other run installs what verifies or
+  # nothing, whatever the release check said.
+  if [ "$GATE_RC" = 3 ] && [ "${STAGE_UPDATE_ALLOW_UNSIGNED:-}" != 1 ]; then
+    echo "[update] the release check (scripts/update-gate.ts) let $TARGET through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed"
+    write_result false; exit 1
+  fi
+  case "$GATE_RC" in
+    0)
+      # Is it ours? Its signed manifest must verify against the release signing key
+      # of the tree installed now and name $TAG at $WANT, the commit this run moves to
+      # (scripts/verify-release.ts, run from this working tree, which the fetch has
+      # not touched). Only its own exit 0 goes ahead.
+      if WHY="$(node --no-warnings "$REPO/scripts/verify-release.ts" "$TAG" "$WANT" 2>/dev/null)"; then VERIFY_RC=0; else VERIFY_RC=$?; fi
+      if [ "$VERIFY_RC" = 0 ] && [ -n "$WHY" ]; then
+        echo "[update] $WHY"
+      else
+        if [ "$VERIFY_RC" != 1 ] || [ -z "$WHY" ]; then
+          WHY="the signature check (scripts/verify-release.ts) exited $VERIFY_RC without deciding"
+        fi
+        echo "[update] ${WHY%%$'\n'*} - refusing $TAG; nothing was changed"
+        write_result false; exit 1
+      fi
+      ;;
+    3) ;;
+    1) write_result false; exit 1 ;;
+    *)
+      echo "[update] the release check (scripts/update-gate.ts) exited ${GATE_RC#undecided } without deciding - refusing; nothing was changed"
+      write_result false; exit 1
+      ;;
+  esac
 
   if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then
     # Switching tracks: point the local branch at the target, wherever it was.
-    echo "[update] git checkout -B $BRANCH $TARGET"
-    git checkout -B "$BRANCH" "$TARGET" || { echo "[update] git checkout failed"; write_result false; exit 1; }
+    echo "[update] git checkout -B $BRANCH $WANT ($TARGET)"
+    git checkout -B "$BRANCH" "$WANT" || { echo "[update] git checkout failed"; write_result false; exit 1; }
   else
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    echo "[update] git merge --ff-only $TARGET"
-    git merge --ff-only "$TARGET" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
+    echo "[update] git merge --ff-only $WANT ($TARGET)"
+    git merge --ff-only "$WANT" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
+  fi
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$WANT" ]; then
+    echo "[update] the checkout is not at $TARGET (${WANT:0:12}) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing"
+    write_result false; exit 1
   fi
   [ -n "$TAG" ] && echo "[update] now on release $TAG"
   # Decide what's actually needed. The backend runs via tsx (no build), so a

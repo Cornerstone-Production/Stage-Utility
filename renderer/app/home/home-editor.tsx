@@ -10,12 +10,11 @@
 // and when.
 
 import { useState } from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { XIcon, GripVerticalIcon } from "lucide-react";
 
 import { LAYOUT_OBJECTS, PALETTE_GROUP_ORDER, SUPERSEDED_ON_HOME, widgetMatchesQuery } from "../../main/layout-objects";
 import type { HomeCardSize, HomeVisibility, LayoutObject } from "@main/types/views";
-import { DialogOverlay } from "../../components/ui/dialog";
+import { DialogContent, DialogDescription, DialogRoot, DialogTitle } from "../../components/ui/dialog";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "../../lib/cn";
 import { SIZES, SIZE_ORDER, WHEN_LABELS, cardLabel, defaultSize, sizeOf, whenOf } from "./home-cards";
@@ -168,77 +167,61 @@ export function AddWidgetSheet({
   })).filter((g) => g.items.length > 0);
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogPrimitive.Portal>
-        <DialogOverlay />
-        <DialogPrimitive.Content
-          className={cn(
-            "fixed left-1/2 top-1/2 z-50 flex max-h-[80vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col",
-            "rounded-xl border border-line-strong bg-bg p-5 shadow-xl",
-            "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+    <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="flex max-h-[80vh] max-w-xl flex-col p-5">
+        <DialogTitle>Add a widget</DialogTitle>
+        <DialogDescription className="mb-3 mt-0.5 text-caption1 text-fg-subtle">
+          Every widget in the app. Pick a size — the highlighted one is where that widget usually starts.
+        </DialogDescription>
+
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Search widgets…"
+          className="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-footnote text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        />
+
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+          {groups.length === 0 && (
+            <p className="p-6 text-center text-caption1 text-fg-subtle">Nothing matches “{q}”.</p>
           )}
-        >
-          <DialogPrimitive.Title className="text-subheadline font-semibold text-fg">Add a widget</DialogPrimitive.Title>
-          <DialogPrimitive.Description className="mb-3 mt-0.5 text-caption1 text-fg-subtle">
-            Every widget in the app. Pick a size — the highlighted one is where that widget usually starts.
-          </DialogPrimitive.Description>
-
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search widgets…"
-            className="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-footnote text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          />
-
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-            {groups.length === 0 && (
-              <p className="p-6 text-center text-caption1 text-fg-subtle">Nothing matches “{q}”.</p>
-            )}
-            {groups.map(({ group, items }) => (
-              <div key={group}>
-                <p className="px-1 pb-1 pt-3 text-caption2 font-semibold uppercase tracking-wider text-fg-subtle">
-                  {group}
-                </p>
-                {items.map(([t, spec]) => (
-                  <div key={t} className="flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-fill">
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-footnote font-medium leading-tight text-fg">{spec.label}</span>
-                      <span className="block truncate text-caption2 text-fg-subtle">{spec.blurb}</span>
-                    </span>
-                    <span className="flex shrink-0 gap-1">
-                      {SIZE_ORDER.map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => onAdd(t, s)}
-                          aria-label={`Add ${spec.label} as ${SIZES[s].label}`}
-                          title={`${SIZES[s].label} — ${SIZES[s].w}×${SIZES[s].h}`}
-                          className={cn(
-                            "rounded-md border px-1.5 py-1 text-caption2 font-semibold transition-colors",
-                            s === defaultSize(t)
-                              ? "border-accent/50 text-accent hover:bg-accent hover:text-on-accent"
-                              : "border-line text-fg-subtle hover:border-fg-subtle hover:text-fg",
-                          )}
-                        >
-                          {s.toUpperCase()}
-                        </button>
-                      ))}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          <DialogPrimitive.Close
-            aria-label="Close"
-            className="absolute right-3 top-3 grid size-7 place-items-center rounded-md text-fg-subtle transition-colors hover:bg-fill hover:text-fg"
-          >
-            <XIcon className="size-4" />
-          </DialogPrimitive.Close>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+          {groups.map(({ group, items }) => (
+            <div key={group}>
+              <p className="px-1 pb-1 pt-3 text-caption2 font-semibold uppercase tracking-wider text-fg-subtle">
+                {group}
+              </p>
+              {items.map(([t, spec]) => (
+                <div key={t} className="flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-fill">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-footnote font-medium leading-tight text-fg">{spec.label}</span>
+                    <span className="block truncate text-caption2 text-fg-subtle">{spec.blurb}</span>
+                  </span>
+                  <span className="flex shrink-0 gap-1">
+                    {SIZE_ORDER.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => onAdd(t, s)}
+                        aria-label={`Add ${spec.label} as ${SIZES[s].label}`}
+                        title={`${SIZES[s].label} — ${SIZES[s].w}×${SIZES[s].h}`}
+                        className={cn(
+                          "rounded-md border px-1.5 py-1 text-caption2 font-semibold transition-colors",
+                          s === defaultSize(t)
+                            ? "border-accent/50 text-accent hover:bg-accent hover:text-on-accent"
+                            : "border-line text-fg-subtle hover:border-fg-subtle hover:text-fg",
+                        )}
+                      >
+                        {s.toUpperCase()}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </DialogContent>
+    </DialogRoot>
   );
 }
 

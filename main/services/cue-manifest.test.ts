@@ -268,6 +268,12 @@ describe("the name a switch is called", () => {
       [["btn_write_a_log_message_6", "Write a log message"], ["btn_write_a_log_message_7", "Write a log message"], ["btn_b", "Btn B"], ["plain_cue", "Plain Cue"]],
     );
   });
+
+  test("a Button's own command whose `says` is only spaces is called by its rule's name", async () => {
+    const owned: Rule = { ...cue("btn_x"), name: "Write a log message", ownedBy: { viewId: "home", objectId: "o1" } };
+    RULES = [{ ...owned, trigger: { ...owned.trigger, params: { ...owned.trigger.params, says: "   " } } }];
+    assert.equal((await cueManifest()).buttons[0]?.name, "Write a log message");
+  });
 });
 
 describe("the version", () => {

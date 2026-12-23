@@ -134,6 +134,20 @@ describe("an override with a record open", () => {
   });
 });
 
+describe("a track switch the updater refuses", () => {
+  it("answers 409 with the updater's reason intact, for Settings to show", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const { Refused } = await import("../refused.js");
+    const why = "Cannot switch to main: no signed release on this track yet: the newest release on main is v1.0.0, older than v1.32.0-beta.1, the first with a signed manifest, which this install checks every update against. It stays on its current track until main has a signed release.";
+    u.switchTrack = async () => {
+      throw new Refused(why, 409);
+    };
+    const r = await post("/api/update/track", { branch: "main" });
+    assert.equal(r.status, 409, r.body);
+    assert.deepEqual(r.json, { error: why });
+  });
+});
+
 describe("a config restore under the lock", () => {
   it("a bare bundle cannot override: override is read only from the {bundle} wrapper", async (t: TestContext) => {
     captureConsole(t, "log", "warn");

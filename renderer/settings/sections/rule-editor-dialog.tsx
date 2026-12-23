@@ -14,41 +14,23 @@
 // asked the operator to know which of the two identical-looking forms owned
 // each setting.
 //
-// The field components below are MOVED here from automation-section.tsx
-// unchanged: the rules list still renders the collapsed row, and the editor is
+// The field components (param-fields.tsx, cue-pair-fields.tsx) were MOVED from
+// automation-section.tsx unchanged: the rules list still renders the collapsed row, and the editor is
 // only ever mounted by this dialog, so the two files split along that line.
 
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
-import { isRecord } from "@main/types/is-record";
 import { CALL_TRIGGER_ID, calledCueName, encodeAliases, nextAliases, parseAliases } from "@main/services/cue-aliases";
 import {
-  choiceList,
   fieldsNeedAttention,
-  numberParamDefault,
   ruleIssues,
-  seedNumberDefaults,
   type RuleIssue,
   type StepSpecLookup,
 } from "@main/services/automation-param-validation";
 import {
-  APP_STATE_FAMILIES,
-  APP_STATE_SOURCES,
-  appStateFamilyRef,
-  appStateRef,
-  appStateSourceDef,
-  isAppStateRef,
-  parseAppStateRef,
-} from "@main/services/app-state-sources";
-import {
   homeVisibilityParams,
-  implicitStateBinding,
   isHiddenFromHome,
   stateBindingOf,
-  stateBindingParams,
-  STATE_ANY_OTHER,
-  STATE_OFF_DEFAULT,
-  STATE_ON_DEFAULT,
 } from "@main/services/cue-pairs";
 import type { InferredStateSource } from "@main/services/companion-state-source";
 // The server's own shapes, imported rather than restated. Type-only, so nothing
@@ -56,17 +38,10 @@ import type { InferredStateSource } from "@main/services/companion-state-source"
 import type { CueStateRow } from "@main/services/cue-states";
 import type { ParamDef, Rule } from "@main/types/automation";
 import type { OptionSources } from "./automation-option-sources";
-import {
-  LEARN_MAX_ATTEMPTS,
-  learnAgainParams,
-  learningHint,
-  parseCandidates,
-  parseLearning,
-} from "@main/services/companion-state-learn";
 import { hasServiceGuard, SERVICE_GUARD_CONDITION_ID, withServiceGuard } from "@main/services/service-guard";
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { HandIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { HandIcon, PlayIcon, Trash2Icon } from "lucide-react";
 
 import { invoke } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
@@ -82,26 +57,17 @@ import {
   DialogHeader,
   DialogRoot,
   DialogTitle,
-  InfoHint,
   Input,
-  MultiSelect,
-  NOT_OFFERED,
   NumberInput,
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
   Separator,
-  Status,
   Switch,
   toast,
 } from "../../components/ui";
-import { CompanionPressFields } from "./companion-cues";
 import { homeEntity, homeImpact, impactQuestion, makeAutomatic, makeManual, setAside, type SetAside } from "./rule-conversion";
 import { NOT_PICKED_TRIGGERS, PickerField } from "./automation-picker";
+import { specOf } from "./rule-search";
+import { CuePairState, CueStateFields, FormerNamesField, HomeVisibilityField, ServiceGuardField } from "./cue-pair-fields";
+import { ActionParamsFields, HeldRowsContext, ParamField, Row, seededParams, useHeldRows } from "./param-fields";
 import { logFailure } from "../../lib/report-failure";
 
 // ── Registry shapes (functions are stripped server-side) ──────────────────────
@@ -142,7 +108,7 @@ export interface Registry {
 export function specLookupFor(registry: Registry): StepSpecLookup {
   return (kind, id) => {
     const list = kind === "trigger" ? registry.triggers : kind === "condition" ? registry.conditions : registry.actions;
-    const spec = list.find((s) => s.id === id);
+    const spec = specOf(list, id);
     return spec ? { label: spec.label, params: spec.params } : null;
   };
 }
@@ -167,936 +133,7 @@ export interface PairRowData {
   off: Rule & { issues: RuleIssue[] };
 }
 
-// ── Shared row helpers, matching the layout inspector's shape ─────────────────
-
-export function Row({
-  label,
-  hint,
-  plain,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  /** A div, not a label. A label hands a press on any of its blank space to its
-   *  first button, which for a row holding a whole picker panel is the button
-   *  that closes the panel. */
-  plain?: boolean;
-  children: React.ReactNode;
-}) {
-  const Tag = plain ? "div" : "label";
-  return (
-    <Tag className={"flex gap-3 py-1 " + (plain ? "items-start" : "items-center")}>
-      <span className={"w-36 shrink-0 text-caption1 text-fg-muted " + (plain ? "pt-1" : "")}>
-        {label}
-        {hint ? <InfoHint>{hint}</InfoHint> : null}
-      </span>
-      <span className="min-w-0 flex-1">{children}</span>
-    </Tag>
-  );
-}
-
 const NO_NAMES: ReadonlySet<string> = new Set();
-
-/** The saved JSON object as editable rows. Malformed config yields no rows rather
- *  than throwing — the operator can then just add them. */
-function parseRows(value: string | number | undefined): [string, string][] {
-  try {
-    const parsed: unknown = JSON.parse(String(value ?? "") || "{}");
-    if (!isRecord(parsed)) return [];
-    return Object.entries(parsed).map(([k, v]) => [k, String(v ?? "")] as [string, string]);
-  } catch {
-    return [];
-  }
-}
-
-/** The message under a field that needs setup — a shared shape so every
- *  ParamField variant renders it identically. */
-function FieldIssue({ message }: { message: string }) {
-  return (
-    <span role="alert" className="flex items-start gap-1 pt-0.5 text-caption2 text-danger-11">
-      {message}
-    </span>
-  );
-}
-
-/** A field's className with the danger-toned border a validation issue adds —
- *  every control below shares this exact treatment. */
-function invalidClass(base: string, invalid: boolean | undefined): string {
-  return invalid ? `${base} border-danger-9` : base;
-}
-
-/** Where a KeyValueField says it is holding rows back (two with the same key), so
- *  the dialog around it can refuse to save. A host without one still gets the
- *  flag on the row, and keeps the last value that could be saved. */
-export const HeldRowsContext = createContext<((field: string, held: boolean) => void) | null>(null);
-
-/** How many fields under a host are holding rows back, and the `report` its
- *  HeldRowsContext provider hands them. */
-export function useHeldRows(): { held: number; report: (field: string, held: boolean) => void } {
-  const [fields, setFields] = useState<ReadonlySet<string>>(() => new Set());
-  const report = useCallback((field: string, held: boolean) => {
-    setFields((prev) => {
-      if (prev.has(field) === held) return prev;
-      const next = new Set(prev);
-      if (held) next.add(field);
-      else next.delete(field);
-      return next;
-    });
-  }, []);
-  return { held: fields.size, report };
-}
-
-/** The trimmed keys that more than one row holds: what the server, which trims
- *  keys, would read as one row. */
-function repeatedKeys(rows: [string, string][]): Set<string> {
-  const seen = new Set<string>();
-  const repeated = new Set<string>();
-  for (const [k] of rows) {
-    const key = k.trim();
-    if (key === "") continue;
-    if (seen.has(key)) repeated.add(key);
-    seen.add(key);
-  }
-  return repeated;
-}
-
-/**
- * A two-column table stored as a JSON object string.
- *
- * Exists for values that must be typed EXACTLY as some other system spells them —
- * a Dante channel name may carry a numeric prefix or be renamed at will, so nothing
- * can generate it and nothing here validates it. The operator reads it off the
- * other system and types it; the point is that they can see what they typed.
- */
-function KeyValueField({
-  spec,
-  value,
-  onChange,
-  issue,
-  attempted,
-}: {
-  spec: ParamDef;
-  value: string | number | undefined;
-  onChange: (v: string) => void;
-  /** From validateParams over the COMMITTED value — "Add at least one <row>"
-   *  when there are none at all. Never "every row needs a key": a blank key
-   *  can never reach the committed value (write() below filters one out
-   *  before it calls onChange), so that specific message is computed here,
-   *  live, against the rows still being typed — see the blankKey check. */
-  issue?: string | null;
-  /** Save has been pressed at least once. Nothing here shows red before that —
-   *  a fresh row with a blank key is not a mistake yet, it is the operator
-   *  about to type one. */
-  attempted?: boolean;
-}) {
-  // The rows being edited live here rather than being derived from the saved
-  // value, because a half-typed row cannot be represented in what gets saved: the
-  // param is a JSON OBJECT, and an object has no key for a row whose key is still
-  // blank. Deriving them meant "add row" created a row that was filtered out
-  // before it could render, so the button appeared to do nothing.
-  const [rows, setRows] = useState<[string, string][]>(() => parseRows(value));
-  // What we last sent up, so an echo of our own write does not clobber a blank row
-  // the operator is still filling in.
-  const lastWritten = useRef<string | null>(null);
-  const reportHeld = useContext(HeldRowsContext);
-  const field = useId();
-
-  useEffect(() => {
-    const incoming = String(value ?? "");
-    if (incoming === lastWritten.current) return;
-    setRows(parseRows(value));
-  }, [value]);
-
-  const write = (next: [string, string][]) => {
-    setRows(next);
-    // Two rows with one key are one entry in an object: nothing is written until
-    // they differ, so what is saved is never fewer rows than the screen shows.
-    if (repeatedKeys(next).size > 0) return;
-    // Blank keys are dropped on the way out only — they stay visible while typing.
-    const json = JSON.stringify(Object.fromEntries(next.filter(([k]) => k.trim() !== "")));
-    lastWritten.current = json;
-    onChange(json);
-  };
-
-  // LIVE, against the rows still being typed — not against `value`, which
-  // never carries a blank key at all (see the doc comment on `issue` above).
-  // A repeated key is shown at once, not after Save: nothing is being written
-  // while it stands, and the operator needs to know why.
-  const blankKeyRow = attempted && rows.length > 0 && rows.some(([k]) => k.trim() === "");
-  const repeated = repeatedKeys(rows);
-  // From the rows, not from write(): a stored table can already collide once
-  // trimmed ("01 Vox" and "01 Vox ").
-  const held = repeated.size > 0;
-  useEffect(() => {
-    reportHeld?.(field, held);
-    return () => reportHeld?.(field, false);
-  }, [reportHeld, field, held]);
-  const keyLabel = (spec.keyLabel ?? "key").toLowerCase();
-  const rowIssue = held
-    ? `Each row needs a different ${keyLabel}`
-    : blankKeyRow ? `Every row needs a ${keyLabel} name` : attempted ? (issue ?? null) : null;
-
-  return (
-    <div className="flex flex-col gap-1.5 py-1">
-      <span className="text-caption1 text-fg-muted">
-        {spec.label}
-        {spec.help ? <InfoHint>{spec.help}</InfoHint> : null}
-      </span>
-      <div className="flex flex-col gap-1">
-        {rows.map(([k, v], i) => {
-          const keyBad = (blankKeyRow && k.trim() === "") || repeated.has(k.trim());
-          return (
-            <div key={i} className="flex items-center gap-1.5">
-              <Input
-                value={k}
-                onChange={(e) => write(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))}
-                className={invalidClass("h-7 w-20 text-footnote", keyBad)}
-                aria-label={spec.keyLabel ?? "Key"}
-                aria-invalid={keyBad || undefined}
-                placeholder={spec.keyLabel ?? "Key"}
-              />
-              <Input
-                value={v}
-                onChange={(e) => write(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))}
-                className="h-7 flex-1 text-footnote"
-                aria-label={spec.valueLabel ?? "Value"}
-                placeholder={spec.valueLabel ?? "Value"}
-              />
-              <button
-                type="button"
-                onClick={() => write(rows.filter((_, j) => j !== i))}
-                className="touch-target rounded p-0.5 text-fg-subtle hover:text-warn-11"
-                aria-label="Remove row"
-              >
-                <Trash2Icon className="size-3.5" />
-              </button>
-            </div>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => write([...rows, ["", ""]])}
-          className="inline-flex w-fit items-center gap-1 rounded px-1 py-0.5 text-caption2 text-fg-subtle hover:text-fg"
-        >
-          <PlusIcon className="size-3" /> row
-        </button>
-        {rowIssue && <FieldIssue message={rowIssue} />}
-      </div>
-    </div>
-  );
-}
-
-/**
- * A multi-enum's next selection once its exclusive choice (Everyone) is honoured.
- * Ticking the exclusive value while others are held leaves only it; ticking
- * another while it is held drops it. The validator still refuses a stored
- * combination: this keeps the picker from making one.
- */
-function withExclusiveChoice(next: string[], held: string[], exclusive: string | undefined): string[] {
-  if (!exclusive || !next.includes(exclusive) || next.length < 2) return next;
-  return held.includes(exclusive) ? next.filter((v) => v !== exclusive) : [exclusive];
-}
-
-/** Renders one param from its spec — the reason a new provider needs no UI work.
- *  Exported so the layout editor's Button inspector renders the SAME
- *  fields the rule editor does for the same action, rather than a second copy
- *  that could drift from it. */
-export function ParamField({
-  spec,
-  value,
-  onChange,
-  optionSources,
-  issue,
-  attempted,
-}: {
-  spec: ParamDef;
-  value: string | number | undefined;
-  onChange: (v: string | number) => void;
-  optionSources: OptionSources;
-  /** This field's own message from validateParams, or null/undefined when it
-   *  has none. Shown only once `attempted`. */
-  issue?: string | null;
-  /** Save has been pressed at least once — see RuleEditorDialog. Before that,
-   *  a field left at its default is not a mistake yet. */
-  attempted?: boolean;
-}) {
-  // `optionSources` is exhaustive over the closed set `optionsFrom` can name, so
-  // a source with no answer is a compile error in automation-option-sources.ts
-  // rather than an empty select the operator discovers on a Sunday.
-  //
-  // The `??` is still here, and not for that: the registry comes off the WIRE,
-  // and a kiosk tab left open across an update is an old bundle talking to a new
-  // server. A tenth source that server knows about is `undefined` here, and
-  // reading `.options` off it would throw inside the render and take the whole
-  // Automation section down — a blank page where the operator's rules were,
-  // rather than one dropdown that is short.
-  const source = spec.optionsFrom ? (optionSources[spec.optionsFrom] ?? null) : null;
-  const options = source ? source.options : (spec.options ?? []);
-  // WHY the list is short, when the source can say. Under the field, for any
-  // source — a single-instance site whose ProPresenter is off got "Pick one…"
-  // and nothing else, with nothing anywhere on screen saying the machine had not
-  // answered. Renders nothing at all when the list is whole, which is normally.
-  const notice = source?.notice ? (
-    <span data-option-notice={spec.optionsFrom} className="block pt-0.5 text-caption2 text-amber-11">
-      {source.notice}
-    </span>
-  ) : null;
-  // A RUNTIME (optionsFrom) list answering without the stored value is never an
-  // ISSUE (validateParams already knows this — see automation-param-validation.ts),
-  // but it is still worth a word: `notice` above already covers a SHORT list, and
-  // this covers a value that has fallen out of an otherwise-complete one — the
-  // exact case Main.dc.html shows for the Command field. Static lists (no
-  // optionsFrom) never hit this: a value not in a fixed list IS an issue there.
-  const offers = (v: string): boolean => options.some((o) => o.value === v);
-  const staleNote = (text: string) => <span className="block pt-0.5 text-caption2 text-amber-11">{text}</span>;
-  const staleValue =
-    spec.optionsFrom && options.length > 0 && String(value ?? "").trim() !== "" && !offers(String(value))
-      ? "No longer offered by the target list: saved as it is. The target may be off."
-      : null;
-  const shown = attempted ? (issue ?? null) : null;
-  const invalid = !!shown;
-  const fieldIssue = shown ? <FieldIssue message={shown} /> : null;
-
-  if (spec.type === "key-value") {
-    return <KeyValueField spec={spec} value={value} onChange={onChange} issue={issue} attempted={attempted} />;
-  }
-
-  if (spec.type === "number") {
-    return (
-      <Row label={spec.label} hint={spec.help}>
-        <NumberInput
-          aria-label={spec.label}
-          value={Number(value ?? numberParamDefault(spec))}
-          min={spec.min}
-          max={spec.max}
-          onChange={(n) => onChange(n)}
-          className={invalidClass("h-7 text-footnote", invalid)}
-        />
-        {fieldIssue}
-      </Row>
-    );
-  }
-  if (spec.type === "multi-enum") {
-    // Stored as one comma-separated string, the shape every multi-enum reader
-    // (a day-of-week condition, a plan-time trigger, a send's groups) splits. A
-    // Select held ONE value here, so a rule could name one day, never two.
-    const selected = choiceList(value);
-    // Saved choices the list no longer has — a group deleted since the rule was
-    // written. Kept in the value and said so, as the enum branch does.
-    const stale = spec.optionsFrom && options.length > 0 && selected.some((v) => !offers(v));
-    return (
-      <Row label={spec.label} hint={spec.help}>
-        <MultiSelect
-          label={spec.label}
-          options={options}
-          selected={selected}
-          // Options' order, unknown values last: the stored string does not
-          // depend on the order the boxes were ticked in.
-          onChange={(next) => {
-            const kept = withExclusiveChoice(next, selected, spec.exclusiveChoice?.value);
-            onChange(
-              [...options.filter((o) => kept.includes(o.value)).map((o) => o.value), ...kept.filter((v) => !offers(v))].join(","),
-            );
-          }}
-          // "All" would tick the exclusive choice beside everything else, or
-          // mean "every group", which is not what Everyone is.
-          allowAll={!spec.exclusiveChoice}
-          placeholder={spec.optional ? "Any" : "Pick…"}
-          className={invalidClass("w-full", invalid)}
-        />
-        {fieldIssue ?? (stale ? staleNote("A saved choice is no longer offered: kept as it is.") : notice)}
-      </Row>
-    );
-  }
-  if (spec.type === "enum") {
-    // A blank with a `default` shows the default: it is what the action reads it
-    // as, so the field is not displaying a choice the rule does not have.
-    const current = String(value ?? "") || spec.default || "";
-    return (
-      <Row label={spec.label} hint={spec.help}>
-        {/* A RUNTIME source can be empty or incomplete: a ProPresenter that is off
-            offers no macros, and a RossTalk target deleted since the rule was
-            written is gone from the list while the rule still names it. Select
-            carries a stored value with no matching option as its own option
-            rather than rendering blank — see missingValue in select.tsx. */}
-        <Select value={current} onValueChange={onChange}>
-          <SelectTrigger aria-label={spec.label} className={invalidClass("w-full", invalid)}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {!spec.default && <SelectItem value="">{spec.optional ? "(any)" : "Pick one…"}</SelectItem>}
-            {options.map((o) => (
-              <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {fieldIssue ?? (staleValue ? staleNote(staleValue) : notice)}
-      </Row>
-    );
-  }
-  // A string param can still name a runtime source. It stays typeable on purpose:
-  // the list only knows the plan that is loaded right now, and a rule is written
-  // for every week — so picking is a convenience, not a constraint.
-  if (spec.optionsFrom) {
-    const listId = `opts-${spec.optionsFrom}`;
-    // `list` only when there is something to suggest: an input bound to an empty
-    // datalist draws a picker affordance in some browsers and opens on nothing.
-    const hasList = options.length > 0;
-    return (
-      <Row label={spec.label} hint={spec.help}>
-        <Input
-          aria-label={spec.label}
-          value={String(value ?? "")}
-          list={hasList ? listId : undefined}
-          onChange={(e) => onChange(e.target.value)}
-          className={invalidClass("h-7 text-footnote", invalid)}
-        />
-        {hasList && (
-          <datalist id={listId}>
-            {options.map((o) => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
-          </datalist>
-        )}
-        {fieldIssue ?? notice}
-      </Row>
-    );
-  }
-
-  return (
-    <Row label={spec.label} hint={spec.help}>
-      <Input
-        aria-label={spec.label}
-        value={String(value ?? "")}
-        onChange={(e) => onChange(e.target.value)}
-        className={invalidClass("h-7 text-footnote", invalid)}
-      />
-      {fieldIssue}
-    </Row>
-  );
-}
-
-/**
- * Does this trigger/condition/action render its params through its OWN
- * picker instead of the generic ParamField loop? Exported and used at every
- * place that seeds a number default on pick, as well as by ActionParamsFields'
- * own render switch below, so the two can never drift the way they just did:
- * seedNumberDefaults ran unconditionally, including for companion.press,
- * whose picker (CompanionPressFields) reads `page > 0` as "a button is
- * chosen" — seeding `page` to its min of 1 before anything was picked made an
- * unconfigured button look configured to both the picker and validateParams
- * at once, so no "Needs setup" ever appeared and the rule would have pressed
- * whatever real button happened to sit at p1 r0 c0.
- *
- * companion.press is the only one today. A future custom picker for a
- * trigger or a condition goes here too, not into a second copy of this check.
- */
-export function hasCustomParamsPicker(kind: "trigger" | "condition" | "action", id: string): boolean {
-  return kind === "action" && id === "companion.press";
-}
-
-/** What to seed a step's params to the moment it is picked: every number
- *  default, or nothing at all for an id with its own picker (see
- *  hasCustomParamsPicker) — never both computed separately, which is how the
- *  two drifted apart the first time. Exported for the same reason
- *  hasCustomParamsPicker is: the layout editor's Button inspector
- *  seeds an action pick too, and must not grow its own copy of this check. */
-export function seededParams(kind: "trigger" | "condition" | "action", id: string, specs: ParamDef[]): Record<string, string | number> {
-  return hasCustomParamsPicker(kind, id) ? {} : seedNumberDefaults(specs);
-}
-
-/**
- * What an action's params look like below its Select: the companion.press
- * coordinate picker for that one action, or one ParamField per param
- * otherwise. Exported for the same reason ParamField is — the layout editor's
- * Button inspector renders this SAME choice, not a second copy that
- * could drift from it.
- */
-export function ActionParamsFields({
-  actionId,
-  action,
-  params,
-  optionSources,
-  onChange,
-  issues,
-  attempted,
-}: {
-  actionId: string;
-  /** The registry's own spec for actionId, or null while the registry has not
-   *  answered yet, or no longer lists a saved id. */
-  action: Spec | null;
-  params: Record<string, string | number>;
-  optionSources: OptionSources;
-  onChange: (params: Record<string, string | number>) => void;
-  /** Keyed by param key. companion.press's picker does not read this — its own
-   *  "button missing" pill already covers an unchosen button (see
-   *  companion-cues.tsx), and an unchosen button's page/row/col are genuinely
-   *  absent (see hasCustomParamsPicker: this id is never number-seeded), which
-   *  is exactly what validateParams reads as "nothing picked" too. Seeding
-   *  page to its min of 1 here — before this was excluded from seeding — made
-   *  "p1 r0 c0" look chosen to both this picker and the validator at once. */
-  issues?: Record<string, string>;
-  attempted?: boolean;
-}) {
-  if (hasCustomParamsPicker("action", actionId)) {
-    return <CompanionPressFields params={params} onChange={(patch) => onChange({ ...params, ...patch })} />;
-  }
-  return (
-    <>
-      {action?.params.map((p) => (
-        <ParamField
-          key={p.key}
-          spec={p}
-          value={params[p.key]}
-          optionSources={optionSources}
-          onChange={(v) => onChange({ ...params, [p.key]: v })}
-          issue={issues?.[p.key]}
-          attempted={attempted}
-        />
-      ))}
-    </>
-  );
-}
-
-/**
- * The names a cue used to answer to, each with a remove.
- *
- * Renders nothing when there are none, which is every cue nobody has renamed.
- * Removing one is an ordinary rule save — it goes through the same Save button
- * and the same server-side name check as any other edit — because a former name
- * is a live URL and dropping it is a decision, not a tidy-up.
- */
-function FormerNamesField({
-  params,
-  onChange,
-}: {
-  params: Record<string, string | number>;
-  onChange: (aliases: string) => void;
-}) {
-  const names = parseAliases(params);
-  if (names.length === 0) return null;
-  return (
-    <Row
-      label="Former names"
-      hint="Names this command still answers to, kept when its Companion button was relabelled. Remove one and that URL stops resolving — re-paste the Home Assistant config first."
-    >
-      <span className="flex flex-wrap gap-1" data-cue-former-list={names.join(",")}>
-        {names.map((name) => (
-          <span
-            key={name}
-            className="inline-flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-caption1 text-fg-muted"
-          >
-            {name}
-            <button
-              type="button"
-              aria-label={`Remove former name ${name}`}
-              onClick={() => onChange(encodeAliases(names.filter((n) => n !== name)))}
-            >
-              <Trash2Icon className="size-3 text-fg-subtle" />
-            </button>
-          </span>
-        ))}
-      </span>
-    </Row>
-  );
-}
-
-/**
- * What a bound pair's device is actually doing, on the pair's row and in the
- * header of its dialog.
- *
- * Renders nothing at all for an unbound pair or a cue that is not half of one —
- * an "unknown" pill on every rule in the list would be noise nobody could act
- * on.
- */
-export function CuePairState({ base, state }: { base: string; state: CueStateRow }) {
-  // While settling, `commanded` is what the press asked for and is shown
-  // instead of `state` — `state` may still be the pre-press reading for up to
-  // eight seconds (see the settle window in main/services/cue-states.ts), and
-  // it is never `unknown` because a press always commands `on` or `off`.
-  const shown = state.settling ? state.commanded : state.state;
-  const variant = shown === "on" ? "success" : shown === "off" ? "neutral" : "warning";
-  const title = state.settling
-    ? "Pressed just now; the device has not reported back yet"
-    : state.reason
-      ? `${state.variable}: ${state.reason}`
-      : state.variable;
-  return (
-    <span
-      className="flex min-w-0 items-center gap-1.5"
-      // The pair, always, beside the word. `data-cue-state` alone is not enough
-      // to see a pill that should not be there: a row that took its state off
-      // the prototype chain rendered a dot with no word AND no state attribute,
-      // so nothing could count it.
-      data-cue-pair={base}
-      data-cue-state={shown}
-      // The reason on hover rather than on the row: it is a sentence, and the
-      // row already carries the rule name and the summary. While settling it
-      // is replaced with a note that the reading below it is stale.
-      title={title}
-    >
-      <Status variant={variant}>{state.settling ? `${shown}…` : shown}</Status>
-    </span>
-  );
-}
-
-/**
- * The one switch over the `service.is-not-live` condition — see
- * service-guard.ts for what flipping it does to the condition list.
- *
- * Only for a cue: the condition, and the switch reading it, mean nothing on a
- * rule with any other trigger.
- */
-function ServiceGuardField({
-  allowed,
-  onChange,
-}: {
-  allowed: boolean;
-  onChange: (allowed: boolean) => void;
-}) {
-  return (
-    <Row
-      label="Allowed during a service"
-      hint='Off: refused while a service is live or about to start (the imported default). On: fires whenever it is called.'
-    >
-      <Switch
-        checked={allowed}
-        onCheckedChange={onChange}
-        aria-label="Allowed during a service"
-      />
-    </Row>
-  );
-}
-
-/**
- * The one switch over `homeAssistant` — see cue-pairs.ts for what it stores.
- *
- * The sentence beside it names the entity that exists, because "hidden" and
- * "shown" on their own do not say what appears where: a pair is ONE switch in
- * Home Assistant and in Apple Home, not two buttons.
- */
-function HomeVisibilityField({
-  hidden,
-  pairName,
-  onChange,
-}: {
-  hidden: boolean;
-  /** The words a switch for this pair is called, or null for a single cue. */
-  pairName: string | null;
-  onChange: (hidden: boolean) => void;
-}) {
-  const shownText =
-    pairName === null
-      ? "Shown as a button in Home Assistant and Apple Home."
-      : `Shown. One switch, ${pairName}, in Home Assistant and Apple Home.`;
-  return (
-    <Row label="Home Assistant">
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="flex items-center gap-2">
-          <Switch
-            checked={!hidden}
-            onCheckedChange={(v) => onChange(!v)}
-            aria-label="Shown in Home Assistant"
-          />
-          <span className="min-w-0 text-caption1 text-fg-muted" data-cue-home={hidden ? "hidden" : "shown"}>
-            {hidden ? "Hidden. Voice only." : shownText}
-          </span>
-        </span>
-        <span className="text-caption2 text-fg-subtle">
-          Turn off to keep this command voice-only. It disappears from Home Assistant within a few
-          seconds; automations there that refer to it stop working.
-        </span>
-      </span>
-    </Row>
-  );
-}
-
-/**
- * The stored form of an app source, with the two values it reports.
- *
- * Written out rather than left blank: blank means "the defaults", and a source
- * whose values are not `on`/`off` would then be compared against the wrong two
- * strings with the field on screen looking right — the same trap the inferred
- * Companion source has.
- */
-function appBindingFor(ref: string): { variable: string; onValue: string; offValue: string } | null {
-  const def = appStateSourceDef(ref);
-  return def ? { variable: ref, onValue: def.onValue, offValue: def.offValue } : null;
-}
-
-/**
- * The state-binding fields. A PAIR'S, not a half's — a binding on a cue with no
- * partner reads a variable nothing ever shows, so the fields are not offered
- * there at all rather than offered and ignored.
- *
- * The variable is a SELECT of what Companion has, with a text field as well
- * whenever the export could not be read — otherwise an unreachable Companion
- * would mean an existing binding could not even be seen, let alone cleared.
- */
-function CueStateFields({
-  params,
-  base,
-  toggle,
-  customVariables,
-  inferred,
-  onAction,
-  appSources,
-  pvpLayers,
-  onChange,
-}: {
-  params: Record<string, string | number>;
-  base: string;
-  /** Both halves press the same Companion button. See isTogglePair. */
-  toggle: boolean;
-  customVariables: string[];
-  /** Where this pair's own button says its device reports state, or null. */
-  inferred: InferredStateSource | null;
-  /** The ON half's action as it stands in the draft — what implies a binding. */
-  onAction: Rule["action"];
-  /** App state sources whose integration is set up, so there is something to read. */
-  appSources: string[];
-  /** Every layer ProVideoPlayer currently has, for the parameterised sources.
-   *  Empty when PVP is not set up or has not been read yet. */
-  pvpLayers: string[];
-  onChange: (patch: Record<string, string>) => void;
-}) {
-  const binding = stateBindingOf(params);
-  const variable = String(params.stateVariable ?? "");
-  // What this pair's own action implies, when nothing is stored. The SAME
-  // function the server binds with — a second copy of "a Record cue reads
-  // app:reaper.recording" is how the editor and the switch come to disagree.
-  const implicit = binding ? null : implicitStateBinding(onAction);
-  /** What is being read, stored or implied. */
-  const effective = binding?.variable ?? implicit?.variable ?? "";
-  /** An app source needs no values: it reports exactly `on` and `off`. */
-  const fromApp = isAppStateRef(effective);
-  /** The source's own one-liner, or null when this is not an app source. */
-  const appHint = appStateSourceDef(effective)?.hint ?? null;
-  // What learning has found and how far it got. A pair whose connections the
-  // verified table has no row for is probed by the reconcile and BOUND from
-  // watching a press, so the field has something to say with nothing picked and
-  // nothing inferred. See companion-state-learn.ts.
-  const candidates = parseCandidates(params);
-  const learning = parseLearning(params);
-  const learnable = candidates.length > 0 || learning.stopped !== undefined;
-  // A variable that is bound but no longer in Companion's export — renamed or
-  // deleted — is still offered, so the select shows what the rule actually says.
-  // The INFERRED one is offered too and labelled, because on a Companion with
-  // no custom variables it is the only thing there is to pick.
-  const options = [...new Set([...customVariables, ...(variable ? [variable] : [])])]
-    .filter((name) => !isAppStateRef(name))
-    .sort();
-  // APP SOURCES FIRST. They are read from an integration this app is already
-  // talking to, so there is nothing to build in Companion for them — and the
-  // implied one has to be offered whatever the integration list says, or the
-  // select would show a value that is not among its options.
-  const appOffered = [...APP_STATE_SOURCES].flatMap(([id, def]) => {
-    const ref = appStateRef(id);
-    return appSources.includes(ref) || effective === ref ? [{ value: ref, text: def.label }] : [];
-  });
-  // THE PARAMETERISED SOURCES, one option per live layer per family. There is
-  // no fixed list of them — `app:pvp.layer-hidden:<name>` is as many refs as
-  // PVP has layers — so they are built from the layers PVP currently reports
-  // rather than from the registry.
-  //
-  // A STORED ref whose layer is no longer live keeps an option of its own, for
-  // the reason the Companion branch below keeps a renamed variable: a native
-  // select cannot show a value with no option, so it would silently select
-  // something else and the next save would write the substitute back. This is
-  // the case a rename in PVP produces, and it is exactly when the operator needs
-  // to see what the rule still says.
-  const pvpOffered = [...APP_STATE_FAMILIES].flatMap(([family, def]) =>
-    pvpLayers.map((name) => ({ value: appStateFamilyRef(family, name), text: def.label(name) })),
-  );
-  const effectiveFamily = parseAppStateRef(effective);
-  if (effectiveFamily?.kind === "family" && !pvpOffered.some((o) => o.value === effective)) {
-    pvpOffered.push({
-      value: effective,
-      text: `${effectiveFamily.def.label(effectiveFamily.param)} ${NOT_OFFERED}`,
-    });
-  }
-  const offered = [
-    ...appOffered,
-    ...(inferred && !options.includes(inferred.variable)
-      ? [{ value: inferred.variable, text: `${inferred.variable} (inferred)` }]
-      : []),
-    ...options.map((name) => ({
-      value: name,
-      text: name === inferred?.variable ? `${name} (inferred)` : name,
-    })),
-  ];
-
-  /**
-   * Write the whole binding, all three params, through the module that owns the
-   * keys.
-   *
-   * The select used to patch `stateVariable` alone. Clearing it therefore left
-   * `stateOnValue` and `stateOffValue` behind, so a pair unbound and later bound
-   * to a different variable inherited the values typed for the old one — a
-   * switch reporting on for a device that is off, with nothing on screen saying
-   * where "POWER=ON" came from. The raw values are carried across rather than
-   * `binding`'s: `binding` resolves a blank to the default, and writing "on"
-   * and "off" out explicitly would turn a field the operator left alone into
-   * one they had filled in.
-   */
-  const setVariable = (next: string) =>
-    onChange(
-      stateBindingParams(
-        next.trim()
-          ? // Picking the INFERRED variable brings its two values with it. A kasa
-            // plug's `power_state` holds `On`, not `on`, and the comparison is
-            // case-sensitive — chosen without them the pair reads unknown
-            // forever, with the field on screen looking right.
-            next.trim() === inferred?.variable
-            ? inferred
-            : // An APP source reports exactly two values and this app knows
-              // which — written out, so the pair is not left comparing against
-              // whatever was typed for the variable it used to read.
-              appBindingFor(next.trim()) ?? {
-                variable: next,
-                onValue: String(params.stateOnValue ?? ""),
-                offValue: String(params.stateOffValue ?? ""),
-              }
-          : null,
-      ),
-    );
-  return (
-    <>
-      <Row
-        label="State variable"
-        hint={
-          // An APP SOURCE first: there is nothing to set up for it, and the
-          // Companion wording below would send an operator to build a custom
-          // variable this pair will never read.
-          //
-          // Then the toggle case, which is the one where blank is not merely
-          // "optimistic": the two halves press the same key, so an optimistic
-          // switch reports the opposite of the truth every other press. Said on
-          // the field, where the operator can fix it.
-          appHint ??
-          (inferred && !binding
-            ? `This pair's button drives a device that reports its own state — ${inferred.variable}. Pick it and nothing has to be built in Companion.`
-            : toggle && !binding
-              ? "Both halves press the same button. Without a state variable, Home Assistant cannot know which way it went."
-              : `A Companion custom variable your ON/OFF buttons set, or a module's own variable as <connection label>:<name>. The generated Home Assistant switch for "${base}" then reports what the device is doing instead of what it was asked to do. Blank leaves it optimistic.`)
-        }
-      >
-        {offered.length + pvpOffered.length > 0 ? (
-          // `effective`, not `variable`: an IMPLIED binding is shown as selected
-          // even though nothing is stored, because it is what the switch really
-          // reads. Choosing anything else — including "No state" — stores that
-          // and the implication stops applying.
-          <Select value={effective} onValueChange={setVariable}>
-            <SelectTrigger className="w-full" aria-label="State variable">
-              <SelectValue placeholder="No state" />
-            </SelectTrigger>
-            <SelectContent>
-              {/* NOT offered while a binding is implied: there is nothing to
-                  clear, so a "No state" that re-rendered as the app source
-                  would be a control that visibly does nothing. */}
-              {!implicit && <SelectItem value="">No state</SelectItem>}
-              {offered.map((o) => (
-                <SelectItem key={o.value} value={o.value}>{o.text}</SelectItem>
-              ))}
-              {/* GROUPED, unlike everything above: there is one pair of these
-                  per PVP layer, so on a workspace with eight layers they are
-                  sixteen of the list's options and would otherwise bury the
-                  handful of fixed sources and the Companion variables. */}
-              {pvpOffered.length > 0 && (
-                <SelectGroup>
-                  <SelectLabel>ProVideoPlayer layers</SelectLabel>
-                  {pvpOffered.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>{o.text}</SelectItem>
-                  ))}
-                </SelectGroup>
-              )}
-            </SelectContent>
-          </Select>
-        ) : (
-          // Companion could not be read and nothing is bound: a text field, so
-          // the binding can still be typed. Letters, digits, _, - and . are
-          // refused by the server otherwise, with the reason.
-          <Input
-            value={variable}
-            onChange={(e) => setVariable(e.target.value)}
-            placeholder="projectors_state"
-            aria-label="State variable"
-            className="h-7 text-footnote"
-          />
-        )}
-      </Row>
-      {/* LEARNING, as a VISIBLE line rather than a hover hint. Nothing in the
-          verified table covers what this pair drives, so its state source is
-          being learned from what moves when it is pressed — and a blank State
-          variable with no explanation beside it reads as "this pair cannot
-          report its state", which is the opposite of what is about to happen.
-          A tooltip nobody hovers is not an explanation. */}
-      {learnable && (
-        <Row
-          label="Learning"
-          hint="Forget what was learned about this pair and probe its connections again on the next hourly pass. The binding above is left alone."
-        >
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 text-caption1 text-fg-subtle">
-              {learning.stopped === "gave-up"
-                ? `Learning gave up after ${LEARN_MAX_ATTEMPTS} presses — nothing this pair drives moved in both directions. Pick a variable, or start again.`
-                : learning.stopped === "bound"
-                  ? "Learned from watching this pair being pressed."
-                  : learningHint(candidates)}
-            </span>
-            {/* CLEARING A BINDING deliberately does NOT restart learning — an
-                operator who unbound a pair on purpose would otherwise have it
-                re-probed and re-bound within the hour — so this is the one
-                control that starts it over. */}
-            <Button
-              type="button"
-              variant="transparent"
-              className="h-7 shrink-0 text-footnote"
-              onClick={() => onChange(learnAgainParams())}
-            >
-              Learn again
-            </Button>
-          </span>
-        </Row>
-      )}
-      {/* An app source reports exactly two values, which this app writes itself,
-          so there is nothing here for an operator to set. Hidden rather than
-          disabled: two fields that cannot change anything are two settings that
-          read as ignored. */}
-      {binding && !fromApp && (
-        <>
-          <Row label="Value meaning on" hint={`What the variable holds when it is on. Blank means "${STATE_ON_DEFAULT}".`}>
-            <Input
-              value={String(params.stateOnValue ?? "")}
-              onChange={(e) => onChange({ stateOnValue: e.target.value })}
-              placeholder={STATE_ON_DEFAULT}
-              aria-label="Value meaning on"
-              className="h-7 text-footnote"
-            />
-          </Row>
-          {/* The `*` sentinel is named on the OFF field only, because that is
-              the only field it is legal on — the server refuses it as the on
-              value. A status variable with several answers (a recorder's
-              transport, say) is bound by spelling out the on value and leaving
-              the rest to `*`. */}
-          <Row
-            label="Value meaning off"
-            hint={
-              `What the variable holds when it is off. Blank means "${STATE_OFF_DEFAULT}"; ` +
-              `"${STATE_ANY_OTHER}" means anything else — any value that is not the on value.`
-            }
-          >
-            <Input
-              value={String(params.stateOffValue ?? "")}
-              onChange={(e) => onChange({ stateOffValue: e.target.value })}
-              placeholder={STATE_OFF_DEFAULT}
-              aria-label="Value meaning off"
-              className="h-7 text-footnote"
-            />
-          </Row>
-        </>
-      )}
-    </>
-  );
-}
 
 // ── The editor body ───────────────────────────────────────────────────────────
 
@@ -1161,17 +198,16 @@ export function RuleEditorBody({
    *  still to be picked. Null when it is not being converted. */
   leavingCue?: string | null;
 }) {
-  const trigger = registry.triggers.find((t) => t.id === draft.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === draft.action.id) ?? null;
+  const trigger = specOf(registry.triggers, draft.trigger.id) ?? null;
+  const action = specOf(registry.actions, draft.action.id) ?? null;
   const isCue = draft.trigger.id === CALL_TRIGGER_ID;
-  const triggerIssues = Object.fromEntries(
-    issues.filter((i) => i.step === "trigger").map((i) => [i.key, i.message]),
-  );
-  const actionIssues = Object.fromEntries(issues.filter((i) => i.step === "action").map((i) => [i.key, i.message]));
-  const conditionIssues = (index: number): Record<string, string> =>
+  const issuesFor = (step: RuleIssue["step"], index?: number): Record<string, string> =>
     Object.fromEntries(
-      issues.filter((i) => i.step === "condition" && i.index === index).map((i) => [i.key, i.message]),
+      issues.filter((i) => i.step === step && (index === undefined || i.index === index)).map((i) => [i.key, i.message]),
     );
+  const triggerIssues = issuesFor("trigger");
+  const actionIssues = issuesFor("action");
+  const conditionIssues = (index: number) => issuesFor("condition", index);
 
   /**
    * A MANUAL CUE: a called cue that is not half of an ON/OFF pair. It runs only
@@ -1183,6 +219,8 @@ export function RuleEditorBody({
   /** The trigger is not chosen yet: an operator pressed Make it automatic. */
   const pickingTrigger = draft.trigger.id === "";
 
+  const patchTrigger = (patch: Record<string, string | number>) =>
+    setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...patch } } });
   const nameRow = (
     <Row label="Name">
       <Input
@@ -1231,7 +269,7 @@ export function RuleEditorBody({
         spec={p}
         value={draft.trigger.params[p.key]}
         optionSources={optionSources}
-        onChange={(v) => setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, [p.key]: v } } })}
+        onChange={(v) => patchTrigger({ [p.key]: v })}
         issue={triggerIssues[p.key]}
         attempted={attempted}
       />
@@ -1240,9 +278,7 @@ export function RuleEditorBody({
   const formerNamesRow = isCue && (
     <FormerNamesField
       params={draft.trigger.params}
-      onChange={(aliases) =>
-        setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, aliases } } })
-      }
+      onChange={(aliases) => patchTrigger({ aliases })}
     />
   );
 
@@ -1260,12 +296,7 @@ export function RuleEditorBody({
     <HomeVisibilityField
       hidden={isHiddenFromHome(draft.trigger.params)}
       pairName={null}
-      onChange={(hidden) =>
-        setDraft({
-          ...draft,
-          trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...homeVisibilityParams(hidden) } },
-        })
-      }
+      onChange={(hidden) => patchTrigger(homeVisibilityParams(hidden))}
     />
   );
 
@@ -1274,7 +305,7 @@ export function RuleEditorBody({
   const conditionRows = (skipGuard: boolean) =>
     draft.conditions.map((c, i) => {
       if (skipGuard && c.id === SERVICE_GUARD_CONDITION_ID) return null;
-      const spec = registry.conditions.find((x) => x.id === c.id);
+      const spec = specOf(registry.conditions, c.id);
       return (
         <div key={`${c.id}-${i}`} className="rounded-md border border-line px-2 py-1">
           <div className="flex items-center gap-2">
@@ -1322,7 +353,7 @@ export function RuleEditorBody({
           onChange={(id) =>
             setDraft({
               ...draft,
-              action: { id, params: seededParams("action", id, registry.actions.find((a) => a.id === id)?.params ?? []) },
+              action: { id, params: seededParams("action", id, specOf(registry.actions, id)?.params ?? []) },
             })
           }
         />
@@ -1464,7 +495,7 @@ export function RuleEditorBody({
           onChange={(id) =>
             setDraft({
               ...draft,
-              trigger: { id, params: seededParams("trigger", id, registry.triggers.find((t) => t.id === id)?.params ?? []) },
+              trigger: { id, params: seededParams("trigger", id, specOf(registry.triggers, id)?.params ?? []) },
             })
           }
         />
@@ -1490,9 +521,7 @@ export function RuleEditorBody({
           onAction={draft.action}
           appSources={appSources}
           pvpLayers={pvpLayers}
-          onChange={(patch) =>
-            setDraft({ ...draft, trigger: { ...draft.trigger, params: { ...draft.trigger.params, ...patch } } })
-          }
+          onChange={patchTrigger}
         />
       )}
 
@@ -1515,7 +544,7 @@ export function RuleEditorBody({
           placeholder="Add…"
           ariaLabel="Add condition"
           onChange={(id) => {
-            const params = seededParams("condition", id, registry.conditions.find((c) => c.id === id)?.params ?? []);
+            const params = seededParams("condition", id, specOf(registry.conditions, id)?.params ?? []);
             setDraft({ ...draft, conditions: [...draft.conditions, { id, params }] });
           }}
         />

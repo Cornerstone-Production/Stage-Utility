@@ -186,6 +186,7 @@ export class RunMonitor {
         ok: r.ok,
         finishedAt: typeof r.finishedAt === "string" ? r.finishedAt : "",
         log: typeof r.log === "string" ? replyText(r.log) : null,
+        ...(r.ok && r.unchanged === true ? { unchanged: true } : {}),
       };
     } catch {
       return null;
@@ -290,7 +291,15 @@ export class RunMonitor {
       if (result && isThisRunsResult(result.finishedAt, this.applyStartedAt) && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
-        if (result.ok) {
+        if (result.ok && result.unchanged) {
+          // Nothing moved (a checkout already past the newest release): nothing is
+          // coming to restart this process, and nothing needs to. The "Updated to"
+          // notice this run recorded names a release it did not install.
+          logUpdateEvent("the update finished with nothing to install; the server keeps running");
+          this.withdrawNotice("a run that installed nothing", false);
+          this.host.set("idle", null);
+          this.stopProgressPolling();
+        } else if (result.ok) {
           this.restoreNotice();
           if (this.host.restartPending()) {
             // Deferred: nothing is coming to kill this process, and restart()

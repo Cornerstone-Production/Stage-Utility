@@ -353,6 +353,34 @@ describe("stageplots overrides in the restore check", () => {
     assert.deepEqual(read.venues.map((v) => [v.id, v.slug, v.oldSlugs]), [["v-1", null, []], ["v-2", "chapel", ["hall"]]]);
   });
 
+  test("normalizing venue addresses: the defaults and the reserved addresses are read in one shape, key order included", (t) => {
+    const warned = captureConsole(t, "warn");
+    type Doc = Parameters<typeof normalizeStagePlots>[0];
+    const venue = (id: string, extra: Record<string, unknown>) => ({ ...goodDoc().venues[0], id, ...extra }) as unknown as (typeof goodDoc extends () => infer D ? D : never)["venues"][number];
+    const read = (venues: unknown[]) => normalizeStagePlots({ ...goodDoc(), overrides: [], pendingRemovals: [], venues } as unknown as Doc);
+    const base = goodDoc().venues[0] as unknown as Record<string, unknown>;
+    const { slug: _s, oldSlugs: _o, ...bare } = base;
+
+    // One venue without addresses gives every venue the defaults, a null oldSlugs too; with none
+    // lacking them, a null stays as it is.
+    const mixed = read([{ ...bare, id: "v-1" }, venue("v-2", { slug: null, oldSlugs: null })]);
+    assert.deepEqual(mixed.venues.map((v) => [v.id, v.slug, v.oldSlugs]), [["v-1", null, []], ["v-2", null, []]]);
+    const settled = read([venue("v-2", { slug: null, oldSlugs: null })]);
+    assert.equal(settled.venues[0].oldSlugs, null);
+    assert.equal(warned.length, 0);
+
+    // Key order is what is written back: an added key goes last, an existing one keeps its place.
+    assert.deepEqual(Object.keys(mixed.venues[0]).slice(-2), ["slug", "oldSlugs"]);
+    const kept = read([venue("v-3", { slug: "manage", oldSlugs: ["edit", "keep"] })]).venues[0];
+    assert.equal(JSON.stringify(kept), JSON.stringify({ ...base, id: "v-3", slug: null, oldSlugs: ["keep"] }));
+
+    // A reserved slug with no old addresses, an old address that is not a list, and a venue that
+    // is not an object: each reserved one says once for its venue and the rest pass through untouched.
+    const odd = read([venue("v-4", { slug: "edit" }), venue("v-5", { slug: "hall", oldSlugs: "manage" }), "not a venue", { ...bare, id: "v-6" }]);
+    assert.deepEqual(odd.venues.map((v) => (typeof v === "string" ? v : [v.id, v.slug, v.oldSlugs])), [["v-4", null, []], ["v-5", "hall", "manage"], "not a venue", ["v-6", null, []]]);
+    assert.deepEqual(warned.filter((w) => w.startsWith("[stageplots] venue")).map((w) => /venue (v-\d): the address (\w+)/.exec(w)?.slice(1).join(" ")), ["v-3 manage", "v-4 edit"]);
+  });
+
   test("an address a venue holds is held to the rules on a restore", () => {
     for (const [venue, says] of [
       [{ slug: "Bad Slug" }, /address: An address is lower-case/],

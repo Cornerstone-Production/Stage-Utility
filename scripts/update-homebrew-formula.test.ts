@@ -6,6 +6,15 @@
 // runs for real against a formula directory standing in for the tap's, and the workflow
 // step runs for real against a local repository standing in for the tap, with only the
 // clone's address swapped.
+//
+// The version comes in as an argument and is written into a Ruby file that people
+// install from, through String.replace. In a replacement string `$&` and `$1` are
+// substitution patterns, so an unvalidated version could corrupt the file, and a
+// malformed one was written at all. Each refusal below was proved red against a
+// script with no version check, which exited 0 and wrote the formula for every one
+// of them. The replacer function that closes the `$` hole a second time cannot be
+// shown red on its own: the validation in front of it refuses every version that
+// holds a `$`.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -43,7 +52,7 @@ function runScript(version: string, held: Record<string, string> = {}) {
     for (const [name, text] of Object.entries(held)) fs.writeFileSync(path.join(into, name), text);
     const r = spawnSync(process.execPath, ["--no-warnings", SCRIPT, version, "--sums", sums(dir, version), "--into", into], { encoding: "utf8" });
     const files = Object.fromEntries(fs.readdirSync(into).sort().map((n) => [n, fs.readFileSync(path.join(into, n), "utf8")]));
-    return { status: r.status, out: r.stdout + r.stderr, files };
+    return { status: r.status, out: r.stdout + r.stderr, err: r.stderr, files };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -91,6 +100,16 @@ describe("update-homebrew-formula.ts", () => {
     assert.equal(versionOf(r.files["stage-utility-beta.rb"]!), "1.32.0-beta.1");
     assert.match(r.files["stage-utility-beta.rb"]!, /^class StageUtilityBeta\b/m);
   });
+
+  for (const bad of ["1.2.3-$&", "1.2.3-$1", "1.2.3$`", "1.2", "v1.2.3", "1.2.3 ", "1.2.3-", "1.2.3\n", "--sums", '1.2.3"; system("x")']) {
+    it(`refuses ${JSON.stringify(bad)} and leaves the formula as it was`, () => {
+      const held = formulaAt("1.31.1");
+      const r = runScript(bad, { "stage-utility.rb": held });
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.err, /is not a release version/);
+      assert.deepEqual(r.files, { "stage-utility.rb": held });
+    });
+  }
 });
 
 describe("the release workflow's tap step", () => {

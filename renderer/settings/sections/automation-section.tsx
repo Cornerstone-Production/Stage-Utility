@@ -3,6 +3,7 @@ import { CALL_TRIGGER_ID, parseAliases, takenCueNames } from "@main/services/cue
 import { APP_STATE_SOURCES, appStateRef } from "@main/services/app-state-sources";
 import {
   cuePairs,
+  hasSpokenName,
   isHiddenFromHome,
   isTogglePair,
   spokenCueName,
@@ -18,7 +19,7 @@ import type { AutomationOutcome, Rule } from "@main/types/automation";
 import { uniquePvpLayerNames } from "@main/types/pvp";
 import { fieldsNeedAttention, type RuleIssue } from "@main/services/automation-param-validation";
 import type { CueStateRow } from "@main/services/cue-states";
-import { labelFor, ruleMatchesSearch } from "./rule-search";
+import { labelFor, ruleMatchesSearch, specOf } from "./rule-search";
 import { CUE_USAGE_KEY, namesFor, screenNames, useCueUsage, usesOf, type CueUse } from "./cue-usage";
 import { BelongsToButton, OwnedRows } from "./automation-owned";
 import { HomeAssistantChip, UsedOn, VoiceChip } from "./automation-chips";
@@ -37,8 +38,8 @@ export type RuleWithIssues = Rule & {
 // The editor itself, and the field shapes it and this list share. The list
 // renders the collapsed rows; the dialog is the only thing that mounts an
 // editor.
+import { CuePairState } from "./cue-pair-fields";
 import {
-  CuePairState,
   RuleEditorDialog,
   type PairRowData,
   type Registry,
@@ -444,12 +445,12 @@ function RuleRow({
   onChanged: () => void;
 }) {
   const formerNames = rule.trigger.id === CALL_TRIGGER_ID ? parseAliases(rule.trigger.params) : [];
-  const trigger = registry.triggers.find((t) => t.id === rule.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === rule.action.id) ?? null;
+  const trigger = specOf(registry.triggers, rule.trigger.id) ?? null;
+  const action = specOf(registry.actions, rule.action.id) ?? null;
   const isCue = rule.trigger.id === CALL_TRIGGER_ID;
   const cueName = String(rule.trigger.params.name ?? "");
   const hidden = isHiddenFromHome(rule.trigger.params);
-  const spoken = String(rule.trigger.params.says ?? "").trim() !== "";
+  const spoken = hasSpokenName(rule.trigger.params);
   // `?? []`: a kiosk tab left open across an update, or a test fixture written
   // before this field existed, is a server or a stub that never sends `issues`
   // at all — read as "nothing to report" rather than throwing and blanking the
@@ -560,16 +561,8 @@ function RuleRow({
  * Turn on / Turn off control for the fields that differ.
  */
 function PairRow({
-  base,
-  name,
-  onName,
-  offName,
-  hidden,
-  guarded,
+  pair,
   cueState,
-  issues,
-  on,
-  off,
   disarmed,
   lastRuns,
   onRan,
@@ -578,29 +571,23 @@ function PairRow({
 }: {
   /** The Buttons that name this pair (by its base or either half), or null while unread. */
   uses: readonly CueUse[] | null;
-  base: string;
-  name: string;
-  onName: string;
-  offName: string;
-  hidden: boolean;
-  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
-  guarded: boolean;
+  pair: PairRowData;
   cueState: CueStateRow | null;
-  /** Both halves' issues, combined — either half needing setup is the pair
-   *  needing setup, the same as RuleRow's own badge one field down. */
-  issues: RuleIssue[];
-  /** The two halves, each run by its own button. */
-  on: Rule;
-  off: Rule;
   disarmed: boolean;
   lastRuns: ReadonlyMap<string, RunResult>;
   onRan: (id: string, r: RunResult) => void;
   onOpen: () => void;
 }) {
+  const { base, name, onName, offName, hidden, on, off } = pair;
+  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
+  const guarded = hasServiceGuard(on.conditions) && hasServiceGuard(off.conditions);
+  /** Both halves' issues, combined — either half needing setup is the pair
+   *  needing setup, the same as RuleRow's own badge one field down. */
+  const issues = [...(on.issues ?? []), ...(off.issues ?? [])];
   const onResult = lastRuns.get(on.id);
   const offResult = lastRuns.get(off.id);
   // A spoken name on either half: the pair's own settings live on the ON half, with the OFF half read as a fallback.
-  const spoken = [on, off].some((r) => String(r.trigger.params.says ?? "").trim() !== "");
+  const spoken = [on, off].some((r) => hasSpokenName(r.trigger.params));
   return (
     <div className="border-b border-line px-3 py-2.5 last:border-b-0 hover:bg-fill" data-cue-pair-row={base}>
       {/* Run centres on the name lines, beside the chips, and Used on and the
@@ -1063,16 +1050,8 @@ export function AutomationSection({
     return (
       <PairRow
         key={entry.key}
-        base={p.base}
-        name={p.name}
-        onName={p.onName}
-        offName={p.offName}
-        hidden={p.hidden}
-        guarded={hasServiceGuard(p.on.conditions) && hasServiceGuard(p.off.conditions)}
+        pair={p}
         cueState={cueStateFor(cueStateData?.states, p.base)}
-        issues={[...(p.on.issues ?? []), ...(p.off.issues ?? [])]}
-        on={p.on}
-        off={p.off}
         disarmed={settings.disarmed}
         lastRuns={lastRuns}
         onRan={noteRan}

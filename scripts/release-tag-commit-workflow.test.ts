@@ -19,7 +19,10 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { git, moveTag, pushedTag } from "./release-tag-test-helpers.ts";
+import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { git, moveTag, pushedTag, signableTree, signedSet } from "./release-tag-test-helpers.ts";
+
+const KEY = testSigningKey();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(HERE, "..", ".github", "workflows", "release.yml");
@@ -174,7 +177,9 @@ describe("the create step publishes only a tag still where the release job pushe
     const log = path.join(dir, "gh.log");
     fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    signableTree(tree, KEY);
     const { commit: tagged, origin } = pushedTag(tree);
+    signedSet(tree, KEY, tagged);
     onOrigin(origin, tree);
     const script = create.run.replaceAll("/tmp/notes.md", path.join(dir, "notes.md"));
     const r = spawnSync("bash", ["-c", script], {

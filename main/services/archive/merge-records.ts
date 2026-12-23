@@ -8,6 +8,7 @@
 // stay: two boxes on one service overlap, so combining them would count the same
 // sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
+import { isDeepStrictEqual } from "node:util";
 import { cellsUnder } from "../csv.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
@@ -22,6 +23,16 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
   return [...mine, ...extra];
 }
 
+/** Each item's run key: its itemId and which appearance of that itemId it is. */
+function runKeysOf<T extends { itemId: string }>(items: T[]): string[] {
+  const seenPerId = new Map<string, number>();
+  return items.map((i) => {
+    const n = seenPerId.get(i.itemId) ?? 0;
+    seenPerId.set(i.itemId, n + 1);
+    return `${i.itemId}#${n}`;
+  });
+}
+
 /**
  * Union per-item entries, keeping the local entry where both sides have the
  * same RUN of the same item.
@@ -31,16 +42,8 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
  * run count can only lose a run of that item, never duplicate one.
  */
 export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T[]): T[] {
-  const runKeys = (items: T[]): string[] => {
-    const seenPerId = new Map<string, number>();
-    return items.map((i) => {
-      const n = seenPerId.get(i.itemId) ?? 0;
-      seenPerId.set(i.itemId, n + 1);
-      return `${i.itemId}#${n}`;
-    });
-  };
-  const mineKeys = new Set(runKeys(mine));
-  const theirKeys = runKeys(theirs);
+  const mineKeys = new Set(runKeysOf(mine));
+  const theirKeys = runKeysOf(theirs);
   return [...mine, ...theirs.filter((_, i) => !mineKeys.has(theirKeys[i]!))];
 }
 
@@ -424,9 +427,11 @@ interface TimelineRecord {
 /** What a timeline merge produced, and what it could not keep. */
 export interface MergedTimelineRecord {
   record: TimelineRecord;
-  /** Corrections whose run did not survive the merge. Returned rather than
-   *  dropped in silence — they are the operator's work, and the import reports
-   *  them. */
+  /** Corrections that should have applied and did not: their run did not
+   *  survive the merge, or they lost to a different correction for the run.
+   *  Returned rather than dropped in silence — they are the operator's work, and
+   *  the import reports them. A correction that was superseded on its own side,
+   *  or is the same one the local run already carries, is not in it. */
   droppedItemTimeEdits: TimelineItemTimeEdit[];
 }
 
@@ -441,16 +446,28 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   const mine = structuredClone(theMine);
   const theirs = structuredClone(theTheirs);
   const bound = new Map<TimelineItem, TimelineItemTimeEdit>();
+  const itemOf = new Map<TimelineItemTimeEdit, TimelineItem>();
   const bind = (rec: TimelineRecord) => {
     for (const edit of rec.itemTimeEdits ?? []) {
       const item = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
       // Two corrections for one run cannot both apply; the last wins, as
       // overlaidTimeline does, rather than the first silently shadowing it.
-      if (item) bound.set(item, edit);
+      if (item) {
+        bound.set(item, edit);
+        itemOf.set(edit, item);
+      }
     }
   };
   bind(mine);
   bind(theirs);
+
+  // Their run that lost the union, and the local run that stands for it.
+  const standsFor = new Map<TimelineItem, TimelineItem>();
+  const mineByKey = new Map(runKeysOf(mine.items ?? []).map((k, i) => [k, mine.items![i]!]));
+  runKeysOf(theirs.items ?? []).forEach((k, i) => {
+    const local = mineByKey.get(k);
+    if (local) standsFor.set(theirs.items![i]!, local);
+  });
 
   const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
 
@@ -462,9 +479,22 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
     carried.add(edit);
     kept.push({ ...edit, itemId: item.itemId, sequence: item.sequence ?? edit.sequence });
   }
-  const dropped = [...(mine.itemTimeEdits ?? []), ...(theirs.itemTimeEdits ?? [])].filter(
-    (e) => !carried.has(e),
-  );
+  // Dropped is a correction that should have applied and did not: its run is
+  // gone, or it lost to a different correction for the run. Not dropped: one a
+  // later correction for the same run on its own side superseded, or one the
+  // local side already carries, the same correction, for the run that stands for
+  // theirs (re-importing this box's own archive).
+  const sameCorrection = (a: TimelineItemTimeEdit, b: TimelineItemTimeEdit) =>
+    isDeepStrictEqual({ ...a, itemId: "", sequence: 0 }, { ...b, itemId: "", sequence: 0 });
+  const dropped = [...(mine.itemTimeEdits ?? []), ...(theirs.itemTimeEdits ?? [])].filter((e) => {
+    if (carried.has(e)) return false;
+    const item = itemOf.get(e);
+    if (!item) return true; // no run on its own side
+    if (bound.get(item) !== e) return false; // superseded
+    const local = standsFor.get(item);
+    const localEdit = local && bound.get(local);
+    return !(localEdit && carried.has(localEdit) && sameCorrection(e, localEdit));
+  });
 
   const record: TimelineRecord = {
     // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
