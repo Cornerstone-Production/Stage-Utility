@@ -606,6 +606,26 @@ test("a service that goes live after its other parts were planned, before the se
   await baptismStore.deleteSession("b-late");
 });
 
+// ── What inspect counts as missing a file ──
+
+test("an open identical service missing a raw file is counted as left out, not as missing a file", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const zip = await archiveLive(live, recorded());
+  await fsp.rm(path.join(serviceDirPath(live.key, live.date), "spl.csv"));
+  type Plan = { identicalMissingFiles: number; openServices: { serviceKey: string; inEveryMode: boolean }[] };
+  const inspect = async () => (await callRoute(archiveRoutes, "/api/archive/inspect", { method: "POST", raw: zip })).json as Plan;
+
+  const open = await inspect();
+  assert.deepEqual(open.openServices.map((o) => `${o.serviceKey} ${o.inEveryMode}`), [`${live.key} true`]);
+  for (const r of RECORDERS) r.forget(live.key);
+  const closed = await inspect();
+  assert.deepEqual(closed.openServices, []);
+  // Exactly this service moves from left out to missing a file once it closes.
+  assert.equal(closed.identicalMissingFiles, open.identicalMissingFiles + 1);
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {

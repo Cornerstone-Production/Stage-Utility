@@ -629,6 +629,8 @@ test("a raw file whose write failed is brought in by the next import, and the on
   await splHistoryStore.delete(key);
   await fs.rm(dir, { recursive: true });
   const file = path.join(dir, "spl.csv");
+  // New here, so not counted as an identical service missing a file.
+  const missingAtFirst = (await inspectArchive(zip)).identicalMissingFiles;
 
   let first!: Awaited<ReturnType<typeof importArchive>>;
   await captureConsoleDuringAsync(["log", "warn", "error"], () =>
@@ -644,7 +646,7 @@ test("a raw file whose write failed is brought in by the next import, and the on
   await assert.rejects(fs.stat(file), /ENOENT/, "the torn write left a file behind");
   // The preview counts it, so the panel offers the import that brings it in.
   const missingBefore = (await inspectArchive(zip)).identicalMissingFiles;
-  assert.ok(missingBefore >= 1, String(missingBefore));
+  assert.equal(missingBefore, missingAtFirst + 1, "the service missing its file is not counted exactly once");
 
   let second!: Awaited<ReturnType<typeof importArchive>>;
   const secondLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
