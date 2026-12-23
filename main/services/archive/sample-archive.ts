@@ -1018,15 +1018,23 @@ class SampleArchive {
     }
     // Grouped by service and source: each group is checked against its own files.
     const groups = new Map<string, KeptRow[]>();
+    // The lines not written (unreadable, or for a folder that is gone), set aside as they were.
+    const aside: string[] = [];
+    const lineOf = new Map<KeptRow, string>();
     const lines = text.split("\n");
     // A last line with no newline is one the last process did not finish writing.
-    if (lines.at(-1) !== "") out.unreadable++;
+    if (lines.at(-1) !== "") {
+      out.unreadable++;
+      aside.push(lines.at(-1)! + "\n");
+    }
     for (const line of lines.slice(0, -1)) {
       const kept = keptRow(line);
       if (!kept) {
         out.unreadable++;
+        aside.push(line + "\n");
         continue;
       }
+      lineOf.set(kept, line);
       const key = `${serviceDirName(kept.serviceKey, kept.serviceDate)}\n${kept.base}`;
       const group = groups.get(key);
       if (group) group.push(kept);
@@ -1039,13 +1047,14 @@ class SampleArchive {
       let onDisk: ArchiveRow[];
       try {
         // A folder there when its rows were kept and gone now was merged away
-        // or deleted since: writing would make it again, bare. Its rows stay
-        // in the file, kept aside below. One never made yet is made.
+        // or deleted since: writing would make it again, bare. Its rows are set
+        // aside below. One never made yet is made.
         if (group.some((k) => k.folderExisted) && !(await fileExists(serviceDirPath(serviceKey, serviceDate)))) {
-          const gone = group.filter((k) => k.folderExisted).length;
-          out.folderGone += gone;
+          const gone = group.filter((k) => k.folderExisted);
+          out.folderGone += gone.length;
+          for (const k of gone) aside.push(lineOf.get(k)! + "\n");
           console.error(
-            `[archive] ${scrub(folder)}: ${scrub(gone)} row(s) left from the last shutdown were not written: the folder was there when they were kept and is gone now (merged away or deleted since).`,
+            `[archive] ${scrub(folder)}: ${scrub(gone.length)} row(s) left from the last shutdown were not written: the folder was there when they were kept and is gone now (merged away or deleted since).`,
           );
           group.splice(0, group.length, ...group.filter((k) => !k.folderExisted));
           if (group.length === 0) continue;
@@ -1089,16 +1098,21 @@ class SampleArchive {
       if (out.failed > 0) {
         console.error(`[archive] ${scrub(out.failed)} row(s) left from the last shutdown could not be written; ${scrub(name)} is kept and tried again on the next start.`);
       } else if (out.unreadable > 0 || out.folderGone > 0) {
+        // Only the lines not written, so nothing in it is on disk already;
+        // written and synced before the file they came from is removed.
         out.keptAs = name.replace(/\.jsonl$/, `.${out.unreadable > 0 ? "unreadable" : "no-folder"}-${Date.now()}.jsonl`);
-        await fs.rename(file, path.join(path.dirname(file), out.keptAs));
+        await atomicWrite(path.join(path.dirname(file), out.keptAs), aside.join(""));
+        await fs.rm(file);
         const notWritten = [
           out.unreadable > 0 ? `${scrub(out.unreadable)} line(s) could not be read and were not written` : "",
           out.folderGone > 0 ? `${scrub(out.folderGone)} row(s) for a folder that is gone were not written` : "",
         ];
-        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; the file is kept as ${scrub(out.keptAs)}.`);
+        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; they are kept in ${scrub(out.keptAs)}.`);
       } else await fs.rm(file);
     } catch (err) {
-      console.error(`[archive] ${scrub(name)} could not be removed after its rows were written; the next start finds them on disk and writes none twice: ${scrubCause(errorMessage(err))}`);
+      console.error(
+        `[archive] ${scrub(name)} could not be set aside or removed after its rows were written; the next start reads it again and writes none twice: ${scrubCause(errorMessage(err))}`,
+      );
     }
     return out;
   }

@@ -523,8 +523,9 @@ test("a kept file with a torn last line writes what reads and is kept aside, ren
   assert.deepEqual(await values(K), ["1", "2"]);
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
-  assert.match(await fsp.readFile(aside, "utf8"), /T15:00:01/, "the file kept aside is not the one read");
-  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 line\(s\) could not be read and were not written; the file is kept as archive-exit-rows\.unreadable-\d+\.jsonl\./);
+  // Only the line not written: the two that were are on disk, not set aside too.
+  assert.equal(await fsp.readFile(aside, "utf8"), keptLine(K, 3).slice(0, 20) + "\n");
+  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 line\(s\) could not be read and were not written; they are kept in archive-exit-rows\.unreadable-\d+\.jsonl\./);
   await fsp.rm(aside);
 });
 
@@ -631,9 +632,29 @@ test("a kept row for a folder that is gone is not written, and is kept aside wit
   assert.deepEqual([r.recovered, r.folderGone, r.failed], [0, 1, 0], lines.join("\n"));
   assert.equal(await fsp.stat(serviceDirPath(K, DATE)).catch(() => null), null, "the folder was made again");
   assert.match(lines.join("\n"), /\[archive\] 2026-09-13_kept-folder-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there when they were kept and is gone now \(merged away or deleted since\)\./);
-  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 row\(s\) for a folder that is gone were not written; the file is kept as archive-exit-rows\.no-folder-\d+\.jsonl\./);
+  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 row\(s\) for a folder that is gone were not written; they are kept in archive-exit-rows\.no-folder-\d+\.jsonl\./);
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
   assert.match(await fsp.readFile(aside, "utf8"), /kept-folder-gone/, "the file kept aside is not the one read");
+  await fsp.rm(aside);
+});
+
+// A file with rows for a folder that is there and one that is gone: the first
+// are written, and only the second set aside, so nothing in the aside file is
+// on disk already.
+test("a kept file for a folder that is there and one that is gone sets aside only the rows not written", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const OK = "kept-mixed-ok";
+  const GONE = "kept-mixed-gone";
+  await seed(OK, []);
+  const line = (key: string, n: number) => keptLine(key, n).replace(/\}\n$/, ',"folderExisted":true}\n');
+  await fsp.writeFile(keptFile(), line(OK, 1) + line(GONE, 2) + line(OK, 3));
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.folderGone, r.failed, r.unreadable], [2, 1, 0, 0], lines.join("\n"));
+  assert.deepEqual(await values(OK), ["1", "3"]);
+  const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
+  assert.equal(await fsp.readFile(aside, "utf8"), line(GONE, 2));
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   await fsp.rm(aside);
 });

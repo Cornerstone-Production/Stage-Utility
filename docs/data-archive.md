@@ -156,16 +156,24 @@ holds each cell as the archive file would, so the check compares like with like.
 It counts copies, so it cannot tell a row that landed after all from a second,
 identical row recorded in the same millisecond: of two such rows, one on disk
 and one kept, the kept one is not written. A row that
-cannot be written yet leaves the file for the start after; a line that does not
-read (a write the exit cut off) leaves it renamed
-`archive-exit-rows.unreadable-<time>.jsonl`, never deleted, with an `[archive]`
-line naming it. A row for a service whose folder was there when the row was
-kept and is gone by the next start (merged away or deleted since) is not
-written, so the folder is not made again; the file is renamed
-`archive-exit-rows.no-folder-<time>.jsonl` and a line names the folder. A
-service whose folder was never made, because its first rows were the ones
-kept, has it made. The file is not part of the archive, so an archive export taken
-while it is still waiting does not have those rows. Keeping them is the last
+cannot be written yet leaves the file for the start after. A line that does not
+read (a write the exit cut off) is not written, and neither is a row for a
+service whose folder was there when the row was kept and is gone by the next
+start (merged away or deleted since), so the folder is not made again; a
+service whose folder was never made, because its first rows were the ones kept,
+has it made. Lines not written for either reason are set aside, and only those,
+in `archive-exit-rows.unreadable-<time>.jsonl` (when any line did not read) or
+`archive-exit-rows.no-folder-<time>.jsonl`, with `[archive]` lines naming the
+folders and the file.
+
+The app never deletes a set-aside file, and neither file is in a config backup
+or an archive export: it stays in the data directory until someone removes it.
+Each line is one row, in JSON. To write rows from it after all (a folder made
+again, a line mended by hand), rename it `archive-exit-rows.jsonl` and restart:
+the next start writes what it can, skips rows already on disk, and sets aside
+what it still cannot. Otherwise delete it once nobody needs those rows.
+`archive-exit-rows.jsonl` itself is not part of the archive either, so an archive
+export taken while it is still waiting does not have its rows. Keeping them is the last
 thing before the exit: if the disk refuses that write too, a line says the rows
 are lost; on a disk that hangs rather than refusing, that write hangs as the
 others did, and the process ends when the disk answers or its service manager
