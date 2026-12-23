@@ -467,7 +467,7 @@ describe("the macOS and Linux launchers hold a discovery reply to the same rules
     const mac = fn(render(MAC, MAC_LAUNCHER, vars));
     assert.equal(mac, fn(render(LINUX, LINUX_LAUNCHER, vars)));
     const samples = [
-      'a"b\\c\nd', "h".repeat(300), "mac-1.local", "aa:bb:cc:dd:ee:01", "x\x01\x7fy", "é-ü x", "</script>",
+      'a"b\\c\nd', "h".repeat(300), "mac-1.example", "aa:bb:cc:dd:ee:01", "x\x01\x7fy", "é-ü x", "</script>",
     ].map((t) => Buffer.from(t));
     // A byte that is not UTF-8 in the middle: the Mac's tr, in a UTF-8 locale, stops there.
     samples.push(Buffer.from([0x61, 0xff, 0x62, 0x22, 0x63]));
