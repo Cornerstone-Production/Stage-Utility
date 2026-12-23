@@ -230,6 +230,17 @@ export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notAp
   );
 }
 
+/** Report the target's own corrections a History merge removed because the
+ *  merged record no longer takes them, once per merge. */
+export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, removed: readonly ServiceItemTimeEdit[]): void {
+  if (removed.length === 0) return;
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(removed.length)} of this service's own item time ` +
+      `correction(s) no longer fit the merged record and were removed (${scrub(removed.map((e) => e.itemId + "#" + String(e.sequence)).join(", "))}); ` +
+      "re-enter them in Edit times if they still apply.",
+  );
+}
+
 /** Report orphaned edits where they occur in a rebuild or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,

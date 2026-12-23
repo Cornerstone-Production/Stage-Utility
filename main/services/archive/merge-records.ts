@@ -177,21 +177,47 @@ function sameCorrection(a: RunStamps, b: RunStamps): boolean {
   return sameStamp(a.startedAt, b.startedAt) && sameStamp(a.endedAt, b.endedAt);
 }
 
+/**
+ * The last step before a merged or imported record is written: of the
+ * corrections on it, the ones the edit route (setItemTimes) would take on that
+ * record. A correction is kept only where its run is in the record, it leaves
+ * the run a span (correctionFits), and it lies inside the record's window
+ * (correctionInWindow); the rest are refused. `record` is the record as it
+ * will be written: its runs in their final numbering and its final window.
+ */
+export function correctionsTheRecordTakes<E extends RunCorrection>(
+  record: RunStamps & { items?: ({ itemId: string; sequence?: number } & RunStamps)[] },
+  edits: readonly E[],
+): { taken: E[]; refused: E[] } {
+  const taken: E[] = [];
+  const refused: E[] = [];
+  for (const edit of edits) {
+    const run = (record.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
+    if (run && correctionFits(run, edit) && correctionInWindow(record, run, edit)) taken.push(edit);
+    else refused.push(edit);
+  }
+  return { taken, refused };
+}
+
 /** Two recordings' runs, unioned in time order, and the corrections that came through. */
 export interface MergedRuns<I, E> {
   items: I[];
-  /** Corrections on the merged runs, keyed by their new numbering. */
+  /** Corrections on the merged runs, keyed by their new numbering: every one
+   *  the edit route would take on the merged record (correctionsTheRecordTakes). */
   edits: E[];
   /** The incoming record's corrections that should have applied and did not,
    *  in the order it held them: the run was not in its own record, the
    *  correction did not fit the run it would land on (not the same moment, no
-   *  span left, or outside the kept window), or the kept run has its own,
+   *  span left, or outside the merged window), or the kept run has its own,
    *  different correction. One a later correction for the same run superseded,
    *  or the same one the kept run already carries, is not. */
   notApplied: E[];
   /** The kept record's own corrections that name no run in it, left out of
    *  the merged record as they always were. */
   orphaned: E[];
+  /** The kept record's own corrections that no longer fit the merged record
+   *  (its window closed or moved), in the order it held them. */
+  ownRemoved: E[];
 }
 
 /** A record as the merge of corrections reads it. */
@@ -206,14 +232,15 @@ interface RunsRecord<I, E> {
  * Union two recordings' runs (mergeRunsInTimeOrder) and carry both sides'
  * item time corrections. `mine` keeps its runs and its corrections; a run both
  * recorded is `mine`'s (pairRuns), so a correction `theirs` made of it lands on
- * `mine`'s run when that run has none, the two runs are the same moment, and
- * the edit route would take it there.
+ * `mine`'s run when that run has none and the two runs are the same moment.
  *
  * The rule: a merge never writes a correction the edit route (setItemTimes)
- * would refuse for the merged record. So a carried correction must leave its
- * run a span (correctionFits) inside `window`, the merged record's window
- * (correctionInWindow): `mine`'s own unless given (an import keeps this box's),
- * the target's start to the later end for History's merge.
+ * would refuse for the merged record. It holds by construction: once the runs
+ * are merged, EVERY correction on them, either side's, goes through
+ * correctionsTheRecordTakes against the merged runs and `window`, the merged
+ * record's final window (an import: this box's, a gap filled from the
+ * archive's; History: the target's start to the later end). Only what it takes
+ * is returned to be written.
  *
  * The one merge of corrections: History's merge and an archive import's.
  * Renumbers the run objects in place, as mergeRunsInTimeOrder does.
@@ -247,11 +274,7 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
     const there = bound.get(local);
     if (there) {
       if (!sameCorrection(there, edit)) notApplied.add(edit);
-    } else if (
-      sameMoment(local, mine.endedAt, run, theirs.endedAt) &&
-      correctionFits(local, edit) &&
-      correctionInWindow(window, local, edit)
-    ) {
+    } else if (sameMoment(local, mine.endedAt, run, theirs.endedAt)) {
       bound.set(local, edit);
     } else {
       notApplied.add(edit);
@@ -259,16 +282,25 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
   }
 
   const items = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
-  const edits: E[] = [];
+  // Re-keyed onto the merged numbering, each remembering the correction it came from.
+  const from = new Map<E, E>();
   for (const run of items) {
     const edit = bound.get(run);
-    if (edit) edits.push({ ...edit, itemId: run.itemId, sequence: run.sequence ?? edit.sequence });
+    if (edit) from.set({ ...edit, itemId: run.itemId, sequence: run.sequence ?? edit.sequence }, edit);
+  }
+  const { taken, refused } = correctionsTheRecordTakes({ ...window, items }, [...from.keys()]);
+  const ownRemoved = new Set<E>();
+  for (const r of refused) {
+    const original = from.get(r)!;
+    if ((theirs.itemTimeEdits ?? []).includes(original)) notApplied.add(original);
+    else ownRemoved.add(original);
   }
   return {
     items,
-    edits,
+    edits: taken,
     notApplied: (theirs.itemTimeEdits ?? []).filter((e) => notApplied.has(e)),
     orphaned: (mine.itemTimeEdits ?? []).filter((e) => orphaned.has(e)),
+    ownRemoved: (mine.itemTimeEdits ?? []).filter((e) => ownRemoved.has(e)),
   };
 }
 
@@ -650,7 +682,7 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   const record: TimelineRecord = { ...filled, items: merged.items };
   if (merged.edits.length) record.itemTimeEdits = merged.edits;
   else delete record.itemTimeEdits;
-  return { record, droppedItemTimeEdits: [...merged.orphaned, ...merged.notApplied] };
+  return { record, droppedItemTimeEdits: [...merged.orphaned, ...merged.ownRemoved, ...merged.notApplied] };
 }
 
 /**

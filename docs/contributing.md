@@ -730,7 +730,7 @@ code: the module exists and exports every name in its Call column.
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
-| `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); does a correction leave its run a span (the edit route, a window clamp and a merge)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits` |
+| `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); would the edit route take this correction: does it leave its run a span, inside the record's window, and which of a record's corrections pass both (the last step before a merge writes them)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits`, `correctionInWindow`, `correctionsTheRecordTakes` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |

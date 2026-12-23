@@ -126,12 +126,13 @@ test("a merge does not duplicate a run both boxes recorded but numbered differen
 // verbatim onto a run list that has just been unioned.
 
 test("an import merge keeps BOTH sides' item time corrections", () => {
+  // Stamped: a correction of a run whose start cannot be read is one the edit route refuses.
   const mine = {
-    items: [{ itemId: "doors", sequence: 0 }],
+    items: [{ itemId: "doors", sequence: 0, startedAt: "2026-09-17T20:00:00.000Z" }],
     itemTimeEdits: [{ itemId: "doors", sequence: 0, endedAt: "2026-09-17T20:20:00.000Z", editedAt: "x" }],
   };
   const theirs = {
-    items: [{ itemId: "doors", sequence: 0 }, { itemId: "song", sequence: 1 }],
+    items: [{ itemId: "doors", sequence: 0, startedAt: "2026-09-17T20:00:00.000Z" }, { itemId: "song", sequence: 1, startedAt: "2026-09-17T20:30:00.000Z" }],
     itemTimeEdits: [{ itemId: "song", sequence: 1, endedAt: "2026-09-17T21:00:00.000Z", editedAt: "y" }],
   };
   const { record, droppedItemTimeEdits } = mergeTimelineRecord(mine, theirs);
@@ -164,9 +165,9 @@ test("an incoming correction lands on the run it described, not on this box's sa
 });
 
 test("an incoming correction for a run only they have is carried", () => {
-  const mine = { items: [{ itemId: "doors", sequence: 0 }] };
+  const mine = { items: [{ itemId: "doors", sequence: 0, startedAt: "2026-09-17T20:00:00.000Z" }] };
   const theirs = {
-    items: [{ itemId: "doors", sequence: 0 }, { itemId: "song", sequence: 1 }],
+    items: [{ itemId: "doors", sequence: 0, startedAt: "2026-09-17T20:00:00.000Z" }, { itemId: "song", sequence: 1, startedAt: "2026-09-17T20:30:00.000Z" }],
     itemTimeEdits: [{ itemId: "song", sequence: 1, endedAt: "2026-09-17T21:00:00.000Z", editedAt: "y" }],
   };
   const { record, droppedItemTimeEdits } = mergeTimelineRecord(mine, theirs);
@@ -274,7 +275,8 @@ test("no corrections: nothing kept, nothing dropped, no key written", () => {
 test("corrections on both sides for different runs: both kept, nothing dropped", () => {
   const r = mergeTimelineRecord(
     { items: [{ itemId: "a", sequence: 0, startedAt: T0 }], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: END1, editedAt: "m" }] },
-    { items: [{ itemId: "b", sequence: 0, startedAt: "2026-09-17T20:50:00.000Z" }], itemTimeEdits: [{ itemId: "b", sequence: 0, endedAt: END2, editedAt: "t" }] },
+    // b starts at 20:42, so its end at 20:45 is after its start: a correction the edit route takes.
+    { items: [{ itemId: "b", sequence: 0, startedAt: "2026-09-17T20:42:00.000Z" }], itemTimeEdits: [{ itemId: "b", sequence: 0, endedAt: END2, editedAt: "t" }] },
   );
   assert.deepEqual(r.record.itemTimeEdits, [
     { itemId: "a", sequence: 0, endedAt: END1, editedAt: "m" },
@@ -341,6 +343,27 @@ test("an import never writes a correction this box's edit route would refuse: ou
   const late = mergeTimelineRecord(structuredClone(mine), { startedAt: atMin(0), endedAt: atMin(60), items: [runAt("a", 0, 1, 10)], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: atMin(50), editedAt: "t" }] });
   assert.equal(late.record.itemTimeEdits, undefined, "an end past this box's window");
   assert.deepEqual(labels(late.droppedItemTimeEdits), ["a#0"]);
+});
+
+test("an import never writes a correction on a run only the archive has outside this box's window", () => {
+  const r = mergeTimelineRecord(
+    { startedAt: atMin(0), endedAt: atMin(60), items: [runAt("a", 0, 1, 10)] },
+    { startedAt: atMin(-10), endedAt: atMin(60), items: [runAt("a", 0, 1, 10), runAt("b", 1, 12, 20)], itemTimeEdits: [{ itemId: "b", sequence: 1, startedAt: atMin(-5), editedAt: "t" }] },
+  );
+  assert.equal(r.record.items?.length, 2, "precondition: their run of b comes across");
+  assert.equal(r.record.itemTimeEdits, undefined, "its correction starts before this box's window");
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["b#1"]);
+});
+
+test("an import never keeps this box's own correction that no longer fits once its open record is closed", () => {
+  // This box's record was open; the archive's end fills it, at 30.
+  const r = mergeTimelineRecord(
+    { startedAt: atMin(0), endedAt: null, items: [runAt("a", 0, 1, 10)], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: atMin(45), editedAt: "mine" }] },
+    { startedAt: atMin(0), endedAt: atMin(30), items: [runAt("a", 0, 1, 10)] },
+  );
+  assert.equal(r.record.endedAt, atMin(30), "precondition: the record now ends at 30");
+  assert.equal(r.record.itemTimeEdits, undefined, "an end past the record's own end is not written");
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["a#0"]);
 });
 
 test("a run left open in a closed record ran at most until the record closed", () => {

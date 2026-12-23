@@ -115,4 +115,19 @@ describe("what a History merge says when it is done", () => {
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 2 time corrections from "Early Service" were not applied; see the log.']);
   });
+
+  test("a correction of this service's that the merged record no longer fits is named as this service's, not the source's", async (t) => {
+    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] });
+    t.after(() => cleanup());
+    await mergeTheEarlyServiceIn();
+    assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; see the log."]);
+  });
+
+  test("and both, when both happened", async (t) => {
+    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "z#2"] }] });
+    t.after(() => cleanup());
+    await mergeTheEarlyServiceIn();
+    assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied, and 2 time corrections on this service no longer fit it and were removed; see the log.']);
+  });
 });
+

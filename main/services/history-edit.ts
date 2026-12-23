@@ -31,6 +31,7 @@ import {
   broadcastTimeline,
   clampItemTimeEdits,
   logNotAppliedByMerge,
+  logOwnRemovedByMerge,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
 } from "./history-item-times.js";
@@ -1285,9 +1286,14 @@ export interface MergeOutcome {
   moved: string[];
   /** True when the raw sample archive was moved (false = no date on one side). */
   archivesMoved: boolean;
-  /** Item time corrections the merge did not apply, as `itemId#sequence`, under
-   *  the target's key: the import's field and shape. Empty when none. */
+  /** The source's item time corrections the merge did not apply, as
+   *  `itemId#sequence`, under the target's key: the import's field and shape.
+   *  Empty when none. */
   itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  /** The target's own corrections the merged record could not keep: one that
+   *  names no run in it, or one that no longer fits it (the merge closed or
+   *  moved its window). Same shape. */
+  ownItemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
 }
 
 /** A merge that stopped part-way (500). `outcome` is what landed before
@@ -1425,7 +1431,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
 });
 
 async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity): Promise<MergeOutcome> {
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [] };
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
@@ -1470,10 +1476,12 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       tgtTl.endedAt = endedAt;
       await serviceTimelineStore.upsert(tgtTl);
       logOrphanedItemTimeEdits(targetKey, "a merge", merged.orphaned);
+      logOwnRemovedByMerge(sourceKey, targetKey, merged.ownRemoved);
       logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
-      if (merged.notApplied.length) {
-        outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: merged.notApplied.map((e) => `${e.itemId}#${e.sequence}`) });
-      }
+      const runs = (edits: ServiceItemTimeEdit[]) => edits.map((e) => `${e.itemId}#${e.sequence}`);
+      if (merged.notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: runs(merged.notApplied) });
+      const own = [...merged.orphaned, ...merged.ownRemoved];
+      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: runs(own) });
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");

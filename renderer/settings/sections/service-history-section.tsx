@@ -1434,7 +1434,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }))) return;
       if (!stillOn(source, "Merge")) return;
       try {
-        const reply = await invoke<{ itemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        const reply = await invoke<{ itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
         setMergingFor(closeFor(source));
         setMergeTarget("");
         setSelectedKey(tgt.serviceKey); // jump to the record we merged into
@@ -1448,15 +1448,19 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
-        // The server logs which; the operator is told that, and how many.
-        const notApplied = (reply?.itemTimeEditsDropped ?? []).reduce((n, d) => n + d.runs.length, 0);
-        if (notApplied === 0) toast.success("Merged");
-        else {
-          toast.info(
-            `Merged. ${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ` +
-              `${notApplied === 1 ? "was" : "were"} not applied; see the log.`,
-          );
+        // The server logs which; the operator is told that, and how many, and whose.
+        const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
+        const notApplied = count(reply?.itemTimeEditsDropped);
+        const removed = count(reply?.ownItemTimeEditsDropped);
+        const said: string[] = [];
+        if (notApplied) {
+          said.push(`${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ${notApplied === 1 ? "was" : "were"} not applied`);
         }
+        if (removed) {
+          said.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
+        }
+        if (said.length === 0) toast.success("Merged");
+        else toast.info(`Merged. ${said.join(", and ")}; see the log.`);
       } catch (e) {
         toast.error(`Merge failed: ${errorMessage(e)}`);
         logFailure("history", "merge services", e);

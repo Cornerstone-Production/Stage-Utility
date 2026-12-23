@@ -269,6 +269,48 @@ describe("a History merge never writes a correction the edit route would refuse"
     assert.equal(notApplied(lines).length, 1, lines.join("\n"));
   });
 
+  it("does not carry a correction on a run only the source has when it falls outside the merged window", async (t) => {
+    // The source began ten minutes earlier. Its run of b the target never had
+    // comes across, but a start the source set before the merged record begins
+    // is one the edit route refuses on it.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("a", 0, 60, 600)]),
+      { ...timeline(SRC, [run("b", 0, 720, 1200)], [edit("b", 0, { startedAt: iso(-300) })]), startedAt: iso(-600) },
+    );
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.equal(tl.itemTimeEdits, undefined, "a start before the merged record begins is not written");
+    assert.equal(tl.items.length, 2, "the run itself still comes across");
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["b#0"] }]);
+    assert.equal(notApplied(lines).length, 1, lines.join("\n"));
+  });
+
+  it("removes the target's own correction that no longer fits once the merge closes its record, and says so as this service's", async (t) => {
+    // The target was left open (not live); the source closed at 30:00. The
+    // merged record ends at 30:00, so the target's own end at 45:00 is past it.
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      { ...timeline(TGT, [run("a", 0, 60, 600)], [edit("a", 0, { endedAt: iso(2700) })]), endedAt: null },
+      { ...timeline(SRC, [run("c", 0, 1000, 1200)]), endedAt: iso(1800) },
+    );
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    const tl = (await serviceTimelineStore.get(TGT))!;
+    assert.equal(tl.endedAt, iso(1800), "precondition: the merge closed the record at the source's end");
+    assert.equal(tl.itemTimeEdits, undefined, "a correction past the merged record's end is not written");
+    assert.deepEqual(outcome.ownItemTimeEditsDropped, [{ serviceKey: TGT, runs: ["a#0"] }]);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [], "it is not the source's");
+    assert.deepEqual(
+      lines.filter((l) => l.includes("of this service's own")),
+      [`[history] merge of ${SRC} into ${TGT}: 1 of this service's own item time correction(s) no longer fit the merged record and were removed (a#0); re-enter them in Edit times if they still apply.`],
+      lines.join("\n"),
+    );
+  });
+
   it("does not name the target's own correction with no run as one from the source", async (t) => {
     // As before this branch: the target's correction that names no run is left
     // out of the merged record and logged, but the reply (and the toast it
