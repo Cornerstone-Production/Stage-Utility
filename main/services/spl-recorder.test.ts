@@ -265,3 +265,33 @@ describe("spl-recorder: a reading parked past SERVICE END", () => {
     assert.ok(rec.current?.endedAt, "a reading parked past SERVICE END kept the record open");
   });
 });
+
+// A recording that a merge stuck on the disk let start resumes its record while
+// the merge may be halfway through removing the folder. A rebuild then reads
+// what is left and would resume with less than is stored.
+describe("spl-recorder: resuming a service whose folder a merge or import holds", () => {
+  it("resumes the stored record without rebuilding it from the raw files", async () => {
+    const { sampleArchive } = await import("./archive/sample-archive.js");
+    const { serviceDirName } = await import("./archive/archive-paths.js");
+    const ctx = { serviceKey: "st1:held:t1", serviceDate: "2026-09-27" };
+    // One raw row, where the stored record has none yet (a rebuild never takes
+    // a record below what is stored, so this one would grow).
+    sampleArchive.recordSpl(ctx, "i1", "Song", { "SPL A Slow": 90 });
+    await sampleArchive.flush();
+    const stored = {
+      ...ctx, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: null, seriesTitle: null,
+      serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: "SPL A Slow",
+      startedAt: "2026-09-27T14:00:00.000Z", endedAt: null,
+      items: [{ itemId: "i1", title: "Song", sequence: 0, metrics: {}, sampleCount: 0 }],
+    };
+    const resume = (r: unknown) => (splRecorder as unknown as { resumeRecord(r: unknown): Promise<{ items: { sampleCount?: number }[] }> }).resumeRecord(r);
+    const held = await sampleArchive.withHold([serviceDirName(ctx.serviceKey, ctx.serviceDate)], () => resume(stored));
+    assert.equal(held.items[0]?.sampleCount, 0, "a held folder was rebuilt from");
+    // Not held: the rebuild runs as before.
+    const free = await resume(stored);
+    assert.equal(free.items[0]?.sampleCount, 1);
+    // Not held, with fewer readings in the raw rows than stored: resumed as stored, not rebuilt from less.
+    const more = { ...stored, items: [{ ...stored.items[0]!, metrics: { "SPL A Slow": { max: 95, avg: 90, leq: 90, count: 200 } }, sampleCount: 200 }] };
+    assert.equal((await resume(more)).items[0]?.sampleCount, 200, "a resume rebuilt the record from fewer readings than stored");
+  });
+});

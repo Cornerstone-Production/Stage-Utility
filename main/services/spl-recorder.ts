@@ -94,6 +94,12 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
    * less. Recording carries on either way.
    */
   protected override async resumeRecord(existing: ServiceSplHistory): Promise<ServiceSplHistory> {
+    // A merge or an import rewriting the folder (a recording a stuck merge let
+    // start): a read now can see files half removed, and rebuild less.
+    if (sampleArchive.isHeld(existing)) {
+      console.log(`[spl-recorder] ${scrub(existing.serviceKey)}: its raw folder is being rewritten, so the stored record is resumed without a rebuild`);
+      return existing;
+    }
     const rebuilt = await rebuildSplRecord(existing).catch((err: unknown) => {
       console.error(
         `[spl-recorder] could not rebuild ${scrub(existing.serviceKey)} from the archive on resume (${scrubCause(errorMessage(err))}); resuming the stored record`,

@@ -479,6 +479,7 @@ test("a merge whose write tears leaves this box's own CSV whole", async () => {
   });
 
   assert.ok(res.rawFilesFailed.some((f) => f.file.endsWith("spl.csv") && /ENOSPC/.test(f.reason)), JSON.stringify(res.rawFilesFailed));
+  assert.ok(res.rawFilesFailed.every((f) => f.keptHere === true), "the file this machine had is not marked as kept");
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the rows this box recorded survived the failed write");
   assert.deepEqual((await fs.readdir(dir)).filter((n) => n.endsWith(".tmp")), [], "no scratch file left beside it");
 });
@@ -606,4 +607,226 @@ test("a merge keeps an archive's row stamped in the same millisecond as a differ
     await fs.readFile(path.join(dir, "spl.csv"), "utf8"),
     "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,99\n2026-10-08T09:01:00.000Z,81\n",
   );
+});
+
+// ── After a raw write that FAILED ──
+//
+// A failed write is not a stop: the service's records land, so History shows
+// it, and the file is missing. Importing again takes the service for identical
+// and brings in each raw file missing here (the per-file fill), which is the
+// only thing that repairs it. A file this machine already had is not
+// rewritten: Replace mine over it leaves this machine's copy, as the panel and
+// docs/data-archive.md say.
+
+test("a raw file whose write failed is brought in by the next import, and the one after writes nothing", async () => {
+  const key = "st1:pFailedNew:t1";
+  const dirName = "2026-10-21_st1-pFailedNew-t1";
+  await splHistoryStore.upsert(record(key, "2026-10-21"));
+  const archived = "at,db\n2026-10-21T09:00:00.000Z,80\n";
+  const dir = await writeRaw(dirName, archived);
+  const zip = await buildArchive();
+  // This machine has never seen the service.
+  await splHistoryStore.delete(key);
+  await fs.rm(dir, { recursive: true });
+  const file = path.join(dir, "spl.csv");
+  // New here, so not counted as an identical service missing a file.
+  const missingAtFirst = (await inspectArchive(zip)).identicalMissingFiles;
+
+  let first!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      first = await importArchive(zip);
+    }),
+  );
+  assert.ok(first.added.includes(key), JSON.stringify(first));
+  assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  assert.ok(!first.rawFilesFailed[0]!.stopped);
+  assert.ok(!first.rawFilesFailed[0]!.keptHere, "a file that was not here is marked as kept");
+  assert.ok(await splHistoryStore.get(key), "the records did not land");
+  await assert.rejects(fs.stat(file), /ENOENT/, "the torn write left a file behind");
+  // The preview counts it, so the panel offers the import that brings it in.
+  const missingBefore = (await inspectArchive(zip)).identicalMissingFiles;
+  assert.equal(missingBefore, missingAtFirst + 1, "the service missing its file is not counted exactly once");
+
+  let second!: Awaited<ReturnType<typeof importArchive>>;
+  const secondLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    second = await importArchive(zip);
+  });
+  assert.deepEqual(second.rawFilesFailed, []);
+  assert.ok(second.skipped.includes(key), JSON.stringify(second));
+  assert.equal(await fs.readFile(file, "utf8"), archived, "the retry did not bring the file in");
+  assert.ok(secondLines.some((l) => l.includes(`brought in 1 raw file(s) of ${key}`)), secondLines.join("\n"));
+  assert.ok(second.filled.includes(key), JSON.stringify(second.filled));
+  assert.equal((await inspectArchive(zip)).identicalMissingFiles, missingBefore - 1);
+
+  const { mtimeMs } = await fs.stat(file);
+  const thirdLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    const third = await importArchive(zip);
+    assert.deepEqual(third.rawFilesFailed, []);
+    assert.ok(!third.filled.includes(key));
+  });
+  assert.equal((await fs.stat(file)).mtimeMs, mtimeMs, "a third import wrote the file again");
+  assert.ok(!thirdLines.some((l) => l.includes(`brought in`) && l.includes(key)), thirdLines.join("\n"));
+});
+
+test("Replace mine whose raw write failed over a file here leaves this machine's copy, and importing again does not replace it", async () => {
+  const key = "st1:pFailedOver:t1";
+  const dirName = "2026-10-22_st1-pFailedOver-t1";
+  await splHistoryStore.upsert(record(key, "2026-10-22", "Archived"));
+  const dir = await writeRaw(dirName, "at,db\n2026-10-22T09:00:00.000Z,80\n");
+  const zip = await buildArchive();
+  await splHistoryStore.upsert(record(key, "2026-10-22", "Mine"));
+  const mine = "at,db\n2026-10-22T09:05:00.000Z,91\n";
+  const file = path.join(dir, "spl.csv");
+  await fs.writeFile(file, mine);
+
+  let first!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      first = await importArchive(zip, { mode: "replace" });
+    }),
+  );
+  assert.ok(first.replaced.includes(key), JSON.stringify(first));
+  assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  assert.equal(first.rawFilesFailed[0]!.keptHere, true, "the file this machine had is not marked as kept");
+  assert.equal((await splHistoryStore.get(key))!.planTitle, "Archived", "the records were not replaced");
+  assert.equal(await fs.readFile(file, "utf8"), mine);
+
+  // The records now match the archive's: the retry takes the service for identical.
+  const second = await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(second.rawFilesFailed, []);
+  assert.ok(second.skipped.includes(key), JSON.stringify(second));
+  assert.equal(await fs.readFile(file, "utf8"), mine, "the known gap closed: update the panel's failed-write sentence and docs/data-archive.md");
+});
+
+// ── keptHere: which failed writes left this machine's own file ──
+//
+// The panel says "keeps its own copy" (Replace mine) or "holds this machine's
+// rows only" (Merge) only for a failed write over a file that was here. A
+// file that was not here is simply missing, and importing again fills it.
+
+/** A record and a spl.csv for `key`, archived; then `after` shapes this machine. */
+async function failedWrite(
+  key: string,
+  date: string,
+  mode: "skip" | "merge" | "replace",
+  after: (dir: string) => Promise<void>,
+): Promise<Awaited<ReturnType<typeof importArchive>>> {
+  const dirName = `${date}_${key.replaceAll(":", "-")}`;
+  await splHistoryStore.upsert(record(key, date, "Archived"));
+  const dir = await writeRaw(dirName, `at,db\n${date}T09:00:00.000Z,80\n`);
+  const zip = await buildArchive();
+  await after(dir);
+  let res!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      res = await importArchive(zip, { mode });
+    }),
+  );
+  assert.deepEqual(res.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  return res;
+}
+
+test("a failed write of a new service's file, an identical service's fill, or a merged service's absent file is not marked kept", async () => {
+  // New: neither record nor file here.
+  const fresh = await failedWrite("st1:pKeptNew:t1", "2026-11-02", "merge", async (dir) => {
+    await splHistoryStore.delete("st1:pKeptNew:t1");
+    await fs.rm(dir, { recursive: true });
+  });
+  // Identical: the record here, the file not.
+  const fill = await failedWrite("st1:pKeptFill:t1", "2026-11-03", "merge", async (dir) => {
+    await fs.rm(path.join(dir, "spl.csv"));
+  });
+  // Differing, merged: no such file here yet.
+  const merged = await failedWrite("st1:pKeptMerged:t1", "2026-11-04", "merge", async (dir) => {
+    await splHistoryStore.upsert(record("st1:pKeptMerged:t1", "2026-11-04", "Mine"));
+    await fs.rm(path.join(dir, "spl.csv"));
+  });
+  assert.ok(merged.merged.includes("st1:pKeptMerged:t1"), JSON.stringify(merged));
+  for (const res of [fresh, fill, merged]) assert.equal(res.rawFilesFailed[0]!.keptHere, undefined, JSON.stringify(res.rawFilesFailed));
+});
+
+test("a failed write over a file this machine has is marked kept, under Merge and under Replace mine", async () => {
+  for (const mode of ["merge", "replace"] as const) {
+    const key = `st1:pKeptOver-${mode}:t1`;
+    const res = await failedWrite(key, mode === "merge" ? "2026-11-05" : "2026-11-06", mode, async (dir) => {
+      await splHistoryStore.upsert(record(key, mode === "merge" ? "2026-11-05" : "2026-11-06", "Mine"));
+      await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-11-05T09:05:00.000Z,91\n");
+    });
+    assert.equal(res.rawFilesFailed[0]!.keptHere, true, `${mode}: ${JSON.stringify(res.rawFilesFailed)}`);
+  }
+});
+
+// ── A fill takes only what is missing ──
+
+for (const mode of ["skip", "merge", "replace"] as const) {
+  test(`${mode}: an identical service brings in its missing raw file and leaves the one it has, though it differs`, async () => {
+    const key = `st1:pFillOnly-${mode}:t1`;
+    const date = { skip: "2026-11-07", merge: "2026-11-08", replace: "2026-11-09" }[mode];
+    await splHistoryStore.upsert(record(key, date));
+    const dir = await writeRaw(`${date}_st1-pFillOnly-${mode}-t1`, `at,db\n${date}T09:00:00.000Z,80\n`);
+    const events = `at,item\n${date}T09:00:00.000Z,Song\n`;
+    await fs.writeFile(path.join(dir, "events.csv"), events);
+    const zip = await buildArchive();
+    // This machine's spl.csv has other rows than the archive's; its events.csv is gone.
+    const mine = `at,db\n${date}T09:05:00.000Z,91\n`;
+    await fs.writeFile(path.join(dir, "spl.csv"), mine);
+    const { mtimeMs } = await fs.stat(path.join(dir, "spl.csv"));
+    await fs.rm(path.join(dir, "events.csv"));
+
+    let res!: Awaited<ReturnType<typeof importArchive>>;
+    await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+      res = await importArchive(zip, { mode });
+    });
+
+    assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the file this machine had was written");
+    assert.equal((await fs.stat(path.join(dir, "spl.csv"))).mtimeMs, mtimeMs, "the file this machine had was rewritten");
+    assert.equal(await fs.readFile(path.join(dir, "events.csv"), "utf8"), events, "the missing file did not come in");
+    assert.ok(res.filled.includes(key), JSON.stringify(res.filled));
+    assert.ok(res.skipped.includes(key), JSON.stringify(res));
+  });
+}
+
+// ── Entries that are not files ──
+
+test("a directory entry in the zip is neither counted as a missing file nor written as one", async () => {
+  const key = "st1:pDirEntry:t1";
+  const dirName = "2026-11-10_st1-pDirEntry-t1";
+  await splHistoryStore.upsert(record(key, "2026-11-10"));
+  await writeRaw(dirName, "at,db\n2026-11-10T09:00:00.000Z,80\n");
+  const entries = unzipSync(await buildArchive());
+  // An explicit directory entry, as many zip tools write one.
+  entries[`archive/${dirName}/`] = new Uint8Array(0);
+  const zip = zipSync(entries);
+  const before = (await fs.readdir(path.join(dataDir, "archive", dirName))).sort();
+
+  const plan = await inspectArchive(zip);
+  const res = await importArchive(zip);
+
+  assert.ok(!res.filled.includes(key), JSON.stringify(res.filled));
+  assert.deepEqual((await fs.readdir(path.join(dataDir, "archive", dirName))).sort(), before);
+  // Nothing here is missing a file: the count is what it is without the entry.
+  delete entries[`archive/${dirName}/`];
+  assert.equal(plan.identicalMissingFiles, (await inspectArchive(zipSync(entries))).identicalMissingFiles);
+});
+
+test("a manifest that lists a service twice counts its missing file once", async () => {
+  const key = "st1:pTwice:t1";
+  const dirName = "2026-11-11_st1-pTwice-t1";
+  await splHistoryStore.upsert(record(key, "2026-11-11"));
+  const dir = await writeRaw(dirName, "at,db\n2026-11-11T09:00:00.000Z,80\n");
+  const entries = unzipSync(await buildArchive());
+  const manifest = JSON.parse(new TextDecoder().decode(entries["manifest.json"]!)) as { services: { serviceKey: string }[] };
+  const once = manifest.services.find((s) => s.serviceKey === key)!;
+  manifest.services.push({ ...once });
+  entries["manifest.json"] = strToU8(JSON.stringify(manifest));
+  const twice = zipSync(entries);
+  await fs.rm(path.join(dir, "spl.csv"));
+  manifest.services.pop();
+  entries["manifest.json"] = strToU8(JSON.stringify(manifest));
+
+  const counted = (await inspectArchive(twice)).identicalMissingFiles;
+  assert.equal(counted, (await inspectArchive(zipSync(entries))).identicalMissingFiles, "the twice-listed service is counted twice");
+  const res = await importArchive(twice);
+  assert.deepEqual(res.filled.filter((k) => k === key), [key]);
 });

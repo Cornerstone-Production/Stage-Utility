@@ -24,8 +24,12 @@ export type ArchiveRow = Record<string, string>;
  * Throws a StoreReadError for a file that is there and cannot be read, rather
  * than answering from the rest: a merge removes the source directory after
  * moving what this returned.
+ *
+ * `rowsOf` keeps only the rows of the files it names, every file still read:
+ * a merge rewrites the target's `base.csv` alone, and writes nothing unless
+ * each of the target's files reads.
  */
-export async function readArchiveRows(dir: string, base: string): Promise<ArchiveRow[] | null> {
+export async function readArchiveRows(dir: string, base: string, rowsOf: (name: string) => boolean = () => true): Promise<ArchiveRow[] | null> {
   const out: ArchiveRow[] = [];
   let found = false;
   // Every rolled file that is there, not a walk that stops at the first
@@ -41,24 +45,32 @@ export async function readArchiveRows(dir: string, base: string): Promise<Archiv
       throw unreadableArchiveFile(dir, name, err);
     }
     found = true;
-    const rows = parseRows(text);
-    if (rows.length < 2) continue;
-    const header = rows[0];
-    // Keyed by the file's own column names, so a row has no prototype for one
-    // to reach, and every column is kept, __proto__ and constructor included:
-    // a history merge writes the target's file back from these rows and then
-    // deletes the source, so a column left out here was gone from disk. What
-    // turns a column into a key of a stored record decides for itself
-    // (rebuildSplItems passes those two names over: an import refuses a record
-    // holding either).
-    for (const r of rows.slice(1)) {
-      const rec: ArchiveRow = Object.create(null);
-      const cells = cellsUnder(header, r);
-      header.forEach((h, idx) => (rec[h] = cells[idx]));
-      out.push(rec);
-    }
+    if (!rowsOf(name)) continue;
+    // A loop, not push(...rows): a spread passes one argument per row, and a
+    // file of about 120,000 rows overflows the stack.
+    for (const row of archiveFileRows(text)) out.push(row);
   }
   return found ? out : null;
+}
+
+/**
+ * The rows of one raw file's text, keyed by its header; none for a file with
+ * no rows. Keyed by the file's own column names, so a row has no prototype for
+ * one to reach, and every column is kept, __proto__ and constructor included:
+ * a history merge writes the target's file back from these rows and then
+ * deletes the source, so a column left out here was gone from disk. What turns
+ * a column into a key of a stored record decides for itself (rebuildSplItems
+ * passes those two names over: an import refuses a record holding either).
+ */
+export function archiveFileRows(text: string): ArchiveRow[] {
+  const [header, ...rows] = parseRows(text);
+  if (!header) return [];
+  return rows.map((r) => {
+    const rec: ArchiveRow = Object.create(null);
+    const cells = cellsUnder(header, r);
+    header.forEach((h, idx) => (rec[h] = cells[idx]));
+    return rec;
+  });
 }
 
 /**
