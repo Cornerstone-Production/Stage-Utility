@@ -60,7 +60,7 @@ const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
 const { retryHeld } = await import("./update/availability.js");
-const { clockWithDayOf } = await import("./app-timezone.js");
+const { setAppTimeZone } = await import("./app-timezone.js");
 const { autoApplyDecision } = await import("./auto-apply-gate.js");
 
 const asset = (tag: string) => {
@@ -623,13 +623,17 @@ describe("a checkout after an update that failed", () => {
   let outcome: "fail" | "ok" = "fail";
   // The script's verdict lands a moment after it starts, never inside spawn() itself:
   // a real one fetches and checks the release first.
+  /** When the next run says it finished, once; a run's own clock otherwise. */
+  let finishAt: string | null = null;
   const script = (env: Record<string, string>) => {
     const ok = outcome === "ok";
+    const finishedAt = finishAt ?? new Date().toISOString();
+    finishAt = null;
     setTimeout(() => {
       if (!ok) head = NEW; // the move happens before the build that fails
       fs.writeFileSync(
         env.STAGE_UPDATE_RESULT,
-        JSON.stringify({ ok, finishedAt: new Date().toISOString(), log: ok ? "" : "[update] npm run build\n[update] npm run build failed" }),
+        JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build\n[update] npm run build failed" }),
       );
     }, 20);
   };
@@ -638,6 +642,7 @@ describe("a checkout after an update that failed", () => {
   beforeEach(async () => {
     head = OLD;
     outcome = "fail";
+    finishAt = null;
     declare("git");
     await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null });
   });
@@ -666,15 +671,20 @@ describe("a checkout after an update that failed", () => {
 
   it("Try again runs the same release, says so, and a second failure keeps it offered", async (t: TestContext) => {
     const spawned: Spawned[] = [];
+    // The app's zone, not the host's (this machine's is not Auckland's), and a failure
+    // at a time whose clock in that zone is known: 03:04 UTC is 16:04 in Auckland.
+    setAppTimeZone("Pacific/Auckland");
+    t.after(() => setAppTimeZone(null));
+    finishAt = "2099-01-02T03:04:05.000Z";
     const { u, lines } = await failedOnce(t, spawned);
     const first = u.getStatus().failedUpdate?.failedAt;
     await new Promise((r) => setTimeout(r, 5));
     await u.applyUpdate();
     assert.equal(spawned.length, 2);
     assert.equal(spawned[1].env.STAGE_UPDATE_TAG, NEW, "Try again ran another release");
+    assert.equal(first, "2099-01-02T03:04:05.000Z");
     // In the app's zone, as the schedule's hold line says it, never a UTC instant.
-    const at = clockWithDayOf(Date.parse(first ?? ""));
-    assert.ok(lines.includes(`[updater] trying ${NEW} again by hand; it failed at ${at}`), JSON.stringify(lines));
+    assert.ok(lines.includes(`[updater] trying ${NEW} again by hand; it failed at 16:04 Friday 2 Jan`), JSON.stringify(lines));
     await until(() => u.getStatus().phase === "idle", "the poller to read the second failure", 5000);
     const s = await u.checkForUpdate();
     assert.equal(s.failedUpdate?.tag, NEW);
