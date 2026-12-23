@@ -271,18 +271,19 @@ describe("spl-recorder: resuming a service whose folder a merge or import holds"
     const { sampleArchive } = await import("./archive/sample-archive.js");
     const { serviceDirName } = await import("./archive/archive-paths.js");
     const ctx = { serviceKey: "st1:held:t1", serviceDate: "2026-09-27" };
-    // One raw row, where the stored record counts two hundred.
+    // One raw row, where the stored record has none yet (a rebuild never takes
+    // a record below what is stored, so this one would grow).
     sampleArchive.recordSpl(ctx, "i1", "Song", { "SPL A Slow": 90 });
     await sampleArchive.flush();
     const stored = {
       ...ctx, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: null, seriesTitle: null,
       serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: "SPL A Slow",
       startedAt: "2026-09-27T14:00:00.000Z", endedAt: null,
-      items: [{ itemId: "i1", title: "Song", sequence: 0, metrics: { "SPL A Slow": { max: 95, avg: 90, leq: 90, count: 200 } }, sampleCount: 200 }],
+      items: [{ itemId: "i1", title: "Song", sequence: 0, metrics: {}, sampleCount: 0 }],
     };
     const resume = (r: unknown) => (splRecorder as unknown as { resumeRecord(r: unknown): Promise<{ items: { sampleCount?: number }[] }> }).resumeRecord(r);
     const held = await sampleArchive.withHold([serviceDirName(ctx.serviceKey, ctx.serviceDate)], () => resume(stored));
-    assert.equal(held.items[0]?.sampleCount, 200, "a held folder was rebuilt from");
+    assert.equal(held.items[0]?.sampleCount, 0, "a held folder was rebuilt from");
     // Not held: the rebuild runs as before.
     const free = await resume(stored);
     assert.equal(free.items[0]?.sampleCount, 1);

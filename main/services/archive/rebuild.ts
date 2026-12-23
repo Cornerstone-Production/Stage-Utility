@@ -110,12 +110,31 @@ export async function rebuildSplItems(
   return items;
 }
 
+/** Every metric reading the items hold, counted as the recorder and the rebuild both count them. */
+const readingsOf = (items: SplItemHistory[]) =>
+  items.reduce((n, it) => n + Object.values(it.metrics).reduce((m, st) => m + st.count, 0), 0);
+
 /**
  * Identity fields are not in the samples, so an existing record is required.
+ *
+ * Null when there is no archive, and when the raw rows hold fewer readings than
+ * the record: some are not in this folder (moved by a merge a live recording
+ * outran, or a raw write an import could not make), and a rebuild would replace
+ * what is stored with less. As the baptism rebuild keeps a session newer in
+ * the store, the record is kept, and an [spl-history] line says so.
  */
 export async function rebuildSplRecord(record: ServiceSplHistory): Promise<ServiceSplHistory | null> {
   const items = await rebuildSplItems(record.serviceKey, record.serviceDate);
   if (!items) return null;
+  const stored = readingsOf(record.items);
+  const raw = readingsOf(items);
+  if (raw < stored) {
+    console.warn(
+      `[spl-history] rebuild of ${scrub(record.serviceKey)}: its raw rows hold ${scrub(raw)} reading(s), fewer than the ` +
+        `${scrub(stored)} its record holds, so the record is kept as stored rather than rebuilt from less`,
+    );
+    return null;
+  }
 
   // Carry itemType (from the plan) and the primary-metric fields, which the raw
   // rows do not hold. Paired by RUN, not id: pairing on id alone would hand a

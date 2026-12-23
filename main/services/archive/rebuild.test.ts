@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { captureConsole } from "../fixtures/capture-console.js";
 
 tempDataDir("rebuild-");
 
@@ -328,4 +329,18 @@ test("a rebuild reads a raw file of 300,000 rows", async () => {
   } as unknown as Parameters<typeof rebuildSplRecord>[0]);
   const counted = (rebuilt?.items ?? []).reduce((n, it) => n + (it.metrics["SPL A Slow"]?.count ?? 0), 0);
   assert.equal(counted, 300_000);
+});
+
+test("a rebuild from fewer readings than the record holds keeps the record and says so", async (t) => {
+  const lines = captureConsole(t, "warn");
+  const ctx = { serviceKey: "st1:shrunk:t1", serviceDate: "2026-09-19" };
+  await writeSplCsv(ctx, [{ at: "2026-09-19T14:00:00.000Z", itemId: "song", item: "Song", v: 90 }]);
+  const stat = (count: number) => ({ "SPL A Slow": { max: 95, avg: null, leq: 92, count } });
+  // The record holds the earlier item too, whose rows are no longer in this folder.
+  const earlier = priorItem({ itemId: "doors", metrics: stat(40), sampleCount: 40 });
+  const later = priorItem({ itemId: "song", title: "Song", sequence: 1, metrics: stat(1), sampleCount: 1 });
+  assert.equal(await rebuildSplRecord(priorRecord(ctx, [earlier, later]) as never), null, "rebuilt from fewer readings than stored");
+  assert.match(lines.join("\n"), /st1:shrunk:t1: its raw rows hold 1 reading\(s\), fewer than the 41 its record holds/);
+  // As many as stored, or more: rebuilt.
+  assert.ok(await rebuildSplRecord(priorRecord(ctx, [later]) as never), "a rebuild from as many readings was refused");
 });
