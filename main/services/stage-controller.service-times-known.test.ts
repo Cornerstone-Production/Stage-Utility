@@ -206,19 +206,22 @@ describe("shouldAutoApply and the cached service windows", () => {
     const realCheck = u.checkForUpdate;
     const realApply = u.applyUpdate;
     const applied: string[] = [];
+    // Nothing owed from an earlier case: off its hour the schedule then declines for "schedule", not "failed".
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
     const failedUpdate = { tag: "v2.0.0", failedAt: new Date(now.getTime() - 3_600_000).toISOString(), dismissed: false };
     let targetTag = "v2.0.0";
     u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate });
     u.applyUpdate = async () => { applied.push(targetTag); };
     t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
     const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
-    await tick(now);
-    await tick(now);
+    // Its scheduled hour today, the hours after it, and the same hour on the next two days.
+    const hour = 3_600_000;
+    for (const at of [0, 0, hour, 2 * hour, 24 * hour, 25 * hour, 48 * hour]) await tick(new Date(now.getTime() + at));
     assert.deepEqual(applied, [], "the schedule applied the release that failed again");
     assert.deepEqual(
       lines.filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
       ["[updater] not retrying v2.0.0 automatically, it failed at <time>; Try again in Settings"],
-      "said once per held release, not on every hourly check",
+      "said once per failed release, not at every scheduled hour",
     );
     targetTag = "v2.1.0";
     await tick(now);

@@ -4032,7 +4032,7 @@ export class StageController {
    * store for one flag would be a backup entry for an observation.
    */
   private updateOwed: "live" | "window" | null = null;
-  /** The failed update the schedule last said it would not retry, so the hourly check says it once. */
+  /** The failed update (release and when it failed) the schedule last said it would not retry: said once per failure. */
   private retryHeldSaid: string | null = null;
 
   private async updateCheckTick(now: Date = new Date()): Promise<void> {
@@ -4043,11 +4043,12 @@ export class StageController {
       // Nothing to pull, or nothing automatic: nothing is owed.
       if (this.state.autoUpdate.mode === "manual" || status.behind <= 0) this.updateOwed = null;
       const decision = this.shouldAutoApply(status.behind, now, { retryHeld: retryHeld(status), releasesUnread: status.releasesUnreadable !== undefined });
+      // Once per failure (its release and when it failed), whatever ticks come between; a restart may say it again.
       const failed = !decision.apply && decision.why === "failed" ? status.failedUpdate : undefined;
       if (failed && this.retryHeldSaid !== `${failed.tag} ${failed.failedAt}`) {
+        this.retryHeldSaid = `${failed.tag} ${failed.failedAt}`;
         logUpdateEvent(scrub(`not retrying ${failed.tag} automatically, it failed at ${clockWithDayOf(Date.parse(failed.failedAt), now.getTime())}; Try again in Settings`));
       }
-      this.retryHeldSaid = failed ? `${failed.tag} ${failed.failedAt}` : null;
       // Said once per decision: when it becomes owed, and if what holds it changes. The hourly checks in between say nothing.
       if (!decision.apply && (decision.why === "window" || decision.why === "live") && this.updateOwed !== decision.why) {
         this.updateOwed = decision.why;
