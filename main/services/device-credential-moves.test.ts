@@ -277,10 +277,10 @@ describe("overlapping reconciles, with a driver whose connect waits on the netwo
     try {
       const enabling = wirelessManager.updateConnection({ id, patch: { enabled: true, config: { host: "receivers.example" } } });
       await until(() => drivers.started() === 1, "the first connect");
-      const reapplying = wirelessManager.reapply();
+      const renaming = wirelessManager.updateConnection({ id, patch: { name: "Receivers, renamed" } });
       await sleep(50);
       gate.resolve();
-      await within(Promise.all([enabling, reapplying]), "both reconciles");
+      await within(Promise.all([enabling, renaming]), "both reconciles");
       assert.deepEqual(drivers.running(), ["shure-ulxd"], "the drivers still running");
     } finally {
       gate.resolve();

@@ -261,13 +261,14 @@ export function BackgroundsCard({
     return `${problem}. The PDF stays on the server until the hourly tidy removes it; choose it again to retry.`;
   };
 
+  const settle = (error: string | null) => { setBusy(null); setError(error); };
+
   const uploadPage = async (file: File, pdf: OpenPdf, page: number) => {
     const name = file.name.slice(0, STAGEPLOT_LIMITS.nameChars);
     setBusy("Uploading the PDF…");
     const kept = await save(() => stageplotsApi.uploadPdf(name, file));
     if (!kept.ok) {
-      setBusy(null);
-      setError(kept.error);
+      settle(kept.error);
       return;
     }
     setBusy(`Rendering page ${page}…`);
@@ -275,14 +276,12 @@ export function BackgroundsCard({
     try {
       raster = await pdf.renderPage(page, PAGE_LONG_EDGE);
     } catch (err) {
-      setBusy(null);
-      setError(keptWithoutPage(file, `Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`));
+      settle(keptWithoutPage(file, `Couldn't render page ${page} of ${file.name}: ${errorMessage(err)}`));
       return;
     }
     setBusy("Converting…");
     const made = await save(() => stageplotsApi.uploadImage(name, raster, { original: kept.value.originalHash, page, pages: pdf.pages }));
-    setBusy(null);
-    setError(made.ok ? null : keptWithoutPage(file, made.error));
+    settle(made.ok ? null : keptWithoutPage(file, made.error));
     if (made.ok) onSelect(made.value.id);
   };
 
@@ -297,8 +296,7 @@ export function BackgroundsCard({
     if (!isPdf) {
       setBusy("Converting…");
       const r = await save(() => stageplotsApi.uploadImage(file.name.slice(0, STAGEPLOT_LIMITS.nameChars), file));
-      setBusy(null);
-      setError(r.ok ? null : r.error);
+      settle(r.ok ? null : r.error);
       if (r.ok) onSelect(r.value.id);
       return;
     }
@@ -307,8 +305,7 @@ export function BackgroundsCard({
     try {
       pdf = await openPdf(await file.arrayBuffer());
     } catch (err) {
-      setBusy(null);
-      setError(`Couldn't read ${file.name} as a PDF: ${errorMessage(err)}`);
+      settle(`Couldn't read ${file.name} as a PDF: ${errorMessage(err)}`);
       return;
     }
     setBusy(null);

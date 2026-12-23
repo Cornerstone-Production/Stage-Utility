@@ -342,10 +342,13 @@ export class MessagesService {
    */
   async clearAlert(id: string, from?: unknown): Promise<"cleared" | "not-running" | "not-found"> {
     await this.ensureLoaded();
-    const by = checkedFrom(from);
+    const by = checkedOrLogged("clear refused", () => checkedFrom(from));
     return this.writes.enqueue(async () => {
       const found = this.messages.find((m) => m.id === id);
-      if (!found) return "not-found";
+      if (!found) {
+        console.warn(`[messages] clear of ${scrub(id)} refused: no message has that id (it may have been cleared at midnight)`);
+        return "not-found";
+      }
       const now = Date.now();
       if (!isAlertRunning(found, now)) return "not-running";
       const next = this.messages.map((m) => (m.id === id ? { ...m, clearedAt: now } : m));

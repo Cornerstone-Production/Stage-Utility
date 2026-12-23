@@ -114,7 +114,13 @@ function PlotEditor({
   const [error, setError] = useState<string | null>(null);
   // The slider previews on the plot as it moves and saves when it is let go.
   const [fade, setFade] = useState(plot.bgFade);
-  useResyncOn([plot.id, plot.bgFade], () => setFade(plot.bgFade));
+  // Let go, a key up and leaving the slider each commit, so the value last sent
+  // is kept: the same fade is sent once, not again before the save lands.
+  const [sentFade, setSentFade] = useState(plot.bgFade);
+  useResyncOn([plot.id, plot.bgFade], () => {
+    setFade(plot.bgFade);
+    setSentFade(plot.bgFade);
+  });
   const adds = useRef(0);
   // The palette drops to icons when, with its names, it would leave the canvas
   // under 600 px: the mockup's layout inside the app's own sidebar left about 480
@@ -136,10 +142,6 @@ function PlotEditor({
     setFade(plot.bgFade);
     setSentFade(plot.bgFade);
   };
-  // Let go, a key up and leaving the slider each commit, so the value last sent
-  // is kept: the same fade is sent once, not again before the save lands.
-  const [sentFade, setSentFade] = useState(plot.bgFade);
-  useResyncOn([plot.id, plot.bgFade], () => setSentFade(plot.bgFade));
   const commitFade = () => {
     const value = Math.round(fade * 100) / 100;
     if (value === sentFade) return;

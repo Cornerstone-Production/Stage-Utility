@@ -1,10 +1,10 @@
 
+import type { ChannelState } from "./device-provider-base.js";
 import {
   ShureBaseProvider,
   clamp,
   normalisedDb,
   safeInt,
-  stripBraces,
 } from "./shure-base.js";
 
 export class ShurePsm extends ShureBaseProvider {
@@ -14,14 +14,9 @@ export class ShurePsm extends ShureBaseProvider {
   protected readonly defaultChannels = 2;
   protected readonly defaultDeviceType = "iem" as const;
 
-  // RF-mute state tracked per channel to correctly derive online flag.
-  private rfMuted = new Map<number, boolean>();
-
   protected initChannelStates(count: number): void {
     super.initChannelStates(count);
-    this.rfMuted.clear();
     for (let n = 1; n <= count; n++) {
-      this.rfMuted.set(n, false);
       // PSM channels have no battery.
       const state = this.channelStates.get(n);
       if (state) {
@@ -47,35 +42,18 @@ export class ShurePsm extends ShureBaseProvider {
   }
 
 
-  protected handleReport(channel: number, token: string, rest: string[]): void {
-    if (channel === 0) {
-      console.debug(`[shure:${this.id}] device-level REP: ${token} ${rest.join(" ")}`);
-      return;
-    }
+  protected override readonly nameMax = 8;
 
-    const state = this.channelStates.get(channel);
-    if (!state) return;
-
-    const value = rest.join(" ");
-
+  protected override reportField(channel: number, token: string, value: string, state: ChannelState): boolean {
     switch (token) {
-      case "CHAN_NAME": {
-        const name = stripBraces(value).slice(0, 8) || null;
-        if (name === state.name) break;
-        state.name = name;
-        console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
-        break;
-      }
-
       case "RF_MUTE": {
         // RF_MUTE means carrier off, independent of audio mute.
         const muted = value === "1";
-        this.rfMuted.set(channel, muted);
         state.online = !muted;
         console.log(
           `[shure:${this.id}] ch${channel} RF_MUTE: ${muted ? "muted (offline)" : "active (online)"}`,
         );
-        break;
+        return true;
       }
 
       case "AUDIO_IN_LVL": {
@@ -85,26 +63,18 @@ export class ShurePsm extends ShureBaseProvider {
           state.audioLevel = normalisedDb(clamp(db, -67, 0), -67, 0);
         }
         console.debug(`[shure:${this.id}] ch${channel} AUDIO_IN_LVL: ${value} dB`);
-        break;
+        return true;
       }
 
-      case "RF_TX_LEVEL": {
-        // Transmit power level (10/50/100 mW) — informational only.
+      case "RF_TX_LEVEL":
+        // Transmit power (10/50/100 mW), asked for on connect: informational only.
         console.debug(`[shure:${this.id}] ch${channel} RF_TX_LEVEL: ${value} mW`);
-        break;
-      }
+        return true;
 
       default:
-        // Routed to the shared handler like the other drivers. RF_MUTE above stays here: it means carrier off ("offline"), not the audio mute.
-        if (!this.handleCommonReport(channel, token, value, state)) {
-          console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
-        }
-        break;
+        return false;
     }
-
-    this.emitChannel(channel);
   }
-
 
   protected handleSample(channel: number, _tokens: string[]): void {
     console.debug(`[shure:${this.id}] ch${channel} unexpected SAMPLE — ignoring (PSM is TX-only)`);

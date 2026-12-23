@@ -24,7 +24,7 @@ export function tabClass(selected: boolean): string {
  * else its first.
  */
 export function selectedPlot(
-  venue: VenueView | null,
+  venue: Pick<VenueView, "id" | "defaultPlotId"> | null,
   plots: readonly Plot[],
   pick: { venueId: string; plotId: string } | null,
   preferId: string | null = null,

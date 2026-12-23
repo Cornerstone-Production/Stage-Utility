@@ -61,14 +61,12 @@ export function restorePage(r: ResolvedSidebar, id: string): ResolvedSidebar | n
 /** Move a section, with its pages, to sit before `beforeId` (null: last). The
  *  top group stays first. */
 export function moveSection(r: ResolvedSidebar, id: string, beforeId: string | null): ResolvedSidebar | null {
-  const moving = r.sections.find((s) => s.id === id);
-  if (!moving || moving.kind === "top") return null;
+  const from = r.sections.findIndex((s) => s.id === id);
+  if (from < 0 || r.sections[from].kind === "top") return null;
   const next = clone(r);
   const rest = next.sections.filter((s) => s.id !== id);
   const at = beforeId === null ? rest.length : rest.findIndex((s) => s.id === beforeId);
-  const moved = next.sections.find((s) => s.id === id);
-  if (!moved) return null;
-  rest.splice(Math.max(1, at < 0 ? rest.length : at), 0, moved);
+  rest.splice(Math.max(1, at < 0 ? rest.length : at), 0, next.sections[from]);
   next.sections = rest;
   return next;
 }

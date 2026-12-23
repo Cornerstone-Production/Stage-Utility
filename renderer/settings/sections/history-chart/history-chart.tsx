@@ -14,8 +14,7 @@
 // WHAT IS NOT UNIT-TESTED HERE, AND WHY. jsdom lays nothing out: every element
 // reports offsetWidth 0, getBoundingClientRect() is all zeros, and no stylesheet
 // is loaded, so a test cannot see a hatch on the wrong rect, a label that
-// overflows its block, or a 20px value that came out 13px. Those were checked in
-// a headless browser against a real record (see the PR). The tests below cover
+// overflows its block, or a 20px value that came out 13px. The tests below cover
 // what is arithmetic (geometry.ts, lane.ts) and what is structural (which
 // elements exist, that the path element survives a live append).
 
@@ -263,7 +262,26 @@ export function HistoryChart({
 
   const firstT = all.length ? minOf(all.map((p) => p.t)) : NaN;
   const lastT = all.length ? maxOf(all.map((p) => p.t)) : NaN;
-  const now = useWallClock(live, nowMs);
+  // The clock, while a record is open.
+  //
+  // A live chart's right edge is the CLOCK, not the newest sample: a counter that
+  // has been quiet for two minutes should show two minutes of empty axis rather
+  // than stopping time, and the live item's block should keep growing through it.
+  // That means the component has to re-render without new data, which is what this
+  // is for — every 15s, which is half the attendance sampling interval and a
+  // quarter of a pixel on an hour-wide plot.
+  //
+  // The SERVER's clock, because everything it is compared against is a
+  // server-recorded instant: a console an hour fast would otherwise draw an hour of
+  // empty axis on a chart whose counter is perfectly current. See
+  // renderer/lib/server-clock.ts.
+  //
+  // This READS that clock; it does not feed it. Inside the operator shell the
+  // context bar does. On `/history`, which is chromeless, nothing does, and this
+  // falls back to the host's clock — no worse than what it replaced, and not the
+  // correction the paragraph above would otherwise promise.
+  const clock = useServerNow(15_000, live && nowMs == null);
+  const now = nowMs ?? clock;
   // A live record's right edge is the clock, not the newest sample: a service
   // whose counter has been quiet for two minutes should show two minutes of
   // empty axis, not stop time.
@@ -344,8 +362,7 @@ export function HistoryChart({
    * The PRE row's extra lanes push the service row down. Without that they
    * collide: a pre item in lane 1 and an in-service item in lane 0 both land on
    * line 1 and draw on top of each other — which is the exact invisibility the
-   * stacking was added to fix, moved one row over. Seen on the 17 Sep record,
-   * where "10 min Warning" (pre, lane 1) sat underneath "VIDEO: Pre-roll".
+   * stacking was added to fix, moved one row over.
    */
   const lastLaneIn = (row: "pre" | "service") =>
     segments.reduce((m, seg) => (seg.row === row ? Math.max(m, seg.lane) : m), -1);
@@ -364,6 +381,10 @@ export function HistoryChart({
   const bandX1 = Number.isFinite(wEnd) ? clampX(xOf(wEnd)) : null;
   const hasPre = bandX0 != null && bandX0 > plotX0 + 1;
   const hasPost = bandX1 != null && bandX1 < plotX1 - 1;
+  const hatchBands = [
+    hasPre && { kind: "pre" as const, x0: plotX0, x1: bandX0 as number },
+    hasPost && { kind: "post" as const, x0: bandX1 as number, x1: plotX1 },
+  ].filter((b) => b !== false);
 
   // ── Hover ──
   const pointerT = hoverX != null && Number.isFinite(domainStart)
@@ -416,16 +437,13 @@ export function HistoryChart({
     ? []
     : shown.flatMap((s) => {
       const i = nearestIndex(s.points, hoverT);
-      if (i < 0) return [];
-      return [{ label: s.label, value: fmt(s, s.points[i].v), color: s.color }];
+      return i < 0 ? [] : [stripValue(s, s.points[i].v)];
     });
   const hoverStrip: StripHover | null = hoverT == null
     ? null
     : {
       // `axisText`, which is what the AXIS under the pointer is labelled in —
-      // a time of day on a service's chart, a date on a trend's. It was
-      // `formatClock` whatever the axis, so hovering sixteen weeks of Sundays
-      // answered "2:32 pm", a reading of a scale this chart does not have.
+      // a time of day on a service's chart, a date on a trend's.
       time: axisText(hoverT),
       values: hoverValues,
       item: litItem ? stripItem(litItem) : null,
@@ -435,7 +453,7 @@ export function HistoryChart({
       time: axisText(lastT),
       values: shown.flatMap((s) => {
         const last = s.points[s.points.length - 1];
-        return last ? [{ label: s.label, value: fmt(s, last.v), color: s.color }] : [];
+        return last ? [stripValue(s, last.v)] : [];
       }),
     }
     : null;
@@ -657,32 +675,21 @@ export function HistoryChart({
           </g>
         ))}
 
-        {hasPre && (
+        {hatchBands.map((b) => (
           <rect
-            data-hatch="pre"
-            x={plotX0}
+            key={b.kind}
+            data-hatch={b.kind}
+            x={b.x0}
             y={plotY0}
-            width={(bandX0 as number) - plotX0}
+            width={b.x1 - b.x0}
             height={PLOT_H}
             fill={`url(#${uid}-hatch)`}
           />
-        )}
-        {hasPost && (
-          <rect
-            data-hatch="post"
-            x={bandX1 as number}
-            y={plotY0}
-            width={plotX1 - (bandX1 as number)}
-            height={PLOT_H}
-            fill={`url(#${uid}-hatch)`}
-          />
-        )}
-        {hasPre && (
-          <line x1={bandX0 as number} y1={plotY0} x2={bandX0 as number} y2={plotY1} stroke="var(--color-line-strong)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
-        {hasPost && (
-          <line x1={bandX1 as number} y1={plotY0} x2={bandX1 as number} y2={plotY1} stroke="var(--color-line-strong)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
+        ))}
+        {hatchBands.map((b) => {
+          const edge = b.kind === "pre" ? b.x1 : b.x0;
+          return <line key={b.kind} x1={edge} y1={plotY0} x2={edge} y2={plotY1} stroke="var(--color-line-strong)" strokeWidth={1} vectorEffect="non-scaling-stroke" />;
+        })}
 
         {/* Series. Every path is keyed by series id and run index and NEVER by
             sample count, so appending a sample updates `d` on the element that is
@@ -825,8 +832,7 @@ export function HistoryChart({
           const label = narrow
             ? numberOnly(seg, w, measure)
             : laneLabel(seg.item, w, measure);
-          const hovered = hoveredSegment?.item.itemId === seg.item.itemId
-            && hoveredSegment?.item.sequence === seg.item.sequence;
+          const hovered = hoveredSegment != null && peakKey(hoveredSegment.item) === peakKey(seg.item);
           const outline = seg.row === "pre";
           return (
             <g key={`${seg.item.itemId}-${seg.item.sequence}-${i}`} data-lane-row={seg.row}>
@@ -1086,7 +1092,7 @@ export function keepMilestoneLabels(
 /**
  * Which ticks get a LABEL. The tick itself always draws.
  *
- * Two rules, and the second one was missing. A label that would hang off either
+ * A label that would hang off either
  * end of the plot is dropped — that one was here from the start. A label that
  * would touch the previous one it kept is dropped too, which is the rule a
  * 600px-wide trend chart needs: ten "Aug 24"-sized labels across 540px of plot
@@ -1162,6 +1168,8 @@ function fmt(s: ChartSeries, v: number): string {
   return s.format ? s.format(v) : Math.round(v).toLocaleString();
 }
 
+const stripValue = (s: ChartSeries, v: number) => ({ label: s.label, value: fmt(s, v), color: s.color });
+
 /**
  * Why an empty plot is empty, when the reason is that the lines WITH READINGS are
  * switched off. That is not "nothing recorded yet" — the figures above read the
@@ -1219,31 +1227,6 @@ function axisLabel(v: number, scale: YScale): string {
  *  because a two-character label in a six-pixel block is no better. */
 function numberOnly(seg: LaneSegment, width: number, measure: (t: string) => number) {
   return laneLabel({ ...seg.item, title: "" }, width, measure);
-}
-
-/**
- * The clock, while a record is open.
- *
- * A live chart's right edge is the CLOCK, not the newest sample: a counter that
- * has been quiet for two minutes should show two minutes of empty axis rather
- * than stopping time, and the live item's block should keep growing through it.
- * That means the component has to re-render without new data, which is what this
- * is for — every 15s, which is half the attendance sampling interval and a
- * quarter of a pixel on an hour-wide plot.
- *
- * The SERVER's clock, because everything it is compared against is a
- * server-recorded instant: a console an hour fast would otherwise draw an hour of
- * empty axis on a chart whose counter is perfectly current. See
- * renderer/lib/server-clock.ts.
- *
- * This READS that clock; it does not feed it. Inside the operator shell the
- * context bar does. On `/history`, which is chromeless, nothing does, and this
- * falls back to the host's clock — no worse than what it replaced, and not the
- * correction the paragraph above would otherwise promise.
- */
-function useWallClock(enabled: boolean, override?: number): number {
-  const now = useServerNow(15_000, enabled && override == null);
-  return override ?? now;
 }
 
 /**

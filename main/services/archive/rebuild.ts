@@ -13,7 +13,7 @@ import type {
   SplItemHistory,
 } from "../../types/stage.js";
 import { slugText } from "../slug.js";
-import { addLeqSample } from "../spl-leq.js";
+import { foldReading } from "../spl-leq.js";
 import { SERVICE_GAP_MS, closeTimelineItem, isStepBackTo, lastItemEntry, stampItemEnds } from "../service-recorder.js";
 import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
@@ -97,9 +97,7 @@ export async function rebuildSplItems(
         st = { max: null, avg: null, leq: null, count: 0 };
         item.metrics[key] = st;
       }
-      st.max = st.max == null ? v : Math.max(st.max, v);
-      st.leq = addLeqSample(st.leq ?? null, st.count, v);
-      st.count += 1;
+      foldReading(st, v);
     }
   }
   if (skipped > 0) {

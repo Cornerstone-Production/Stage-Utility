@@ -102,14 +102,15 @@ const EMBED_PLAYER_LABEL: Record<EmbedPlayer, string> = {
   resi: "Resi embed",
 };
 
+const YOUTUBE_CALLOUT =
+  "Plays in YouTube's own player, 5 to 15 seconds behind, and only while the stream is public or unlisted. Good for a lobby, not for the stage.";
+
 /** What the editor says under an embed's fields: whose player it is, and why
  *  it is not for the stage. Resi's delay is not stated because nothing here
  *  has measured it. */
 const EMBED_CALLOUT: Record<EmbedPlayer, string> = {
-  "youtube-channel":
-    "Plays in YouTube's own player, 5 to 15 seconds behind, and only while the stream is public or unlisted. Good for a lobby, not for the stage.",
-  "youtube-video":
-    "Plays in YouTube's own player, 5 to 15 seconds behind, and only while the stream is public or unlisted. Good for a lobby, not for the stage.",
+  "youtube-channel": YOUTUBE_CALLOUT,
+  "youtube-video": YOUTUBE_CALLOUT,
   resi: "Plays in Resi's own player. Good for a lobby, not for the stage.",
 };
 

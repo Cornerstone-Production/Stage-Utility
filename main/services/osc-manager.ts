@@ -439,7 +439,9 @@ class OscManager {
           (err: unknown) => this.keepaliveFailed(t.id, err),
         );
     fire();
-    this.subTimers.set(t.id, armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" }));
+    const timer = armInterval(fire, intervalMs, { ...SUBSCRIBE_INTERVAL_MS, what: "[osc] subscribe" });
+    timer.unref(); // a keepalive is never what keeps the process alive
+    this.subTimers.set(t.id, timer);
   }
 
   private clearSubTimers(): void {
@@ -453,6 +455,8 @@ class OscManager {
     this.resolveTimer = setInterval(() => {
       this.resolving = this.safeResolve();
     }, RESOLVE_INTERVAL_MS);
+    // A background DNS refresh is never what keeps the process alive.
+    this.resolveTimer.unref();
     this.resolving = this.safeResolve();
   }
 

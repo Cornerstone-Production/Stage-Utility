@@ -1,7 +1,8 @@
 // Records building-wide attendance and occupancy trends per service occurrence. See attendance-phase.ts for phases.
 
 import { ATTENDANCE_REMOVED_CHANNEL } from "../types/history.js";
-import type { AttendanceSample, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import type { AttendanceSample, LiveReadFor, PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { isReadFor } from "../types/live.js";
 import { broadcast } from "./broadcaster.js";
 import { announceRemoved } from "./history-removed.js";
 import { scrub } from "./scrub.js";
@@ -9,9 +10,10 @@ import { sampleArchive } from "./archive/sample-archive.js";
 import { attendanceStore } from "./attendance-store.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { sensourceService } from "./sensource-service.js";
+import { stageController } from "./stage-controller.js";
 import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
 import { serviceRunning } from "./live-service-gate.js";
-import { SERVICE_GAP_MS, ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
+import { ServiceRecorder, tickedWithinGap, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
 
 /** Minimum gap between recorded trend points (attendance changes slowly). */
 const SAMPLE_INTERVAL_MS = 30_000;
@@ -161,7 +163,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   override isRecording(serviceKey: string): boolean {
     if (super.isRecording(serviceKey)) return true;
     if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
-    return this.lastRecordTickAt !== 0 && Date.now() - this.lastRecordTickAt < SERVICE_GAP_MS;
+    return tickedWithinGap(this.lastRecordTickAt, Date.now());
   }
 
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
@@ -185,7 +187,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    */
   isSampling(): boolean {
     if (!this.current) return false;
-    return !this.current.endedAt || inTaper(this.current.endedAt, this.postMs);
+    return !this.current.endedAt || this.taper() !== null;
   }
 
   /** Whole minutes (rounded up) of its taper this service has left, or null when
@@ -196,8 +198,19 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return Math.max(1, Math.ceil((Date.parse(c.endedAt) + this.postMs - Date.now()) / 60_000));
   }
 
-  /** Called by the live-poller after each pco:live broadcast. */
-  async onLiveTick(live: PcoLiveDTO | null): Promise<void> {
+  /**
+   * The post-service taper in progress, if any: which service, when it ended,
+   * and when the count stops sampling it (ISO). Read from the same fields as
+   * isSampling, so the two cannot disagree.
+   */
+  taper(): { serviceKey: string; endedAt: string; until: string } | null {
+    const c = this.current;
+    if (!c?.endedAt || !inTaper(c.endedAt, this.postMs)) return null;
+    return { serviceKey: c.serviceKey, endedAt: c.endedAt, until: new Date(Date.parse(c.endedAt) + this.postMs).toISOString() };
+  }
+
+  /** Called by the live-poller after each read, with the plan it was read for. */
+  async onLiveTick(live: PcoLiveDTO | null, readFor: LiveReadFor): Promise<void> {
     if (!live || this.busy) return;
     this.busy = true;
     try {
@@ -205,6 +218,11 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       const tw = (await settingsStore.get()).taperWindow ?? DEFAULT_TAPER_WINDOW;
       this.preMs = Math.max(0, tw.preMin) * 60_000;
       this.postMs = Math.max(0, tw.postMin) * 60_000;
+      // A reading of a plan no longer followed (the operator switched after the
+      // read, or while the settings were read) skips this tick, and only this
+      // tick: before the close and finalize below, so it never ends the record
+      // open now. Here, after the last await before ensureRecord keys the record.
+      if (!isReadFor(readFor, stageController.getState())) return;
 
       const phase = this.classify(live);
       if (phase === null) {
@@ -225,7 +243,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       // Establish the record for pre/service; "post" only ever samples into the
       // record we just ended (never spins up a new one for an emptying room).
       this.resumedClosed = false;
-      if (phase === "service" || phase === "pre") await this.ensureRecord(live, gapSinceLive);
+      if (phase === "service" || phase === "pre") await this.ensureRecord(live, readFor, gapSinceLive);
       if (!this.current) return;
       if (this.getOpenRecord()) this.lastRecordTickAt = Date.now();
 

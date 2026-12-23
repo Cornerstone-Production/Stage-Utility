@@ -401,6 +401,19 @@ describe("carryItemTimeEdits: a rebuilt run list that differs from the stored on
   });
 });
 
+describe("carryItemTimeEdits: a superseded duplicate", () => {
+  test("the edit that lost to the last one is not reported as orphaned", () => {
+    const run = [item({ itemId: "song", sequence: 0 })];
+    const prior = record(run, [
+      { itemId: "song", sequence: 0, endedAt: "2026-09-17T20:40:00.000Z", editedAt: END },
+      { itemId: "song", sequence: 0, endedAt: "2026-09-17T20:45:00.000Z", editedAt: END },
+    ]);
+    const { edits, orphaned } = carryItemTimeEdits(prior, run);
+    assert.deepEqual(edits.map((e) => e.endedAt), ["2026-09-17T20:45:00.000Z"], "the last one is carried");
+    assert.deepEqual(orphaned, [], "the superseded one is not orphaned: its run was carried");
+  });
+});
+
 describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
   test("an edit follows its item through a renumber", () => {
     const target = record([item({ itemId: "b", sequence: 0, startedAt: "2026-09-17T21:00:00.000Z", endedAt: "2026-09-17T21:10:00.000Z" })], [

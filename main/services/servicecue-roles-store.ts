@@ -49,6 +49,10 @@ export const MAX_ROLE_TEXT = 500;
 
 const isText = (v: unknown): v is string => typeof v === "string";
 
+/** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
+ *  check reads the roles committed when the save runs. Nothing is written. */
+export class RolesRefused extends Refused {}
+
 /**
  * Why POST /api/servicecue/roles refuses this list, or null.
  *
@@ -57,10 +61,6 @@ const isText = (v: unknown): v is string => typeof v === "string";
  * already holds as it is saves back, so nothing an older build stored or seeded is refused
  * for its length. A field a role does not have is not a refusal; cleanRoles drops it.
  */
-/** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
- *  check reads the roles committed when the save runs. Nothing is written. */
-export class RolesRefused extends Refused {}
-
 export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): string | null {
   if (!Array.isArray(raw)) return "body.roles (array) required";
   if (raw.length > MAX_ROLES && raw.length > stored.length) return `At most ${MAX_ROLES} roles.`;

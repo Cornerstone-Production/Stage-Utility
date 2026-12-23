@@ -9,7 +9,8 @@ import {
 } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { DEFAULT_SETTLE_MS, OutageLog } from "./repeat-log.js";
-import { scrubCause } from "./scrub.js";
+import { MAX_LINE_CHARS } from "./log-buffer.js";
+import { scrub, scrubCause } from "./scrub.js";
 import { serviceWindow } from "./service-window.js";
 import { armTimeout, backoffMs, cleared } from "./timers.js";
 
@@ -275,7 +276,7 @@ export abstract class ConnectionLifecycle<S = never> {
   protected noteOutage(line: string, kind: string = line): void {
     this.clearSettle();
     const said = this.connectionOutages.fail(OUTAGE_KEY, kind, Date.now());
-    if (said.log) console.warn(`[${this.log}] ${line}${said.note}`);
+    if (said.log) console.warn(`[${this.log}] ${scrub(`${line}${said.note}`, MAX_LINE_CHARS)}`);
   }
 
   /**

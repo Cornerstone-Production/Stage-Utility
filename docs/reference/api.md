@@ -268,7 +268,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 |--------|------|---------|
 | GET | `/api/integrations` | `{descriptors, states}`: each integration's settings schema, and its connection state |
 | POST | `/api/integrations/:id/config` | Update config: `{config: {…}}` (`400` when `config` is not an object, when a `port` (or a ProPresenter instance's) that is set is not a whole number from 1 to 65535, or when Planning Center's `refreshIntervalMin` is not a whole number of minutes from 1 to 1440, or when a credential holds the mask's bullets with other text, which changes nothing). Secrets are encrypted. A body that changes where ProdCom, OBS, Smaart or ProVideoPlayer sends its credential (host, port, ProVideoPlayer's HTTPS) clears the stored one unless it carries it again; the state then shows the field empty. Answers the integration's state |
-| POST | `/api/integrations/:id/enabled` | Enable / disable: `{enabled: boolean}`. Answers the integration's state |
+| POST | `/api/integrations/:id/enabled` | Enable / disable: `{enabled: boolean}`. Answers the integration's state. `409`, writing nothing, for an integration with no switch of its own: Companion (it dials in), and Wireless Gear, OSC and RossTalk, each `enabled` while any one of its connections or targets is; `/log` records `[integration-manager] refused to switch <id>` |
 | POST | `/api/integrations/:id/test` | Test a connection |
 | POST | `/api/integrations/youtube/connect` | Start a device-flow attempt using the SAVED client ID and secret. `409` with `{error: "Save the client ID and secret first"}` when either is blank or mode is not `oauth`. Otherwise the status below |
 | GET | `/api/integrations/youtube/connect` | `{status: "idle" \| "pending" \| "connected" \| "error", userCode?, verificationUrl?, expiresAt?, message?, channelTitle?}` — never the device code. Open, like every other read in this app: any LAN reader can see a pending `userCode` while an attempt is running, which is acceptable because the code only grants read-only YouTube access and is only good for a few minutes |
@@ -621,7 +621,7 @@ same dispatcher.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed) |
+| GET | `/api/update/status` \| `/api/update/notices` | Where the updater is / `{justUpdated}`, the notice waiting to be shown (`null` once dismissed, or once the update it names failed or stalled; a notice for a version other than the one running is discarded, with an `[updater]` log line, and never returned) |
 | POST | `/api/update/check` | Ask now. Unlike the scheduled check, this always reports |
 | POST | `/api/update/apply` \| `/api/update/track` | Install / switch tracks (`{branch: "main" \| "beta"}`; `400` without a string `branch`). Either takes `{override: true}`, below |
 | GET | `/api/update/lock` | `{active, reasons}` — why an update would be refused right now: a service under way, or, with Planning Center set up, a service state not yet known (`"A PCO service, if one is live (Planning Center's service times or live state have not been read since the server started, or a read of them is failing)"`) |
@@ -635,17 +635,23 @@ same dispatcher.
 | GET / POST | `/api/backup/schedule` | The automatic-backup schedule. `POST` takes any of `{enabled, includeArchive, destination, intervalDays, keep}`; a `destination` that is not blank and not an absolute path, is over 1,024 characters, or holds a control character (a line break included) is `400` and nothing is saved. A change saved while a backup runs is kept when the run records its result |
 | POST | `/api/backup/run` | Run one now. Answers the schedule, with `lastError` set when the run failed; a call while a backup is already running starts no second one and answers when that one finishes, with its result; `409` while a restore is landing or the server is restarting after one, running nothing |
 | GET | `/api/archive/export` | The raw sample archive as a zip. `X-Archive-Findings` counts what an import of it would flag or refuse; each is on an `[archive] export:` log line. Never refused for them |
-| POST | `/api/archive/inspect` | Read a zip and report what it holds: `newServices`, `identicalServices`, `differingServices`, `newBaptismSessions`, and `openServices`, the new or differing ones whose recording is open now, each `{serviceKey, serviceDate, label, reason}` as in the import's `leftOut` (an import leaves out the new ones in any mode, the differing ones under `merge` or `replace`). Writes nothing. Refuses what the import refuses, with the same `400` |
+| POST | `/api/archive/inspect` | Read a zip and report what it holds: `newServices`, `identicalServices`, `differingServices`, `newBaptismSessions`, and `openServices`, the services whose recording is open now and of which an import would write something (records, raw files or baptism sessions), each as in the import's `leftOut` plus `inEveryMode`: `true` for one an import leaves out whatever the mode (a new service, one with baptism sessions new to this server, or an identical one missing a raw file here), `false` for one that only differs, left out under `merge` or `replace`. `identicalMissingFiles` counts the services already here and identical, not open, that lack a raw file the archive holds (what a failed raw write leaves): an import in any mode brings those files in. `newBaptismSessions` counts every session new to this server, an open service's included; each `openServices` entry's own `newBaptismSessions` is what leaving it out takes off that count. Writes nothing. Refuses what the import refuses, with the same `400` |
 | POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent; any other value is `400`, before the zip is read). `409` while another import runs |
 
 The import answers what it did and, separately, what it could not do:
 `added`, `merged`, `replaced` and `skipped` list service keys, and `leftOut`
-the services it left out whole because their recording is open, each
-`{serviceKey, serviceDate, label, reason}`, `reason` being `recording` (a
-recorder has its record open), `taper` (the people count still samples it after
-it ended) or `baptism` (a baptism session on it is running); see
+the services it left out whole because their recording is open (any it
+would have written records, raw files or baptism sessions of), each
+`{serviceKey, serviceDate, label, reason, newBaptismSessions}`, `reason` being
+`recording` (a recorder has its record open), `taper` (the people count still
+samples it after it ended; the entry adds `endedAt` and `countingUntil`, ISO
+times, the service's end and when the count stops) or `baptism` (a baptism
+session on it is running), and `newBaptismSessions` the archive's sessions of
+it left out with it; see
 [Export and import](../data-archive.md#export-and-import). A left-out service
-is in none of the other four lists.
+is in none of the other four lists. `stoppedServices` lists the services an
+import stopped at its deadline left with raw files unwritten: their records were not written
+either, and they too are in none of the four lists.
 `rawFilesFailed` names archive members it could not write, and
 `itemTimeEditsDropped` names per service any item time corrections whose run
 lost the merge — the local run wins, so the correction describing the run that
@@ -662,6 +668,9 @@ and the next start closes what is left.
 `splOnlyServices` names imported services that, as they now stand here, hold
 sound-level readings and no timeline or attendance record, so History does not
 list them; the readings are kept.
+`filled` names the services already here and identical whose missing raw files
+the import brought in; their records were not written, so they are in none of
+`added`, `merged` or `replaced`.
 `recordsFlagged` lists records and baptism sessions stored as they came
 although a field is not what the store keeps, each `{file, key, reason}`, and
 `samplesLeftOut` the attendance samples a merge left out because they were not
@@ -678,8 +687,8 @@ directory: full, or not writable), with the cause on an `[archive]` line.
 **`/api/update/apply`, `/api/update/track`, `/api/update/restart`, `/api/config/import` and
 `/api/config/snapshots/:id/recall` answer `409`** —
 `{error: "locked", locked: true, reasons}` — while a service is under way, as
-`GET /api/update/lock` reports it. Pass `{override: true}` to go anyway; an
-override that goes ahead is logged on `[updater]`. A config import reads `override`
+`GET /api/update/lock` reports it. Pass `{override: true}` to go anyway. A refusal
+and an override are each logged on `[updater]`, once, with the reasons (an override's line also names the recorders with a record open). A config import reads `override`
 only from the `{bundle}` wrapper, as it does `replacesOriginal`.
 
 **Kiosk devices** — see [Kiosk devices](../kiosk-devices.md).
@@ -687,7 +696,7 @@ only from the `{bundle}` wrapper, as it does `replacesOriginal`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/devices` | `{scanning, bound, seen, matches, health, updates, updatesListeningFor}`. Device secrets are stripped. A device that is one output of a Mac output helper carries its `output` (`{kind, name, port, modes?}`) in `bound` and `seen`. `health` lists what each helper output last reported, `{deviceId, fps, repeated, dropped, latencyMs?, at, receivedAt, struggling}`, for the ones still reporting; it is never stored. `updates` lists each Mac helper and Windows kiosk that has checked for updates in the last 20 minutes, `{machine, platform, host?, have, want, state, target?, detail?, at?, checkedAt, update, reason, waitingOn?, waitUntil?}`, also never stored; `updatesListeningFor` is how many milliseconds the server has been answering checks |
-| GET | `/api/machine-updates/check` | Asked every five minutes by a Mac's or a Windows kiosk's updater, and once by the Windows installer for its launcher's SHA-256: [Keeping the helper on the server's version](../kiosk-devices.md#keeping-the-helper-on-the-servers-version). Query: `machine` (its device id), `platform` (`macos` or `windows`), `have` (the helper's version, or the launcher's SHA-256), `host?` (one line), `state?` (`idle`, `updated`, `failed`, `retrying`, `no-session`, `not-running` or `local-network`; what it last did), `target?` (one line) and `detail?` (what that was about, and why; put on one line and cut to 200 characters), `at?` (when, in unix seconds by the machine's clock, so a new failure is told from the same one reported again). Answers `{version, update, reason}`, where `version` is the server's version, or for Windows its launcher's SHA-256: `update` is true when the machine is behind and nothing holds it (for a Mac: a live service, the service window, or Planning Center's times or live state not known, as just after a start or while it cannot be reached; for both: the switch, and a version that failed there before). `400` naming the field for a check that is not one, a `host` or `target` of more than one line included; `500` for a Windows check when the server cannot read its launcher. Not authenticated: what a machine says is shown and logged, and drives nothing else |
+| GET | `/api/machine-updates/check` | Asked every five minutes by a Mac's or a Windows kiosk's updater, and once by the Windows installer for its launcher's SHA-256: [Keeping the helper on the server's version](../kiosk-devices.md#keeping-the-helper-on-the-servers-version). Query: `machine` (its device id), `platform` (`macos` or `windows`), `have` (the helper's version, or the launcher's SHA-256), `host?` (one line; cut to 128 characters), `state?` (`idle`, `updated`, `failed`, `retrying`, `no-session`, `not-running` or `local-network`; what it last did), `target?` (one line) and `detail?` (what that was about, and why; put on one line and cut to 200 characters), `at?` (when, in unix seconds by the machine's clock, so a new failure is told from the same one reported again). Answers `{version, update, reason}`, where `version` is the server's version, or for Windows its launcher's SHA-256: `update` is true when the machine is behind and nothing holds it (for a Mac: a live service, the service window, or Planning Center's times or live state not known, as just after a start or while it cannot be reached; for both: the switch, and a version that failed there before). `400` naming the field for a check that is not one, a `host` or `target` of more than one line, a `machine` over 128 characters and a `have` or `target` over 64 included; `500` for a Windows check when the server cannot read its launcher. Not authenticated: what a machine says is shown and logged, and drives nothing else |
 | POST | `/api/machine-updates/request` | Update now, or Try again: `{machine}`. Overrides the switch, the service window and a past failure at the machine's next check, never a live service. `404` for a machine that has not checked in the last 20 minutes. Answers `{ok}` |
 | POST | `/api/machine-updates/auto` | `{enabled}`: whether Mac helpers and Windows kiosks update with this server. Answers the state |
 | POST | `/api/devices/scan` | Open or close the scan window. `{holder?, stop?}`: a Screens page holds one while it is open. A scan is what makes the server answer a device that is not set up; devices are listed in `seen` whether or not one is open. Answers `{scanning}` |

@@ -1,5 +1,6 @@
 // Linked transmitters report TX_ fields. Ignore SLOT_ fields for docked charger batteries.
 
+import type { ChannelState } from "./device-provider-base.js";
 import {
   ShureBaseProvider,
   clamp,
@@ -7,7 +8,6 @@ import {
   rfBarsFromDbm,
   safeInt,
   shureNumber,
-  stripBraces,
 } from "./shure-base.js";
 
 export class ShureAxient extends ShureBaseProvider {
@@ -17,62 +17,25 @@ export class ShureAxient extends ShureBaseProvider {
   protected readonly defaultChannels = 4;
   protected readonly defaultDeviceType = "receiver" as const;
 
-  // ── Init commands ─────────────────────────────────────────────────────────
+  protected override readonly nameMax = 31;
 
-  protected onConnected(): void {
-    console.log(`[shure:${this.id}] sending init commands`);
-    this.send("GET 0 ALL");
-    this.send(`SET 0 METER_RATE ${this.meterRateMs}`);
-  }
-
-  // ── REP / REPORT messages ─────────────────────────────────────────────────
-
-  protected handleReport(channel: number, token: string, rest: string[]): void {
-    if (channel === 0) {
-      console.debug(`[shure:${this.id}] device-level REP: ${token} ${rest.join(" ")}`);
-      return;
-    }
-
+  protected override handleReport(channel: number, token: string, rest: string[]): void {
     // Unwrap SLOT reports because AD4Q places transmitter fields inside the slot envelope.
-    if (token === "SLOT") {
-      const slotNum = rest[0];
+    if (channel !== 0 && token === "SLOT") {
       const slotField = (rest[1] ?? "").toUpperCase();
-      const slotRest = rest.slice(2);
-      console.debug(
-        `[shure:${this.id}] ch${channel} SLOT ${slotNum} ${slotField} ${slotRest.join(" ")}`,
-      );
       if (!slotField) return;
       token = slotField;
-      rest = slotRest;
+      rest = rest.slice(2);
     }
+    super.handleReport(channel, token, rest);
+  }
 
-    const state = this.channelStates.get(channel);
-    if (!state) return;
-
-    const value = rest.join(" ");
-
+  protected override reportField(channel: number, token: string, value: string, state: ChannelState): boolean {
     switch (token) {
-      case "CHAN_NAME": {
-        const name = stripBraces(value).slice(0, 31) || null;
-        if (name === state.name) break;
-        state.name = name;
-        console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
-        break;
-      }
-
-      case "BATT_BARS": {
-        // 0–5 bars in a byte field; the top of the byte is "no transmitter".
-        const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
-        if (bars === null) {
-          state.battery = null;
-          state.online = false;
-        } else {
-          if (state.battery === null) state.battery = bars * 20;
-          state.online = true;
-        }
-        console.debug(`[shure:${this.id}] ch${channel} BATT_BARS: ${value}`);
-        break;
-      }
+      case "BATT_BARS":
+      case "TX_BATT_BARS":
+        this.batteryFromBars(state, value);
+        return true;
 
       case "TX_TYPE":
       case "TX_MODEL": {
@@ -82,48 +45,26 @@ export class ShureAxient extends ShureBaseProvider {
         } else {
           state.online = true;
         }
-        break;
+        return true;
       }
 
       case "TX_AVAILABLE": {
         // STANDARD/ENHANCED/HIGH/etc = a TX is linked; UNKNOWN/NONE = none.
         const v = value.toUpperCase();
         state.online = v !== "UNKNOWN" && v !== "NONE" && v !== "";
-        console.debug(`[shure:${this.id}] ch${channel} TX_AVAILABLE: ${value}`);
-        break;
+        return true;
       }
 
       case "TX_BATT_CHARGE_PERCENT": {
         const charge = shureNumber(value, { width: 8, min: 0, max: 100 });
         state.battery = charge; // null = unknown / no TX
         if (charge !== null) state.online = true;
-        console.debug(`[shure:${this.id}] ch${channel} TX_BATT_CHARGE_PERCENT: ${value}`);
-        break;
+        return true;
       }
-
-      case "TX_BATT_BARS": {
-        const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
-        if (bars === null) {
-          state.battery = null;
-          state.online = false;
-        } else {
-          if (state.battery === null) state.battery = bars * 20;
-          state.online = true;
-        }
-        console.debug(`[shure:${this.id}] ch${channel} TX_BATT_BARS: ${value}`);
-        break;
-      }
-
 
       default:
-        // Tokens every family answers the same way live on the base.
-        if (!this.handleCommonReport(channel, token, value, state)) {
-          console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
-        }
-        break;
+        return false;
     }
-
-    this.emitChannel(channel);
   }
 
   // SAMPLE[3] is CHAN_QUALITY, delivered only as metering.
@@ -168,10 +109,6 @@ export class ShureAxient extends ShureBaseProvider {
       const audioDb = audioRaw - 120;
       state.audioLevel = normalisedDb(audioDb, -60, 0);
     }
-
-    console.debug(
-      `[shure:${this.id}] ch${channel} SAMPLE rfDbm=${state.rfLevelDbm} rfBars=${state.rfBars} qual=${state.quality ?? "?"} audio=${state.audioLevel?.toFixed(2)}`,
-    );
 
     this.emitChannel(channel);
   }

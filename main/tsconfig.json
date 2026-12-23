@@ -32,6 +32,7 @@
     // them, and main-program.test.ts holds this list to exactly these files.
     "services/history-window-mode-drop.test.ts",
     "services/integration-descriptor-fixture.test.ts",
+    "services/list-enabled-rows.test.ts",
     "services/pco-live-length.test.ts",
     "services/routes/baptism-lane-route.test.ts"
   ]

@@ -16,8 +16,11 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { readForState } from "./fixtures/live-dto.js";
 
 tempDataDir("stage-spl-rerun-", { home: true });
+
+const { stageController } = await import("./stage-controller.js");
 
 const { splRecorder } = await import("./spl-recorder.js");
 const { flattenMetrics } = await import("./smaart-protocol.js");
@@ -258,7 +261,7 @@ describe("spl-recorder: a reading parked past SERVICE END", () => {
       mode: "item", currentItemId: "item-10", label: "Stream buffer", itemType: null, lengthSec: 90,
       liveStartAt: null, targetAt: null, serverNow: now, currentItemTitle: null, nextItemTitle: null,
       serviceTimeId: null, serviceTimeStartsAt: now, beforeServiceStart: false, serviceEnded: true,
-    } as never);
+    } as never, readForState(stageController.getState()));
     assert.ok(rec.current?.endedAt, "a reading parked past SERVICE END kept the record open");
   });
 });
@@ -287,5 +290,8 @@ describe("spl-recorder: resuming a service whose folder a merge or import holds"
     // Not held: the rebuild runs as before.
     const free = await resume(stored);
     assert.equal(free.items[0]?.sampleCount, 1);
+    // Not held, with fewer readings in the raw rows than stored: resumed as stored, not rebuilt from less.
+    const more = { ...stored, items: [{ ...stored.items[0]!, metrics: { "SPL A Slow": { max: 95, avg: 90, leq: 90, count: 200 } }, sampleCount: 200 }] };
+    assert.equal((await resume(more)).items[0]?.sampleCount, 200, "a resume rebuilt the record from fewer readings than stored");
   });
 });

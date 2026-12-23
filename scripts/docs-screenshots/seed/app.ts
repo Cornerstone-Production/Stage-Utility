@@ -33,7 +33,6 @@ async function connectWireless(api: Api) {
     });
     ids.push(created.id);
   }
-  await api.post("/api/integrations/wireless/enabled", { enabled: true });
   await until(async () => {
     const statuses = await api.get("/api/integrations/wireless/statuses");
     return statuses.filter((s: any) => s.online).length >= 6;

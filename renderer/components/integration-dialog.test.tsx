@@ -14,7 +14,7 @@ import { installDom, unmountAndTeardown } from "../test-dom.js";
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClientAndRouter, assertAbsent, integrationCard, settleFor, actIdle } = await import(
+const { installFakeServer, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
@@ -105,12 +105,22 @@ describe("the dialog footer", () => {
     assert.equal(link!.getAttribute("href"), "/video-feeds");
   });
 
-  test("an inbound integration gets no switch", async () => {
-    const content = await open("companion");
-    assertAbsent(
-      content.querySelector('[aria-label="Enable Bitfocus Companion"]'),
-      "the inbound integration's dialog offered an enable switch",
-    );
+  test("a dialog has a switch exactly when the switch would gate something", async () => {
+    // The card's rule, held in the dialog header too (integration-tile.test.tsx
+    // says why each of these has none).
+    const switchless: string[] = [];
+    for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
+      const content = await open(d.id);
+      if (!content.querySelector(`[aria-label="Enable ${d.label}"]`)) switchless.push(d.id);
+      cleanup();
+      server.restore();
+    }
+    assert.deepEqual(switchless.sort(), [
+      "companion",
+      "osc",
+      "rosstalk",
+      "wireless",
+    ]);
   });
 
   test("Companion is two cards: its address to copy, and the outbound fields with Test, Browse buttons and Save", async () => {

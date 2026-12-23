@@ -607,3 +607,89 @@ test("a merge keeps an archive's row stamped in the same millisecond as a differ
     "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,99\n2026-10-08T09:01:00.000Z,81\n",
   );
 });
+
+// ── After a raw write that FAILED ──
+//
+// A failed write is not a stop: the service's records land, so History shows
+// it, and the file is missing. Importing again takes the service for identical
+// and brings in each raw file missing here (the per-file fill), which is the
+// only thing that repairs it. A file this machine already had is not
+// rewritten: Replace mine over it leaves this machine's copy, as the panel and
+// docs/data-archive.md say.
+
+test("a raw file whose write failed is brought in by the next import, and the one after writes nothing", async () => {
+  const key = "st1:pFailedNew:t1";
+  const dirName = "2026-10-21_st1-pFailedNew-t1";
+  await splHistoryStore.upsert(record(key, "2026-10-21"));
+  const archived = "at,db\n2026-10-21T09:00:00.000Z,80\n";
+  const dir = await writeRaw(dirName, archived);
+  const zip = await buildArchive();
+  // This machine has never seen the service.
+  await splHistoryStore.delete(key);
+  await fs.rm(dir, { recursive: true });
+  const file = path.join(dir, "spl.csv");
+
+  let first!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      first = await importArchive(zip);
+    }),
+  );
+  assert.ok(first.added.includes(key), JSON.stringify(first));
+  assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  assert.ok(!first.rawFilesFailed[0]!.stopped);
+  assert.ok(await splHistoryStore.get(key), "the records did not land");
+  await assert.rejects(fs.stat(file), /ENOENT/, "the torn write left a file behind");
+  // The preview counts it, so the panel offers the import that brings it in.
+  const missingBefore = (await inspectArchive(zip)).identicalMissingFiles;
+  assert.ok(missingBefore >= 1, String(missingBefore));
+
+  let second!: Awaited<ReturnType<typeof importArchive>>;
+  const secondLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    second = await importArchive(zip);
+  });
+  assert.deepEqual(second.rawFilesFailed, []);
+  assert.ok(second.skipped.includes(key), JSON.stringify(second));
+  assert.equal(await fs.readFile(file, "utf8"), archived, "the retry did not bring the file in");
+  assert.ok(secondLines.some((l) => l.includes(`brought in 1 raw file(s) of ${key}`)), secondLines.join("\n"));
+  assert.ok(second.filled.includes(key), JSON.stringify(second.filled));
+  assert.equal((await inspectArchive(zip)).identicalMissingFiles, missingBefore - 1);
+
+  const { mtimeMs } = await fs.stat(file);
+  const thirdLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
+    const third = await importArchive(zip);
+    assert.deepEqual(third.rawFilesFailed, []);
+    assert.ok(!third.filled.includes(key));
+  });
+  assert.equal((await fs.stat(file)).mtimeMs, mtimeMs, "a third import wrote the file again");
+  assert.ok(!thirdLines.some((l) => l.includes(`brought in`) && l.includes(key)), thirdLines.join("\n"));
+});
+
+test("Replace mine whose raw write failed over a file here leaves this machine's copy, and importing again does not replace it", async () => {
+  const key = "st1:pFailedOver:t1";
+  const dirName = "2026-10-22_st1-pFailedOver-t1";
+  await splHistoryStore.upsert(record(key, "2026-10-22", "Archived"));
+  const dir = await writeRaw(dirName, "at,db\n2026-10-22T09:00:00.000Z,80\n");
+  const zip = await buildArchive();
+  await splHistoryStore.upsert(record(key, "2026-10-22", "Mine"));
+  const mine = "at,db\n2026-10-22T09:05:00.000Z,91\n";
+  const file = path.join(dir, "spl.csv");
+  await fs.writeFile(file, mine);
+
+  let first!: Awaited<ReturnType<typeof importArchive>>;
+  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
+    tearing((f) => f.includes(dirName), async () => {
+      first = await importArchive(zip, { mode: "replace" });
+    }),
+  );
+  assert.ok(first.replaced.includes(key), JSON.stringify(first));
+  assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
+  assert.equal((await splHistoryStore.get(key))!.planTitle, "Archived", "the records were not replaced");
+  assert.equal(await fs.readFile(file, "utf8"), mine);
+
+  // The records now match the archive's: the retry takes the service for identical.
+  const second = await importArchive(zip, { mode: "replace" });
+  assert.deepEqual(second.rawFilesFailed, []);
+  assert.ok(second.skipped.includes(key), JSON.stringify(second));
+  assert.equal(await fs.readFile(file, "utf8"), mine, "the known gap closed: update the panel's failed-write sentence and docs/data-archive.md");
+});

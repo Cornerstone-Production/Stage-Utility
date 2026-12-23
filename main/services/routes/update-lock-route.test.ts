@@ -2,7 +2,7 @@
 // POST /api/update/apply, /api/update/track, /api/update/restart, /api/config/import
 // and /api/config/snapshots/:id/recall. While a
 // service is under way each answers 409 `locked` with the reasons, unless the
-// body says `override: true`; an override goes ahead and is logged.
+// body says `override: true`; a refusal and an override are each logged.
 //
 // Restart was guarded only by the dialog: anything else on the network, or a
 // lock that began after the page read it, restarted the server mid-service.
@@ -24,6 +24,7 @@ pcoHttp.configure(null, null);
 const { updater } = await import("../updater.js");
 const { captureConsole } = await import("../fixtures/capture-console.js");
 const { configSnapshot } = await import("../config-snapshot.js");
+const { splRecorder } = await import("../spl-recorder.js");
 
 const ctl = stageController as unknown as { lastLive: unknown };
 const u = updater as unknown as Record<string, unknown>;
@@ -72,30 +73,64 @@ const wentAhead = (action: string) => (action === "import" || action === "recall
 
 describe("a request that restarts the server, while a service is under way", () => {
   for (const [route, action, body] of ROUTES) {
-    it(`${route} is refused 409 with the reasons, and reaches nothing`, async (t: TestContext) => {
-      captureConsole(t, "log", "warn");
+    it(`${route} is refused 409 with the reasons, reaches nothing, and says so on [updater]`, async (t: TestContext) => {
+      const lines = captureConsole(t, "log", "warn");
       underWay();
       const r = await post(route, body);
       assert.equal(r.status, 409, `${route} went ahead during a service`);
       assert.deepEqual(r.json, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
       assert.deepEqual(called, []);
+      assert.equal(lines.filter((l) => /^\[updater\] .* refused while a service is under way \(A PCO service is live\): the update lock holds it; answered 409 with the reasons$/.test(l)).length, 1, lines.join("\n"));
     });
 
-    it(`${route} goes ahead with override: true, and says so on [updater]`, async (t: TestContext) => {
+    it(`${route} goes ahead with override: true, and says so once on [updater]`, async (t: TestContext) => {
       const lines = captureConsole(t, "log", "warn");
       underWay();
       const r = await post(route, { ...body, override: true });
       assert.equal(r.status, wentAhead(action), r.body);
       assert.deepEqual(called, [action]);
-      assert.equal(lines.filter((l) => /^\[updater\] .* went ahead while a service is under way \(A PCO service is live\): the update lock was overridden, as asked$/.test(l)).length, 1, lines.join("\n"));
+      assert.equal(lines.filter((l) => /^\[updater\] .* let through while a service is under way \(A PCO service is live\): the update lock was overridden, as asked$/.test(l)).length, 1, lines.join("\n"));
     });
   }
+
+  it("GET /api/update/lock logs nothing, held or not: the page polls it", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: false, reasons: [] });
+    underWay();
+    assert.deepEqual((await callRoute(systemRoutes, "/api/update/lock")).json, { active: true, reasons: ["A PCO service is live"] });
+    assert.deepEqual(lines, []);
+  });
 
   it("with nothing under way, each goes ahead without override and logs no override", async (t: TestContext) => {
     const lines = captureConsole(t, "log", "warn");
     for (const [route, action, body] of ROUTES) assert.equal((await post(route, body)).status, wentAhead(action), route);
     assert.deepEqual(called, ["apply", "restart", "track", "import", "recall"]);
-    assert.equal(lines.some((l) => /overridden/.test(l)), false);
+    assert.equal(lines.some((l) => /overridden|refused while/.test(l)), false);
+  });
+});
+
+describe("an override with a record open", () => {
+  const rec = splRecorder as unknown as { current: unknown };
+  const OPEN = { endedAt: null };
+  let was: unknown;
+  beforeEach(() => { was = rec.current; rec.current = OPEN; });
+  afterEach(() => { rec.current = was; });
+
+  it("is one line naming the override and the recorder, not two", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    underWay();
+    assert.equal((await post("/api/update/restart", { override: true })).status, 200);
+    assert.deepEqual(lines, ["[updater] Restart let through while a service is under way (A PCO service is live, SPL is recording): the update lock was overridden, as asked; record open: SPL"]);
+  });
+
+  it("a bad config bundle refused after the lock is not said to have gone ahead", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    underWay();
+    snap.apply = realSnap.apply;
+    const r = await post("/api/config/import", { bundle: { kind: "not-a-config" }, override: true });
+    assert.equal(r.status, 400, r.body);
+    assert.equal(lines.some((l) => /went ahead|goes ahead/.test(l)), false, lines.join("\n"));
+    assert.equal(lines.filter((l) => /^\[updater\] Restoring a config backup let through while a service is under way /.test(l)).length, 1, lines.join("\n"));
   });
 });
 

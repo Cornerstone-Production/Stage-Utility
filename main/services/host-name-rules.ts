@@ -39,6 +39,9 @@ export function alwaysAnswered(name: string): boolean {
   return LOCAL_SUFFIXES.some((s) => name.endsWith(s));
 }
 
+/** The refusal for what is not a name, listing what DNS_NAME takes. */
+const NOT_A_NAME = "Use letters, digits, dots, hyphens and underscores only.";
+
 export type ListableName = { ok: true; name: string } | { ok: false; error: string };
 
 /**
@@ -51,9 +54,9 @@ export function listableName(raw: string): ListableName {
   if (!typed) return { ok: false, error: "Enter a name." };
   // A pasted address keeps its host: the parser drops scheme, port and path.
   const value = hostnameOf(typed);
-  if (!value) return { ok: false, error: "Use letters, digits, dots and hyphens only." };
+  if (!value) return { ok: false, error: NOT_A_NAME };
   if (IPV4.test(value) || value.startsWith("[")) return { ok: false, error: "IP addresses are always answered; there is nothing to add." };
   if (alwaysAnswered(value)) return { ok: false, error: "Names like this are always answered; there is nothing to add." };
-  if (!DNS_NAME.test(value)) return { ok: false, error: "Use letters, digits, dots and hyphens only." };
+  if (!DNS_NAME.test(value)) return { ok: false, error: NOT_A_NAME };
   return { ok: true, name: value };
 }

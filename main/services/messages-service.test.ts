@@ -294,11 +294,20 @@ describe("clear-alert", () => {
     assert.equal(await svc.clearAlert("constructor"), "not-found");
   });
 
-  test("a sender it cannot name is refused", async () => {
+  test("an id nobody issued is said on the log, as a refused reply is", async () => {
+    const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
+    lines.length = 0;
+    assert.equal(await svc.clearAlert("0000000000000000"), "not-found");
+    assert.deepEqual(lines, ["[messages] clear of 0000000000000000 refused: no message has that id (it may have been cleared at midnight)"]);
+  });
+
+  test("a sender it cannot name is refused, and said on the log", async () => {
     const svc = await boot({ lastClearedDate: "2026-10-07", messages: [] });
     const m = await svc.send({ to: [EVERYONE], text: "a", alert: true });
+    lines.length = 0;
     await assert.rejects(() => svc.clearAlert(m.id, ""), MessageRefused);
     assert.equal(svc.state().alerts.length, 1, "a refused clear ended the alert");
+    assert.equal(logged("[messages] clear refused:").length, 1, `expected one refusal line, got ${JSON.stringify(lines)}`);
   });
 });
 
