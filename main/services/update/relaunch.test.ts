@@ -374,6 +374,25 @@ describe("a crash loop at boot backs off", () => {
     assert.deepEqual(exited, [0], "the exit is armed whatever the kick did");
   });
 
+  // Before shutdown.js is loaded (the next test loads it): nothing has
+  // registered the way out. The exit still happens, and a line says what it skipped.
+  it("exitForRestart with no way out registered still exits, and says so", async (t) => {
+    const said: string[] = [];
+    t.mock.method(console, "error", (...a: unknown[]) => void said.push(a.join(" ")));
+    const exited: number[] = [];
+    exitForRestart(0, 1, {
+      kind: "git",
+      platform: "linux",
+      env: {},
+      log: { log: () => {}, error: () => {} },
+      warn: quiet,
+      exit: (c) => void exited.push(c),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(exited, [1], "the exit was not armed");
+    assert.match(said.join("\n"), /^\[relaunch\] exiting without the way out: shutdown\.ts never registered it/m);
+  });
+
   // The updater's restart, a config restore and the crash path all leave through
   // here: rows a recorder queued, or a merge or import held, are written first.
   it("exitForRestart writes the archive's last rows before it exits, by default through the way out a signal takes", async (t) => {
