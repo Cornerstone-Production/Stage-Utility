@@ -506,14 +506,18 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
   it("refuses an edit when the service becomes held during the edit's own checks", async (t) => {
     const key1 = `75953:${planId}:occ-a`;
     await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
-    mock.timers.setTime(Date.parse("2026-10-18T14:30:00.000Z")); // no longer live
+    await tick("2026-10-18T14:10:00.000Z", "occ-a", null); // closed and saved: editable
+    await drainStores();
 
-    // A split, with the folders read-only, lands inside assertEditable's awaits.
+    // Inside assertEditable's awaits the service comes back, and a split, with
+    // the folders read-only, closes it again unsaved. (One open when the edit
+    // starts is refused before any await: see assertNotLive.)
     const realAssert = splHistoryStore.assertReadable.bind(splHistoryStore);
     let fired = false;
     t.mock.method(splHistoryStore, "assertReadable", async (k: string) => {
       if (!fired) {
         fired = true;
+        await tick("2026-10-18T14:11:00.000Z", "occ-a", "doors");
         await setWritable(false);
         await tick("2026-10-18T14:30:00.000Z", "occ-b", "welcome");
         await setWritable(true);

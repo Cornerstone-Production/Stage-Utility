@@ -756,6 +756,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     assert.deepEqual(decided(true), [
       "fix(history): say why a merge did not apply a time correction, in words true for every cause",
       "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix: a merge that stops after the baptism timer moved says the sessions moved",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",

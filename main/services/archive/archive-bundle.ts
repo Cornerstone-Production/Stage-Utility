@@ -53,7 +53,7 @@ import {
   type KeyedStoreRecord,
   type Flagged,
 } from "./archive-check.js";
-import { atomicWrite } from "../write-queue.js";
+import { atomicWrite, isWriteTempName } from "../write-queue.js";
 import { fileExists } from "../file-exists.js";
 import { HoldStoppedError, holdLimits, sampleArchive } from "./sample-archive.js";
 import {
@@ -284,6 +284,9 @@ async function readDirInto(root: string, prefix: string, into: Map<string, Uint8
       await readDirInto(full, `${prefix}${e.name}/`, into);
       continue;
     }
+    // atomicWrite's scratch file: a recorder is mid-write, and the rename can
+    // take it away before we read it. The finished file is read on its own name.
+    if (isWriteTempName(e.name)) continue;
     try {
       into.set(`${prefix}${e.name}`, new Uint8Array(await fs.readFile(full)));
     } catch (err) {
@@ -684,6 +687,12 @@ function rawDestination(name: string, dirName: string, quiet = false): string | 
   const leaf = path.basename(name);
   if (leaf === "" || leaf === "." || leaf === ".." || leaf.includes("\0")) {
     if (!quiet) console.warn(`[archive] skipped a bundle entry with an unusable name: ${scrub(JSON.stringify(name))}`);
+    return null;
+  }
+  // A write that was in flight when the archive was taken (an export from before
+  // it skipped these): never a file of the service.
+  if (isWriteTempName(leaf)) {
+    if (!quiet) console.warn(`[archive] skipped a bundle entry that is an unfinished write: ${scrub(JSON.stringify(name))}`);
     return null;
   }
   const dest = path.join(archiveRoot(), dirName, leaf);

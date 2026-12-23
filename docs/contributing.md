@@ -792,7 +792,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
-| `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
+| `renderer/lib/report-failure.ts` | A failure the operator is told about; a History edit the server refused for a service that is recording (its sentence alone, nothing logged) | `reportFailure` (toast and `/log`), `logFailure`, `reportEditFailure`, `refusalSentence` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |

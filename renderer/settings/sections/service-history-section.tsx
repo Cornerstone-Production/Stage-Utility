@@ -13,7 +13,7 @@ import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-r
 
 import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
-import { logFailure } from "../../lib/report-failure";
+import { logFailure, reportEditFailure } from "../../lib/report-failure";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useHistoryLists } from "../../lib/use-history-lists";
 import { useServerNow } from "@renderer/lib/server-clock";
@@ -1179,7 +1179,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // this row is attendance-only, it would otherwise resurrect itself the
     // instant `rows` recomputes, from an attList entry nothing ever cleared.
     setAttList((prev) => prev.filter((a) => a.serviceKey !== key));
-    if (selectedKey === key) setSelectedKey(null);
+    // The selection is left only once the delete has succeeded, so a refusal has
+    // nothing to undo: no second navigation, no entry added to Back, and no
+    // pulling the operator off a service they opened while this was out.
     try {
       await invoke("serviceTimeline:delete", { serviceKey: key });
     } catch (e) {
@@ -1194,11 +1196,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       if (att && !announced.has(ATTENDANCE_REMOVED_CHANNEL)) {
         setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
       }
-      toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
-      logFailure("history", "delete a recording", e, key);
+      // A refusal leaves the operator where they are. A real failure shows the
+      // list, as it always has, but only for an operator still on this service.
+      const refused = reportEditFailure("history", "delete a recording", e, "Couldn't delete that recording", key);
+      if (!refused && selectedKeyRef.current === key) setSelectedKey(null);
+      return;
     } finally {
       for (const off of offs) off();
     }
+    if (selectedKeyRef.current === key) setSelectedKey(null);
   }
 
   if (list === null) {
@@ -1364,8 +1370,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           })) await sendTimes(true);
           return;
         }
-        toast.error(`Couldn't update times: ${errorMessage(e)}`);
-        logFailure("history", "update times", e);
+        reportEditFailure("history", "update times", e, "Couldn't update times");
       }
     }
     async function recalc() {
@@ -1376,8 +1381,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       } catch (e) {
         // Say why: a service still recording, or one whose record could not be
         // saved yet, is refused with a reason the operator can act on.
-        toast.error(`Recalculate failed: ${errorMessage(e)}`);
-        logFailure("history", "recalculate attendance", e);
+        reportEditFailure("history", "recalculate attendance", e, "Recalculate failed");
       }
     }
     async function rebuildFromRaw() {
@@ -1397,8 +1401,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       } catch (e) {
         // Say why. The most likely refusal — the service is still recording —
         // is one the operator can act on.
-        toast.error(`Rebuild failed: ${errorMessage(e)}`);
-        logFailure("history", "rebuild history", e);
+        reportEditFailure("history", "rebuild history", e, "Rebuild failed");
       }
     }
     async function doResetPacing() {
@@ -1462,8 +1465,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         if (said.length === 0) toast.success("Merged");
         else toast.info(`Merged. ${said.join(", and ")}; see the log.`);
       } catch (e) {
-        toast.error(`Merge failed: ${errorMessage(e)}`);
-        logFailure("history", "merge services", e);
+        reportEditFailure("history", "merge services", e, "Merge failed");
       }
     }
     /** An item stamp as its field shows it: seconds, unlike the service window
@@ -1565,8 +1567,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           });
           toast.success(done);
         } catch (e) {
-          toast.error(`${failed}: ${errorMessage(e)}`);
-          logFailure("history", "set an item's times", e, it.itemId);
+          reportEditFailure("history", "set an item's times", e, failed, it.itemId);
         }
       });
     }
@@ -1594,8 +1595,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         try {
           await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted });
         } catch (e) {
-          toast.error(`Couldn't update: ${errorMessage(e)}`);
-          logFailure("history", "set an item counted", e, item.itemId);
+          reportEditFailure("history", "set an item counted", e, "Couldn't update", item.itemId);
         }
       });
     }
@@ -1642,7 +1642,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}
           onRebuild={() => void oneAtATime(rebuildFromRaw)}
-          onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
+          onDelete={() => void oneAtATime(() => deleteService(det.serviceKey, det.planTitle ?? det.serviceKey))}
           onResetPacing={() => void oneAtATime(doResetPacing)}
           busy={busy}
         />
