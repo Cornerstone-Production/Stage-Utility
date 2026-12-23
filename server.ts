@@ -136,8 +136,10 @@ await configSnapshot.checkOnDisk().catch((err) => console.error("[config-snapsho
 
 // Rows the last shutdown could not confirm written, kept beside the archive:
 // written into their services' files before anything records into them. Says
-// on [archive] lines what it wrote and what it could not; the server starts either way.
-await sampleArchive.recoverExitRows();
+// on [archive] lines what it wrote and what it could not; the server starts either
+// way, which is why a failure of the recovery itself is logged here, as the
+// config check's is above.
+await sampleArchive.recoverExitRows().catch((err) => console.error("[archive] recovering the rows left from the last shutdown failed:", scrubError(err)));
 
 console.log("[server] initialising services...");
 await streamStartStore.init();

@@ -92,6 +92,7 @@ bound, so a step that does not finish is named on `/log` and the next one runs:
    (`[server] stopping the services did not finish within … s; exiting without
    it`).
 4. The baptism timer's last save, up to 1.5 seconds.
+5. Rows the archive still has not written are kept for the next start (below).
 
 So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
 `main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
@@ -104,9 +105,9 @@ the next start ([What it keeps](../data-archive.md#what-it-keeps)).
 
 A service manager that stops the server waits before it kills it: systemd 90
 seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),
-launchd a system-defined `ExitTimeOut`, documented as 20 seconds (the
-Homebrew service and the one-line macOS install set none). Both are longer than
-the way out. A Windows update ends the server with `Stop-Process -Force`, which
+launchd its default `ExitTimeOut` (the Homebrew service and the one-line macOS
+install set none), which `man launchd.plist` calls system-defined and which is
+usually given as 20 seconds. Both are longer than the way out. A Windows update ends the server with `Stop-Process -Force`, which
 gives it no chance to run any of this: what has not reached the disk is lost.
 
 ## Where your data lives

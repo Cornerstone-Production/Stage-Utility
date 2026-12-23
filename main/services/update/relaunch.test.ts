@@ -333,6 +333,8 @@ describe("a crash loop at boot backs off", () => {
         uptimeSec: 3,
         now: at,
         warn: quiet,
+        // The way out has its own tests (shutdown.test.ts); here only the streak.
+        settle: async () => {},
         exit: (c) => void exited.push(c),
       });
       return { spawned, exited };
@@ -363,6 +365,7 @@ describe("a crash loop at boot backs off", () => {
       },
       log: { log: () => {}, error: () => {} },
       warn: { warn: (m: string) => void warned.push(m) },
+      settle: async () => {},
       exit: (c) => void exited.push(c),
     });
     assert.match(prep.failure ?? "", /the relaunch could not be arranged \(spawn E2BIG\)/);

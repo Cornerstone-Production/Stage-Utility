@@ -148,17 +148,26 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     assert.ok(r.ms < EXIT_BOUND_MS + 500, `the way out took ${r.ms} ms:\n${r.out}`);
   });
 
+  test("writes the held rows when stop() throws, names it, and exits", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_STOP: "throw", CHILD_HOLD_WAIT_MS: "200" });
+    assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost behind a stop() that threw:\n${r.out}`);
+    assert.match(r.out, /\[server\] stopping the services failed on the way out: Error: a stop that fails on purpose/, r.out);
+    assert.match(r.out, /\[server\] shutdown complete in \d+(\.\d)? s; not finished: stopping the services/, r.out);
+    assert.equal(r.code, 0, r.out);
+  });
+
   // The updater's restart, an operator's restart and a config restore leave
   // through exitForRestart: the same way out, the same slow disk.
-  test("a restart writes every held row on a slow disk before it exits", async (t) => {
-    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "restart" }, "SIGUSR2");
+  test("a restart stops the services and writes every held row on a slow disk before it exits", async (t) => {
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "restart", CHILD_HOLD_WAIT_MS: "200" }, "SIGUSR2");
     assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a restart:\n${r.out}`);
+    assert.match(r.out, /STOP CALLED/, `a restart did not stop the services:\n${r.out}`);
     assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
     assert.equal(r.code, 0, r.out);
   });
 
   test("a crash writes every held row on a slow disk before it exits 1", async (t) => {
-    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash" }, "SIGUSR2");
+    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "crash", CHILD_HOLD_WAIT_MS: "200" }, "SIGUSR2");
     assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost on a crash:\n${r.out}`);
     assert.match(r.out, /\[server\] uncaught exception/, r.out);
     assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);

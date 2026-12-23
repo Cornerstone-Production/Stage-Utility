@@ -419,6 +419,27 @@ test("on the way out with nothing held, a slow write is waited for and nothing i
   assert.deepEqual(await values(B), ["81"]);
 });
 
+// A merge or import that takes a folder after the way out has begun keeps the
+// rows recorded for it in memory: they are not on disk, and the way out says so
+// and keeps them (keepUnwritten) rather than counting them written.
+test("on the way out, rows parked by a hold taken after it began are reported unwritten", { timeout: 30_000 }, async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const B = "exit-late-hold";
+  const g = gate();
+  t.after(() => g.open()); // let the hold go, so no later flush waits on it
+  const settling = sampleArchive.settleForExit();
+  const merging = sampleArchive.withHold([folderOf(B)], () => g.opened).catch(() => undefined);
+  t.after(() => merging);
+  att(B, 91);
+  const report = await settling;
+  assert.deepEqual([report.unwrittenRows, report.unwritten], [1, [{ folder: folderOf(B), rows: 1 }]], lines.join("\n"));
+  assert.match(lines.join("\n"), /not confirmed written after \d+(\.\d)? s: a merge or import that began on the way out holds them: 2026-09-13_exit-late-hold \(1\)\./);
+  const kept = sampleArchive.keepUnwritten();
+  assert.deepEqual(kept, { rows: 1, kept: true });
+  assert.match(await fsp.readFile(keptFile(), "utf8"), /"row":\["[^"]+",91,91,91\]/);
+  await fsp.rm(keptFile());
+});
+
 // The rows a way out could not write, kept in exitRowsFile, are written on the
 // next start, and recovering is safe to run again: a row already on disk (a
 // write the last process did not see land, or a recovery cut short) is not

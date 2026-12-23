@@ -150,8 +150,11 @@ cannot be written yet leaves the file for the start after; a line that does not
 read (a write the exit cut off) leaves it renamed
 `archive-exit-rows.unreadable-<time>.jsonl`, never deleted, with an `[archive]`
 line naming it. The file is not part of the archive, so an archive export taken
-while it is still waiting does not have those rows; on a disk that does not
-answer at all, keeping them can fail too, and the line says they are lost.
+while it is still waiting does not have those rows. Keeping them is the last
+thing before the exit: if the disk refuses that write too, a line says the rows
+are lost; on a disk that hangs rather than refusing, that write hangs as the
+others did, and the process ends when the disk answers or its service manager
+kills it.
 
 About 0.45 MB per service, roughly 47 MB a year at two services a week. There is
 no automatic pruning.
