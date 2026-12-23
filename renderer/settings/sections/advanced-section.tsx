@@ -610,7 +610,8 @@ export function UpdatesPanel({
                       `Last update failed${s?.lastResult?.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.`
                     )}
                     {/* An unfinished run left no result: no reason of its own to show. */}
-                    {!s?.failedUpdate?.unfinished && s?.lastResult?.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                    {/* The reason is the failed run's own: a later run that named no release writes the latest result. */}
+                    {!s?.failedUpdate?.unfinished && s?.lastResult?.log && (!s.failedUpdate || s.failedUpdate.failedAt === s.lastResult.finishedAt) ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
                   </span>
                   {s?.failedUpdate ? (
                     <button

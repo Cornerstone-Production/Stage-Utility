@@ -463,6 +463,13 @@ describe("after a failed update", () => {
     await eventually(() => assert.deepEqual(applied, [undefined]));
   });
 
+  // A later run that named no release (a track switch whose tags could not be read)
+  // wrote the latest result: its reason is not the failed release's.
+  test("does not give a later run's reason as the failed release's", async () => {
+    await mount({ ...failed, lastResult: { ok: false, finishedAt: "2020-01-02T04:00:00.000Z", log: "[update] git fetch failed (offline?)" } });
+    assert.match(notice().textContent ?? "", /^The update to v9\.9\.10 failed \(.+\); still running v9\.9\.9\.$/);
+  });
+
   test("after a restart onto the half-installed release, Try again is still offered", async () => {
     // HEAD and package.json name the release that failed, so nothing counts as behind.
     await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0 });
