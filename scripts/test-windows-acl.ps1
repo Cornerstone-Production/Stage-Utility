@@ -1193,7 +1193,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
     Start-Sleep -Milliseconds 50
     continue
   }
-  if (-not $label) { $label = [IO.File]::ReadAllText($Phase).Trim(); $seen = @{}; $round = 0; if ($label -like 'b*') { Start-Sleep -Seconds 8 } }  # TEMPORARY RED PROOF
+  if (-not $label) { $label = [IO.File]::ReadAllText($Phase).Trim(); $seen = @{}; $round = 0 }
   if (-not (Test-Path -LiteralPath $StateDir)) {
     try { [void][IO.Directory]::CreateDirectory($StateDir); Note 'made the state folder' } catch { Note "make the state folder: $(Why $_)" }
   }
@@ -1209,7 +1209,7 @@ while (-not (Test-Path -LiteralPath $Stop) -and (Get-Date) -lt $end) {
     Note 'read the token'
   } catch { Note "token: $(Why $_)" }
   $round++
-  if ($label -notlike 'r*') { try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { } }  # TEMPORARY RED PROOF
+  try { [IO.File]::WriteAllText($Rounds, "$label $round") } catch { }
 }
 [void](Append 'stopped')
 '@)
