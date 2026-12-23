@@ -1437,7 +1437,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }))) return;
       if (!stillOn(source, "Merge")) return;
       try {
-        const reply = await invoke<{ itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        const merged = await invoke<{ readersNotTold?: string[]; itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
         setMergingFor(closeFor(source));
         setMergeTarget("");
         setSelectedKey(tgt.serviceKey); // jump to the record we merged into
@@ -1451,19 +1451,27 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
-        // The server logs which; the operator is told that, and how many, and whose.
+        // Corrections the merge did not keep: the server logs which; the
+        // operator is told how many, and whose.
         const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
-        const notApplied = count(reply?.itemTimeEditsDropped);
-        const removed = count(reply?.ownItemTimeEditsDropped);
-        const said: string[] = [];
+        const notApplied = count(merged.itemTimeEditsDropped);
+        const removed = count(merged.ownItemTimeEditsDropped);
+        const lost: string[] = [];
         if (notApplied) {
-          said.push(`${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ${notApplied === 1 ? "was" : "were"} not applied`);
+          lost.push(`${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ${notApplied === 1 ? "was" : "were"} not applied`);
         }
         if (removed) {
-          said.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
+          lost.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
         }
-        if (said.length === 0) toast.success("Merged");
-        else toast.info(`Merged. ${said.join(", and ")}; see the log.`);
+        const corrections = lost.length ? `${lost.join(", and ")}; see the log.` : "";
+        // Rows a hold kept back were written, but a page that shows them (the
+        // Baptisms lane) was not told: the merge is done, that page is stale.
+        // That sentence comes first, as the one to act on now; the corrections after it.
+        if ((merged.readersNotTold?.length ?? 0) > 0) {
+          const stale = "Merged, but a page showing this service may be out of date until it is reloaded. The server log says which.";
+          toast.error(corrections ? `${stale} Also, ${corrections}` : stale);
+        } else if (corrections) toast.info(`Merged. ${corrections}`);
+        else toast.success("Merged");
       } catch (e) {
         reportEditFailure("history", "merge services", e, "Merge failed");
       }

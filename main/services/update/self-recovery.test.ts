@@ -1,8 +1,9 @@
 // A "restart" that nothing comes back from.
 //
-// Every restart in this app is exit(0) plus a service manager. On an install we
-// did not set up there is no service manager, so a config restore applied every
-// file, answered `{ ok: true, restarting: true }`, exited zero, and stopped. The
+// Every restart in this app exits with the code it asks for (0 for a restart,
+// 1 for a crash; shutdown.ts exitAfterWayOut) and relies on a service manager
+// to start it again. On an install we did not set up there is no service
+// manager, so a config restore applied every file, answered `{ ok: true, restarting: true }`, exited zero, and stopped. The
 // log ended mid-sentence with no error, so it read as a crash. It was not a
 // crash — nothing was watching.
 //
@@ -21,7 +22,8 @@ const BARE: NodeJS.ProcessEnv = {};
 
 describe("does anything start us again", () => {
   it("yes for the installs we set up ourselves", () => {
-    // tarball = systemd Restart=always (Linux), NSSM (Windows), launchd (macOS).
+    // tarball = systemd Restart=always (Linux), a scheduled task (Windows;
+    // install.ps1), launchd (macOS).
     // homebrew = launchd.
     assert.equal(selfRecovers("tarball", BARE), true);
     assert.equal(selfRecovers("homebrew", BARE), true);

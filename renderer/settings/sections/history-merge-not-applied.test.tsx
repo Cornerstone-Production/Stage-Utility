@@ -60,7 +60,7 @@ after(() => unmountAndTeardown(cleanup, teardown));
 describe("what a History merge says when it is done", () => {
   let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
   const said: string[] = [];
-  const real = { success: toast.success, info: toast.info };
+  const real = { success: toast.success, info: toast.info, error: toast.error };
 
   before(async () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
@@ -73,11 +73,13 @@ describe("what a History merge says when it is done", () => {
   after(() => {
     toast.success = real.success;
     toast.info = real.info;
+    toast.error = real.error;
   });
 
   async function mergeTheEarlyServiceIn(): Promise<void> {
     toast.success = (m: string) => void said.push(`success ${m}`);
     toast.info = (m: string) => void said.push(`info ${m}`);
+    toast.error = (m: string) => void said.push(`error ${m}`);
     const view = render(React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)));
     for (let i = 0; i < 3; i++) await settle();
     const text = (el: Element) => el.textContent ?? "";
@@ -121,6 +123,22 @@ describe("what a History merge says when it is done", () => {
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; see the log."]);
+  });
+
+  test("a reader that could not be told comes first, the corrections after it, in one toast", async (t) => {
+    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [] });
+    t.after(() => cleanup());
+    await mergeTheEarlyServiceIn();
+    assert.deepEqual(said, [
+      'error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which. Also, 1 time correction from "Early Service" was not applied; see the log.',
+    ]);
+  });
+
+  test("a reader that could not be told, alone, is the whole toast", async (t) => {
+    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] });
+    t.after(() => cleanup());
+    await mergeTheEarlyServiceIn();
+    assert.deepEqual(said, ["error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which."]);
   });
 
   test("and both, when both happened", async (t) => {

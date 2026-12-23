@@ -1364,6 +1364,10 @@ export interface MergeOutcome {
    *  names no run in it, or one that no longer fits it (the merge closed or
    *  moved its window). Same shape. */
   ownItemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  /** Readers that could not be told of rows written once the merge let them
+   *  through, as `<folder> (<source>)`, each on an [archive] line. The merge
+   *  itself is done; a page showing the service may be out of date until reloaded. */
+  readersNotTold: string[];
 }
 
 /** A merge that stopped part-way (500). `outcome` is what landed before
@@ -1493,15 +1497,17 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
   // while it runs waits, and lands (the source's in the target) once it ends.
   // And no recorder resumes either while it runs: one that did saved the
   // source back after the merge removed it (see whileMerging).
+  const readersNotTold: string[] = [];
   return whileMerging(
     [sourceKey, targetKey],
-    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity), { startBy }),
+    () => sampleArchive.withHold(folders, () => mergeHeld(sourceKey, targetKey, targetIdentity, readersNotTold), { startBy, notTold: readersNotTold }),
     startBy,
   );
 });
 
-async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity): Promise<MergeOutcome> {
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] };
+async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity, readersNotTold: string[]): Promise<MergeOutcome> {
+  // Filled by the hold as it lets rows through (withHold's notTold).
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
