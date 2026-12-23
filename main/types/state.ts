@@ -321,7 +321,7 @@ export interface UpdateStatus {
   trackSource?: "git" | "formula" | "recorded" | "version" | "unknown";
   /** Selectable update tracks (git branches) the operator can switch between. */
   tracks: string[];
-  /** App version from package.json. */
+  /** The version this process is running (package.json or VERSION as it was at start-up). */
   version: string;
   /** Short SHA + ISO commit date of the running checkout. */
   currentSha: string | null;
