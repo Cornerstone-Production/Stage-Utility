@@ -366,7 +366,6 @@ function checkBackground(raw: unknown, i: number): Background {
 // ── Items ────────────────────────────────────────────────────────────────
 // stageplot-items.ts: pure, so the editor's clipboard holds a copy to the same check.
 
-
 /**
  * `items` fitted to a plot `height` units high (fitToHeight, which the editor
  * uses too), with how many moved; the list itself when none did. Used when a
