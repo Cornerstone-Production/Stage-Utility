@@ -3645,7 +3645,9 @@ export class StageController {
     // Dated only once every entry has passed: datedTarget logs an undated
     // override, and a save that is then refused wrote none.
     await slotsStore.saveMany(writes.map((w) => ({ ...w, target: this.datedTarget(w.target) })));
-    for (const w of writes) this.rawSlotsByBoard.delete(w.boardId);
+    // Each board saved is read again, as a slot edit's is: a load already out
+    // read it before this save, and began earlier, so this read wins over it.
+    for (const w of writes) await this.loadBoard(w.boardId);
     await this.loadShownBoards();
     const saved = writes.map((w) => [this.describeBoard(w.boardId), describeSlotsTarget(w.target)].join(" ")).join(", ");
     console.log(`[boards] saved ${scrub(writes.length)} board layout(s): ${scrub(saved)}`);
