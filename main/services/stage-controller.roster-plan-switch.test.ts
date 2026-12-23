@@ -453,3 +453,68 @@ describe("two quick picks, A then B", () => {
     await assertBShown("plan A's roster read finished after the pick of plan B");
   });
 });
+
+describe("a save of several boards while the plan moves", () => {
+  // The decided rule for a board that names no plan: the plan followed when the
+  // save ARRIVED, the one the page was showing. Were it the plan followed when
+  // the write lands, UNTARGETED_PLAN below would be B; nothing else changes.
+  const UNTARGETED_PLAN = A;
+
+  it("saves every board that names no plan under one plan, the one followed when it arrived", async () => {
+    const { slotsStore } = await import("./slots-store.js");
+    const second = (await stageController.createView("Stage right", "slots")).views.at(-1)!;
+    const first = stageController.getState().views.find((v) => v.id === viewId)!;
+    const C = "2003";
+    // The middle board names plan C: checking it reads Planning Center, held,
+    // and the operator moves from plan A to plan B meanwhile.
+    let releaseC!: () => void;
+    const cHeld = new Promise<void>((r) => (releaseC = r));
+    let cAsked!: () => void;
+    const cOut = new Promise<void>((r) => (cAsked = r));
+    let holdNext = true;
+    pco.listUpcomingPlans = async () => {
+      if (holdNext) {
+        holdNext = false;
+        cAsked();
+        await cHeld;
+      }
+      return [plan(A), plan(B), plan(C)];
+    };
+    try {
+      const saving = stageController.saveBoards([
+        { boardId: first.boardId!, slots: [{ ...VOCALS, id: "u1", channel: "11" } as Slot] },
+        { boardId: second.boardId!, slots: [{ ...VOCALS, id: "c1", channel: "33" } as Slot], target: { kind: "plan", planId: C, serviceTypeId: TYPE } },
+        { boardId: second.boardId!, slots: [{ ...VOCALS, id: "u2", channel: "22" } as Slot] },
+      ]);
+      await within(cOut, "plan C's check");
+      answered.set(B, [PERSON_B]);
+      await within(stageController.setPlan(B), "the pick of plan B");
+      releaseC();
+      await within(saving, "the save");
+      const channels = async (boardId: string, planId: string) => (await slotsStore.getOverride(boardId, planId))?.slots.map((s) => s.channel) ?? null;
+      const saved = {
+        firstUnderA: await channels(first.boardId!, A),
+        firstUnderB: await channels(first.boardId!, B),
+        secondUnderA: await channels(second.boardId!, A),
+        secondUnderB: await channels(second.boardId!, B),
+        secondUnderC: await channels(second.boardId!, C),
+      };
+      const there = UNTARGETED_PLAN === A ? ["11"] : null;
+      const elsewhere = UNTARGETED_PLAN === A ? null : ["11"];
+      assert.deepEqual(
+        saved,
+        {
+          firstUnderA: there,
+          firstUnderB: elsewhere,
+          secondUnderA: there && ["22"],
+          secondUnderB: elsewhere && ["22"],
+          secondUnderC: ["33"],
+        },
+        `the boards that name no plan were saved under ${JSON.stringify(saved)}`,
+      );
+    } finally {
+      pco.listUpcomingPlans = async () => [plan(A), plan(B)];
+      await stageController.deleteView(second.id);
+    }
+  });
+});

@@ -3528,10 +3528,15 @@ export class StageController {
    * board it is about, so the page can point at it.
    */
   saveBoards(entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[]): Promise<StageState> {
-    return this.boardWrites.enqueue(() => this.saveBoardsNow(entries));
+    // Read as the request arrives, before it waits behind another write.
+    const arrived = this.defaultSlotsTarget();
+    return this.boardWrites.enqueue(() => this.saveBoardsNow(entries, arrived));
   }
 
-  private async saveBoardsNow(entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[]): Promise<StageState> {
+  private async saveBoardsNow(
+    entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[],
+    arrived: SlotsTarget | null,
+  ): Promise<StageState> {
     const writes: SlotsWrite[] = [];
     const seen = new Set<string>();
     const refuse = (boardId: string, err: unknown): never => {
@@ -3541,12 +3546,25 @@ export class StageController {
       if (err instanceof SlotsNotFoundError) throw new SlotsNotFoundError(`Board "${name}": ${msg}`, err.status);
       throw err;
     };
+    // Every board, and every plan a board names, first: a plan is checked with
+    // Planning Center, and the plan followed can move while it is.
     for (const e of entries) {
       try {
         this.boardFor("board", e.boardId);
-        const target = e.target ?? this.defaultSlotsTarget();
+        if (e.target) await this.assertTargetPlanBelongs(e.target);
+      } catch (err) {
+        refuse(e.boardId, err);
+      }
+    }
+    // Where a board that names no plan is saved, worked out ONCE for the whole
+    // save, so its boards never split across two plans: the plan followed when
+    // the save arrived, which is the one the page was showing. (For the plan
+    // followed when the write lands instead, this is this.defaultSlotsTarget().)
+    const untargeted = arrived;
+    for (const e of entries) {
+      try {
+        const target = e.target ?? untargeted;
         if (!target) throw new SlotsNotFoundError("No service type is selected, so there is nowhere to save it.", 400);
-        await this.assertTargetPlanBelongs(target);
         const key = `${e.boardId}\u0000${describeSlotsTarget(target)}`;
         if (seen.has(key)) throw new SlotsNotFoundError(`It is in this save twice for ${describeSlotsTarget(target)}.`, 400);
         seen.add(key);
