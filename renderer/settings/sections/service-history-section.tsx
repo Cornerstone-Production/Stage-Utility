@@ -1179,8 +1179,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // this row is attendance-only, it would otherwise resurrect itself the
     // instant `rows` recomputes, from an attList entry nothing ever cleared.
     setAttList((prev) => prev.filter((a) => a.serviceKey !== key));
-    const wasSelected = selectedKey === key;
-    if (wasSelected) setSelectedKey(null);
+    // The selection is left only once the delete has succeeded, so a refusal has
+    // nothing to undo: no second navigation, no entry added to Back, and no
+    // pulling the operator off a service they opened while this was out.
     try {
       await invoke("serviceTimeline:delete", { serviceKey: key });
     } catch (e) {
@@ -1195,14 +1196,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       if (att && !announced.has(ATTENDANCE_REMOVED_CHANNEL)) {
         setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
       }
-      // A refusal leaves the operator where they were: the page left the service
-      // above, optimistically, and nothing was deleted to leave it for.
-      if (reportEditFailure("history", "delete a recording", e, "Couldn't delete that recording", key) && wasSelected) {
-        setSelectedKey(key);
-      }
+      // A refusal leaves the operator where they are. A real failure shows the
+      // list, as it always has, but only for an operator still on this service.
+      const refused = reportEditFailure("history", "delete a recording", e, "Couldn't delete that recording", key);
+      if (!refused && selectedKeyRef.current === key) setSelectedKey(null);
+      return;
     } finally {
       for (const off of offs) off();
     }
+    if (selectedKeyRef.current === key) setSelectedKey(null);
   }
 
   if (list === null) {
@@ -1628,7 +1630,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}
           onRebuild={() => void oneAtATime(rebuildFromRaw)}
-          onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
+          onDelete={() => void oneAtATime(() => deleteService(det.serviceKey, det.planTitle ?? det.serviceKey))}
           onResetPacing={() => void oneAtATime(doResetPacing)}
           busy={busy}
         />
