@@ -138,9 +138,9 @@ export function isServiceLive(serviceKey: string): boolean {
  * Why a recording that is still open has had no tick, and what an edit of it is
  * told. The recorders tick only when the controller's fetchLive returns a
  * reading, so the reason is read from the same tests (liveFeedState); the first
- * three say how it clears, and none offers a restart: after a restart History
- * allows the edit, and a service still running in Planning Center then records
- * as a new recording (see the docs).
+ * three say how it clears and do not offer a restart; the last says to restart:
+ * after a restart History allows the edit, and a service still running in
+ * Planning Center then records as a new recording (see the docs).
  */
 export const STILL_RECORDING = {
   "pco-off":

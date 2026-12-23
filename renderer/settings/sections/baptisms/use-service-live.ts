@@ -39,10 +39,11 @@ export interface LiveCheck {
 
 /**
  * Whether `serviceKey` is being recorded right now, answered by the SERVER —
- * `GET /api/history/live`, which shares `assertNotLive`'s own expression, so
- * the ROUTE and the refusal can never disagree with each other. This hook's
- * OWN cached copy of that answer can still be stale for as long as it takes
- * to ask again: a network round trip has latency, and a push is only ever a
+ * `GET /api/history/live`, which shares `assertNotLive`'s own expression for a
+ * service that is ticking. A record left open with no tick lately reads
+ * `live: false` here yet is still refused, with its own code (`recording-open`).
+ * This hook's OWN cached copy of that answer can still be stale for as long as
+ * it takes to ask again: a network round trip has latency, and a push is only ever a
  * HINT that something changed, not an answer about this one key.
  *
  * Re-asked on mount, on every `serviceKey` change, and on every LIVE (never
