@@ -56,6 +56,12 @@ afterEach(() => {
 });
 
 describe("the update-notice routes What's new uses", () => {
+  it("GET notices drops a notice for a version that is not running", async () => {
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: { ...notice, version: "v999.0.0" }, releaseNotes: null });
+    assert.equal(await notices(), null, "the dialog would say Updated to a version that is not running");
+    assert.equal((await updateNoticesStore.load()).justUpdated, null);
+  });
+
   it("POST dismiss answers 200, clears the notice and leaves its notes for the read", async () => {
     await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null });
     const dismissed = await callRoute(systemRoutes, "/api/update/notices/dismiss", { method: "POST", body: {} });

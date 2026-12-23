@@ -23,6 +23,7 @@ import { DEFAULT_DISPLAY_WIDTH_IN, showLabel } from "./board-dialogs";
 import { useBoardPreview } from "./use-board-preview";
 import { displayWidthOf, type MicSlots, type ShowTarget } from "./use-mic-slots";
 import { QUIET_LINK } from "../../lib/link-classes";
+import { useMenuEditorFocus } from "../../lib/use-menu-editor-focus";
 
 export interface BoardDialogs {
   copyFrom: (board: SlotBoardDTO) => void;
@@ -62,12 +63,14 @@ function BoardMenu({
   targets,
   dialogs,
   onRename,
+  onCloseAutoFocus,
 }: {
   mic: MicSlots;
   board: SlotBoardDTO;
   targets: ShowTarget[];
   dialogs: BoardDialogs;
   onRename: () => void;
+  onCloseAutoFocus: (e: Event) => void;
 }) {
   const t = mic.targetsById.get(board.id);
   const canRevert = mic.side === "plan" && t?.overrideSlots != null;
@@ -82,7 +85,7 @@ function BoardMenu({
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" className={menuContent()}>
+        <DropdownMenu.Content align="end" className={menuContent()} onCloseAutoFocus={onCloseAutoFocus}>
           <DropdownMenu.Item className={MENU_ITEM} onSelect={onRename}>Rename</DropdownMenu.Item>
           <DropdownMenu.Item className={MENU_ITEM} onSelect={() => void mic.duplicateBoard(board.id)}>Duplicate board</DropdownMenu.Item>
           <DropdownMenu.Sub>
@@ -181,6 +184,7 @@ export function BoardSection({
   const preview = useBoardPreview(slots, target, mic.liveDevices);
   useEffect(() => onResolved(board.id, preview.resolved), [board.id, preview.resolved, onResolved]);
   const [renaming, setRenaming] = useState(!!startRenaming);
+  const { field: nameField, opens: opensName, onCloseAutoFocus: onMenuClosed } = useMenuEditorFocus();
   const name = useNameDraft(board.name, (renamed) => void mic.renameBoard(board.id, renamed));
   const ref = useRef<HTMLElement>(null);
 
@@ -234,6 +238,7 @@ export function BoardSection({
       <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-3.5 py-2.5">
         {renaming ? (
           <Input
+            ref={nameField}
             value={name.draft}
             autoFocus
             aria-label={`Rename ${board.name}`}
@@ -267,7 +272,7 @@ export function BoardSection({
           <PlusIcon className="size-3.5 text-fg-muted" />
           Spacer
         </Button>
-        <BoardMenu mic={mic} board={board} targets={targets} dialogs={dialogs} onRename={() => { name.setDraft(board.name); setRenaming(true); }} />
+        <BoardMenu mic={mic} board={board} targets={targets} dialogs={dialogs} onRename={opensName(() => { name.setDraft(board.name); setRenaming(true); })} onCloseAutoFocus={onMenuClosed} />
       </div>
       {failed && <ErrorNote className="m-3">{failed}</ErrorNote>}
 

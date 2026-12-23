@@ -4056,6 +4056,7 @@ export class StageController {
         this.updateOwed = null;
         if (decision.late) console.log("[stage-controller] auto-update applying late: what held it at its scheduled time is over");
         else console.log("[stage-controller] auto-update window — applying update");
+        this.sayRecordOpen("The scheduled auto-update");
         // auto-install applies the build but leaves the restart to the operator,
         // so an update can land on Saturday and be taken on Monday.
         await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install" });
@@ -6899,8 +6900,12 @@ export class StageController {
     throw new Error("the service activity check is not wired (service-activity.ts was never loaded)");
   };
 
-  setServiceActivitySource(source: () => ServiceActivity): void {
+  /** Says the update lock let an update through with a record still open (service-activity.ts sayRecordOpen), wired with the source. */
+  private sayRecordOpen: (action: string) => void = () => {};
+
+  setServiceActivitySource(source: () => ServiceActivity, sayRecordOpen: (action: string) => void): void {
     this.serviceActivity = source;
+    this.sayRecordOpen = sayRecordOpen;
   }
 
   /** A board's column width: its own, or, on a boot still running on the shapes

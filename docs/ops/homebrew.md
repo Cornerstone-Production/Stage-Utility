@@ -132,6 +132,11 @@ session and may bootstrap into it. A `post_install` hook in the formula cannot â
 it runs detached and launchd refuses with `5: Input/output error` â€” which is why
 the terminal path needs the extra step and this one does not.
 
+A Homebrew update checks the [update lock](updates-and-logs.md#the-update-lock)
+when it starts. The restart at the end is not held, because brew has already
+stopped the service and refusing would leave the server down, so if a service
+starts while a Homebrew upgrade is running, the server still restarts at the end of the upgrade.
+
 Switching tracks swaps which formula is installed, because brew has no notion of
 a channel within one formula:
 

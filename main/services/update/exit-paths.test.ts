@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { scanSource } from "../fixtures/ast-scan.js";
+import { SourceProgram, scanSource, sourceFiles as shippedFiles } from "../fixtures/ast-scan.js";
 
 // Every way this process can end, enumerated.
 //
@@ -36,10 +36,10 @@ const REPO = path.join(HERE, "..", "..", "..");
  * me, or am I expecting it to bring me back?"
  */
 const ALLOWED_DIRECT_EXITS: Record<string, string> = {
-  "main/services/update/relaunch.ts":
-    "inside exitForRestart itself — the sanctioned exit, which spawns the kickstart first",
   "main/services/shutdown.ts":
     "SIGTERM/SIGINT shutdown (server.ts registers it) — the service manager is stopping us on purpose, so a kickstart would fight it",
+  "main/services/update/relaunch.ts":
+    "inside exitForRestart itself — the sanctioned exit, which spawns the kickstart first",
 };
 
 /** Every shipped .ts under main/, plus server.ts. Tests excluded. */
@@ -105,6 +105,102 @@ describe("process exit paths", () => {
     ];
     for (const rel of callers) {
       assert.ok(callsTo(rel, "exitForRestart").length > 0, `${rel} must restart through exitForRestart()`);
+    }
+  });
+});
+
+// Every reference to a member or function that restarts this server, or starts an
+// update or restore that ends in one, found by the type checker, which binds a
+// name to its declaration: an `as` import, a method read off any instance, a
+// string key (`updater["restart"]()`) and a destructured name
+// (`const { restart } = updater`) are all seen. A reference that is not itself a
+// call (`const go = updater.restart`, `.bind`, that destructuring) is listed as
+// "(not called)" and so needs a line here too. The exitForRestart entries are what
+// holds each restart path to going through it. The update lock is the question each
+// must answer first (service-activity.ts restartLock); a route answers it with
+// lockAllows, which update-lock-route.test.ts drives for each. A reference not in
+// this list fails here until it is listed with how the lock holds it, or why it
+// need not.
+//
+// Not seen, whatever is written: the updater handed to a parameter typed
+// structurally (`{ restart(): unknown }`) and called there, which names no
+// reference to the member; and an element access by a key that is not one string.
+//
+// Proven red: deleting `lockAllows(...)` from the restart route, keeping the call
+// and dropping its answer, or moving `if (!lockAllows(...)) return` into a nested
+// block, fails the second test; a new `updater.restart()` anywhere, a config
+// restore's exitForRestart swapped for a bare timed exit, and a new route calling
+// `updater["restart"]()` or a destructured `restart`, fail the first.
+const RESTART_CALLS = [
+  // Restoring a recall goes through apply; reached only from the recall route below.
+  "main/services/config-snapshot.ts:recall ConfigSnapshotService.apply",
+  // The five routes: each behind lockAllows in its own block (checked below).
+  "main/services/routes/system-routes.ts:systemRoutes ConfigSnapshotService.apply",
+  "main/services/routes/system-routes.ts:systemRoutes ConfigSnapshotService.recall",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.applyUpdate",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.restart",
+  "main/services/routes/system-routes.ts:systemRoutes Updater.switchTrack",
+  "main/services/routes/system-routes.ts:systemRoutes exitForRestart",
+  "main/services/routes/system-routes.ts:systemRoutes exitForRestart",
+  // The scheduled auto-update: shouldAutoApply holds it while restartLock is active.
+  "main/services/stage-controller.ts:updateCheckTick Updater.applyUpdate",
+  // Inside the restart the route gated.
+  "main/services/updater.ts:restart exitForRestart",
+  // Switching to the track already followed is an update, gated by the track route.
+  "main/services/updater.ts:switchTrack Updater.applyUpdate",
+  // uncaughtException: a fatal exit, not a choice.
+  "server.ts:<module> exitForRestart",
+];
+
+describe("calls that restart the server", () => {
+  const program = new SourceProgram([...shippedFiles("main"), "server.ts"]);
+  const member = (cls: ts.Symbol, name: string): ts.Symbol => {
+    const m = cls.members?.get(ts.escapeLeadingUnderscores(name));
+    if (!m) throw new Error(`${cls.name} declares no ${name}`);
+    return m;
+  };
+  const updater = program.exported("main/services/updater.ts", "Updater");
+  const snapshots = program.topLevel("main/services/config-snapshot.ts", "ConfigSnapshotService");
+  const targets: [string, ts.Symbol][] = [
+    ["exitForRestart", program.exported("main/services/update/relaunch.ts", "exitForRestart")],
+    ["Updater.restart", member(updater, "restart")],
+    ["Updater.applyUpdate", member(updater, "applyUpdate")],
+    ["Updater.switchTrack", member(updater, "switchTrack")],
+    ["ConfigSnapshotService.apply", member(snapshots, "apply")],
+    ["ConfigSnapshotService.recall", member(snapshots, "recall")],
+  ];
+  const found = targets.flatMap(([name, symbol]) => program.references(symbol).map((r) => ({ ...r, name })));
+
+  it("are exactly the listed ones", () => {
+    assert.deepEqual(
+      found.map((r) => `${r.at} ${r.name}${r.called ? "" : " (not called)"}`).sort(),
+      [...RESTART_CALLS].sort(),
+      "a call that restarts the server is not in RESTART_CALLS: hold it with the update lock (lockAllows in a route, restartLock elsewhere), then list it with how",
+    );
+  });
+
+  it("each one in a route comes after `if (!lockAllows(...)) return`, a statement of the block that holds it", () => {
+    const lockAllows = program.topLevel("main/services/routes/system-routes.ts", "lockAllows");
+    const inRoutes = found.filter((r) => r.at.startsWith("main/services/routes/"));
+    assert.ok(inRoutes.length > 0);
+    // Asked AND obeyed: a lockAllows whose answer is dropped gates nothing.
+    const refuses = (statement: ts.Statement): boolean => {
+      if (!ts.isIfStatement(statement) || !ts.isReturnStatement(statement.thenStatement)) return false;
+      const not = statement.expression;
+      return ts.isPrefixUnaryExpression(not) && not.operator === ts.SyntaxKind.ExclamationToken && ts.isCallExpression(not.operand) && program.checker.getSymbolAtLocation(not.operand.expression) === lockAllows;
+    };
+    // A check inside another block (`if (x) { if (!lockAllows(...)) return; }`) runs
+    // only sometimes, so only a statement that comes before the one holding the call,
+    // in a block around it and no further out than its function, gates it.
+    const gated = (node: ts.Node): boolean => {
+      for (let child = node; !ts.isFunctionLike(child.parent); child = child.parent) {
+        const parent = child.parent;
+        if (ts.isBlock(parent) && parent.statements.slice(0, parent.statements.indexOf(child as ts.Statement)).some(refuses)) return true;
+      }
+      return false;
+    };
+    for (const r of inRoutes) {
+      assert.ok(gated(r.node), `${r.at} ${r.name} (line ${r.node.getSourceFile().getLineAndCharacterOfPosition(r.node.pos).line + 1}) runs without "if (!lockAllows(...)) return" as a statement before it in its own block`);
     }
   });
 });
