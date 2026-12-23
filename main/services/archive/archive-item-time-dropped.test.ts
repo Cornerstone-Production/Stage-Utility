@@ -70,7 +70,10 @@ test("a correction that lost to this box's different one for the run is reported
   assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: [`${id}#0`] }]);
   const logged = droppedLines(lines);
   assert.equal(logged.length, 1, lines.join("\n"));
-  assert.ok(logged[0]!.includes("1 item time correction(s) had no run left to apply to after the merge"), logged[0]);
+  assert.ok(
+    logged[0]!.includes("1 item time correction(s) were not applied (so\\nng#0): the run was gone after the merge, or this machine has its own correction for it."),
+    logged[0],
+  );
   assert.ok(!logged[0]!.includes("\n"), "the label from the archive is scrubbed");
   assert.deepEqual((await serviceTimelineStore.get(key))!.itemTimeEdits?.map((e) => e.endedAt), [at("09:20")], "local wins");
 });
@@ -82,4 +85,5 @@ test("a correction whose run exists on neither side is reported dropped", async 
   const res = await importArchive(zip, { mode: "merge" });
   assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#7"] }]);
   assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
+  assert.ok(droppedLines(lines)[0]!.includes("(song#7)"), lines.join("\n"));
 });
