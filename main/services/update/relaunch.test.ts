@@ -19,6 +19,10 @@ import { DAEMON_LABEL, KNOWN_DAEMON_LABELS, LEGACY_DAEMON_LABELS, type DaemonLab
 import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
 import { FORMULA } from "./homebrew-strategy.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+// exitForRestart's way out reaches the baptism timer's store.
+tempDataDir("relaunch-");
 
 // The regression this guards: "restart" meant exit(0) and let the service
 // manager relaunch us — but launchd PARKS nondemand spawns ("pended nondemand
@@ -329,6 +333,8 @@ describe("a crash loop at boot backs off", () => {
         uptimeSec: 3,
         now: at,
         warn: quiet,
+        // The way out has its own tests (shutdown.test.ts); here only the streak.
+        leave: (c, _delayMs, exit) => exit(c),
         exit: (c) => void exited.push(c),
       });
       return { spawned, exited };
@@ -359,6 +365,7 @@ describe("a crash loop at boot backs off", () => {
       },
       log: { log: () => {}, error: () => {} },
       warn: { warn: (m: string) => void warned.push(m) },
+      leave: (c, _delayMs, exit) => exit(c),
       exit: (c) => void exited.push(c),
     });
     assert.match(prep.failure ?? "", /the relaunch could not be arranged \(spawn E2BIG\)/);
@@ -367,31 +374,57 @@ describe("a crash loop at boot backs off", () => {
     assert.deepEqual(exited, [0], "the exit is armed whatever the kick did");
   });
 
+  // Before shutdown.js is loaded (the next test loads it): nothing has
+  // registered the way out. The exit still happens, and a line says what it skipped.
+  it("exitForRestart with no way out registered still exits, and says so", async (t) => {
+    const said: string[] = [];
+    t.mock.method(console, "error", (...a: unknown[]) => void said.push(a.join(" ")));
+    const exited: number[] = [];
+    exitForRestart(0, 1, {
+      kind: "git",
+      platform: "linux",
+      env: {},
+      log: { log: () => {}, error: () => {} },
+      warn: quiet,
+      exit: (c) => void exited.push(c),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(exited, [1], "the exit was not armed");
+    assert.match(said.join("\n"), /^\[relaunch\] exiting without the way out: shutdown\.ts never registered it/m);
+  });
+
   // The updater's restart, a config restore and the crash path all leave through
   // here: rows a recorder queued, or a merge or import held, are written first.
-  it("exitForRestart writes the archive's last rows before it exits, by default through settleForExit", async (t) => {
+  it("exitForRestart writes the archive's last rows before it exits, by default through the way out a signal takes", async (t) => {
     const { sampleArchive } = await import("../archive/sample-archive.js");
+    await import("../shutdown.js"); // registers the way out, as server.ts's import of it does
     const order: string[] = [];
     let settled!: () => void;
     const settling = new Promise<void>((resolve) => (settled = resolve));
+    const real = sampleArchive.settleForExit.bind(sampleArchive);
     t.mock.method(sampleArchive, "settleForExit", async () => {
       order.push("settle");
       await settling;
       order.push("settled");
-      return null;
+      return real();
     });
+    let exited!: () => void;
+    const exiting = new Promise<void>((resolve) => (exited = resolve));
     exitForRestart(0, 0, {
       kind: "git",
       platform: "linux",
       env: {},
       log: { log: () => {}, error: () => {} },
       warn: quiet,
-      exit: (c) => void order.push(`exit ${c}`),
+      exit: (c) => {
+        order.push(`exit ${c}`);
+        exited();
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(order, ["settle"], "exited before the archive's rows were written");
     settled();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await exiting; // the rest of the way out (the baptism timer's save) takes its own time
     assert.deepEqual(order, ["settle", "settled", "exit 0"]);
   });
 
