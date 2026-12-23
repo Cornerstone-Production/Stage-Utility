@@ -11,7 +11,7 @@ import { invoke, type ApiError } from "../../../lib/api";
 import { toast, confirm } from "../../../components/ui";
 import { fmtDate } from "../../../main/use-baptism-state";
 import type { LiveCheck, LiveStatus } from "./use-service-live";
-import { logFailure } from "../../../lib/report-failure";
+import { logFailure, refusalSentence } from "../../../lib/report-failure";
 
 const STARTED_AGAIN = "This service started recording again — rebuild once it ends";
 
@@ -172,11 +172,13 @@ export async function runBaptismRebuild(args: {
       toast.error(STARTED_AGAIN);
       return;
     }
-    if (code === "recording-open") {
-      // Refused with a reason the operator can act on (Planning Center is off or
-      // not answering, no plan is selected, or the feed went quiet), not a
-      // failure: say the server's sentence, leave the button as it was, log nothing.
-      toast.error(errorMessage(e));
+    // Refused with a reason the operator can act on (Planning Center is off or
+    // not answering, no plan is selected, or the feed went quiet), not a
+    // failure: say the server's sentence, leave the button as it was, log
+    // nothing. The one rule History's own edits use.
+    const refusal = refusalSentence(e);
+    if (refusal !== null) {
+      toast.error(refusal);
       return;
     }
     // Not a liveness problem at all — leave the button exactly as it was

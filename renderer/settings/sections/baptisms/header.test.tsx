@@ -852,3 +852,31 @@ test("a recording-open 409 shows the server's sentence as a refusal: no 'Rebuild
     restore();
   }
 });
+
+// The refusal is the server's 409 and nothing else: the same code on a 400 is a
+// malformed reply, a failure like any other (refusalSentence is the one rule).
+test("a recording-open code on a 400 is a failure: 'Rebuild failed', one client log line", async () => {
+  const state: BaptismState = { ...IDLE, serviceKey: "svc-open-record-400" };
+  const sentence = "This service is still being recorded and Planning Center is not answering.";
+  const { view, calls, restore } = await mount(state, [], {
+    live: false,
+    rebuildStatus: 400,
+    rebuildAnswer: { error: sentence, code: "recording-open" },
+  });
+  try {
+    await clickRebuild(view.container);
+    await settle();
+    fireEvent.click(await eventually(() => {
+      const found = findButton(document.body, "Rebuild");
+      assert.ok(found, "the confirm dialog offered no Rebuild button");
+      return found;
+    }));
+    await settle();
+    await settle();
+    await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a failure toast"));
+    assert.equal(lastToast(), `Rebuild failed: ${sentence}`, "a recording-open code off a 409 was shown as a refusal");
+    assert.equal(calls.filter((c) => c.url.includes("/api/log/client")).length, 1, "the failure was not logged once");
+  } finally {
+    restore();
+  }
+});
