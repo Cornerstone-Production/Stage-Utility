@@ -680,6 +680,7 @@ export class StageController {
   // again while it was running. See scheduleGlobalReselect.
   private reselectInFlight: Promise<void> | null = null;
   private reselectAgain = false;
+  private reselectTurn = 0;
   // Which plan to follow is decided by turns. Every auto-mode scan, and every
   // operator choice (a plan picked, Next plan, a service type, a mode change),
   // takes the next number as it STARTS; each records its number here when it
@@ -2504,6 +2505,9 @@ export class StageController {
     if (this.autoAdvancedFromPlanId === planId) return this.setRolloverHeld(null);
     const retry = this.rolloverRetry?.planId === planId ? this.rolloverRetry : null;
     if (retry && Date.now() < retry.at) return this.setRolloverHeld(null);
+    // The rollover's scan is as old as the rollover: a pick made while the end
+    // is read is newer, and a scan never replaces a newer pick.
+    const turn = ++this.planTurns;
     const ended = await this.planEnd(this.state.serviceTypeId, planId);
     // The followed plan can change while its end is read. What came back is about a
     // plan no longer followed: no hold for it, no rollover off the one chosen since.
@@ -2536,7 +2540,7 @@ export class StageController {
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
     this.autoAdvancedFromPlanId = planId;
-    await this.selectGlobalNextPlan().catch((err) =>
+    await this.selectGlobalNextPlan({ turn }).catch((err) =>
       console.error("[stage-controller] auto rollover error:", scrubError(err)),
     );
     // Auto mode turned off while it scanned: nothing was applied, and the rollover
@@ -2710,15 +2714,15 @@ export class StageController {
    *
    * The scan reads Planning Center for seconds (12.7 s measured on a large
    * account), and a newer scan, an operator's pick or a mode change can land
-   * meanwhile: it takes a turn as it starts, and applies nothing once anything
-   * that started after it has applied, or auto mode is off (planTurns). The
-   * rollover starts one too: a pick while it read the ended plan's end has
-   * already stopped it (maybeAutoAdvance), and one after it began is a choice
-   * that started after the scan.
+   * meanwhile: it applies nothing once anything that started after it has
+   * applied, or auto mode is off (planTurns). A scan is as old as what caused
+   * it: the hourly timer or Refresh now (a turn taken here, as they call it),
+   * or, passed in as `turn`, the press of Auto, a change of the allowed types,
+   * or the rollover, each taken when it began, never after an await.
    */
-  async selectGlobalNextPlan(opts: { surfaceHold?: boolean } = {}): Promise<StageState> {
+  async selectGlobalNextPlan(opts: { surfaceHold?: boolean; turn?: number } = {}): Promise<StageState> {
     const acct = pcoHttp.account();
-    const turn = ++this.planTurns;
+    const turn = opts.turn ?? ++this.planTurns;
     const what = `plan scan from plan ${this.state.planId ?? "none"}`;
     const overtaken = (): boolean => {
       if (this.state.planMode !== "auto") {
@@ -2909,6 +2913,8 @@ export class StageController {
 
   async setAllowedServiceTypes(ids: string[]): Promise<StageState> {
     console.log(`[stage-controller] setAllowedServiceTypes → [${scrub(ids.join(", "))}]`);
+    // The scan this starts is as old as the change (selectGlobalNextPlan).
+    const turn = ++this.planTurns;
     await this.commitSetting({ allowedServiceTypeIds: ids });
     broadcast("settings:allowedServiceTypeIds-changed", { value: ids });
     // The switcher's plan list is BUILT from this allowlist and cached for five
@@ -2925,7 +2931,7 @@ export class StageController {
     // answer is needed to acknowledge the toggle: the new list is already
     // persisted and broadcast above, and the chosen plan arrives as its own
     // broadcast when the sweep lands.
-    if (this.state.planMode === "auto") this.scheduleGlobalReselect();
+    if (this.state.planMode === "auto") this.scheduleGlobalReselect(turn);
     return this.state;
   }
 
@@ -2937,7 +2943,9 @@ export class StageController {
    * the last one requested. Instead a sweep already running is asked to repeat
    * once when it finishes, so the final run always reflects the final selection.
    */
-  private scheduleGlobalReselect(): void {
+  private scheduleGlobalReselect(turn: number): void {
+    // The sweep asked for last is as old as what asked for it.
+    this.reselectTurn = turn;
     if (this.reselectInFlight) {
       this.reselectAgain = true;
       return;
@@ -2946,7 +2954,7 @@ export class StageController {
       try {
         do {
           this.reselectAgain = false;
-          await this.selectGlobalNextPlan();
+          await this.selectGlobalNextPlan({ turn: this.reselectTurn });
         } while (this.reselectAgain);
       } catch (err) {
         // Never throws to a caller — there isn't one. A failed sweep leaves the
@@ -2967,8 +2975,8 @@ export class StageController {
 
     // Backgrounded for the same reason as setAllowedServiceTypes: the mode change
     // itself is instant, and waiting on the PCO sweep made the Auto button appear
-    // frozen for seconds.
-    if (mode === "auto") this.scheduleGlobalReselect();
+    // frozen for seconds. The sweep is as old as the press of Auto.
+    if (mode === "auto") this.scheduleGlobalReselect(turn);
     return this.state;
   }
 
