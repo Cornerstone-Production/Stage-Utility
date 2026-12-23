@@ -1291,6 +1291,9 @@ export interface MergeOutcome {
   moved: string[];
   /** True when the raw sample archive was moved (false = no date on one side). */
   archivesMoved: boolean;
+  /** Item time corrections the merge did not apply, as `itemId#sequence`, under
+   *  the target's key: the import's field and shape. Empty when none. */
+  itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
 }
 
 /** A merge that stopped part-way (500). `outcome` is what landed before
@@ -1428,7 +1431,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
 });
 
 async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity): Promise<MergeOutcome> {
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false };
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [] };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
@@ -1471,6 +1474,9 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       await serviceTimelineStore.upsert(tgtTl);
       logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
+      if (merged.notApplied.length) {
+        outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: merged.notApplied.map((e) => `${e.itemId}#${e.sequence}`) });
+      }
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");

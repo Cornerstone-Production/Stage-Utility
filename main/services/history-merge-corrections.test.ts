@@ -68,7 +68,8 @@ describe("a History merge and the item time corrections on the two services", ()
     const lines = captureConsole(t, "log", "warn");
     await seed(target(), source([edit("song", 0, { startedAt: iso(620) })]));
 
-    await mergeServiceRecords(SRC, TGT);
+    const outcome = await mergeServiceRecords(SRC, TGT);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [], "nothing to report");
 
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.deepEqual(
@@ -112,7 +113,8 @@ describe("a History merge and the item time corrections on the two services", ()
     const lines = captureConsole(t, "log", "warn");
     await seed(target([edit("song", 1, { startedAt: iso(620) })]), source([edit("song", 0, { startedAt: iso(640) })]));
 
-    await mergeServiceRecords(SRC, TGT);
+    const outcome = await mergeServiceRecords(SRC, TGT);
+    assert.deepEqual(outcome.itemTimeEditsDropped, [{ serviceKey: TGT, runs: ["song#0"] }], "the reply names it, as the import's does");
 
     const tl = (await serviceTimelineStore.get(TGT))!;
     assert.deepEqual(tl.itemTimeEdits, [{ itemId: "song", sequence: 1, startedAt: iso(620), editedAt: iso(4000) }]);
