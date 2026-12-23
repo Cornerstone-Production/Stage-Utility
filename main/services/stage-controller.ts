@@ -1025,12 +1025,13 @@ export class StageController {
       return { views: storedViews, outputs: storedOutputs ?? [] };
     }
 
-    if (storedOutputs && storedOutputs.length > 0 && storedViews.length > 0) {
+    // A list whose every entry is kept aside reads as empty, and is no first run.
+    if ((storedOutputs?.length || settingsStore.keepsAside()) && (storedViews.length > 0 || viewsStore.keepsAside())) {
       const views = await viewsStore.update((current) => {
         const retuned = retuneEmbedFontSize(current);
         return retuned.changed > 0 ? retuned.views : current;
       });
-      return this.applySurfaceMigration(views, storedOutputs);
+      return this.applySurfaceMigration(views, storedOutputs ?? []);
     }
 
     // First run: migrate from the legacy `displays` array (or the default).

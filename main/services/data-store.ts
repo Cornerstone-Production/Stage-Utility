@@ -431,6 +431,12 @@ export class DataStore<T> {
     return this.servedDefaults;
   }
 
+  /** Whether the file last read holds entries `keep` set aside: a list that reads
+   *  as empty is not an empty one then. */
+  keepsAside(): boolean {
+    return this.kept !== undefined;
+  }
+
   /** The committed value as a copy, now, or null if nothing has read the store
    *  yet: for a mutator of another store, which cannot await, that must check
    *  against this one at the moment it writes. */

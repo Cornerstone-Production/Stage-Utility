@@ -273,6 +273,42 @@ describe("a shape inside a file that once stopped every start", { timeout: 300_0
 });
 
 /**
+ * The screens and the views are rebuilt from the legacy displays on a first run,
+ * which writes both files whole. A list whose every entry is kept aside reads as
+ * empty, and must not be taken for a first run: the views (or the screens) the
+ * operator made would be replaced by the default Display 1. Each case boots a
+ * settled install holding the operator's three views and screens, with one of
+ * the two lists all unreadable.
+ */
+describe("a list all of whose entries are kept aside is not a first run", { timeout: 300_000 }, () => {
+  const VIEWS = ["Left", "Centre", "Right"].map((name, i) => ({ id: `v${i + 1}`, name, kind: "custom", surface: "display", createdAt: "" }));
+  const SCREENS = VIEWS.map((v, i) => ({ id: `${i + 1}`, name: v.name, viewId: v.id }));
+  const CASES: [string, unknown[], unknown[]][] = [
+    ["screens with no id", VIEWS, SCREENS.map(({ id: _id, ...s }) => s)],
+    ["views with no id", VIEWS.map(({ id: _id, ...v }) => v), SCREENS],
+  ];
+  for (const [what, views, outputs] of CASES) {
+    it(`every one of the ${what}: the operator's views and screens are left as they are`, { timeout: 300_000 }, async () => {
+      const from = await settledInstall();
+      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
+      dirs.push(dir);
+      for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
+      const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
+      writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ ...settings, outputs }, null, 2));
+      writeFileSync(path.join(dir, "views.json"), JSON.stringify(views, null, 2));
+      const booted = await bootServer(dir, 120_000);
+      assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
+      // Other start-up passes may add a view (Home): every one of these stays as it was.
+      const after = (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as unknown[]).map((v) => JSON.stringify(v));
+      for (const v of views) assert.ok(after.includes(JSON.stringify(v)), `views.json lost or changed ${JSON.stringify(v)}:\n${after.join("\n")}`);
+      assert.ok(!after.some((v) => v.includes('"Display 1"')), "the first-run Display 1 was written");
+      assert.deepEqual((JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json).outputs, outputs, "the screens were rewritten");
+      assert.ok(!booted.output.includes("legacy display(s)"), "the first-run migration ran");
+    });
+  }
+});
+
+/**
  * An entry its store cannot use, beside one it can, in a list read at boot. Each
  * stopped every start (an OSC target, wireless connection or RossTalk target
  * with no config), or was dropped by the next save (a null rule, a colour that
