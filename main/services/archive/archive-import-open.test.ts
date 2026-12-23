@@ -475,6 +475,51 @@ test("the baptism sessions of a service that is not open are added in every mode
   }
 });
 
+// ── The last check before a service's first record, with no raw folder ──
+
+test("a service with no raw files in the archive that goes live before its first record is left out", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const planId = nextPlan();
+  const live = await tick(planId);
+  const records = recorded();
+  for (const r of RECORDERS) r.forget(live.key);
+  release(t, live.key);
+  const other = "st1:pOther-norawdir:t1";
+  const full = unzipSync(await archiveTakenMidService(live, other, records));
+  // The archive holds the live service's records and no raw folder for it.
+  const dir = serviceDirName(live.key, live.date);
+  for (const name of Object.keys(full)) if (name.startsWith(`archive/${dir}/`)) delete full[name];
+  const manifest = JSON.parse(new TextDecoder().decode(full["manifest.json"]!)) as { services: { serviceKey: string; dir: string | null }[] };
+  for (const s of manifest.services) if (s.serviceKey === live.key) s.dir = null;
+  full["manifest.json"] = strToU8(JSON.stringify(manifest));
+  const zip = zipSync(full);
+
+  // The other service sorts first. While its files are written, the live one starts.
+  const otherDir = serviceDirPath(other, OTHER_DATE);
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to).startsWith(otherDir + path.sep)) {
+      fired = true;
+      await tick(planId);
+      assert.equal(splRecorder.getOpenRecord()?.serviceKey, live.key, "the tick did not open the service");
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  let out: Outcome;
+  try {
+    out = await importAs(zip, "replace");
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, "the hook never fired");
+  assert.deepEqual(leftOut(out), [`${live.key} recording`]);
+  assert.deepEqual(out.replaced, [other]);
+  for (const s of STORES) assert.equal((await s.get(live.key))?.planTitle, "Local", "the live service's record was replaced");
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
