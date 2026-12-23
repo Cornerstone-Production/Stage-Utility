@@ -176,12 +176,6 @@ class WirelessManager {
     return { ms: next };
   }
 
-  /** Re-apply connections without reloading from disk (use after master toggle). */
-  async reapply(): Promise<void> {
-    console.log("[wireless] reapply");
-    await this.reconcile();
-  }
-
   // ── Public API ─────────────────────────────────────────────────────────
 
   listProviders(): IntegrationDescriptor[] {

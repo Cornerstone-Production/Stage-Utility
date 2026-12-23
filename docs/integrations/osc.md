@@ -51,8 +51,9 @@ manager uses Node's built-in `dgram` plus a hand-rolled OSC codec.
   broadcast on the `osc:feedback` channel, throttled to ~200 ms. A button binds
   to a feedback address to reflect the device's current value.
 
-The receive socket is open whether or not the OSC integration is enabled, so
-feedback arrives as soon as gear is pointed at the port.
+The OSC integration has no switch of its own: it is on while any one target is.
+The receive socket is open whether or not any target is, so feedback arrives as
+soon as gear is pointed at the port.
 
 If the feedback port cannot be bound — most often another process already
 listening on it — every enabled target reports **error**, naming the port and
