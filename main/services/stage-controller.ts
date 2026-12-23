@@ -2591,8 +2591,7 @@ export class StageController {
     this.planTurnApplied(turn, "pick");
 
     console.log(`[stage-controller] setPlan → ${scrub(id)} (${scrub(found.title)})`);
-    await this.restorePickedType(type, `setPlan ${id}`);
-    await this.applyPlan(found);
+    await this.applyPicked(type, found, `setPlan ${id}`);
     return this.state;
   }
 
@@ -2610,8 +2609,7 @@ export class StageController {
     if (plans.length === 0) {
       console.log("[stage-controller] selectNextPlan: no upcoming plans");
       this.planTurnApplied(turn, "pick");
-      await this.restorePickedType(type, "selectNextPlan");
-      await this.clearPlan();
+      await this.applyPicked(type, null, "selectNextPlan");
       return this.state;
     }
 
@@ -2628,8 +2626,7 @@ export class StageController {
     }
     console.log(`[stage-controller] selectNextPlan → ${scrub(next.id)} (${scrub(next.title)})`);
     this.planTurnApplied(turn, "pick");
-    await this.restorePickedType(type, "selectNextPlan");
-    await this.applyPlan(next);
+    await this.applyPicked(type, next, "selectNextPlan");
     return this.state;
   }
 
@@ -2640,20 +2637,22 @@ export class StageController {
   }
 
   /**
-   * A pick is a plan of the type it was looked up in. An auto-mode scan that
-   * started after the pick can move the service type while the pick reads
-   * Planning Center; the pick still wins (it applied later), so its own type is
-   * put back first, through the one type switch, then its plan: never a plan of
-   * one type followed under another. Should the plan's save fail after that, the
-   * pick's type is followed with its plan in memory and no plan on disk, which a
-   * restart reads as that type with no plan: never the other type's.
+   * Apply a pick (setPlan, Next plan): its plan, or no plan, under the service
+   * type it was looked up in. An auto-mode scan that started after the pick can
+   * move the type while the pick reads Planning Center; the pick still wins (it
+   * applied later), and brings its type back in the SAME write as its plan, with
+   * no await between the pick's last turn check and that write: a newer scan or
+   * pick landing during the loads and the save that follow finds a whole choice
+   * to supersede, never a type put back without its plan.
    */
-  private async restorePickedType(type: { id: string; name: string }, what: string): Promise<void> {
-    if (this.state.serviceTypeId === type.id) return;
-    console.log(
-      `[stage-controller] ${scrub(what)} puts back its service type ${scrub(type.id)}: a scan moved to ${scrub(this.state.serviceTypeId ?? "none")} while it read Planning Center`,
-    );
-    await this.applyServiceType(type);
+  private async applyPicked(type: { id: string; name: string }, plan: PlanDTO | null, what: string): Promise<void> {
+    if (this.state.serviceTypeId !== type.id) {
+      console.log(
+        `[stage-controller] ${scrub(what)} puts back its service type ${scrub(type.id)}: a scan moved to ${scrub(this.state.serviceTypeId ?? "none")} while it read Planning Center`,
+      );
+    }
+    if (plan) await this.applyPlan(plan, type);
+    else await this.clearPlan(type);
   }
 
   /** Whether something that started after `turn` has applied: an operator
@@ -6805,22 +6804,56 @@ export class StageController {
     await settingsStore.patch({ serviceTypeId: type.id, serviceTypeName: type.name, ...NO_PLAN });
   }
 
-  /** Follow no plan on the current type: Planning Center answered with none. */
-  private async clearPlan(): Promise<void> {
-    this.state = { ...this.state, ...NO_PLAN, lastRefreshedAt: new Date().toISOString() };
+  /** The service type fields of `type` when it is not the one followed (a pick
+   *  bringing its own type back, applyPicked), written with the plan in one go. */
+  private typeFieldsFor(type: { id: string; name: string } | undefined): { serviceTypeId?: string; serviceTypeName?: string } {
+    if (!type || type.id === this.state.serviceTypeId) return {};
+    this.teamMembers = [];
+    return { serviceTypeId: type.id, serviceTypeName: type.name };
+  }
+
+  /**
+   * Save what is followed now. A save that fails is said and handed back, not
+   * thrown here: the caller still loads, re-resolves and broadcasts what memory
+   * follows, so the displays and memory never disagree, then throws it, so the
+   * caller (and the operator, through the route) hears it failed. A restart
+   * follows what settings.json holds (docs/ops/reliability.md).
+   */
+  private async saveFollowed(fields: Parameters<typeof settingsStore.patch>[0], what: string): Promise<unknown> {
+    try {
+      await settingsStore.patch(fields);
+      return null;
+    } catch (err) {
+      console.error("[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds:", scrub(what), scrubError(err));
+      return err ?? new Error("settings.json could not be written");
+    }
+  }
+
+  /** Follow no plan: Planning Center answered with none. `type`: see typeFieldsFor. */
+  private async clearPlan(type?: { id: string; name: string }): Promise<void> {
+    const typeFields = this.typeFieldsFor(type);
+    this.state = { ...this.state, ...typeFields, ...NO_PLAN, lastRefreshedAt: new Date().toISOString() };
     this.dropLiveOfLeftPlan();
     this.teamMembers = [];
     this.currentPlanSortDate = null;
-    await settingsStore.patch(NO_PLAN);
-    // No plan means no override applies — back to the service type's default.
-    await this.loadAllViewRawSlots(this.state.serviceTypeId, null);
-    await this.reResolveAll();
-    this.broadcast();
+    const serviceTypeId = this.state.serviceTypeId;
+    const failed = await this.saveFollowed({ ...typeFields, ...NO_PLAN }, `no plan of type ${serviceTypeId ?? "none"}`);
+    // A newer choice applied while this saved: its own apply loads and broadcasts.
+    if (this.state.serviceTypeId === serviceTypeId && this.state.planId === null) {
+      // No plan means no override applies — back to the service type's default.
+      await this.loadAllViewRawSlots(serviceTypeId, null);
+      await this.reResolveAll();
+      this.broadcast();
+    }
+    if (failed) throw failed;
   }
 
-  private async applyPlan(plan: PlanDTO): Promise<void> {
+  /** Follow `plan`. `type`: see typeFieldsFor. */
+  private async applyPlan(plan: PlanDTO, type?: { id: string; name: string }): Promise<void> {
+    const typeFields = this.typeFieldsFor(type);
     this.state = {
       ...this.state,
+      ...typeFields,
       planId: plan.id,
       planTitle: plan.title,
       planSeriesTitle: plan.seriesTitle,
@@ -6830,14 +6863,18 @@ export class StageController {
     // Recorded so an override saved for this plan carries the plan's date, which
     // is the only thing pruning can judge a stale override by without asking PCO.
     this.currentPlanSortDate = plan.sortDate ?? null;
-    await settingsStore.patch({
-      planId: plan.id,
-      planTitle: plan.title,
-      planSeriesTitle: plan.seriesTitle,
-      planDates: plan.dates,
-    });
-
     const serviceTypeId = this.state.serviceTypeId;
+    const failed = await this.saveFollowed(
+      { ...typeFields, planId: plan.id, planTitle: plan.title, planSeriesTitle: plan.seriesTitle, planDates: plan.dates },
+      `plan ${plan.id}`,
+    );
+    await this.showAppliedPlan(plan, serviceTypeId);
+    if (failed) throw failed;
+  }
+
+  /** The roster, boards and broadcast of a plan applyPlan has just written
+   *  under `serviceTypeId`. */
+  private async showAppliedPlan(plan: PlanDTO, serviceTypeId: string | null): Promise<void> {
     if (serviceTypeId) {
       await this.fetchTeamMembers(serviceTypeId, plan.id);
       // Another plan was applied while the roster was read (two quick picks, or

@@ -590,7 +590,127 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
     });
   }
 
-  it("a pick whose plan cannot be saved after its type was put back leaves that type, never the other type's plan", async (t) => {
+  /** Hold the caller of the first settings save that names type 1 (a pick
+   *  bringing its type back), faithful to the write queue: the write lands in
+   *  call order, only the caller hears late. */
+  function holdTypeOneSave(t: { mock: { method: (o: object, m: string, f: unknown) => unknown } }): Gate {
+    const real = settingsStore.patch.bind(settingsStore);
+    const held = gate();
+    let once = false;
+    t.mock.method(settingsStore, "patch", async (p: Parameters<typeof real>[0]) => {
+      const written = real(p);
+      if (p.serviceTypeId === "1" && !once) {
+        once = true;
+        held.ask();
+        await held.wait;
+      }
+      return written;
+    });
+    return held;
+  }
+  /** A scan started now, held on its read of the service types. */
+  function newerScan(): { scan: Promise<unknown>; out: Promise<void>; release: () => void } {
+    const types = gate();
+    pco.listServiceTypes = async () => {
+      types.ask();
+      await types.wait;
+      return [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }];
+    };
+    const scan = stageController.selectGlobalNextPlan();
+    return { scan, out: types.asked, release: types.release };
+  }
+  async function assertWhole(t: string, p: string | null, what: string): Promise<void> {
+    const s = stageController.getState();
+    const saved = await settingsStore.load();
+    assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t, p }, `${what}: memory follows ${s.serviceTypeId}:${s.planId}`);
+    assert.deepEqual(typedFrames.at(-1), { t, p }, `${what}: the displays were last sent ${JSON.stringify(typedFrames.at(-1))}`);
+    assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t, p }, `${what}: settings.json holds ${saved.serviceTypeId}:${saved.planId}`);
+    assertNeverCrossed();
+  }
+
+  for (const how of ["setPlan", "Next plan"] as const) {
+    const older = () => (how === "setPlan" ? stageController.setPlan(PICK.id) : stageController.selectNextPlan());
+    const newerPick = how === "setPlan" ? NEXT.id : PICK.id;
+
+    it(`${how}: a newer scan that lands while the pick saves its type back is followed whole`, async (t) => {
+      const lookup = await pickTypeOne();
+      try {
+        const picking = older();
+        await within(lookup.asked, "the pick's lookup");
+        await within(stageController.selectGlobalNextPlan(), "the first scan, to type 2");
+        const s2 = newerScan();
+        await within(s2.out, "the newer scan");
+        pco.listServiceTypes = async () => [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }];
+        const save = holdTypeOneSave(t);
+        lookup.release();
+        await within(save.asked, "the pick's save of its type");
+        s2.release();
+        await within(s2.scan, "the newer scan");
+        save.release();
+        await within(picking, "the pick");
+        await assertWhole("2", TYPE_TWO_PLAN.id, `${how} overtaken by a newer scan mid-save`);
+      } finally {
+        await restoreReads();
+      }
+    });
+
+    it(`${how}: a newer pick that lands while the older pick saves its type back stays`, async (t) => {
+      const lookup = await pickTypeOne();
+      try {
+        const picking = older();
+        await within(lookup.asked, "the pick's lookup");
+        await within(stageController.selectGlobalNextPlan(), "the scan, to type 2");
+        const save = holdTypeOneSave(t);
+        lookup.release();
+        await within(save.asked, "the older pick's save of its type");
+        await within(stageController.setPlan(newerPick), "the newer pick");
+        save.release();
+        await within(picking, "the older pick");
+        await assertWhole("1", newerPick, `${how} overtaken by a newer pick mid-save`);
+      } finally {
+        await restoreReads();
+      }
+    });
+  }
+
+  it("Next plan to no plan: a newer scan that lands while it saves its type back is followed whole", async (t) => {
+    await overlapping(["1", "2"]);
+    // Type 1 has no upcoming plans; Next plan's look-up of it is held.
+    const lookup = gate();
+    let n = 0;
+    pco.listUpcomingPlans = async (typeId: string) => {
+      if (typeId === "2") return [TYPE_TWO_PLAN];
+      if (n++ === 0) {
+        lookup.ask();
+        await lookup.wait;
+      }
+      return [];
+    };
+    typedFrames = [];
+    try {
+      const next = stageController.selectNextPlan();
+      await within(lookup.asked, "Next plan's lookup");
+      await within(stageController.selectGlobalNextPlan(), "the first scan, to type 2");
+      const s2 = newerScan();
+      await within(s2.out, "the newer scan");
+      pco.listServiceTypes = async () => [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }];
+      const save = holdTypeOneSave(t);
+      lookup.release();
+      await within(save.asked, "Next plan's save of type 1 with no plan");
+      s2.release();
+      await within(s2.scan, "the newer scan");
+      save.release();
+      await within(next, "Next plan");
+      await assertWhole("2", TYPE_TWO_PLAN.id, "Next plan to no plan overtaken by a newer scan mid-save");
+    } finally {
+      await restoreReads();
+    }
+  });
+
+  it("a pick whose save fails is followed and shown, said as failed, and settings.json keeps one whole choice", async (t) => {
+    // The type and plan are one write: a failed save leaves settings.json on the
+    // scan's type AND plan (a restart follows that pair), while memory and every
+    // display show the pick, and the caller hears it failed.
     const lookup = await pickTypeOne();
     try {
       const picking = stageController.setPlan(PICK.id);
@@ -600,13 +720,16 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
       t.mock.method(settingsStore, "patch", (p: Parameters<typeof real>[0]) =>
         p.planId === PICK.id ? Promise.reject(new Error("ENOSPC: no space left on device")) : real(p),
       );
+      typedFrames = [];
       lookup.release();
       await assert.rejects(within(picking, "the pick"), /ENOSPC/);
       t.mock.restoreAll();
       const s = stageController.getState();
       const saved = await settingsStore.load();
-      assert.equal(s.serviceTypeId, "1", "the pick's type is followed");
-      assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "1", p: null }, "a restart reads the pick's type with no plan, never type 2's plan or this plan under type 2");
+      assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t: "1", p: PICK.id }, "memory follows the pick");
+      assert.deepEqual(typedFrames.at(-1), { t: "1", p: PICK.id }, `the displays were not shown what memory follows: ${JSON.stringify(typedFrames)}`);
+      assert.deepEqual({ t: saved.serviceTypeId, p: saved.planId }, { t: "2", p: TYPE_TWO_PLAN.id }, "settings.json holds one whole choice, the scan's");
+      assert.ok(lines.some((l) => l.startsWith(`[stage-controller] followed, but settings.json could not record it, so a restart follows what it holds: plan ${PICK.id}`)), JSON.stringify(lines));
       assertNeverCrossed();
     } finally {
       await restoreReads();
