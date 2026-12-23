@@ -37,7 +37,7 @@ const { callRoute } = await import("./routes/route-harness.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
 const { ServiceIsLiveError, STILL_RECORDING, recordingOpen } = await import("./history-edit.js");
 const { sensourceService } = await import("./sensource-service.js");
-const { sampleArchive } = await import("./archive/sample-archive.js");
+const { sampleArchive, holdLimits } = await import("./archive/sample-archive.js");
 const { readArchiveRows } = await import("./archive/archive-rows.js");
 const { serviceDirPath } = await import("./archive/archive-paths.js");
 const { canonicalJson } = await import("./canonical-json.js");
@@ -338,6 +338,39 @@ test("a live service merged away during a Planning Center outage is refused, so 
   for (const k of [s.live, s.other]) assert.ok(await serviceTimelineStore.get(k), `${k} has no timeline record`);
   assert.equal(merge.error, STILL_RECORDING["pco-unreachable"]);
 });
+
+// assertEditable's awaits are a window: a service that was closed when the edit
+// began can reopen (a tick, then ten minutes of silence) before the edit forgets
+// its records. forgetAll re-checks, with no await before the forget, so every edit
+// is refused there; a recorder that kept the open record would write it over the edit.
+for (const p of PATHS.filter((x) => x.name !== "baptism-only rebuild")) {
+  test(`${p.name}: a record that opens during the edit's own awaits is refused at the point of no return`, async (t) => {
+    useClock(t);
+    captureConsole(t, "log", "warn", "error", "info");
+    // The test's ten silent minutes pass inside the merge's checks: without this the
+    // merge's start deadline (8 s of the mocked clock) answers before the refusal does.
+    const limits = { ...holdLimits };
+    holdLimits.mergeStartMs = 60 * MIN;
+    t.after(() => Object.assign(holdLimits, limits));
+    const s = await scene(t);
+    await stoppedTick(); // closed and saved: editable when the edit starts
+    const realAssert = splHistoryStore.assertReadable.bind(splHistoryStore);
+    let fired = false;
+    t.mock.method(splHistoryStore, "assertReadable", async (k: string) => {
+      if (!fired) {
+        fired = true;
+        await tick(`pOpen${n}`); // the service comes back, then goes quiet
+        advance(t, 11 * MIN);
+      }
+      return realAssert(k);
+    });
+
+    const a = await p.call(s);
+    assert.ok(fired, "setup: the awaits the record opens in never ran");
+    assert.deepEqual(a, { status: 409, error: STILL_RECORDING["pco-unreachable"], code: null }, p.name);
+    assert.equal(recordingOpen(s.live), "recording", "the edit let go of the open record");
+  });
+}
 
 // What a restart does today, pinned so it is documented and not hidden. After a
 // restart nothing is held in memory, so History allows the edit, even a merge

@@ -189,11 +189,14 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
 
 /** Release every recorder's copy of these keys. Called BEFORE the first awaited
  *  write, never after: a debounce that fires mid-await writes the pre-edit
- *  record back over the one just saved. Checks again that none is held
- *  unsaved, with no await in between: a split during assertEditable's awaits
- *  can hold one, and forget() would drop the only current copy. */
-function forgetAll(...serviceKeys: string[]): void {
-  assertSaved("changed", ...serviceKeys);
+ *  record back over the one just saved. Checks again, with no await between the
+ *  checks and the forget, that none is live or open and none is held unsaved:
+ *  the awaits of assertEditable let a service come back or a split hold one, and
+ *  forget() would drop the only current copy, or an open record the recorder
+ *  then writes over the edit. */
+function forgetAll(action: string, ...serviceKeys: string[]): void {
+  for (const k of serviceKeys) assertNotLive(k, action);
+  assertSaved(action, ...serviceKeys);
   for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
 }
 
@@ -252,7 +255,7 @@ export const deleteServiceRecords = oneEditAtATime(async function deleteServiceR
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
-  forgetAll(serviceKey);
+  forgetAll("deleted", serviceKey);
   // Each one gone is announced, so an open History page on another screen drops
   // the row (this one's page already has). SPL has no live list to drop it from.
   const stores = [
@@ -440,7 +443,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   // After every refusal, before the first write (see forgetAll).
-  forgetAll(serviceKey);
+  forgetAll("re-windowed", serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 
@@ -469,7 +472,7 @@ function noRecord(serviceKey: string, what = ""): Refused {
 /** Overrides whether every run of this plan item counts toward the service timers. */
 export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
   if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
@@ -583,7 +586,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
-  forgetAll(serviceKey);
+  forgetAll("edited", serviceKey);
   const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e.itemId === itemId && e.sequence === sequence));
   const cleared = startedAt === undefined && endedAt === undefined;
   if (!cleared) {
@@ -629,7 +632,7 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
  *  for when the stored peak/min look stale but the samples are fine. */
 export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
   await assertEditable("recalculated", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
@@ -708,7 +711,7 @@ export class RebuildFailedError extends Error {
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
 export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("rebuilt", serviceKey); // see editServiceWindow
 
   const outcome: RebuildOutcome = {
     timeline: { ...NO_RECORD },
@@ -1463,10 +1466,10 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
     throw new MergeRefusedError(`Nothing to merge into: no record found for "${scrub(targetKey)}".`, 404);
   }
 
-  // Every check passed. From the last one to the hold, no await: a merge that
-  // is going to be refused holds nothing and closes no writer, and a service
-  // that came live during the checks above is refused here.
-  for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
+  // Every check passed. From forgetAll's re-check (live, open, unsaved) to the
+  // hold, no await: a merge that is going to be refused holds nothing and
+  // closes no writer, and a service that came live or open during the checks
+  // above is refused there.
   // Past its deadline already (its checks took that long): refused before it
   // holds or forgets anything, as the hold would stop it at once.
   if (Date.now() >= startBy) {
@@ -1474,7 +1477,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
     throw new HoldStoppedError(MERGE_STOPPED);
   }
   // Release both keys before the first write (see forgetAll).
-  forgetAll(sourceKey, targetKey);
+  forgetAll("merged", sourceKey, targetKey);
   // Both folders are held for the whole merge, so a row recorded for either
   // while it runs waits, and lands (the source's in the target) once it ends.
   // And no recorder resumes either while it runs: one that did saved the
