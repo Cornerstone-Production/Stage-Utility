@@ -779,8 +779,8 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   if (incomingPresets.length) {
     const mergePresets = (current: typeof incomingPresets) => {
       presets.added = presets.kept = presets.replaced = 0;
-      // An entry here that is not a saved layout is kept, after the rest.
-      const notLayouts = current.filter((p, i) => !isSavedLayout(p, i));
+      // An entry here that is not a saved layout is kept where it is.
+      const notLayouts = current.flatMap((p, i, all) => (isSavedLayout(p, i, all) ? [] : [{ at: i, p }]));
       const byId = new Map(current.filter(isSavedLayout).map((p) => [p.id, p]));
       for (const incoming of incomingPresets) {
         // A bundle from an older build can carry resolved names and readings.
@@ -804,7 +804,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
           presets.kept++;
         }
       }
-      return [...byId.values(), ...notLayouts];
+      const merged = [...byId.values()];
+      for (const { at, p } of notLayouts) merged.splice(at, 0, p);
+      return merged;
     };
     try {
       await presetsStore.update(mergePresets);

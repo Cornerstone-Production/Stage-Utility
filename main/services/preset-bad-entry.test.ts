@@ -132,6 +132,10 @@ describe("a saved layout beside an entry that is not one", () => {
       await presetsStore.save(FILE as unknown as SlotPreset[]);
       await op.run();
     }
+    // A delete before it moves it up the list: still the same entry, not said again.
+    await presetsStore.save(FILE as unknown as SlotPreset[]);
+    await stageController.deletePreset("p1");
+    readablePresets(await stageController.listPresets());
     const said = lines.filter((l) => l.includes("saved layout entry"));
     assert.deepEqual(said, ["[slots] saved layout entry 2 is null, not a saved layout, and is left out; it stays saved as it is"]);
   });

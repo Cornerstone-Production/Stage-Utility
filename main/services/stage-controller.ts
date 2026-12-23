@@ -4285,7 +4285,7 @@ export class StageController {
   /** The saved layout (slot preset) with this id, or a 404 (the id logged): recall,
    *  rename, overwrite, delete and a board made from one all refuse the same way. */
   private savedLayout(presets: readonly SlotPreset[], id: string): SlotPreset {
-    const preset = presets.find((p, i) => isSavedLayout(p, i) && p.id === id);
+    const preset = presets.find((p, i, all) => isSavedLayout(p, i, all) && p.id === id);
     if (!preset) {
       // The reply names it as the page does; the id is for whoever reads the log.
       console.warn(`[stage-controller] saved layout refused: ${scrub(id)} not found`);
@@ -4419,7 +4419,7 @@ export class StageController {
     // Checked on the list the write is built on: a delete of one already gone is a 404.
     const presets = await presetsStore.update((presets) => {
       this.savedLayout(presets, id);
-      return presets.filter((p, i) => !isSavedLayout(p, i) || p.id !== id);
+      return presets.filter((p, i, all) => !isSavedLayout(p, i, all) || p.id !== id);
     });
     console.log(`[stage-controller] deletePreset ${scrub(id)}`);
     return presets;
@@ -4451,7 +4451,7 @@ export class StageController {
       const layouts = presets.filter(isSavedLayout);
       const sorted = layouts.map((p, at) => ({ p, at, r: rank.get(p.id) ?? rank.size })).sort((a, b) => a.r - b.r || a.at - b.at);
       let next = 0;
-      return presets.map((p, i) => (isSavedLayout(p, i) ? sorted[next++]!.p : p));
+      return presets.map((p, i, all) => (isSavedLayout(p, i, all) ? sorted[next++]!.p : p));
     });
     console.log(`[stage-controller] reorderPresets → ${scrub(reordered.filter(isSavedLayout).map((p) => p.id).join(", "))}`);
     return reordered;
@@ -4462,7 +4462,7 @@ export class StageController {
     if (!trimmed) return presetsStore.load();
     const presets = await presetsStore.update((presets) => {
       this.savedLayout(presets, id);
-      return presets.map((p, i) => (isSavedLayout(p, i) && p.id === id ? { ...p, name: trimmed } : p));
+      return presets.map((p, i, all) => (isSavedLayout(p, i, all) && p.id === id ? { ...p, name: trimmed } : p));
     });
     console.log(`[stage-controller] renamePreset ${scrub(id)} → "${scrub(trimmed)}"`);
     return presets;
@@ -4495,7 +4495,7 @@ export class StageController {
     // Checked on the list the write is built on: a delete landing first is a 404.
     return presetsStore.update((presets) => {
       this.savedLayout(presets, id);
-      return presets.map((p, i) => (isSavedLayout(p, i) && p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
+      return presets.map((p, i, all) => (isSavedLayout(p, i, all) && p.id === id ? { ...p, slots, ...(newBoardId !== undefined ? { boardId: newBoardId } : {}) } : p));
     });
   }
 
