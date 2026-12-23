@@ -161,10 +161,6 @@ async function pressDelete(m: Awaited<ReturnType<typeof mount>>) {
   await eventually(() => assert.deepEqual(m.deletes, [A], "the DELETE was never sent"));
 }
 
-async function settled() {
-  for (let i = 0; i < 6; i++) await settle();
-}
-
 describe("History: where a Delete leaves the operator", () => {
   test("a refused delete leaves the URL on the service and adds no history entry", async () => {
     const m = await mount({ status: 409, body: { error: LIVE, code: "live" } });
@@ -174,7 +170,7 @@ describe("History: where a Delete leaves the operator", () => {
     await pressDelete(m);
     assert.equal(searchService(m.router), A, "the URL left the service while the delete was in flight");
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
 
     assert.deepEqual(toasts(), [LIVE]);
     assert.equal(searchService(m.router), A, "the refusal left the URL off the service");
@@ -187,12 +183,12 @@ describe("History: where a Delete leaves the operator", () => {
     await pressDelete(m);
 
     fireEvent.click(await buttonLater(m.view.container, "All services", "no way back to the list mid-request"));
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
     fireEvent.click(await buttonLater(m.view.container, "Second Service", "the list never came back mid-request"));
     await eventually(() => assert.equal(openTitle(m.view.container), "Second Service", "the second service never opened"));
 
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
 
     assert.deepEqual(toasts(), [LIVE]);
     assert.equal(searchService(m.router), B, "the refusal moved the URL off the service the operator opened");
@@ -207,7 +203,7 @@ describe("History: where a Delete leaves the operator", () => {
     const del = await buttonLater(m.view.container, "Delete", "no Delete button mid-request");
     assert.equal(del.disabled, true, "Delete is pressable while its request is out");
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
     const again = await buttonLater(m.view.container, "Delete", "no Delete button after the refusal");
     assert.equal(again.disabled, false, "Delete stays disabled after the refusal");
   });
@@ -216,7 +212,7 @@ describe("History: where a Delete leaves the operator", () => {
     const m = await mount({ status: 200, body: { ok: true } });
     await pressDelete(m);
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
 
     assert.equal(searchService(m.router), undefined, "a successful delete left the URL on the service");
     assert.equal(isOpen(m.view.container), false, "the list did not show after a successful delete");
@@ -224,7 +220,7 @@ describe("History: where a Delete leaves the operator", () => {
     await act(async () => {
       m.router.history.back();
     });
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
     assert.equal(searchService(m.router), undefined, "Back returned to the deleted service");
     assert.equal(isOpen(m.view.container), false, "Back opened the deleted service's page");
   });
@@ -233,7 +229,7 @@ describe("History: where a Delete leaves the operator", () => {
     const m = await mount({ status: 500, body: { error: "The disk is full." } });
     await pressDelete(m);
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
 
     assert.deepEqual(toasts(), ["Couldn't delete that recording: The disk is full."]);
     assert.equal(searchService(m.router), undefined, "a failed delete left the URL on the service");
@@ -246,12 +242,12 @@ describe("History: where a Delete leaves the operator", () => {
     await pressDelete(m);
 
     fireEvent.click(await buttonLater(m.view.container, "All services", "no way back to the list mid-request"));
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
     fireEvent.click(await buttonLater(m.view.container, "Second Service", "the list never came back mid-request"));
     await eventually(() => assert.equal(openTitle(m.view.container), "Second Service"));
 
     await m.release();
-    await settled();
+    for (let i = 0; i < 6; i++) await settle();
 
     assert.equal(searchService(m.router), B, "the failure moved the operator off the service they opened");
     assert.equal(openTitle(m.view.container), "Second Service");
