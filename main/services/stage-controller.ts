@@ -6449,11 +6449,13 @@ export class StageController {
       const before = JSON.stringify(this.teamMembers);
       const prepBefore = this.prepTags.map;
       await this.fetchTeamMembers(serviceTypeId, planId, { fresh: true });
-      // The plan moved while this read was out, and the read was dropped: the
-      // roster held now is the new plan's, applied and re-resolved by its own
-      // switch, not a change this tick found.
-      if (!isReadFor({ serviceTypeId, planId }, this.state)) return;
-      const rosterChanged = JSON.stringify(this.teamMembers) !== before;
+      // The plan moved while this read was out, and the roster read was dropped:
+      // the roster held now is the new plan's, applied and re-resolved by its
+      // own switch, not a change this tick found. The prep tags are nobody's
+      // plan: a change this tick's read brought is the followed plan's too, and
+      // the next tick compares against the map it left, so it is shown here.
+      const followed = isReadFor({ serviceTypeId, planId }, this.state);
+      const rosterChanged = followed && JSON.stringify(this.teamMembers) !== before;
       const prepChanged = this.prepTags.map !== prepBefore;
       if (!rosterChanged && !prepChanged) return;
       // broadcast() already drops an identical state, so the saving here is

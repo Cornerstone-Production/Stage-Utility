@@ -521,3 +521,47 @@ describe("a save of several boards while the plan moves", () => {
     }
   });
 });
+
+describe("a roster tick dropped after a plan switch", () => {
+  // The tick reads the prep tags beside the roster. Prep tags are not a plan's:
+  // a change the dropped tick's read brought is real for the plan followed now,
+  // and the next tick compares against the map that read already left, so it
+  // must be shown here or it is not shown at all.
+  const svc = pcoServicesApi as unknown as { listPersonPrepTags: unknown };
+  const realTags = svc.listPersonPrepTags;
+  after(() => {
+    svc.listPersonPrepTags = realTags;
+  });
+  const prepFrames: unknown[] = [];
+  addBroadcastListener((channel, payload) => {
+    if (channel === "stage:state-changed") prepFrames.push((payload as StageState).slotsByView[viewId]?.[0]?.prep ?? null);
+  });
+
+  it("still sends a prep-tag change its read brought for the plan followed now", async () => {
+    let tickTags!: (v: { tagName: string; personIds: string[] }[]) => void;
+    let tagReads = 0;
+    let tickTagsAsked!: () => void;
+    const tickTagsOut = new Promise<void>((r) => (tickTagsAsked = r));
+    svc.listPersonPrepTags = () => {
+      // The tick's read is the first, held; the switch's answers the old tags.
+      if (tagReads++ === 0) {
+        tickTagsAsked();
+        return new Promise((r) => (tickTags = r));
+      }
+      return Promise.resolve([]);
+    };
+    try {
+      const { tick, a } = await tickForAThenPickB();
+      await within(tickTagsOut, "the tick's tag read");
+      prepFrames.length = 0;
+      a.ok([PERSON_A]);
+      tickTags([{ tagName: "Capsule: KSM9", personIds: [PERSON_B.personId!] }]);
+      await within(tick, "the roster tick");
+      assert.deepEqual(prepFrames.at(-1), { capsule: "KSM9", ownIems: false }, `the prep change was not sent: ${JSON.stringify(prepFrames)}`);
+      // And the next tick, for plan B, finds nothing new to say.
+      await assertBShown("after the dropped tick");
+    } finally {
+      svc.listPersonPrepTags = realTags;
+    }
+  });
+});
