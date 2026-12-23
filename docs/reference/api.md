@@ -483,7 +483,10 @@ meter, and the History chart falls back to a per-item step only for the 404.
 
 A recording is one thing stored in three places — per-item timings, SPL and
 attendance — all keyed by the same `serviceKey`. These routes treat it as one
-thing.
+thing. Each edit below (delete, window, recalc, rebuild, item-counted,
+item-times, merge) answers `409` "An archive import is running. Try again when
+it finishes." while an [archive import](../data-archive.md#export-and-import)
+runs, and is not applied.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -625,26 +628,45 @@ same dispatcher.
 | GET / POST | `/api/backup/schedule` | The automatic-backup schedule. `POST` takes any of `{enabled, includeArchive, destination, intervalDays, keep}`; a `destination` that is not blank and not an absolute path, is over 1,024 characters, or holds a control character (a line break included) is `400` and nothing is saved. A change saved while a backup runs is kept when the run records its result |
 | POST | `/api/backup/run` | Run one now. Answers the schedule, with `lastError` set when the run failed; a call while a backup is already running starts no second one and answers when that one finishes, with its result; `409` while a restore is landing or the server is restarting after one, running nothing |
 | GET | `/api/archive/export` | The raw sample archive as a zip. `X-Archive-Findings` counts what an import of it would flag or refuse; each is on an `[archive] export:` log line. Never refused for them |
-| POST | `/api/archive/inspect` | Read a zip and report what it holds. Writes nothing. Refuses what the import refuses, with the same `400` |
-| POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent; any other value is `400`, before the zip is read) |
+| POST | `/api/archive/inspect` | Read a zip and report what it holds: `newServices`, `identicalServices`, `differingServices`, `newBaptismSessions`, and `openServices`, the services whose recording is open now and of which an import would write something (records, raw files or baptism sessions), each as in the import's `leftOut` plus `inEveryMode`: `true` for one an import leaves out whatever the mode (a new service, one with baptism sessions new to this server, or an identical one missing a raw file here), `false` for one that only differs, left out under `merge` or `replace`. `identicalMissingFiles` counts the services already here and identical, not open, that lack a raw file the archive holds (what a failed raw write leaves): an import in any mode brings those files in. `newBaptismSessions` counts every session new to this server, an open service's included; each `openServices` entry's own `newBaptismSessions` is what leaving it out takes off that count. Writes nothing. Refuses what the import refuses, with the same `400` |
+| POST | `/api/archive/import` | Apply it. `X-Archive-Mode: skip\|merge\|replace` decides what happens to services recorded differently here (`skip` when absent; any other value is `400`, before the zip is read). `409` while another import runs |
 
 The import answers what it did and, separately, what it could not do:
-`rawFilesFailed` names archive members it could not write, and
-`itemTimeEditsDropped` names per service any item time corrections whose run
-lost the merge — the local run wins, so the correction describing the run that
-did not survive goes with it. Both are empty on a clean import. `gapsRepaired`
+`added`, `merged`, `replaced` and `skipped` list service keys, and `leftOut`
+the services it left out whole because their recording is open (any it
+would have written records, raw files or baptism sessions of), each
+`{serviceKey, serviceDate, label, reason, newBaptismSessions}`, `reason` being
+`recording` (a recorder has its record open), `taper` (the people count still
+samples it after it ended; the entry adds `endedAt` and `countingUntil`, ISO
+times, the service's end and when the count stops) or `baptism` (a baptism
+session on it is running), and `newBaptismSessions` the archive's sessions of
+it left out with it; see
+[Export and import](../data-archive.md#export-and-import). A left-out service
+is in none of the other four lists. `stoppedServices` lists the services an
+import stopped at its deadline left with raw files unwritten: their records were not written
+either, and they too are in none of the four lists.
+`rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
+`itemTimeEditsDropped` names per service any item time corrections that should
+have applied and did not: their run is on neither side after the merge, or the
+local run wins and the archive's correction for it differs from this box's, or
+this box has none. A correction this box already carries, the same one for the
+same run, and one a later correction for the same run superseded, are not
+dropped. Both are empty on a clean import. `gapsRepaired`
 names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),
 and `gapRepairFailed` is why it could not run or save, else `null`.
 `openRecordsClosed` names imported services whose records arrived still open
 (exported mid-service), closed at their last witness by the rule the boot
-reconcile closes an orphan with, unless a recorder on this server is writing
-that service; `openCloseFailed` is why the close could not finish, else `null`,
+reconcile closes an orphan with, unless a recorder on this server began
+writing that service after the import reached it; `openCloseFailed` is why the close could not finish, else `null`,
 and the next start closes what is left.
 `splOnlyServices` names imported services that, as they now stand here, hold
 sound-level readings and no timeline or attendance record, so History does not
 list them; the readings are kept.
+`filled` names the services already here and identical whose missing raw files
+the import brought in; their records were not written, so they are in none of
+`added`, `merged` or `replaced`.
 `recordsFlagged` lists records and baptism sessions stored as they came
 although a field is not what the store keeps, each `{file, key, reason}`, and
 `samplesLeftOut` the attendance samples a merge left out because they were not
