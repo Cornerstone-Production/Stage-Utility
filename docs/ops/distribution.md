@@ -161,6 +161,26 @@ beside the helper; publishing waits for the helper job and its fallback, each bo
 90 minutes of run time. The bound starts when a runner takes the job: time queued for a
 macOS runner is not counted, so the wait can be longer.
 
+#### Reading a release run that shows red
+
+A `helper` job cancelled for want of a runner, with no step run, leaves the run
+marked failed even when the release is whole: the `helper fallback (Intel)` job
+builds whatever the helper job did not upload, `sign` and `artifacts` succeed, and
+the release is published complete, but GitHub marks the run failed because a job in
+it was cancelled. That is expected. To confirm the release is whole:
+
+- the `artifacts` job succeeded, and its **Check the release is complete** step
+  printed `[release] v<version> has all <n> assets`;
+- the release page lists both `StageUtilityOutput-arm64.zip` and
+  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`.
+
+A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
+`artifacts` failed, or when **Check the release is complete** stopped the release
+and named what is missing. Recover those as
+[Recovering a stopped stable release](#recovering-a-stopped-stable-release)
+describes; a beta short of a file is published without it, as
+[below](#a-release-is-checked-complete-before-it-is-published).
+
 ### A release is checked complete before it is published
 
 The assets are made before the release is created, because releases in this
