@@ -283,27 +283,9 @@ export class DataStore<T> {
       this.cache = this.defaultValue;
       return this.cache;
     }
-    let parsed!: T;
-    // Why the file cannot be used, or null: it will not parse, or it is valid
-    // JSON of a kind no reader expects (`null`, a number, a list where the store
-    // keeps an object, or the reverse; a `null` settings.json made every boot
-    // exit, and a normalizer is only ever handed the kind it was written for).
-    let corrupt: string | null = null;
-    try {
-      parsed = parseJson(raw, this.filename) as T;
-      const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
-      const got = jsonKind(parsed);
-      if (!kinds.includes("other") && !kinds.includes(got)) {
-        const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
-        corrupt = `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`;
-      }
-    } catch (err) {
-      // Where it broke, never the parse message: that quotes the file, and
-      // settings.json can hold credentials (see parse-json.ts).
-      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
-      corrupt = `could not be parsed (corrupt${at})`;
-    }
-    if (corrupt !== null) {
+    const read = this.classify(raw);
+    if (read.corrupt !== null) {
+      const corrupt = read.corrupt;
       this.forgetKept();
       // Install defaults before awaiting quarantine so a concurrent save can replace them.
       this.corruptLoad = true;
@@ -311,18 +293,7 @@ export class DataStore<T> {
       // A write already under way counts as one begun since: its file may land
       // during the rename too.
       const writesBefore = this.writesBegun - this.writing;
-      const aside = `${filePath}.corrupt-${Date.now()}`;
-      let movedAside = true;
-      try {
-        await fs.rename(filePath, aside);
-      } catch {
-        movedAside = false; // best-effort backup; the log below says it failed
-      }
-      console.error(
-        movedAside
-          ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
-          : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
-      );
+      await this.moveAside(filePath, corrupt);
       // A save that landed before the rename ran had its file moved aside, not
       // the corrupt one: rewrite what is served once that write is done. Counted
       // by writes, because a save is served only after its flush, which can come
@@ -343,6 +314,7 @@ export class DataStore<T> {
       // rename. What this load found is still the defaults, not nothing.
       return this.cache ?? this.defaultValue;
     }
+    let parsed = read.parsed;
     // Normalize outside the parse check so a normalizer bug cannot quarantine the file.
     if (this.options.keep) {
       const { value, kept } = this.options.keep.split(parsed);
@@ -374,16 +346,55 @@ export class DataStore<T> {
       if (isNotFound(err)) this.forgetKept();
       return;
     }
-    let parsed: unknown;
+    const { parsed, corrupt } = this.classify(raw);
+    if (corrupt !== null) {
+      // Quarantined as a read quarantines it, before the save replaces it.
+      this.forgetKept();
+      return this.moveAside(await this.getFilePath(), corrupt);
+    }
+    this.kept = this.options.keep!.split(parsed).kept;
+    this.keptKnown = true;
+  }
+
+  /**
+   * The file's bytes as this store reads them, or why it cannot use them: they
+   * will not parse, or they are valid JSON of a kind no reader expects (`null`, a
+   * number, a list where the store keeps an object, or the reverse; a `null`
+   * settings.json made every boot exit, and a normalizer is only ever handed the
+   * kind it was written for).
+   */
+  private classify(raw: string): { parsed: T; corrupt: null } | { parsed?: undefined; corrupt: string } {
+    let parsed: T;
     try {
-      parsed = parseJson(raw, this.filename);
-    } catch {
-      return this.forgetKept();
+      parsed = parseJson(raw, this.filename) as T;
+    } catch (err) {
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
+      return { corrupt: `could not be parsed (corrupt${at})` };
     }
     const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
-    if (!kinds.includes("other") && !kinds.includes(jsonKind(parsed))) return this.forgetKept();
-    this.kept = this.options.keep!.split(parsed as T).kept;
-    this.keptKnown = true;
+    const got = jsonKind(parsed);
+    if (kinds.includes("other") || kinds.includes(got)) return { parsed, corrupt: null };
+    const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+    return { corrupt: `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}` };
+  }
+
+  /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, saying so
+   *  on [data-store]; best-effort, and the line says when it failed. */
+  private async moveAside(filePath: string, corrupt: string): Promise<void> {
+    const aside = `${filePath}.corrupt-${Date.now()}`;
+    let movedAside = true;
+    try {
+      await fs.rename(filePath, aside);
+    } catch {
+      movedAside = false; // best-effort backup; the log below says it failed
+    }
+    console.error(
+      movedAside
+        ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+        : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
+    );
   }
 
   /** Record a failed read, saying so once per run of failures rather than on

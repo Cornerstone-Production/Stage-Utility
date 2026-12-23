@@ -204,6 +204,19 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.deepEqual(onDisk(file), [{ id: "x" }, null]);
   });
 
+  test("a save before any read onto a file that will not parse moves it aside first, as a read does", async (t) => {
+    const lines = captureConsole(t, "error");
+    const file = `kept-mechanism-${n++}.json`;
+    fs.writeFileSync(path.join(DIR, file), "{ not json");
+    const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
+    await store.save([{ id: "x" }]);
+    assert.deepEqual(onDisk(file), [{ id: "x" }]);
+    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith(`${file}.corrupt-`));
+    assert.equal(copies.length, 1, "no .corrupt- copy of the file the save replaced");
+    assert.equal(fs.readFileSync(path.join(DIR, copies[0]!), "utf8"), "{ not json");
+    assert.equal(lines.filter((l) => l.startsWith(`[data-store] ${file} could not be parsed`) && l.includes(`Moved aside to ${copies[0]}`)).length, 1, lines.join("\n"));
+  });
+
   test("a reload onto a file that is gone, or will not parse, forgets what the old one held", async () => {
     const { file, store } = fresh([{ id: "a" }, null]);
     await store.load();
