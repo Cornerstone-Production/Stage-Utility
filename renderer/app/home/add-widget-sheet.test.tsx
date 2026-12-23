@@ -4,17 +4,20 @@
 // and calls onClose, as does Escape; a size button calls onAdd with that widget and size; the
 // search box narrows the list. These hold across moving the sheet onto the shared dialog kit.
 //
+// Focus does NOT return to the opener on close: driven in a browser, it lands on the body, before
+// and after the sheet moved onto the shared dialog. That is not pinned here.
+//
 // NOT unit-tested here, because jsdom loads no stylesheet and measures nothing: where the X sits,
 // its hover tile and its size. Driven in a browser.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installDom, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installDom();
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, screen, act } = await import("@testing-library/react");
 const React = await import("react");
 const { AddWidgetSheet } = await import("./home-editor.js");
 
@@ -68,5 +71,28 @@ describe("AddWidgetSheet", () => {
     assert.ok(before > 0);
     assert.equal(screen.queryAllByRole("button", { name: /^Add .* as /i }).length, 0);
     assert.ok(screen.getByText(/Nothing matches/));
+  });
+
+  test("there is exactly one Close button", () => {
+    mount();
+    assert.equal(screen.getAllByRole("button", { name: "Close" }).length, 1);
+  });
+
+  test("focus lands on the search box on open", async () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement("button", { onClick: () => setOpen(true) }, "Open"),
+        React.createElement(AddWidgetSheet, { open, onClose: () => setOpen(false), onAdd: () => {} }),
+      );
+    }
+    render(React.createElement(Harness));
+    const opener = screen.getByRole("button", { name: "Open" });
+    opener.focus();
+    await act(async () => fireEvent.click(opener));
+    const search = await eventually(() => screen.getByPlaceholderText("Search widgets…"));
+    await eventually(() => assert.ok(document.activeElement === search, "focus is on the search box"));
   });
 });
