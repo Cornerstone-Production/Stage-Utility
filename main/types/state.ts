@@ -426,12 +426,17 @@ export interface UpdateStatus {
 /** Why automatic updates wait (UpdateStatus.autoApplyBlocked). `failed`: the release on
  *  offer failed or did not finish here; `restart`: it installed here and waits for its
  *  restart; `check`: the last check could not be completed;
- *  `record`: the record of past updates was found corrupt and set aside; `unreadable`:
- *  it cannot be read at all (permissions, the disk); `orphan`:
+ *  `record`: the record of past updates was found corrupt and set aside; `unreadable`
+ *  and `unwritable`: it cannot be read, or written, at all (permissions, the disk; its
+ *  `file` and the OS `error`), which refuses Update now and Try again too; `orphan`:
  *  the last update's result names no release; `build`: whether the last build finished
  *  cannot be read. */
 export interface AutoApplyBlocked {
-  why: "failed" | "restart" | "check" | "record" | "unreadable" | "orphan" | "build";
-  /** The release, for `failed`. */
+  why: "failed" | "restart" | "check" | "record" | "unreadable" | "unwritable" | "orphan" | "build";
+  /** The release, for `failed` and `restart`. */
   tag?: string;
+  /** For `unreadable` and `unwritable`: the file's name in the data folder, and the OS
+   *  error's code and short text (`EACCES: permission denied`). */
+  file?: string;
+  error?: string;
 }

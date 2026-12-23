@@ -598,4 +598,9 @@ describe("automatic updates that wait", () => {
     await mount({ restartPending: false, autoApplyBlocked: blocked });
     assert.doesNotMatch(document.body.textContent ?? "", /Automatic updates wait/, "said with automatic updates off");
   });
+
+  test("an update record that cannot be written is said with automatic updates off too, since Update now is refused", async () => {
+    await mount({ restartPending: false, autoApplyBlocked: { why: "unwritable", file: "update-notices.json", error: "EACCES: permission denied" } });
+    assert.ok((document.body.textContent ?? "").includes("Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be."), document.body.textContent ?? "");
+  });
 });

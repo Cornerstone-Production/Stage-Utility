@@ -778,10 +778,10 @@ describe("a checkout after an update that failed", () => {
       if (refusals++ === 0) throw new Error("ENOSPC: no space left on device");
       return real(...args);
     }) as typeof real);
-    await assert.rejects(() => u.applyUpdate(), /Could not record which release this update installs, so it was not started: ENOSPC/);
+    await assert.rejects(() => u.applyUpdate(), { message: "Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be." });
     assert.equal(spawned.length, 1, "an update started with the previous release still recorded");
     assert.equal(u.getStatus().failedUpdate?.tag, NEW);
-    assert.ok(lines.some((l) => l.startsWith(`[updater] did not start the update to ${NEW}: could not record which release it installs — `)), JSON.stringify(lines));
+    assert.ok(lines.includes("[updater] Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be."), JSON.stringify(lines));
   });
 
   it("an update recorded and then refused at launch puts the last failure's record back", async (t: TestContext) => {

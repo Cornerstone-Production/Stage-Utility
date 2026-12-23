@@ -4062,7 +4062,10 @@ export class StageController {
         const { blocked } = decision;
         const failed = blocked.why === "failed" && status.failedUpdate?.tag === blocked.tag ? status.failedUpdate : undefined;
         const key = `${blocked.why} ${blocked.tag ?? ""} ${failed?.failedAt ?? ""}`;
-        if (this.retryHeldSaid !== key) {
+        // The record that cannot be read or written is said by the updater itself, once per
+        // change, since it refuses an operator's update too.
+        const saidByUpdater = blocked.why === "unreadable" || blocked.why === "unwritable";
+        if (this.retryHeldSaid !== key && !saidByUpdater) {
           this.retryHeldSaid = key;
           logUpdateEvent(scrub(failed
             ? `not retrying ${failed.tag} automatically, it failed at ${clockWithDayOf(Date.parse(failed.failedAt), now.getTime())}; Try again in Settings`

@@ -39,6 +39,7 @@ const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
 const { autoApplyDecision } = await import("./auto-apply-gate.js");
+const { autoApplyWaitSentence } = await import("./update/availability.js");
 import type { AutoApplyBlocked, UpdateStatus } from "../types/state.js";
 
 const OLD = "v1.10.0-beta.30";
@@ -143,8 +144,8 @@ async function failedNew(): Promise<Box> {
 /** A restart: the store read again from disk, as a new process reads it. */
 async function restart(): Promise<void> {
   await updateNoticesStore.reload();
-  // A new process has not seen the corrupt file this one set aside.
-  (updateNoticesStore as unknown as { corruptLoad: boolean }).corruptLoad = false;
+  // A new process has not seen the corrupt file this one set aside, nor a read that failed.
+  Object.assign(updateNoticesStore as unknown as Record<string, unknown>, { corruptLoad: false, readFailure: null, servedDefaults: null });
 }
 
 interface Row {
@@ -174,7 +175,7 @@ const ROWS: Row[] = [
   { name: "notices store corrupt and set aside", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
   { name: "notices store corrupt and set aside, then a restart", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); await boot().checkForUpdate(); fs.rmSync(RESULT, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
   { name: "notices store missing, a failed result kept", arrange: async () => { await failedNew(); fs.rmSync(NOTICES, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "orphan" }, panel: "none", log: null, works: true },
-  { name: "notices store unreadable", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "refusingSaves", () => new Error("EACCES")); t.mock.method(updateNoticesStore, "update", async () => { throw new Error("update-notices.json cannot be read; refusing saves"); }); return { u, s: u.getStatus() }; }, applies: false, blocked: { why: "unreadable" }, panel: "none", log: null, works: /Could not record which release this update installs, so it was not started/ },
+  { name: "notices store unreadable", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "refusingSaves", () => Object.assign(new Error("update-notices.json could not be read (EACCES)"), { cause: Object.assign(new Error("EACCES: permission denied, open 'update-notices.json'"), { code: "EACCES" }) })); return { u, s: u.getStatus() }; }, applies: false, blocked: { why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" }, panel: "none", log: null, works: /Updates cannot start: update-notices\.json in the data folder cannot be read \(EACCES: permission denied\)\. Fix that, then restart the server, and updates start again\.$/ },
   { name: "other track's tags unreadable during a switch", arrange: async () => { const u = await failedNew(); w.tagsFail = true; await u.switchTrack("main").catch(() => {}); await settle(u); w.tagsFail = false; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
   { name: "restart onto the half-built release", arrange: async () => { await failedNew(); fs.rmSync(BUILT_REV, { force: true }); await restart(); const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
   { name: "restart onto the half-built release, its result lost, started offline", arrange: async () => { await failedNew(); fs.rmSync(BUILT_REV, { force: true }); fs.rmSync(RESULT, { force: true }); await restart(); w.offline = true; const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "unfinished", log: /^\[updater\] cannot check for updates: /, works: true },
@@ -228,4 +229,66 @@ describe("the schedule applies only what it can read has not failed here", () =>
       }
     });
   }
+});
+
+// The update record that cannot be read or written refuses Update now and Try again: a
+// run started then would go unrecorded, the one state the hold cannot see once the file
+// reads again. The refusal names the file and the OS error, is the card's sentence, and
+// is said once per change however often it is pressed. File modes refuse nothing on
+// Windows or to root, so these are skipped there.
+const MODES_REFUSE = process.platform !== "win32" && process.getuid?.() !== 0;
+const NO_MODES = !MODES_REFUSE && "file modes refuse nothing on Windows or to root";
+
+describe("an update record that cannot be read or written", () => {
+  beforeEach(async () => {
+    await updateNoticesStore.update((c) => c).catch(() => {});
+    w = fresh();
+    fs.rmSync(RESULT, { force: true });
+    fs.rmSync(PREV, { force: true });
+    fs.rmSync(NOTICES, { force: true });
+    await restart();
+  });
+
+  it("unreadable: every press refused with the card's sentence, said once; after a restart that reads it, the press runs", { skip: NO_MODES }, async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    fs.writeFileSync(NOTICES, "{}");
+    fs.chmodSync(NOTICES, 0o000);
+    t.after(() => fs.existsSync(NOTICES) && fs.chmodSync(NOTICES, 0o644));
+    await updateNoticesStore.reload();
+    const u = boot();
+    const s = await u.checkForUpdate();
+    const SAID = "Updates cannot start: update-notices.json in the data folder cannot be read (EACCES: permission denied). Fix that, then restart the server, and updates start again.";
+    assert.deepEqual(s.autoApplyBlocked, { why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" });
+    assert.equal(autoApplyWaitSentence(s.autoApplyBlocked!), SAID);
+    for (let i = 0; i < 5; i++) await assert.rejects(() => u.applyUpdate(), { message: SAID });
+    assert.equal(w.spawns, 0, "a run started with its record unreadable");
+    assert.deepEqual(lines.filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
+    fs.chmodSync(NOTICES, 0o644);
+    await restart();
+    const b = boot();
+    assert.equal((await b.checkForUpdate()).autoApplyBlocked, undefined);
+    await b.applyUpdate();
+    assert.equal(w.spawns, 1, "the press did not start a run once the record read");
+    await settle(b);
+  });
+
+  it("unwritable: every press refused with the card's sentence, said once; once it can be written, the press runs", { skip: NO_MODES }, async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const u = boot();
+    await u.checkForUpdate();
+    fs.chmodSync(TMP, 0o555);
+    t.after(() => fs.chmodSync(TMP, 0o755));
+    const s = await u.checkForUpdate();
+    const SAID = "Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be.";
+    assert.deepEqual(s.autoApplyBlocked, { why: "unwritable", file: "update-notices.json", error: "EACCES: permission denied" });
+    assert.equal(autoApplyWaitSentence(s.autoApplyBlocked!), SAID);
+    for (let i = 0; i < 5; i++) await assert.rejects(() => u.applyUpdate(), { message: SAID });
+    assert.equal(w.spawns, 0, "a run started with its record unwritable");
+    assert.deepEqual(lines.filter((l) => l.startsWith("[updater] Updates cannot start")), [`[updater] ${SAID}`], "said once per change, not per press");
+    fs.chmodSync(TMP, 0o755);
+    await u.applyUpdate();
+    assert.equal(w.spawns, 1, "the press did not start a run once the record could be written");
+    assert.ok(lines.includes("[updater] update-notices.json can be read and written again; updates start as usual"), JSON.stringify(lines));
+    await settle(u);
+  });
 });

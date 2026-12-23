@@ -249,7 +249,9 @@ describe("shouldAutoApply and the cached service windows", () => {
       orphan: [{ why: "orphan" }, "Automatic updates wait: the last update's result names no release. The next update you start here resumes them."],
       record: [{ why: "record" }, "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."],
       restart: [{ why: "restart", tag: "v2.1.0" }, "Automatic updates wait: v2.1.0 is installed and waits for a restart."],
-      unreadable: [{ why: "unreadable" }, "Automatic updates wait: the record of past updates cannot be read. Fix the permissions or the disk, then restart the server."],
+      // Said by the updater (once per change, as it refuses Update now too), not by the tick.
+      unreadable: [{ why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" }, ""],
+      unwritable: [{ why: "unwritable", file: "update-notices.json", error: "EROFS: read-only file system" }, ""],
     };
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;
@@ -269,7 +271,7 @@ describe("shouldAutoApply and the cached service windows", () => {
       await own.updateCheckTick(new Date(now.getTime() + 60_000));
       log.mock.restore();
       assert.equal(applied, 0, `the schedule applied while ${why}`);
-      assert.deepEqual(lines.filter((l) => l.startsWith("[updater] auto-update waits:")), [`[updater] auto-update waits: ${sentence}`], `${why}: ${JSON.stringify(lines)}`);
+      assert.deepEqual(lines.filter((l) => l.startsWith("[updater] auto-update waits:")), sentence ? [`[updater] auto-update waits: ${sentence}`] : [], `${why}: ${JSON.stringify(lines)}`);
     }
   });
 

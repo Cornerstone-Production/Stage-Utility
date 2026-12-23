@@ -153,7 +153,8 @@ describe("the auto-apply gate", () => {
       { why: "orphan" },
       { why: "record" },
       { why: "restart", tag: "v2.0.0" },
-      { why: "unreadable" },
+      { why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" },
+      { why: "unwritable", file: "update-notices.json", error: "EROFS: read-only file system" },
     ];
     for (const blocked of reasons) {
       for (const mode of ["auto-install", "auto-full"] as const) {

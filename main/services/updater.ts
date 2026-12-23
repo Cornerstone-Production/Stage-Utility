@@ -51,6 +51,8 @@ import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, releaseTagOf, type 
 import { Refused } from "./refused.js";
 import { logUpdateEvent, updateLogPath } from "./update-log.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { autoApplyWaitSentence } from "./update/availability.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -125,6 +127,24 @@ type RecordedRun = Pick<UpdateNotices, "lastAttempt" | "attempted" | "lastRunAt"
 /** How many releases tried here the record keeps: a long run of failures holds the
  *  newest ones, and an older one is no longer what the schedule would apply. */
 const ATTEMPTED_KEPT = 10;
+
+/** The update record's name in the data folder, as the operator is told it. */
+const NOTICES_FILE = "update-notices.json";
+
+/** An OS error as the operator reads it, its code and short text (`EACCES: permission
+ *  denied`), found down the cause chain; never the path the OS appends. */
+function osError(err: unknown): string {
+  let code: string | null = null;
+  let e: unknown = err;
+  for (let depth = 0; e && depth < 6; depth++) {
+    const m = /^([A-Z][A-Z0-9_]+): ([^,\n]+)/.exec(errorMessage(e));
+    if (m) return scrub(`${m[1]}: ${m[2].trim()}`, 120);
+    const own = (e as NodeJS.ErrnoException).code;
+    if (!code && typeof own === "string" && /^E[A-Z0-9]+$/.test(own)) code = own;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return code ?? scrubCause(errorMessage(err)).slice(0, 120);
+}
 
 interface CheckStamp {
   at: string | null;
@@ -433,7 +453,8 @@ export class Updater {
   private autoApplyRefusal(status: UpdateStatus, result: UpdateStatus["lastResult"]): UpdateStatus["autoApplyBlocked"] {
     const notices = updateNoticesStore.peek();
     const checkout = this.knownCheckout;
-    if (checkout !== false && updateNoticesStore.refusingSaves()) return { why: "unreadable" };
+    const io = this.recordIoBlock();
+    if (checkout !== false && io) return io;
     if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
     if (status.checkIncomplete) return { why: "check" };
     if (checkout === false) return undefined; // a packaged install: retried as before
@@ -466,6 +487,47 @@ export class Updater {
     };
     if (notices.attempted.every(keep)) return;
     await updateNoticesStore.update((cur) => ({ ...cur, attempted: cur.attempted.filter(keep) }));
+  }
+
+  /**
+   * The update record cannot be read (its store refuses saves until a restart) or
+   * written (the data folder refuses it): the one state the hold could not see once the
+   * file reads again, since a run started now would go unrecorded. Update now and Try
+   * again are refused with the same sentence the card shows (autoApplyWaitSentence).
+   */
+  private recordIoBlock(): AutoApplyBlocked | undefined {
+    const unread = updateNoticesStore.refusingSaves();
+    if (unread) return { why: "unreadable", file: NOTICES_FILE, error: osError(unread) };
+    if (this.unwritable) return { why: "unwritable", file: NOTICES_FILE, error: this.unwritable.error };
+    return undefined;
+  }
+
+  /** Why the record could not be written, and what found it: a probe of its folder
+   *  (cleared by the next probe that passes) or a write (cleared only by one that lands,
+   *  so a full disk the probe cannot see is not said fixed at every press). */
+  private unwritable: { error: string; by: "probe" | "write" } | null = null;
+  /** The record I/O state last said on [updater], so each change is said once. */
+  private recordIoSaid: string | null = null;
+
+  /** Whether the record can be written (its folder takes a new file: the store writes one
+   *  and renames it over the old), noted and said once per change. */
+  private async probeRecord(): Promise<void> {
+    try {
+      await fs.promises.access(getUserDataPath(), fs.constants.W_OK);
+      if (this.unwritable?.by === "probe") this.unwritable = null;
+    } catch (err) {
+      this.unwritable = { error: osError(err), by: "probe" };
+    }
+    this.sayRecordIo();
+  }
+
+  private sayRecordIo(): void {
+    const io = this.recordIoBlock();
+    const key = io ? `${io.why} ${io.error}` : null;
+    if (key === this.recordIoSaid) return;
+    if (io) logUpdateEvent(autoApplyWaitSentence(io));
+    else logUpdateEvent(`${NOTICES_FILE} can be read and written again; updates start as usual`);
+    this.recordIoSaid = key;
   }
 
   /** What this process knows of whether it is a checkout: null until first asked. */
@@ -550,6 +612,8 @@ export class Updater {
     }
     // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
     this.knownCheckout = await this.isCheckout();
+    // Whether the record can be read and written: the card says so before anyone presses.
+    if (this.knownCheckout) await this.probeRecord();
     this.builtForHead = this.knownCheckout ? await this.readBuiltForHead() : null;
     // The track a checkout follows is local as well (the check reads it the same way), so
     // one that then fails at the network still knows it: Update now and Try again run,
@@ -668,6 +732,11 @@ export class Updater {
    */
   private async recordAttempt(tag: string | null, at: string, checkout: boolean): Promise<RecordedRun | undefined> {
     if (!checkout) return undefined;
+    await this.probeRecord();
+    // A write that failed is tried again (the write is the only test of it); the rest
+    // refuse before anything is written.
+    const io = this.recordIoBlock();
+    if (io && !(io.why === "unwritable" && this.unwritable?.by === "write")) throw new Refused(autoApplyWaitSentence(io), 409);
     // Every run on a checkout records when it started (lastRunAt), so the result in the
     // file is known to be its. A run with a release records that release as well: as the
     // last attempt (named in the notice) and on `attempted` (held from the schedule). A
@@ -699,8 +768,14 @@ export class Updater {
       });
     } catch (err) {
       this.launching = false;
-      logUpdateEvent(`did not start the update${tag ? ` to ${tag}` : ""}: could not record which release it installs — ${scrubError(err)}`);
-      throw new Error(`Could not record which release this update installs, so it was not started: ${errorMessage(err)}`, { cause: err });
+      // Not started: a run that went ahead unrecorded is the one the hold cannot see.
+      this.unwritable = { error: osError(err), by: "write" };
+      this.sayRecordIo();
+      throw new Refused(autoApplyWaitSentence(this.recordIoBlock() as AutoApplyBlocked), 409);
+    }
+    if (this.unwritable) {
+      this.unwritable = null;
+      this.sayRecordIo();
     }
     // A release is on record again: a record set aside as corrupt is past. A run that
     // records none (a tagless track switch) leaves the schedule held.

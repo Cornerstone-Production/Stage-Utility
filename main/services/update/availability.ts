@@ -30,7 +30,9 @@ export function autoApplyWaitSentence(blocked: AutoApplyBlocked): string {
     case "record":
       return "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them.";
     case "unreadable":
-      return "Automatic updates wait: the record of past updates cannot be read. Fix the permissions or the disk, then restart the server.";
+      return `Updates cannot start: ${blocked.file} in the data folder cannot be read (${blocked.error}). Fix that, then restart the server, and updates start again.`;
+    case "unwritable":
+      return `Updates cannot start: ${blocked.file} in the data folder cannot be written (${blocked.error}). They start again once it can be.`;
     case "orphan":
       return "Automatic updates wait: the last update's result names no release. The next update you start here resumes them.";
     case "build":

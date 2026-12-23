@@ -834,7 +834,8 @@ export function UpdatesPanel({
             {windowedSchedule(autoUpdateWindow, timeZone)}
           </p>
         ) : null}
-        {show("update-mode") && drawsWindowRow(s, autoUpdate) && s?.autoApplyBlocked ? (
+        {/* An update record that cannot be read or written refuses Update now as well, so it is said in every mode. */}
+        {show("update-mode") && s?.autoApplyBlocked && (drawsWindowRow(s, autoUpdate) || s.autoApplyBlocked.why === "unreadable" || s.autoApplyBlocked.why === "unwritable") ? (
           <p className="px-4 py-2 text-caption1 text-warn-11" data-auto-apply-blocked={s.autoApplyBlocked.why}>
             {autoApplyWaitSentence(s.autoApplyBlocked)}
           </p>
