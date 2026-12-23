@@ -626,6 +626,31 @@ test("an open identical service missing a raw file is counted as left out, not a
   assert.equal(closed.identicalMissingFiles, open.identicalMissingFiles + 1);
 });
 
+// ── An archive whose only news is baptism sessions ──
+
+test("an import whose only news is baptism sessions adds them in every mode, and leaves out an open service's", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const closedKey = "st1:pSessionsOnly:t1";
+  await splHistoryStore.upsert(closedSpl(closedKey, OTHER_DATE, "Closed") as never);
+  const closed = { key: closedKey, date: OTHER_DATE };
+  await baptismStore.addSession(sessionOf(closed, "b-only-closed"));
+  const zip = await archiveLive(live, recorded(), ["b-only-open"]);
+  await baptismStore.deleteSession("b-only-closed");
+
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    const out = await importAs(zip, mode);
+    assert.deepEqual(leftOut(out), [`${live.key} recording`], mode);
+    assert.equal((out.leftOut[0] as unknown as { newBaptismSessions: number }).newBaptismSessions, 1, mode);
+    assert.equal((out as unknown as { baptismSessionsAdded: number }).baptismSessionsAdded, 1, mode);
+    assert.deepEqual([out.added, out.merged, out.replaced], [[], [], []], mode);
+    const ids = (await baptismStore.listSessions()).map((x) => x.id);
+    assert.ok(ids.includes("b-only-closed") && !ids.includes("b-only-open"), `${mode}: ${ids.join()}`);
+    await baptismStore.deleteSession("b-only-closed");
+  }
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {
