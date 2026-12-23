@@ -118,7 +118,7 @@ describe("a History merge and the item time corrections on the two services", ()
     assert.deepEqual(tl.itemTimeEdits, [{ itemId: "song", sequence: 1, startedAt: iso(620), editedAt: iso(4000) }]);
     assert.deepEqual(
       notApplied(lines),
-      [`[history] ${TGT}: a merge left 1 item time correction(s) with no run to apply to (song#0) — dropped.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied (song#0): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
       lines.join("\n"),
     );
   });
@@ -133,7 +133,7 @@ describe("a History merge and the item time corrections on the two services", ()
     assert.equal(tl.itemTimeEdits, undefined);
     assert.deepEqual(
       notApplied(lines),
-      [`[history] ${TGT}: a merge left 1 item time correction(s) with no run to apply to (ghost#4) — dropped.`],
+      [`[history] merge of ${SRC} into ${TGT}: 1 item time correction(s) were not applied (ghost#4): the run was gone after the merge, the correction did not fit the run it would land on, or the target has its own correction for it.`],
       lines.join("\n"),
     );
   });

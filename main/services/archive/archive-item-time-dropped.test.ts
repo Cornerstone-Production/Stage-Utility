@@ -71,7 +71,7 @@ test("a correction that lost to this box's different one for the run is reported
   const logged = droppedLines(lines);
   assert.equal(logged.length, 1, lines.join("\n"));
   assert.ok(
-    logged[0]!.includes("1 item time correction(s) were not applied (so\\nng#0): the run was gone after the merge, or this machine has its own correction for it."),
+    logged[0]!.includes("1 item time correction(s) were not applied (so\\nng#0): the run was gone after the merge, the correction did not fit the run it would land on, or this machine has its own correction for it."),
     logged[0],
   );
   assert.ok(!logged[0]!.includes("\n"), "the label from the archive is scrubbed");

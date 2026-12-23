@@ -30,6 +30,7 @@ import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.j
 import {
   broadcastTimeline,
   clampItemTimeEdits,
+  logNotAppliedByMerge,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
 } from "./history-item-times.js";
@@ -1469,7 +1470,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       else delete tgtTl.itemTimeEdits;
       tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
       await serviceTimelineStore.upsert(tgtTl);
-      logOrphanedItemTimeEdits(targetKey, "a merge", merged.notApplied);
+      logNotAppliedByMerge(sourceKey, targetKey, merged.notApplied);
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");

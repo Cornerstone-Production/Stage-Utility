@@ -115,7 +115,7 @@ describe("item time corrections a merge cannot keep", () => {
 
     await mergeServiceRecords("m-src", "m-tgt");
 
-    const said = lines.filter((l) => l.startsWith("[history] m-tgt: a merge left 2 item time correction"));
+    const said = lines.filter((l) => l.startsWith("[history] merge of m-src into m-tgt: 2 item time correction(s) were not applied"));
     assert.equal(said.length, 1, lines.join("\n"));
     assert.match(said[0], /song#0/);
     assert.match(said[0], /ghost#3/);

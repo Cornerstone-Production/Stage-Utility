@@ -214,7 +214,23 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   return { edits: kept, orphaned };
 }
 
-/** Report orphaned edits where they occur in a rebuild, merge or window edit to avoid repeated warnings on reads. */
+/** Why a merge did not apply a correction. One sentence for every cause, the
+ *  same words on History's merge and an archive import's line. */
+export const NOT_APPLIED_BECAUSE =
+  "the run was gone after the merge, the correction did not fit the run it would land on, or";
+
+/** Report the corrections a History merge did not apply, once per merge. */
+export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notApplied: readonly ServiceItemTimeEdit[]): void {
+  if (notApplied.length === 0) return;
+  // Joined and scrubbed INSIDE the interpolation, as logOrphanedItemTimeEdits.
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(notApplied.length)} item time correction(s) ` +
+      `were not applied (${scrub(notApplied.map((e) => e.itemId + "#" + String(e.sequence)).join(", "))}): ` +
+      `${scrub(NOT_APPLIED_BECAUSE)} the target has its own correction for it.`,
+  );
+}
+
+/** Report orphaned edits where they occur in a rebuild or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,
   cause: string,
