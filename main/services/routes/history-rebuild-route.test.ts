@@ -114,7 +114,9 @@ const SPL_CSV = [
 ].join("\n");
 
 /** An SPL record that DISAGREES with spl.csv on every number — one item where
- *  the raw rows have two, and aggregates nothing could derive from them. */
+ *  the raw rows have two, and aggregates nothing could derive from them. Fewer
+ *  readings than the rows, as a record the recorder saved on a debounce has: a
+ *  rebuild never replaces a record with fewer (rebuild.test.ts). */
 function corruptedSpl() {
   return {
     serviceKey: KEY,
@@ -136,10 +138,10 @@ function corruptedSpl() {
         title: "Doors",
         itemType: "item",
         sequence: 0,
-        metrics: { "SPL A Slow": { max: 131, avg: null, leq: 131, count: 999 } },
+        metrics: { "SPL A Slow": { max: 131, avg: null, leq: 131, count: 1 } },
         maxSpl: 131,
         leqSpl: 131,
-        sampleCount: 999,
+        sampleCount: 1,
         startedAt: "2026-09-17T23:23:48.789Z",
         endedAt: ENDED,
       },
@@ -246,7 +248,7 @@ describe("POST /api/history/rebuild", () => {
     const [doors, warning] = spl.items;
     assert.equal(doors.itemId, "pco-1");
     assert.equal(doors.title, "Doors");
-    assert.equal(doors.sampleCount, 3, "the stored 999 survived the rebuild");
+    assert.equal(doors.sampleCount, 3, "the stored count survived the rebuild");
     assert.equal(doors.maxSpl, 88, "the stored max of 131 survived the rebuild");
     assert.equal(doors.metrics["SPL A Slow"].count, 3);
     assert.equal(doors.metrics["SPL A Slow"].max, 88);

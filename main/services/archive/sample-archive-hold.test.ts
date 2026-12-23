@@ -292,3 +292,40 @@ for (const [where, fn, file] of [
     if (fn === "rename") assert.ok((await attendanceFiles(T)).includes("attendance.2.csv"), "the rows of a file being replaced were not written beside it");
   });
 }
+
+// A hold stuck for a day parks about 100,000 rows of one source. Grouped by
+// copying the group per row, writing them beside took minutes, far past the
+// way out's few seconds; the bound here is generous so load cannot flake it.
+test("on the way out, 200,000 rows held behind a file being replaced are written beside it in seconds", { timeout: 120_000 }, async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const savedExit = { ...exitLimits };
+  exitLimits.waitMs = 50;
+  t.after(() => Object.assign(exitLimits, savedExit));
+  const A = "many-src", T = "many-tgt";
+  await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
+  await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+  const g = gate();
+  const paused = pauseAt("rename", path.join(serviceDirPath(T, DATE), "attendance.csv"), g);
+  const merging = sampleArchive
+    .withHold([folderOf(A), folderOf(T)], () => sampleArchive.mergeInto(ctxOf(A), ctxOf(T)))
+    .then(() => "merged", (err: unknown) => err);
+  const N = 200_000;
+  try {
+    await paused.arrived;
+    for (let i = 0; i < N; i++) att(T, 1000 + i);
+    // Timed to the last row on disk rather than by the way out's own 3 s wait
+    // (set short here), so a loaded machine cannot turn this red.
+    const started = performance.now();
+    await sampleArchive.settleForExit();
+    await sampleArchive.flush();
+    const ms = performance.now() - started;
+    assert.ok(ms < 10_000, `writing ${N} held rows beside the file took ${Math.round(ms)} ms`);
+  } finally {
+    g.open();
+    paused.undo();
+  }
+  await merging;
+  const beside = parseRows(await fsp.readFile(path.join(serviceDirPath(T, DATE), "attendance.2.csv"), "utf8")).slice(1);
+  assert.equal(beside.length, N);
+  assert.deepEqual([beside[0]![1], beside[N - 1]![1]], ["1000", String(1000 + N - 1)], "held rows were reordered");
+});

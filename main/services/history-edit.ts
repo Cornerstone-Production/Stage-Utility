@@ -1382,12 +1382,24 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
  * (laterEnd). Its start stays the target's, even when the source began earlier.
  */
 export function mergeServiceRecords(sourceKey: string, targetKey: string): Promise<MergeOutcome> {
-  // Counted from here, as the route hands it over: the wait behind other edits
-  // counts, so a stop is answered before the browser gives up (holdLimits).
-  return mergeQueued(sourceKey, targetKey, Date.now() + holdLimits.mergeStartMs);
+  // Stamped as the route hands it over: a merge that waits too long behind
+  // other edits is refused before it starts (holdLimits).
+  return mergeQueued(sourceKey, targetKey, Date.now());
 }
 
-const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string, startBy: number): Promise<MergeOutcome> {
+/** What a merge that waited past holdLimits.queueWaitMs behind another History edit is told. */
+export const HISTORY_BUSY = "History is busy with another change. Try again in a moment.";
+
+const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey: string, targetKey: string, acceptedAt: number): Promise<MergeOutcome> {
+  // Refused before anything is read or touched, as IMPORT_RUNNING is: the time
+  // went in the queue, not on the disk, and the answer stays under the browser's give-up.
+  const waited = Date.now() - acceptedAt;
+  if (waited > holdLimits.queueWaitMs) {
+    console.warn(`[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: waited ${scrub(Math.round(waited / 1000))} s behind another History change, so it was not started.`);
+    throw new Refused(HISTORY_BUSY, 409);
+  }
+  // Its own deadline runs from reaching the front: its checks' reads count against the disk.
+  const startBy = Date.now() + holdLimits.mergeStartMs;
   if (!sourceKey || !targetKey || sourceKey === targetKey) {
     throw new MergeRefusedError("Choose two different recordings to merge.", 400);
   }
@@ -1408,8 +1420,8 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
   // is going to be refused holds nothing and closes no writer, and a service
   // that came live during the checks above is refused here.
   for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
-  // Past its deadline already (a long wait behind other edits): refused before
-  // it holds or forgets anything, as the hold would stop it at once.
+  // Past its deadline already (its checks took that long): refused before it
+  // holds or forgets anything, as the hold would stop it at once.
   if (Date.now() >= startBy) {
     console.warn(`[archive] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: could not start in time, so it was not started. ${scrub(MERGE_STOPPED)}`);
     throw new HoldStoppedError(MERGE_STOPPED);

@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { scanSource } from "../fixtures/ast-scan.js";
 
 // Every way this process can end, enumerated.
 //
@@ -54,6 +56,14 @@ function sourceFiles(): string[] {
   return out;
 }
 
+/** Where `file` calls `name`, parsed: a comment or a string naming the call is not one. */
+const callsTo = (file: string, name: string, text?: string) =>
+  scanSource(file, (n) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name, text);
+
+/** server.ts's calls to exitOnSignals that are statements of the module itself, run as it loads. */
+const signalRegistrations = (text?: string) =>
+  callsTo("server.ts", "exitOnSignals", text).filter(({ node }) => ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent));
+
 describe("process exit paths", () => {
   it("only the two sanctioned files end the process directly", () => {
     const found = new Map<string, number>();
@@ -75,21 +85,26 @@ describe("process exit paths", () => {
 
   it("server.ts ends a SIGTERM or SIGINT through exitOnSignals, which writes what the archive holds", () => {
     // shutdown.test.ts runs exitOnSignals under a real signal; this ties it to
-    // the entry point, which no test can boot. Matched as a call.
-    assert.match(fs.readFileSync(path.join(REPO, "server.ts"), "utf8"), /^exitOnSignals\(/m, "server.ts must register its shutdown with exitOnSignals()");
+    // the entry point, which no test can boot. Parsed, so the call in a comment
+    // or a string does not count: shown on the file itself with the call commented out.
+    const text = fs.readFileSync(path.join(REPO, "server.ts"), "utf8");
+    const found = signalRegistrations(text);
+    assert.equal(found.length, 1, "server.ts must register its shutdown with exitOnSignals(), once, as it loads");
+    const call = found[0]!.node.parent;
+    const commented = text.slice(0, call.getStart()) + "/* " + text.slice(call.getStart(), call.getEnd()) + " */" + text.slice(call.getEnd());
+    assert.equal(signalRegistrations(commented).length, 0, "a commented-out call was counted");
   });
 
   it("every restart path goes through exitForRestart", () => {
     // The three sites that expect something to bring the process back. Each must
-    // call it — matched as a call, so an import alone does not satisfy this.
+    // call it — parsed as a call, so an import, a comment or a string does not satisfy this.
     const callers = [
       "main/services/routes/system-routes.ts", // operator restart + config restore
       "main/services/updater.ts", // restart after an applied update
       "server.ts", // uncaughtException
     ];
     for (const rel of callers) {
-      const src = fs.readFileSync(path.join(REPO, rel), "utf8");
-      assert.match(src, /exitForRestart\(/, `${rel} must restart through exitForRestart()`);
+      assert.ok(callsTo(rel, "exitForRestart").length > 0, `${rel} must restart through exitForRestart()`);
     }
   });
 });

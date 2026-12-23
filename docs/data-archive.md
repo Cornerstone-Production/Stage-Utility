@@ -76,11 +76,13 @@ A recording outranks the edit, so each has a deadline by which it must have
 begun writing, whether or not anything was recorded meanwhile. Past it, the disk
 is taken as not answering:
 
-- **A merge**: 8 seconds from when the server accepts it, the wait behind other
-  History edits included, so the answer comes before the browser gives up at 15
-  seconds. A merge of two 12-hour services takes well under a second on an SSD
-  and a few seconds on a Raspberry Pi's SD card. One that waited past it behind
-  another edit is refused before it starts.
+- **A merge**: 8 seconds from when it reaches the front of the History edits'
+  queue. A merge of two 12-hour services takes well under a second on an SSD
+  and a few seconds on a Raspberry Pi's SD card. One that waited more than 5
+  seconds behind another edit is refused before it starts, with nothing
+  touched: `409` "History is busy with another change. Try again in a moment."
+  Together, 13 seconds at most, so the answer comes before the browser gives
+  up at 15.
 - **An import**: 60 seconds for each service's files, from when it takes that
   service's folder, about ten times the slowest healthy service on an SD card.
   Checked between files, so the files of that service already written stay.
@@ -92,7 +94,11 @@ What happens then depends on where the merge or import has got:
   and nothing recorded was lost. A stopped merge has changed nothing; run it
   again. A stopped import lists each raw file it did not write, and the Data
   archive panel says they were left out, not that they failed; import the
-  archive again to bring them in. The `[archive]` line says the same.
+  archive again to bring them in. The `[archive]` line says the same. The
+  retry finds those services' records already the archive's and writes only
+  the raw files still missing, so nothing is written twice. A file this
+  machine already had before the import, and that the stop left unreplaced
+  or unmerged, keeps this machine's copy on the retry.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
   without leaving the file half-merged, so no row is dropped. They keep waiting,
   an `[archive]` line says how many every 30 seconds, and they are written when
@@ -139,11 +145,14 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown.
+count shown. A service already here and identical takes only the raw files this
+machine does not have, and leaves every file it has as it is; an `[archive]` line
+names the service and how many files came in.
 
 **A service that is recording is left out.** An import writes nothing of a
 service whose recording is open on this machine, in any mode, a new service
-included: not its records, raw files or baptism sessions. Open means a recorder
+included: not its records, raw files or baptism sessions, nor the raw files an
+identical one is missing. Open means a recorder
 has its record open, the people count is still sampling it after it ended (the
 emptying-room taper, an hour by default), or a baptism session on it was
 started and not finished. The rest of the archive imports. The screen counts
@@ -349,7 +358,7 @@ them again from the rows underneath, each from its own file:
 | Record | Derived from | How |
 |---|---|---|
 | Item timings | `events.csv` | Every `kind=item` row in time order. An item going live again within ten minutes of its last entry closing is the operator stepping back and reopens that entry; anything later is a re-run with its own. Each entry ends when the next row fires, the last at the recording's end. A row whose `at` cannot be read is skipped and counted on a `[service-timeline]` line |
-| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line |
+| Sound levels | `spl.csv` | The same fold the recorder does live — per-item max, Leq and sample count. A row whose `at` cannot be read is skipped, rather than becoming an item's start or end, and counted on an `[spl-history]` line. When `spl.csv` holds fewer readings than the record (rows a merge moved away while a recording outran it, or a raw file an import could not write), the record is kept as stored and an `[spl-history]` line says so; a recorder resuming the service after a restart does the same |
 | Attendance | the record's own samples | Peak, lowest and last re-derived, as **Recalculate** does |
 | Baptism sessions | `baptism.csv` | See [Baptisms are merged, never replaced](#baptisms-are-merged-never-replaced) — unlike the other three, this leg never removes a session at all, not even at the MAX_SESSIONS cap: a new session the store has no room for is simply not added, not evicted for |
 

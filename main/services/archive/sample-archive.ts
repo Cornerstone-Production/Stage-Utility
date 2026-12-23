@@ -145,18 +145,20 @@ export const MERGE_STOPPED =
  * it is replacing a file it cannot stop; no row is dropped, however many wait,
  * and a line says how many every warnAfterMs until it ends.
  *
- * - mergeStartMs: from when the route accepts a merge, the wait behind other
- *   edits included, to its first write. Under the browser's 15 s give-up
- *   (REQUEST_TIMEOUT_MS in renderer/lib/api.ts), so the operator reads why it
- *   stopped. A merge of two 12-hour services takes about 0.3 s on an SSD and
- *   an estimated 2 to 4 s on a Raspberry Pi's SD card, of which the part before
- *   the first write is about half.
+ * - queueWaitMs: how long a merge may wait behind other History edits. Longer,
+ *   and it is refused before it starts (HISTORY_BUSY, 409), nothing touched.
+ * - mergeStartMs: from when a merge reaches the front of that queue to its
+ *   first write. Longer, and it stops (MERGE_STOPPED, 503). With queueWaitMs,
+ *   13 s at worst, under the browser's 15 s give-up (REQUEST_TIMEOUT_MS in
+ *   renderer/lib/api.ts), so the operator reads why. A merge of two 12-hour
+ *   services takes about 0.3 s on an SSD and an estimated 2 to 4 s on a
+ *   Raspberry Pi's SD card, of which the part before the first write is about half.
  * - importServiceMs: from when an import takes one service's folder. Checked
  *   between that service's files, so files already written stay written. About
  *   ten times the slowest healthy service estimated on an SD card (a 12-hour
  *   service, 5 to 7 s); the browser waits 300 s for the whole import.
  */
-export const holdLimits = { mergeStartMs: 8_000, importServiceMs: 60_000, warnAfterMs: 30_000 };
+export const holdLimits = { queueWaitMs: 5_000, mergeStartMs: 8_000, importServiceMs: 60_000, warnAfterMs: 30_000 };
 
 /** How long the way out waits, per step, for rows to land (settleForExit). */
 export const exitLimits = { waitMs: 3_000 };
@@ -816,7 +818,10 @@ async function appendBeside(beside: Beside, rows: ParkedRow[]): Promise<void> {
   const groups = new Map<string, ParkedRow[]>();
   for (const r of [...rows].sort((a, b) => a.seq - b.seq)) {
     const key = `${r.base}\n${r.headers.join(",")}`;
-    groups.set(key, [...(groups.get(key) ?? []), r]);
+    // Pushed, not copied per row: a hold stuck for a day parks ~100,000 rows.
+    const group = groups.get(key);
+    if (group) group.push(r);
+    else groups.set(key, [r]);
   }
   await fs.mkdir(dir, { recursive: true });
   for (const [key, group] of groups) {
