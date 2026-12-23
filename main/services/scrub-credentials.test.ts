@@ -19,7 +19,8 @@ const SECRET = "S3CRET";
 const BIG = "a".repeat(5000);
 type Row = { name: string; input: string; expected: string; secrets: string[]; bound?: number; cutTail?: boolean };
 const ROWS: Row[] = [
-  { name: "// inside a path", input: "https://example.com/a//b@c", expected: "https://example.com/a//b@c", secrets: [] },
+  { name: "// inside a path", input: "https://example.com/a//b@c", expected: "https://c", secrets: [] },
+  { name: "// inside a path, no @", input: "https://example.com/a//b/c", expected: "https://example.com/a//b/c", secrets: [] },
   { name: "a cut tail starting mid-credential", input: `CRET@example.com/o/r.git\n[update] git fetch failed`, expected: "[update] git fetch failed", secrets: ["CRET"], cutTail: true },
   { name: "a cut tail starting mid-credential, before a space in the password", input: `er:S3 CRET@example.com/o/r.git\n[update] git fetch failed`, expected: "[update] git fetch failed", secrets: ["S3", "CRET"], cutTail: true },
   { name: "an email address in prose", input: "mail admin@example.com now", expected: "mail admin@example.com now", secrets: [] },
@@ -30,8 +31,10 @@ const ROWS: Row[] = [
   { name: "http://", input: `http://user:${SECRET}@example.com/`, expected: "http://example.com/", secrets: [SECRET] },
   { name: "HTTPS:// upper case", input: `HTTPS://user:${SECRET}@example.com/x`, expected: "HTTPS://example.com/x", secrets: [SECRET] },
   { name: "IPv4 host", input: `https://user:${SECRET}@192.0.2.10:8443/x`, expected: "https://192.0.2.10:8443/x", secrets: [SECRET] },
-  { name: "no over-removal: a comma after the host, an address after it", input: "https://example.com,contact=ops@example.org", expected: "https://example.com,contact=ops@example.org", secrets: [] }, // hygiene-allow: a look-alike the scrubber must leave whole
   { name: "no over-removal: user@host in a file path", input: "/srv/backups/user@example.com/state.json", expected: "/srv/backups/user@example.com/state.json", secrets: [] }, // hygiene-allow: a look-alike the scrubber must leave whole
+  { name: "over-removal, the cost: an @ in a URL's path", input: "https://example.com/a@b/c", expected: "https://b/c", secrets: [] },
+  { name: "over-removal, the cost: an address in a URL's query", input: "https://example.com/path?contact=ops@example.org", expected: "https://example.org", secrets: ["contact=ops"] }, // hygiene-allow: the over-removal a scrub that fails closed accepts
+  { name: "over-removal, the cost: an address later in a URL's word, after a comma", input: "https://example.com,contact=ops@example.org", expected: "https://example.org", secrets: ["contact=ops"] }, // hygiene-allow: the over-removal a scrub that fails closed accepts
   { name: "password containing #", input: `https://user:S3#CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
   { name: "password containing %40", input: `https://user:S3%40CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
   { name: "password containing /", input: `https://user:S3/CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
@@ -40,6 +43,13 @@ const ROWS: Row[] = [
   { name: "password containing a backslash", input: `https://user:S3\\CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
   { name: "password containing a quote", input: `https://user:S3'CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
   { name: "password containing a space", input: `https://user:S3 CRET@example.com/x`, expected: "https://example.com/x", secrets: ["S3", "CRET"] },
+  { name: "password with @ then /", input: "https://u:S3@CR/ET@example.com/repo.git", expected: "https://example.com/repo.git", secrets: ["S3", "CR/ET"] },
+  { name: "password with @ then / then ? then #", input: "https://u:S3@C/R?E#T@example.com/x", expected: "https://example.com/x", secrets: ["S3@C", "R?E", "E#T"] },
+  { name: "password with @ then /, git://", input: "git://u:S3@CR/ET@example.com/r", expected: "git://example.com/r", secrets: ["S3", "CR/ET"] },
+  { name: "password with @ then /, inside parentheses", input: "(https://u:S3@CR/ET@example.com)", expected: "(https://example.com)", secrets: ["S3", "CR/ET"] },
+  { name: "password with @ then /, inside quotes", input: "fatal: 'https://u:S3@CR/ET@example.com/r.git/': 403", expected: "fatal: 'https://example.com/r.git/': 403", secrets: ["S3", "CR/ET"] },
+  { name: "password with @ then /, ssh://", input: "ssh://git:S3@CR/ET@example.com:22/r.git", expected: "ssh://example.com:22/r.git", secrets: ["S3", "CR/ET"] },
+  { name: "password with @ then /, two URLs on one line", input: "a https://u:S3@CR/ET@example.com/r b https://v:S4@CR/ET@example.org/s c", expected: "a https://example.com/r b https://example.org/s c", secrets: ["S3", "S4", "CR/ET"] },
   { name: "plain user:pass", input: `https://user:${SECRET}@example.com/o/r.git`, expected: "https://example.com/o/r.git", secrets: [SECRET] },
   { name: "scp form with a secret", input: `git clone user:${SECRET}@example.com:o/r.git`, expected: "git clone example.com:o/r.git", secrets: [SECRET] },
   { name: "scp form without a secret", input: "git clone git@example.com:o/r.git", expected: "git clone git@example.com:o/r.git", secrets: [] }, // hygiene-allow: scp form, no address

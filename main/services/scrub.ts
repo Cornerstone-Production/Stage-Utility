@@ -129,14 +129,18 @@ function opensUrlAt(text: string, at: number): boolean {
  * by pattern. At a scheme's `//` (`[a-zA-Z][a-zA-Z0-9+.-]*://`, or a bare `//` starting
  * a word), the authority section runs to the first `/`, `?`, `#` or space:
  *
- * 1. Holding an `@`: everything up to its LAST `@` is userinfo and goes, when a host
- *    follows that `@`; when none does, the authority cannot be parsed and goes whole.
+ * 1. An `@` anywhere later in the word the URL starts (up to the next space), in the
+ *    authority, the path, the query or the fragment: everything through the word's LAST
+ *    `@` goes, so a password holding `@` and then `/` (`u:p@x/y@host`) goes whole. An
+ *    `@` that is the authority's own must have a host after it, or the whole authority
+ *    goes. The cost, taken on purpose: an address in a URL's path or query goes with it
+ *    (`https://example.com/path?contact=ops@example.org` keeps `https://example.org`).
+ *    A scrub fails closed by removing too much, never too little.
  * 2. A host and port alone: nothing goes, unless it ends at a space and, later on that
  *    line, a `:` and then an `@` followed by a host come (`https://us er:pw@host`, a user
  *    name holding a space): then up to that `@`.
- * 3. A host straight followed by prose punctuation (`https://example.com,contact=ops@...`)
- *    ends the URL there, unless a `:` comes between that and the authority's last `@`
- *    (`https://u,x:pw@host`).
+ * 3. With no `@` in the word, a host straight followed by prose punctuation
+ *    (`https://example.com, then`) ends the URL there.
  * 4. Anything else (a password holding a space, `/`, `?` or `#`, a control character, an
  *    unbalanced bracket): up to the first `@` later on that line that a host follows;
  *    with none, the authority goes whole. Fail closed: a host name lost from a log line
@@ -188,6 +192,19 @@ export function withoutUserinfo(text: string, open = false): string {
     return -1;
   };
 
+  // The last `@` of the word (up to the next space) a URL starts in, scanned once per word.
+  let wordEnd = -1;
+  let wordLastAt = -1;
+  const lastAtInWord = (from: number): number => {
+    if (from >= wordEnd) {
+      wordLastAt = -1;
+      let k = from;
+      for (; k < n && !SPACE.has(text[k]!); k++) if (text[k] === "@") wordLastAt = k;
+      wordEnd = k;
+    }
+    return wordLastAt >= from ? wordLastAt : -1;
+  };
+
   let wordStart = 0;
   let wordColon = -1;
   let wordIsUrl = false;
@@ -205,19 +222,15 @@ export function withoutUserinfo(text: string, open = false): string {
       wordIsUrl = true;
       const s = i + 2;
       let bEnd = s;
-      let lastAt = -1;
-      let colonBeforeAt = -1;
-      let lastColon = -1;
-      for (; bEnd < n && !SPACE.has(text[bEnd]!) && !AUTHORITY_END.has(text[bEnd]!); bEnd++) {
-        if (text[bEnd] === ":") lastColon = bEnd;
-        else if (text[bEnd] === "@") {
-          lastAt = bEnd;
-          colonBeforeAt = lastColon;
-        }
-      }
+      while (bEnd < n && !SPACE.has(text[bEnd]!) && !AUTHORITY_END.has(text[bEnd]!)) bEnd++;
       let cut = -1;
       let next = bEnd;
-      if (bEnd > s) {
+      const tokenAt = lastAtInWord(s);
+      if (tokenAt !== -1) {
+        // 1: through the word's last `@`, wherever it is; in the authority, a host must
+        // follow it, or the whole authority goes.
+        cut = tokenAt < bEnd && !hostFollows(text, tokenAt) ? bEnd : tokenAt + 1;
+      } else if (bEnd > s) {
         const h = hostAt(text, s);
         if (h === bEnd) {
           // 2: a host alone, or a user name with a space in it before its `:`.
@@ -225,12 +238,9 @@ export function withoutUserinfo(text: string, open = false): string {
             const q = nextHostAt(bEnd);
             if (q !== -1 && qBreak < bEnd && qColon > bEnd) cut = q + 1;
           }
-        } else if (h !== -1 && h < bEnd && PROSE_END.has(text[h]!) && !(lastAt > h && colonBeforeAt > h)) {
+        } else if (h !== -1 && h < bEnd && PROSE_END.has(text[h]!)) {
           // 3: the URL ends at the punctuation; what follows is prose.
           next = h;
-        } else if (lastAt !== -1) {
-          // 1 (and 3 with a `:` before the `@`).
-          cut = hostFollows(text, lastAt) ? lastAt + 1 : bEnd;
         } else {
           // 4
           const q = nextHostAt(bEnd);
