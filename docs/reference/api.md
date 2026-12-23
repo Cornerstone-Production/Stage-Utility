@@ -491,10 +491,10 @@ runs, and is not applied.
 | Method | Path | Purpose |
 |--------|------|---------|
 | DELETE | `/api/service-timeline/:key` \| `/api/attendance/history/:key` \| `/api/spl/history/:key` | Delete the recording. Any of the three deletes **all three**; the response is `{ deleted, records }` naming what was removed |
-| GET | `/api/history/live?serviceKey=<key>` | Read-only (`400` without `serviceKey`): `{ live }`, whether any recorder is actively writing this key right now — the same check `assertNotLive` refuses on for the routes in this section that edit a recording (not every route here checks it — milestones and `/api/log/client` never do, and Reset pacing requires the opposite, a LIVE service). A client asks this before offering an action the server would otherwise 409, rather than guessing from a record it already holds |
+| GET | `/api/history/live?serviceKey=<key>` | Read-only (`400` without `serviceKey`): `{ live }`, whether any recorder is actively writing this key right now — the check `assertNotLive` refuses on first (it also refuses a record still open with no live item lately, which reads `false` here: see below) for the routes in this section that edit a recording (not every route here checks it — milestones and `/api/log/client` never do, and Reset pacing requires the opposite, a LIVE service). A client asks this before offering an action the server would otherwise 409, rather than guessing from a record it already holds |
 | POST | `/api/history/window` | Move a recording's start/end, trimming items and samples outside it: `{serviceKey, startedAt?, endedAt?, trim?}`, ISO date-and-time strings, stored as the instant in UTC (`2026-09-17T15:10:00-05:00` is stored as `2026-09-17T20:10:00.000Z`), one with no zone read in the app time zone; an absent stamp is left as it is. An edit that would delete any timeline item, SPL item, attendance sample or item time correction is refused with `409` and `{ error, code: "trims-data" }`, the message naming what would go, and nothing changes; send it again with `trim: true` to apply it. `400` without a string `serviceKey`, for a stamp that is not a time, or for an end not after the start (`code: "invalid-window"`); `404` when the service has no recording. Answers `{ok: true}` |
 | POST | `/api/history/recalc` | Re-derive attendance aggregates from the stored samples: `{serviceKey}`. `404` when the service has no attendance recording. Answers `{ok: true}` |
-| POST | `/api/history/rebuild` | Recompute the timing, SPL, attendance and baptism summaries for `serviceKey` from the [raw rows](../data-archive.md). Answers `{ timeline, spl, attendance, baptism, baptismDetail?, failed, gapRepair }`, each of the first four `{ rebuilt, items, missing }`, and `gapRepair` what the boot repair's rule then did to a gap a boot-time close left (`none`, `repaired`, `left`, `waiting` while an attendance record cannot be read, or `failed`; see [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)); `409` while the service is recording or when there are no raw rows at all — both carry a body of `{ error, code }`, `code` being `"live"` for the first and `"no-raw-rows"` for the second (see `/api/baptism/rebuild` below) — `500` for any other failure (no detail in the body — the reason is on the server's own log) |
+| POST | `/api/history/rebuild` | Recompute the timing, SPL, attendance and baptism summaries for `serviceKey` from the [raw rows](../data-archive.md). Answers `{ timeline, spl, attendance, baptism, baptismDetail?, failed, gapRepair }`, each of the first four `{ rebuilt, items, missing }`, and `gapRepair` what the boot repair's rule then did to a gap a boot-time close left (`none`, `repaired`, `left`, `waiting` while an attendance record cannot be read, or `failed`; see [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)); `409` while the service is recording, while its record is still open with no live item lately, or when there are no raw rows at all — each carries a body of `{ error, code }`, `code` being `"live"`, `"recording-open"` and `"no-raw-rows"` (see `/api/baptism/rebuild` below and the notes after the History routes) — `500` for any other failure (no detail in the body — the reason is on the server's own log) |
 | POST | `/api/history/item-counted` | Override whether one item counts toward the service timers: `{serviceKey, itemId, counted}`. `404` when the service has no recording, or the item is not in it. Answers `{ok: true}` |
 | POST | `/api/history/item-times` | Correct one run of one item's recorded start/end. `{ serviceKey, itemId, sequence, startedAt?, endedAt? }` — ISO date-and-time strings, stored as the instant in UTC, one with no zone read in the app time zone, `null` clears that override, an absent field leaves it alone. Answers the updated record with the correction applied |
 | POST | `/api/history/merge` | Merge `sourceKey` into `targetKey` and delete the source, raw samples included. Answers `{ok: true, …}` with what each of the three stores did. `400` when the two keys are the same or one is empty, `404` when `targetKey` names no recording or `sourceKey` has nothing to merge. A record that cannot be written stops the merge there with a `500` whose message names the records that had already merged; the `[history-edit]` log line has the cause |
@@ -513,6 +513,14 @@ Two things to know:
   the service starts, which is sampled with nothing yet live. The recorder holds the same record and would write its own copy
   back over any change, and releasing it only makes the next live tick start a
   fresh empty record in its place. Correcting a recording is a post-hoc repair.
+  A record still open with no live item in ten minutes is refused too, with
+  `code: "recording-open"` (a service actively recording answers `code: "live"`)
+  and a sentence that names the cause: Planning Center switched off, no
+  plan selected, Planning Center not answering, or none of those (the last says
+  to restart). A tick that closes the record clears the first three; after a
+  restart History allows the edit, and a service still running in Planning
+  Center then records as a new recording. `GET /api/history/live` answers
+  `false` for such a record.
   A service whose record a recorder could not save yet is refused the same way,
   with `code: "unsaved"`, until the retried save lands: see
   [When a recorded service cannot be saved](../ops/reliability.md#when-a-recorded-service-cannot-be-saved).
@@ -598,14 +606,15 @@ invalid, kept, full, restoredIds }` — see
 [Baptisms are merged, never replaced](../data-archive.md#baptisms-are-merged-never-replaced)
 for what each of the eight outcome categories means; `restoredIds` names the
 sessions this call actually added or updated. `400` for a body
-with no `serviceKey`; `409` while that service is recording, and a DIFFERENT
-`409` when it has no `baptism.csv` at all (a session recorded before the raw
-layer existed has a timeline record but none) — both carry a body of
-`{ error, code }`, `code` being `"live"` for the first and `"no-raw-rows"`
-for the second, since a client cannot tell two 409s apart by status alone;
+with no `serviceKey`; `409` while that service is recording (`"live"`) or its
+record is still open with no live item lately (`"recording-open"`), and a
+DIFFERENT `409` when it has no `baptism.csv` at all (a session recorded before
+the raw layer existed has a timeline record but none) — each carries a body of
+`{ error, code }`, `code` being `"live"`, `"recording-open"` or
+`"no-raw-rows"`, since a client cannot tell 409s apart by status alone;
 `500` for any other failure, with no detail in the body. `/api/history/rebuild`
 runs the same merge as its own baptism leg, and its 409s carry the same
-`code` (see below), since both routes throw the same two errors through the
+`code` (see below), since both routes throw the same errors through the
 same dispatcher.
 
 **Updates, backup and the archive** — see
@@ -646,9 +655,12 @@ is in none of the other four lists. `stoppedServices` lists the services an
 import stopped at its deadline left with raw files unwritten: their records were not written
 either, and they too are in none of the four lists.
 `rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
-`itemTimeEditsDropped` names per service any item time corrections whose run
-lost the merge — the local run wins, so the correction describing the run that
-did not survive goes with it. Both are empty on a clean import. `gapsRepaired`
+`itemTimeEditsDropped` names per service any item time corrections that should
+have applied and did not: their run is on neither side after the merge, or the
+local run wins and the archive's correction for it differs from this box's, or
+this box has none. A correction this box already carries, the same one for the
+same run, and one a later correction for the same run superseded, are not
+dropped. Both are empty on a clean import. `gapsRepaired`
 names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),

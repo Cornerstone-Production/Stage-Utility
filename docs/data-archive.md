@@ -401,7 +401,23 @@ an archive, and it treats the raw layer differently in each direction:
   in the log.
 - **A service that is recording right now cannot be edited at all.** The
   recorder holds the same record, so any change races its next write. History
-  refuses until the service ends.
+  refuses until the service ends. That holds when no live item has come for ten
+  minutes too: the record is still open, and the refusal says why and how it
+  clears. Planning Center switched off: "...so nothing can end the recording. It
+  can be edited once Planning Center is switched back on." No plan selected:
+  "...nothing can tell it has ended. It can be edited once a plan is selected."
+  Planning Center not answering: "...It can be edited once Planning Center is
+  back." None of those (the poller stopped, a recorder stuck): "...no update in
+  over ten minutes. It can be edited after a restart." The first three clear
+  when a tick closes the record. After a **restart** History allows the edit,
+  since nothing is held open any more; a service still running in Planning
+  Center then records as a new recording under its own key, so merging or
+  deleting one that is still running is split again. The server log has a
+  `[history]` line for each refusal, naming which of the four states it was.
+  Neither the people count still sampling the room after the service ended nor a
+  baptism session still running refuses an edit. Editing a service during its
+  taper ends the taper's sampling; the log says so with an `[attendance-recorder]`
+  line.
 - **Nor can one whose record could not be read.** Every edit rewrites the
   record from what it read, so History refuses until the file reads and the
   server restarts.

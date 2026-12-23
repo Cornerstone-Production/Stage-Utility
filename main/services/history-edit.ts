@@ -23,6 +23,7 @@ import { serviceTimelineStore } from "./service-timeline-store.js";
 import { attendanceStore } from "./attendance-store.js";
 import { baptismStore, MAX_SESSIONS as MAX_BAPTISM_SESSIONS } from "./baptism-store.js";
 import { baptismTimerService } from "./baptism-timer-service.js";
+import { stageController } from "./stage-controller.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW } from "./settings-store.js";
 import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
@@ -40,7 +41,7 @@ import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
-import { clampItemsToWindow, closeTimelineItem, laterEnd, whileMerging } from "./service-recorder.js";
+import { clampItemsToWindow, closeTimelineItem, laterEnd, SERVICE_GAP_MS, whileMerging } from "./service-recorder.js";
 import { splRecorder } from "./spl-recorder.js";
 import { serviceTimelineRecorder } from "./service-timeline-recorder.js";
 
@@ -55,6 +56,19 @@ export class ServiceIsLiveError extends Error {
   constructor(action: string) {
     super(`That service is recording right now — it cannot be ${action} until it ends.`);
     this.name = "ServiceIsLiveError";
+  }
+}
+
+/**
+ * Thrown for a service whose record is still open with no tick lately (see
+ * assertNotLive): the sentence says why and how it clears. Its own `code` tells
+ * a client this refusal from ServiceIsLiveError's, which reads live on
+ * GET /api/history/live; this one reads not live there.
+ */
+export class RecordingOpenError extends Refused {
+  readonly code = "recording-open";
+  constructor(text: string) {
+    super(text, 409);
   }
 }
 
@@ -120,9 +134,55 @@ export function isServiceLive(serviceKey: string): boolean {
   return RECORDERS.some((r) => r.isRecording(serviceKey));
 }
 
-/** Refuse live edits because the next recorder tick would re-create the record after forget(). */
+/**
+ * Why a recording that is still open has had no tick, and what an edit of it is
+ * told. The recorders tick only when the controller's fetchLive returns a
+ * reading, so the reason is read from the same tests (liveFeedState); the first
+ * three say how it clears and do not offer a restart; the last says to restart:
+ * after a restart History allows the edit, and a service still running in
+ * Planning Center then records as a new recording (see the docs).
+ */
+export const STILL_RECORDING = {
+  "pco-off":
+    "This service is still being recorded, but Planning Center is switched off, so nothing can end the recording. It can be edited once Planning Center is switched back on.",
+  "no-plan":
+    "This service is still being recorded, but no plan is selected, so nothing can tell it has ended. It can be edited once a plan is selected.",
+  "pco-unreachable":
+    "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back.",
+  "no-update":
+    "This service is still being recorded but has had no update in over ten minutes. It can be edited after a restart.",
+} as const;
+
+export type StillRecordingState = keyof typeof STILL_RECORDING;
+
+/** The one place that decides which state an open, silent recording is in, and its text. */
+export function stillRecording(): { state: StillRecordingState; text: string } {
+  const feed = stageController.liveFeedState();
+  const state: StillRecordingState =
+    feed === "off" ? "pco-off" : feed === "no-plan" ? "no-plan" : feed === "unreachable" ? "pco-unreachable" : "no-update";
+  return { state, text: STILL_RECORDING[state] };
+}
+
+/**
+ * Refuse to edit a service a recorder holds open. Live (ticking) says so.
+ * Open with no tick within the gap is refused too, whatever the cause (see
+ * stillRecording): the edit would forget the open record, and when ticks come
+ * back the recorder writes it again, so a merged-away service reappears and its
+ * rows split across two folders. It clears when a tick closes the record. A
+ * restart also lifts it: a fresh process holds no record open, so nothing is
+ * left to refuse. An attendance taper or a baptism session still running does
+ * not refuse: forget() ends the taper without a write after the edit, and a
+ * merge moves the session (mergeHeld).
+ */
 export function assertNotLive(serviceKey: string, action: string): void {
   if (isServiceLive(serviceKey)) throw new ServiceIsLiveError(action);
+  if (recordingOpen(serviceKey) === "recording") {
+    const { state, text } = stillRecording();
+    console.warn(
+      `[history] ${scrub(serviceKey)}: refused to be ${scrub(action)}: its record is still open and no live item has come from Planning Center in ${scrub(SERVICE_GAP_MS / 60_000)} minutes (${scrub(state)})`,
+    );
+    throw new RecordingOpenError(text);
+  }
 }
 
 /**
@@ -142,11 +202,20 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
 
 /** Release every recorder's copy of these keys. Called BEFORE the first awaited
  *  write, never after: a debounce that fires mid-await writes the pre-edit
- *  record back over the one just saved. Checks again that none is held
- *  unsaved, with no await in between: a split during assertEditable's awaits
- *  can hold one, and forget() would drop the only current copy. */
-function forgetAll(...serviceKeys: string[]): void {
-  assertSaved("changed", ...serviceKeys);
+ *  record back over the one just saved. Checks again, with no await between the
+ *  checks and the forget, that none is live or open and none is held unsaved:
+ *  the awaits of assertEditable let a service come back or a split hold one, and
+ *  forget() would drop the only current copy, or an open record the recorder
+ *  then writes over the edit. */
+function forgetAll(action: string, ...serviceKeys: string[]): void {
+  for (const k of serviceKeys) assertNotLive(k, action);
+  assertSaved(action, ...serviceKeys);
+  for (const k of serviceKeys) {
+    const left = attendanceRecorder.taperMinutesLeft(k);
+    if (left !== null) {
+      console.log(`[attendance-recorder] ${scrub(k)}: a History edit ended the taper with ${scrub(left)} min left`);
+    }
+  }
   for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
 }
 
@@ -205,7 +274,7 @@ export const deleteServiceRecords = oneEditAtATime(async function deleteServiceR
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
-  forgetAll(serviceKey);
+  forgetAll("deleted", serviceKey);
   // Each one gone is announced, so an open History page on another screen drops
   // the row (this one's page already has). SPL has no live list to drop it from.
   const stores = [
@@ -393,7 +462,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   // After every refusal, before the first write (see forgetAll).
-  forgetAll(serviceKey);
+  forgetAll("re-windowed", serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 
@@ -422,7 +491,7 @@ function noRecord(serviceKey: string, what = ""): Refused {
 /** Overrides whether every run of this plan item counts toward the service timers. */
 export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
   if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
@@ -536,7 +605,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
-  forgetAll(serviceKey);
+  forgetAll("edited", serviceKey);
   const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e.itemId === itemId && e.sequence === sequence));
   const cleared = startedAt === undefined && endedAt === undefined;
   if (!cleared) {
@@ -582,7 +651,7 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
  *  for when the stored peak/min look stale but the samples are fine. */
 export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
   await assertEditable("recalculated", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
@@ -661,7 +730,7 @@ export class RebuildFailedError extends Error {
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
 export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
-  forgetAll(serviceKey); // see editServiceWindow
+  forgetAll("rebuilt", serviceKey); // see editServiceWindow
 
   const outcome: RebuildOutcome = {
     timeline: { ...NO_RECORD },
@@ -1405,10 +1474,10 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
     throw new MergeRefusedError(`Nothing to merge into: no record found for "${scrub(targetKey)}".`, 404);
   }
 
-  // Every check passed. From the last one to the hold, no await: a merge that
-  // is going to be refused holds nothing and closes no writer, and a service
-  // that came live during the checks above is refused here.
-  for (const k of [sourceKey, targetKey]) assertNotLive(k, "merged");
+  // Every check passed. From forgetAll's re-check (live, open, unsaved) to the
+  // hold, no await: a merge that is going to be refused holds nothing and
+  // closes no writer, and a service that came live or open during the checks
+  // above is refused there.
   // Past its deadline already (its checks took that long): refused before it
   // holds or forgets anything, as the hold would stop it at once.
   if (Date.now() >= startBy) {
@@ -1416,7 +1485,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
     throw new HoldStoppedError(MERGE_STOPPED);
   }
   // Release both keys before the first write (see forgetAll).
-  forgetAll(sourceKey, targetKey);
+  forgetAll("merged", sourceKey, targetKey);
   // Both folders are held for the whole merge, so a row recorded for either
   // while it runs waits, and lands (the source's in the target) once it ends.
   // And no recorder resumes either while it runs: one that did saved the
@@ -1566,10 +1635,25 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
 
   // ── Baptism sessions ──
   await leg("baptism sessions", async () => {
-    // Re-tag the source's sessions in the flat store. The CSV moved with the archive.
+    // Re-tag the source's sessions in the flat store, and the one the timer
+    // holds, which is saved there only when it finishes. The CSV moved with the archive.
+    // The timer first: a Finish between the two saves its session under the key
+    // the timer holds, which is then already the target. The other way round it
+    // saved under the source, after the re-key had passed it by.
+    // moveService throws only after the timer has moved (its save failed and is retried),
+    // so a throw from it still means the sessions moved, which the caller tells the operator.
+    const noteMoved = () => {
+      if (!outcome.moved.includes("baptism sessions")) outcome.moved.push("baptism sessions");
+    };
+    try {
+      if (await baptismTimerService.moveService(sourceKey, targetKey)) noteMoved();
+    } catch (err) {
+      noteMoved();
+      throw err;
+    }
     const rekeyedSessions = await baptismStore.rekeyServiceKey(sourceKey, targetKey);
+    if (rekeyedSessions.size > 0) noteMoved();
     if (rekeyedSessions.size > 0) {
-      outcome.moved.push("baptism sessions");
       // reload-on-baptism-change.ts listens for baptism:rebuilt.
       broadcast("baptism:rebuilt", { serviceKey: targetKey, ids: [...rekeyedSessions] });
     }
