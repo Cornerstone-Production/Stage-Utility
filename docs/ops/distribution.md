@@ -170,9 +170,11 @@ the release is published complete, but GitHub marks the run failed because a job
 it was cancelled. That is expected. To confirm the release is whole:
 
 - the `artifacts` job succeeded, and its **Check the release is complete** step
-  printed `[release] v<version> has all <n> assets`;
+  printed `[release] v<version> has all 12 assets` (8 for a tree without the
+  helper);
 - the release page lists both `StageUtilityOutput-arm64.zip` and
-  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`.
+  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`, and the release
+  manifest `release-commit.txt` beside its `.sig`.
 
 A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
 `artifacts` failed, or when **Check the release is complete** stopped the release
