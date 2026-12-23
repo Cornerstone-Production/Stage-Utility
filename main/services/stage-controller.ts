@@ -155,6 +155,9 @@ const PLAN_TURN_SAID: Record<PlanTurnKind, string> = {
 const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
 /** The service type and plan the screens follow, as one pair (StageController.follow). */
 type FollowedPair = { serviceTypeId: string | null; planId: string | null };
+/** One key's read in a guarded load (StageController.whileFollowed): its value, or why it failed. */
+type KeyRead<T> = { value: T } | { err: unknown };
+const keyRead = <T>(read: Promise<T>): Promise<KeyRead<T>> => read.then((value) => ({ value }), (err: unknown) => ({ err }));
 /** The upcoming list's keys in the controller's read cache: each window and allowlist's
  *  entry, and the last good list, whatever window it was read for. */
 const UPCOMING_LIST = "upcoming-list";
@@ -6891,10 +6894,19 @@ export class StageController {
     // plan-dependent and have to be re-read here — not only when the SERVICE TYPE
     // changes. Without this, moving to next week's plan kept showing the board
     // saved for last week's.
-    if (!(await this.loadAllViewRawSlots(pair.serviceTypeId, pair.planId))) return;
-    this.recomputeResolved();
-    this.state = { ...this.state, lastRefreshedAt: new Date().toISOString() };
-    this.broadcast();
+    // A board that could not be read keeps what it showed; the rest are shown,
+    // then the failure is handed back, as a failed save is.
+    let boardFailed: { err: unknown } | null = null;
+    const held = await this.loadAllViewRawSlots(pair.serviceTypeId, pair.planId).catch((err: unknown) => {
+      boardFailed = { err };
+      return true;
+    });
+    if (held) {
+      this.recomputeResolved();
+      this.state = { ...this.state, lastRefreshedAt: new Date().toISOString() };
+      this.broadcast();
+    }
+    if (boardFailed) throw (boardFailed as { err: unknown }).err;
   }
 
   /**
@@ -6904,30 +6916,42 @@ export class StageController {
    * while it read has its own load; this one changes nothing (no apply, no
    * re-resolve, no broadcast) and says so through `dropped`.
    *
-   * Per key, the load that BEGAN last wins: a key already applied by a load
-   * that began after this one (a slot edit's read of its board, a newer roster
-   * read) is left as it is, so an older read finishing late never puts back
-   * what was there before a newer one. Resolves to whether the pair held.
+   * Per key, the newest load that SUCCEEDED wins: a key already applied by a
+   * load that began after this one (a slot edit's read of its board, a newer
+   * roster read) is left as it is, so an older read finishing late never puts
+   * back what was there before a newer one; a read that failed applies
+   * nothing and wins nothing, so an older good read still lands after it. A
+   * failure no newer success covers goes to `failed` when given, else is
+   * thrown once the rest is applied. Resolves to whether the pair held.
    */
   private async whileFollowed<T>(
     pair: FollowedPair,
     domain: "board" | "roster",
-    load: () => Promise<Map<string, T>>,
+    load: () => Promise<Map<string, KeyRead<T>>>,
     apply: (key: string, value: T) => void,
-    dropped?: (values: Map<string, T>) => void,
+    opts: { failed?: (key: string, err: unknown) => void; dropped?: (reads: Map<string, KeyRead<T>>) => void } = {},
   ): Promise<boolean> {
     const began = ++this.loadsBegun;
-    const values = await load();
+    const reads = await load();
     if (!isReadFor(pair, this.state)) {
-      dropped?.(values);
+      opts.dropped?.(reads);
       return false;
     }
-    for (const [key, value] of values) {
+    let unhandled: { err: unknown } | null = null;
+    for (const [key, read] of reads) {
       const stamp = `${domain}:${key}`;
-      if ((this.loadedBy.get(stamp) ?? 0) > began) continue;
+      const newer = (this.loadedBy.get(stamp) ?? 0) > began;
+      if ("err" in read) {
+        if (newer) continue;
+        if (opts.failed) opts.failed(key, read.err);
+        else unhandled ??= { err: read.err };
+        continue;
+      }
+      if (newer) continue;
       this.loadedBy.set(stamp, began);
-      apply(key, value);
+      apply(key, read.value);
     }
+    if (unhandled) throw unhandled.err;
     return true;
   }
   /** Loads begun (whileFollowed), counted: each key remembers the one its value came from. */
@@ -6940,7 +6964,7 @@ export class StageController {
     return this.whileFollowed(
       pair,
       "board",
-      async () => new Map([[boardId, await slotsStore.resolve(boardId, pair.serviceTypeId, pair.planId)]]),
+      async () => new Map([[boardId, await keyRead(slotsStore.resolve(boardId, pair.serviceTypeId, pair.planId))]]),
       (id, rows) => this.rawSlotsByBoard.set(id, rows),
     );
   }
@@ -6973,21 +6997,20 @@ export class StageController {
       await this.whileFollowed(
         { serviceTypeId, planId },
         "roster",
-        () =>
-          pcoServicesApi.listTeamMembers(serviceTypeId, planId).then(
-            (fetched): Map<string, { fetched: TeamMemberDTO[] } | { err: unknown }> => new Map([["roster", { fetched }]]),
-            (err: unknown) => new Map([["roster", { err }]]),
-          ),
-        (_roster, read) => this.takeRoster(key, read),
-        (reads) => {
-          const read = reads.get("roster")!;
-          // A failure still says why: a Planning Center outage during a plan
-          // switch is otherwise invisible on /log.
-          if ("err" in read) {
-            console.warn("[stage-controller] discarding a failed roster read for a plan that is no longer selected:", scrub(key), scrubError(read.err));
-          } else {
-            console.log(`[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`);
-          }
+        async () => new Map([["roster", await keyRead(pcoServicesApi.listTeamMembers(serviceTypeId, planId))]]),
+        (_roster, fetched) => this.takeRoster(key, { fetched }),
+        {
+          failed: (_roster, err) => this.takeRoster(key, { err }),
+          dropped: (reads) => {
+            const read = reads.get("roster")!;
+            // A failure still says why: a Planning Center outage during a plan
+            // switch is otherwise invisible on /log.
+            if ("err" in read) {
+              console.warn("[stage-controller] discarding a failed roster read for a plan that is no longer selected:", scrub(key), scrubError(read.err));
+            } else {
+              console.log(`[stage-controller] discarding a roster read for a plan that is no longer selected (${scrub(key)})`);
+            }
+          },
         },
       );
     } finally {
@@ -7053,20 +7076,21 @@ export class StageController {
   }
 
   /** Every shown board's rows for `pair`, read into a map of their own. */
-  private async readShownBoards({ serviceTypeId, planId }: FollowedPair): Promise<Map<string, Slot[]>> {
-    const rows = new Map<string, Slot[]>();
+  private async readShownBoards({ serviceTypeId, planId }: FollowedPair): Promise<Map<string, KeyRead<Slot[]>>> {
+    const rows = new Map<string, KeyRead<Slot[]>>();
     if (!serviceTypeId) {
-      for (const id of this.shownBoardIds()) rows.set(id, []);
+      for (const id of this.shownBoardIds()) rows.set(id, { value: [] });
       return rows;
     }
     const primary = this.state.views.find((v) => v.id === this.primaryViewId());
     const primaryBoard = primary && primary.kind === "slots" ? viewBoardId(primary) : null;
     for (const id of this.shownBoardIds()) {
-      const slots =
-        id === primaryBoard
-          ? await slotsStore.adoptDefaultInto(id, serviceTypeId, planId)
-          : await slotsStore.resolve(id, serviceTypeId, planId);
-      rows.set(id, slots);
+      rows.set(
+        id,
+        await keyRead(
+          id === primaryBoard ? slotsStore.adoptDefaultInto(id, serviceTypeId, planId) : slotsStore.resolve(id, serviceTypeId, planId),
+        ),
+      );
     }
     return rows;
   }
