@@ -539,19 +539,31 @@ tags, in a step that nothing from npm has run before, so a missing or wrong key 
 release with nothing pushed, and the `sign` job's signing step signs with it. No other
 step, job or workflow-level environment sees it.
 
-To make a key pair (once, on a trusted machine) and set the environment secret:
+To make a key pair (once, on a trusted machine), set the environment secret and remove
+any repository secret of the same name:
 
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out release-signing.key.pem
 openssl pkey -in release-signing.key.pem -pubout -out scripts/kiosk/release-signing.pub.pem
 gh secret set RELEASE_SIGNING_KEY --env release --repo Cornerstone-Production/Stage-Utility < release-signing.key.pem
+gh secret delete RELEASE_SIGNING_KEY --repo Cornerstone-Production/Stage-Utility
 ```
 
-Commit the public key, then keep the private key offline (a password manager, or
-`openssl pkey -aes256` for an encrypted copy) or destroy it: the secret is what CI uses,
-and a lost key is replaced, not recovered.
+The delete matters even though the environment secret overrides a repository secret of
+the same name in the jobs that name `environment: release`: the repository copy stays
+readable by a workflow on any branch until it is deleted. The last command fails when
+there is no repository copy, which is the state wanted. To check,
+`gh secret list --repo Cornerstone-Production/Stage-Utility` lists no
+`RELEASE_SIGNING_KEY`, and `gh secret list --env release --repo
+Cornerstone-Production/Stage-Utility` lists it.
 
-**Rotating it** (a leaked key, or a lost one) is the same three commands, with the new
+Commit the public key, and keep an offline backup of the private key (a password
+manager, or an encrypted copy from `openssl pkey -aes256`). GitHub never shows a
+secret's value again, so that backup and the environment secret are the only copies. A
+lost key is replaced, not recovered: that is a rotation, below, with every git install
+moved to the new key by hand.
+
+**Rotating it** (a leaked key, or a lost one) is the same four commands, with the new
 public key committed in place of the old. Releases from then on are signed with the new
 key. A machine keeps the key it was installed with and refuses every release signed
 with another, and running its installer again keeps that key too. So once their server
