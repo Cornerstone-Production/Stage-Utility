@@ -606,6 +606,121 @@ test("a service that goes live after its other parts were planned, before the se
   await baptismStore.deleteSession("b-late");
 });
 
+// ── What inspect counts as missing a file ──
+
+test("an open identical service missing a raw file is counted as left out, not as missing a file", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const zip = await archiveLive(live, recorded());
+  await fsp.rm(path.join(serviceDirPath(live.key, live.date), "spl.csv"));
+  type Plan = { identicalMissingFiles: number; openServices: { serviceKey: string; inEveryMode: boolean }[] };
+  const inspect = async () => (await callRoute(archiveRoutes, "/api/archive/inspect", { method: "POST", raw: zip })).json as Plan;
+
+  const open = await inspect();
+  assert.deepEqual(open.openServices.map((o) => `${o.serviceKey} ${o.inEveryMode}`), [`${live.key} true`]);
+  for (const r of RECORDERS) r.forget(live.key);
+  const closed = await inspect();
+  assert.deepEqual(closed.openServices, []);
+  // Exactly this service moves from left out to missing a file once it closes.
+  assert.equal(closed.identicalMissingFiles, open.identicalMissingFiles + 1);
+});
+
+// ── An archive whose only news is baptism sessions ──
+
+test("an import whose only news is baptism sessions adds them in every mode, and leaves out an open service's", async (t) => {
+  captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const closedKey = "st1:pSessionsOnly:t1";
+  await splHistoryStore.upsert(closedSpl(closedKey, OTHER_DATE, "Closed") as never);
+  const closed = { key: closedKey, date: OTHER_DATE };
+  await baptismStore.addSession(sessionOf(closed, "b-only-closed"));
+  const zip = await archiveLive(live, recorded(), ["b-only-open"]);
+  await baptismStore.deleteSession("b-only-closed");
+
+  for (const mode of ["skip", "merge", "replace"] as const) {
+    const out = await importAs(zip, mode);
+    assert.deepEqual(leftOut(out), [`${live.key} recording`], mode);
+    assert.equal((out.leftOut[0] as unknown as { newBaptismSessions: number }).newBaptismSessions, 1, mode);
+    assert.equal((out as unknown as { baptismSessionsAdded: number }).baptismSessionsAdded, 1, mode);
+    assert.deepEqual([out.added, out.merged, out.replaced], [[], [], []], mode);
+    const ids = (await baptismStore.listSessions()).map((x) => x.id);
+    assert.ok(ids.includes("b-only-closed") && !ids.includes("b-only-open"), `${mode}: ${ids.join()}`);
+    await baptismStore.deleteSession("b-only-closed");
+  }
+});
+
+test("an import that adds baptism sessions says so on one [archive] line, with those it left out", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const closedKey = "st1:pSessionsLog:t1";
+  await splHistoryStore.upsert(closedSpl(closedKey, OTHER_DATE, "Closed") as never);
+  const closed = { key: closedKey, date: OTHER_DATE };
+  await baptismStore.addSession(sessionOf(closed, "b-log-1"));
+  await baptismStore.addSession({ ...(sessionOf(closed, "b-log-2") as object), startedAt: `${OTHER_DATE}T09:40:00.000Z` } as never);
+  const zip = await archiveLive(live, recorded(), ["b-log-open"]);
+  await baptismStore.deleteSession("b-log-1");
+  await baptismStore.deleteSession("b-log-2");
+  const sessionLines = () => lines.filter((l) => l.includes("baptism session(s)"));
+
+  await importAs(zip);
+  assert.deepEqual(sessionLines(), [
+    "[archive] import: added 2 baptism session(s) of 1 service(s); left out 1 of services whose recording is open (each named above).",
+  ]);
+  // Nothing new the second time: no line.
+  lines.length = 0;
+  await importAs(zip);
+  assert.deepEqual(sessionLines(), []);
+  await baptismStore.deleteSession("b-log-1");
+  await baptismStore.deleteSession("b-log-2");
+});
+
+test("the sessions line counts only the sessions added, and does not call a session with no service a service", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const a = { key: "st1:pLogA:t1", date: "2026-10-05" };
+  const b = { key: "st1:pLogB:t1", date: "2026-10-06" };
+  const other = "st1:pLogOther:t1";
+  await splHistoryStore.upsert(closedSpl(a.key, a.date, "A") as never);
+  await splHistoryStore.upsert(closedSpl(b.key, b.date, "B") as never);
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Archived") as never);
+  spl(other, OTHER_DATE, 60);
+  await sampleArchive.flush();
+  const keyless = { ...(sessionOf(a, "b-cnt-keyless") as object), serviceKey: null, startedAt: `${a.date}T09:50:00.000Z` };
+  const sessions = [sessionOf(a, "b-cnt-a"), sessionOf(b, "b-cnt-b"), keyless as never];
+  for (const x of sessions) await baptismStore.addSession(x);
+  const zip = await buildArchive();
+  for (const x of sessions) await baptismStore.deleteSession((x as unknown as { id: string }).id);
+  await splHistoryStore.upsert(closedSpl(other, OTHER_DATE, "Local") as never);
+
+  // While the other service's file is written, B's session is recorded here:
+  // planned as fresh, it is already here by the time the sessions are added.
+  const otherDir = serviceDirPath(other, OTHER_DATE);
+  const realRename = fsp.rename;
+  let fired = false;
+  (fsp as any).rename = async (from: unknown, to: unknown) => {
+    if (!fired && String(to).startsWith(otherDir + path.sep)) {
+      fired = true;
+      await baptismStore.addSession(sessionOf(b, "b-cnt-b"));
+    }
+    return (realRename as any)(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await importAs(zip, "replace");
+  } finally {
+    (fsp as any).rename = realRename;
+    syncBuiltinESMExports();
+  }
+  assert.ok(fired, "the hook never fired");
+  assert.deepEqual(
+    lines.filter((l) => l.includes("baptism session(s)")),
+    ["[archive] import: added 2 baptism session(s): 1 of 1 service(s), 1 with no service."],
+  );
+  for (const id of ["b-cnt-a", "b-cnt-b", "b-cnt-keyless"]) await baptismStore.deleteSession(id);
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {

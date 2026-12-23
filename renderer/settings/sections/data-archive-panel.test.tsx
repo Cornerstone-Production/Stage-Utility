@@ -128,7 +128,7 @@ test("the done message says nothing about History when no service is sound-level
 });
 
 /** Import with this answer's raw-file list, as Merge does. */
-async function mergeWith(rawFilesFailed: { file: string; reason: string; stopped?: true }[]) {
+async function mergeWith(rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[]) {
   fetchStub.restore();
   fetchStub = stubFetchWithLog((url) => {
     if (url === "/api/archive/inspect") return ok(PLAN);
@@ -335,7 +335,7 @@ test("a failed write under Replace mine says a file this machine had keeps its o
     replaced: ["a", "b"],
     gapsRepaired: [],
     gapRepairFailed: null,
-    rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }],
+    rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk", keptHere: true }],
   });
   await pickFile();
   fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
@@ -354,7 +354,10 @@ test("a failed write under Replace mine says a file this machine had keeps its o
 // machine's rows only; a retry whose merged record equals the archive's only
 // fills missing files, so it is not promised to fix that file.
 test("a failed write under Merge says the file holds this machine's rows only, and what Rebuild from raw would do", async () => {
-  const text = await mergeWith([{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }]);
+  const text = await mergeWith([
+    { file: "2026-01-11_b/spl.csv", reason: "no space left on the disk" },
+    { file: "2026-01-04_a/spl.csv", reason: "no space left on the disk", keptHere: true },
+  ]);
   assert.match(
     text,
     /Check disk space, then import again — keep the file\. A file that failed holds this machine's rows only: the archive's rows for it are still in the archive file, and Rebuild from raw for that service would drop them from its record\./,
@@ -430,3 +433,61 @@ test("baptism sessions beside a new service are named after it on the button", a
   await pickFile();
   assert.ok(screen.getByRole("button", { name: "Add 1, 1 baptism session" }));
 });
+
+// A failed write of a file that was not here leaves it missing, and importing
+// again fills it: neither "keeps its own copy" nor "holds this machine's rows".
+test("a failed write of a file that was not here gets only the import-again advice, under Merge", async () => {
+  const text = await mergeWith([{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }]);
+  assert.match(text, /Check disk space, then import again — keep the file\./);
+  assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
+});
+
+test("a failed write of a file that was not here gets only the import-again advice, under Replace mine", async () => {
+  stubWith(PLAN, {
+    added: [],
+    merged: [],
+    replaced: ["a", "b"],
+    gapsRepaired: [],
+    gapRepairFailed: null,
+    rawFilesFailed: [{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }],
+  });
+  await pickFile();
+  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  fireEvent.click(screen.getByRole("button", { name: "Replace 2" }));
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  await settle();
+  await settle();
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Check disk space, then import again — keep the file\./);
+  assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
+});
+
+// Keep mine writes over a file that was here only for a service new to this
+// machine's records (a raw folder left behind); a failed write there keeps
+// this machine's copy, and the retry, finding the records identical, fills
+// only missing files.
+for (const keptHere of [true, false]) {
+  test(`a failed write under Keep mine ${keptHere ? "over a file that was here says it keeps its own copy" : "of a file that was not here gets only the import-again advice"}`, async () => {
+    stubWith(
+      { ...PLAN, newServices: [{ serviceKey: "n", serviceDate: "2026-02-01", label: null }] },
+      {
+        added: ["n"],
+        merged: [],
+        replaced: [],
+        gapsRepaired: [],
+        gapRepairFailed: null,
+        rawFilesFailed: [{ file: "2026-02-01_n/spl.csv", reason: "no space left on the disk", ...(keptHere ? { keptHere: true } : {}) }],
+      },
+    );
+    await pickFile();
+    fireEvent.click(screen.getByRole("button", { name: "Add 1" }));
+    await settle();
+    await settle();
+    assert.deepEqual(imports, ["skip"]);
+    const text = document.body.textContent ?? "";
+    const sentence = /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./;
+    if (keptHere) assert.match(text, sentence);
+    else assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
+  });
+}

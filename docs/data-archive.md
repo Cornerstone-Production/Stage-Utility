@@ -103,12 +103,14 @@ What happens then depends on where the merge or import has got:
   differs is not written, so a stopped Merge or Replace is not finished by it.
   A raw file whose write *failed* is different: the service's records land,
   so History shows it, and a retry brings that file in only if it is missing
-  here, not if it is there with this machine's older copy (the panel says so
-  after a failed **Replace mine**). After a failed **Merge** the records land
+  here, not if it is there with this machine's older copy. The result marks a
+  failed write over a file that was here (`keptHere`), and only then does the
+  panel say more than to import again: under **Merge** the records land
   merged while that file holds this machine's rows only, so **Rebuild from
-  raw** for the service would drop the archive's rows from its record; the
-  panel says so. A Merge retry merges the file again only while the merged
-  record still differs from the archive's. Choosing the file again after a stop lists
+  raw** for the service would drop the archive's rows from its record (a
+  Merge retry merges the file again only while the merged record still
+  differs from the archive's); under the other two choices it says the file
+  keeps this machine's copy. Choosing the file again after a stop lists
   each service it left unwritten as the first time did, new or recorded
   differently.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop
@@ -177,7 +179,8 @@ such services when the file is chosen, and again in the result, saying why in
 plain words (for the taper, when the service ended and when the count stops),
 and leaves their baptism sessions out of the count it would add; the result
 lists each with why (`leftOut`), and an `[archive]` line names it and says the
-same. Import the archive again once it has stopped. A service that starts recording while an
+same. One more `[archive]` line counts the baptism sessions an import added, and
+those it left out with such a service. Import the archive again once it has stopped. A service that starts recording while an
 import runs is left out the same way, unless the import had already begun
 writing it: its rows then wait for its raw files and are written after them
 (above).

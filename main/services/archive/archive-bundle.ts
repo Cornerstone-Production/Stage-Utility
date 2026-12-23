@@ -200,9 +200,10 @@ export interface ImportResult {
   /** Raw archive files this import could not write, with the reason: a failure
    *  here must not abort the import, which goes on to the records, nor be
    *  invisible. `stopped` marks a file left out because the import stopped at
-   *  its deadline (IMPORT_STOPPED), not because its write failed. Empty on a
-   *  clean import. */
-  rawFilesFailed: { file: string; reason: string; stopped?: true }[];
+   *  its deadline (IMPORT_STOPPED), not because its write failed. `keptHere`
+   *  marks a failed write over a file this machine already had, which keeps
+   *  its own copy; one without it is missing here. Empty on a clean import. */
+  rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
   /** Services it would have added, merged or replaced whose raw files the stop
    *  left out: their records were not written either, so importing again in
    *  the same mode redoes each whole. In none of the four lists above. */
@@ -616,11 +617,13 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
     if (inEveryMode || differing) openServices.push({ ...entry, inEveryMode });
   }
   // An open one is in openServices already, as left out.
-  let identicalMissingFiles = 0;
+  // A Set: a manifest may list a service twice, and the import fills it once.
+  const missingFiles = new Set<string>();
   for (const s of present) {
     const open = openServices.some((o) => o.serviceKey === s.serviceKey);
-    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) identicalMissingFiles++;
+    if (!differs(s.serviceKey) && !open && (await lacksARawFile(bundle.files, s))) missingFiles.add(s.serviceKey);
   }
+  const identicalMissingFiles = missingFiles.size;
 
   return {
     manifest,
@@ -673,6 +676,8 @@ function leftOutBecause(s: LeftOutService): string {
 
 /** Where a bundle's raw entry lands, or null for a name that must not be written (said unless `quiet`). */
 function rawDestination(name: string, dirName: string, quiet = false): string | null {
+  // A zip's own directory entry (`archive/<dir>/`) is structure, not a file.
+  if (name.endsWith("/")) return null;
   // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
   // after records were written), '.' writes a file where the service dir belongs.
   const leaf = path.basename(name);
@@ -957,6 +962,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 // From the read of the file here to its rename, a row let in would be written over.
                 sampleArchive.beginWrite(dest);
                 attempted.add(name);
+                // Under the hold: a write that fails leaves this file as it was (atomicWrite).
+                const keptHere = await fileExists(dest);
                 try {
                   await importRawFile(files, name, dest, merge.has(s.serviceKey));
                   if (!isTouched) filled++;
@@ -966,7 +973,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                   // `dest` carries a bundle-supplied name: scrubbed, and kept out of the
                   // format string (a `%s` would consume the reason).
                   console.error(`[archive] could not write from the bundle: ${scrub(dest)} (${scrubCause(scrubError(err))})`);
-                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason });
+                  rawFilesFailed.push({ file: path.relative(archiveRoot(), dest), reason, ...(keptHere ? { keptHere: true as const } : {}) });
                 } finally {
                   sampleArchive.endWrite();
                 }
@@ -1027,9 +1034,26 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // addSessions once: addSession re-applies the cap per call.
   // A left-out service's sessions are left out with it, and a stopped one's
   // come with the retry that writes its records.
-  const baptismSessionsAdded = await baptismStore.addSessions(
-    freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? "")),
-  );
+  const sessionsToAdd = freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? ""));
+  // What the write added, not what was asked: a session recorded here since the plan is not added again.
+  let sessionsAdded: BaptismSession[] = [];
+  const baptismSessionsAdded = await baptismStore.addSessions(sessionsToAdd, (added) => (sessionsAdded = added));
+  // One line per import: the services left out are each named above, with why.
+  const sessionsLeftOut = [...leftOut.values()].reduce((n, o) => n + o.newBaptismSessions, 0);
+  if (baptismSessionsAdded > 0) {
+    const keyed = sessionsAdded.filter((x) => x.serviceKey);
+    const services = `of ${scrub(new Set(keyed.map((x) => x.serviceKey)).size)} service(s)`;
+    const keyless = sessionsAdded.length - keyed.length;
+    // A session with no service key is not called a service.
+    const what =
+      keyless === 0
+        ? ` ${services}`
+        : `: ${[keyed.length > 0 && `${scrub(keyed.length)} ${services}`, `${scrub(keyless)} with no service`].filter(Boolean).join(", ")}`;
+    console.log(
+      `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s)${scrub(what)}` +
+        (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services whose recording is open (each named above).` : "."),
+    );
+  }
 
   // The boot repair ran before these records were here. Its failure is
   // returned, not thrown: the import itself has landed.
