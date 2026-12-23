@@ -336,13 +336,16 @@ what it held from that copy.
 A list the server reads at start-up can hold one entry it cannot use beside
 good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
 RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
-with no `id`, a video feed with no `id` or `source`, a saved colour that is not
-text, a followed team this build cannot poll, and `null` in any of them. The server starts with
+with no `id`, a video feed with no `id` or `source` (or an embed with no usable
+player or reference, an external feed with no usable address), a saved colour
+that is not text, a followed team this build cannot poll, a saved layout or group
+that is not an object, and `null` in any of them. The server starts with
 the good entries in use and the bad one:
 
 - **left out** of the page, the panel and everything that sends,
 - **named once** on `/log` under the store's tag, with the file, its place in the
-  list, its id and name when it has them, and what is wrong with it,
+  list, its id and name when it has them, and what is wrong with it (said again
+  only when the file holds a different set),
 - **kept in the file as it is**, at the place it held. Every save of that list
   writes it back, so nothing is lost until you fix or delete it by hand.
 
@@ -350,6 +353,10 @@ the good entries in use and the bad one:
 [osc] osc-targets.json: skipped 1 entry(s) no reader can use, and kept them in
 the file as they are: entry 2 (id "…", "Lectern"): no config
 ```
+
+A list whose every entry is kept aside is still a stored list: a `settings.json`
+whose screens all lack an id, or a `views.json` whose views all do, is not taken
+for a new install, and nothing is rebuilt over them.
 
 Fix the entry in the file, or remove it, and restart.
 
@@ -376,10 +383,11 @@ in between, and `/log` carries the reason once:
 ```
 
 The error stays until that integration is applied again and starts (a change to
-its settings, or switching it off and on), or the server restarts. OSC, RossTalk
-and wireless start by reading their list, so for those only a restart clears it,
-and until then a change to the list is refused with a 503 saying so: saving the
-empty list in memory would replace every stored target.
+its settings, or switching it off and on), or the server restarts. OSC, RossTalk,
+wireless and the video service start by reading what they run on, so for those
+only a restart clears it. Until then a change to an OSC, RossTalk or wireless list
+is refused with a 503 naming the file to fix: saving the empty list in memory
+would replace every stored target.
 
 Fix the cause the line names, then restart. What every page needs is not one of
 these: a failure reading settings, or starting the stage controller, still stops
