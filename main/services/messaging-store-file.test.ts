@@ -65,7 +65,8 @@ describe("reading a hand-edited file", () => {
     assert.match(line, /group Bo\\noth: a group id is not one this app issued/);
     assert.match(line, /group Everyone: "Everyone" is built in/);
     assert.match(line, /a group name is at most 40 characters \(this one is 41\)/);
-    assert.match(line, /quick message : a quick message cannot be empty/);
+    // An entry is named by its place, never shown: what it holds may be anything.
+    assert.match(line, /a quick message: entry \d+: a quick message cannot be empty/);
     assert.match(line, /a quick message is at most 280 characters \(this one is 281\)/);
     assert.match(line, /a quick message must be text/);
   });
