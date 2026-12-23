@@ -50,7 +50,8 @@ function run(tags: string[] | "fails") {
   j.file(j.dir, "scripts/release-level.sh", "echo minor");
   const r = j.run(versionStep(), { cwd: j.dir, env: { GITHUB_REF_NAME: "main" } });
   const outputs = Object.fromEntries(r.outputs.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-  return { status: r.status, out: r.out, outputs, levels: j.calls().filter((c) => c[0] === "scripts/release-level.sh") };
+  const calls = j.calls();
+  return { status: r.status, out: r.out, outputs, levels: calls.filter((c) => c[0] === "scripts/release-level.sh"), tagLists: calls.filter((c) => c[0] === "git" && c[1] === "tag") };
 }
 
 describe("the last stable tag in the release run", () => {
@@ -58,6 +59,8 @@ describe("the last stable tag in the release run", () => {
     const r = run(["v1.3.0-beta.2", "v1.2.1", "v1.2.1-beta.1", "v1.2.0"]);
     assert.equal(r.status, 0, r.out);
     assert.equal(r.outputs["stable"], "v1.2.1");
+    // Newest first is the step's own ask of git: the stub lists the tags in that order whatever it is asked.
+    assert.deepEqual(r.tagLists, [["git", "tag", "-l", "v[0-9]*", "--sort=-v:refname"]]);
     assert.deepEqual(r.levels, [
       ["scripts/release-level.sh", "v1.2.1..HEAD"],
       ["scripts/release-level.sh", "v1.2.1..HEAD"],

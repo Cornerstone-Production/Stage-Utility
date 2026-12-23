@@ -60,42 +60,46 @@ const jobs = doc.jobs;
 const action = parse(fs.readFileSync(path.join(HERE, "..", HELPER_ARCH, "action.yml"), "utf8")) as { runs: { using?: string; steps: Step[] } };
 const actionSteps = action.runs.steps;
 const actionBuild = actionSteps.find((st) => st.name === "Build and package the architecture");
+type ArchBuild = { arch: string; uploaded: { status: number | null; out: string; files: string[] }; codesign: string[][]; out: string; temp: string };
+let archBuildsRun: ArchBuild[] | undefined;
 /**
  * The action's build step's own shell, for both architectures one after the other in one
- * tree, as the helper job runs them, with the tools a Mac has stood in for. Returns, per
- * architecture, what it left in the upload directory and every codesign call it made.
+ * tree, as the helper job runs them, in a StepJail with the tools a Mac has stood in for.
+ * Returns, per architecture, what it left in the upload directory and every codesign call
+ * it made. Run once, for the two tests that read it.
  */
-function runArchBuilds(): { arch: string; uploaded: { status: number | null; out: string; files: string[] }; codesign: string[][]; out: string; temp: string }[] {
+function runArchBuilds(): ArchBuild[] {
+  if (archBuildsRun) return archBuildsRun;
   assert.ok(actionBuild?.run, "the action has no build step");
   const upload = actionSteps.find((st) => st.uses?.startsWith("actions/upload-artifact@"));
   const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-"));
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-arch-bin-"));
+  const jail = new StepJail({
+    stubs: {
+      lipo: 'cat "$2"',
+      PlistBuddy: 'echo "$V"',
+      codesign: "exit 0",
+      shasum: "exit 0",
+      // ditto -c -k --keepParent <app> <zip>, or ditto -x -k <zip> <dir>
+      ditto: 'if [ "$1" = -c ]; then echo zip > "$5"; else mkdir -p "$4"; fi',
+    },
+  });
   try {
-    fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
-    fs.writeFileSync(path.join(tree, "helper", "macos", "build-app.sh"), '#!/bin/bash\nset -e\nmkdir -p "$OUT/StageUtilityOutput.app/Contents/MacOS"\necho "$2" > "$OUT/StageUtilityOutput.app/Contents/MacOS/StageUtilityOutput"\n', { mode: 0o755 });
-    const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-    const log = path.join(bin, "codesign.log");
-    stub("lipo", 'cat "$2"');
-    stub("PlistBuddy", 'echo "$V"');
-    // Records each call, one per line, its arguments joined by \037.
-    stub("codesign", `(IFS=$'\\037'; printf '%s\\n' "$*") >> ${JSON.stringify(log)}`);
-    stub("shasum", "exit 0");
-    // ditto -c -k --keepParent <app> <zip>, or ditto -x -k <zip> <dir>
-    stub("ditto", 'if [ "$1" = -c ]; then echo zip > "$5"; else mkdir -p "$4"; fi');
+    jail.file(tree, "helper/macos/build-app.sh", 'mkdir -p "$OUT/StageUtilityOutput.app/Contents/MacOS"; echo "$2" > "$OUT/StageUtilityOutput.app/Contents/MacOS/StageUtilityOutput"');
     // The one absolute path in the step, stood in for like the rest.
     const script = actionBuild.run.replaceAll("/usr/libexec/PlistBuddy", "PlistBuddy");
     const temp = path.join(tree, "tmp");
-    return ["arm64", "x86_64"].map((arch) => {
-      fs.writeFileSync(log, "");
-      const r = spawnSync("bash", ["-c", script], { cwd: tree, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, RUNNER_TEMP: temp, ARCH: arch, V: "1.2.3" } });
+    archBuildsRun = ["arm64", "x86_64"].map((arch) => {
+      const before = jail.calls().length;
+      const r = jail.run(script, { cwd: tree, env: { RUNNER_TEMP: temp, ARCH: arch, V: "1.2.3" } });
       const dir = path.join(tree, String(upload?.with?.["path"]).replace("${{ inputs.arch }}", arch));
       const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
-      const codesign = fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => l.split("\x1f"));
-      return { arch, uploaded: { status: r.status, out: r.stdout + r.stderr, files }, codesign, out: path.join(temp, `helper-${arch}`), temp };
+      const codesign = jail.calls().slice(before).filter((c) => c[0] === "codesign").map((c) => c.slice(1));
+      return { arch, uploaded: { status: r.status, out: r.out, files }, codesign, out: path.join(temp, `helper-${arch}`), temp };
     });
+    return archBuildsRun;
   } finally {
+    jail.dispose();
     fs.rmSync(tree, { recursive: true, force: true });
-    fs.rmSync(bin, { recursive: true, force: true });
   }
 }
 /** A job's per-architecture build steps, as `arch` per step. */
@@ -103,17 +107,43 @@ const archBuilds = (j: Job): { step: Step; arch: string }[] =>
   (j.steps ?? []).filter((st) => st.uses?.startsWith(HELPER_ARCH)).map((step) => ({ step, arch: String(step.with?.["arch"]) }));
 const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
 /**
- * The subcommand of every git call in a step's shell, comments taken out: `git push`,
- * `git -c k=v push` and `$(git -C dir push)` are all "push". For the one property here
- * that is read rather than run.
+ * The subcommand of every git call in a step's shell, read as the shell splits words:
+ * quotes joined into their word and dropped, comments out, and `;`, `&`, `|`, `(`, `)`,
+ * backticks and `$(` ending a word, inside double quotes too. So `git push`, `git "push"`,
+ * `git -c user.name="A B" push` and `"$(git -C dir push)"` are all "push". For the one
+ * property here that is read rather than run.
  */
 function gitSubcommands(run: string): string[] {
-  const words = run
-    .split("\n")
-    .map((l) => l.replace(/(^|\s)#.*$/, ""))
-    .join("\n")
-    .split(/[\s;&|()`$]+/)
-    .filter(Boolean);
+  const words: string[] = [];
+  let word = "";
+  let quote = "";
+  let started = false;
+  const end = () => {
+    if (started) words.push(word);
+    word = "";
+    started = false;
+  };
+  for (let i = 0; i < run.length; i++) {
+    const c = run[i]!;
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      else word += c;
+    } else if (quote === '"' && c !== '"' && !(c === "$" && run[i + 1] === "(") && c !== ")" && c !== "`") {
+      word += c;
+    } else if (c === "'" || c === '"') {
+      quote = quote === c ? "" : c;
+      started = true;
+    } else if (c === "#" && !started && quote === "") {
+      while (i < run.length && run[i] !== "\n") i++;
+      end();
+    } else if (/[\s;&|()`]/.test(c) || (c === "$" && run[i + 1] === "(")) {
+      end();
+    } else {
+      word += c;
+      started = true;
+    }
+  }
+  end();
   const found: string[] = [];
   words.forEach((w, i) => {
     if (w !== "git") return;
