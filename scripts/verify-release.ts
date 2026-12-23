@@ -40,12 +40,16 @@ export const ASSET_TIMEOUT_MS = 30_000;
 
 const TAG_RE = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
-/** The shape of the line the release workflow signs, `<tag> <commit>`: what separates a manifest from an error page. */
-const MANIFEST_SHAPE = /^\S+ [0-9a-f]{40}\n$/;
+/** The shape of the line the release workflow signs, `<tag> <commit>\n`, any tag's: what
+ *  separates a manifest from an empty body or an error page. */
+const MANIFEST_SHAPE = new RegExp(`^${TAG_RE.source.slice(1, -1)} ${COMMIT_RE.source.slice(1, -1)}\\n$`);
+/** How much of a body that is no manifest a refusal shows. */
+const PREVIEW = 40;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
-/** A refusal: its message is the one line the update scripts log. */
-class Refused extends Error {}
+/** A refusal: its message is the one line the update scripts log. On its own, a check
+ *  that could not be made (a rerun may settle it), never a verdict on the release. */
+export class Refused extends Error {}
 /** GitHub answered 404: the release has no such asset, or the tag has no release. */
 export class AssetMissing extends Refused {}
 /** The manifest and its signature arrived and do not check out against the tree's key. */
@@ -114,25 +118,44 @@ export async function downloadAsset(tag: string, name: string, fetchImpl: typeof
   }
 }
 
-/** Whether `manifest` is signed by `keyPem` and is exactly the line naming `tag` at
- *  `commit`: null, or why not. The signature first: nothing in the manifest is read
- *  until it is ours. */
-export function checkManifest(manifest: Buffer, signature: Buffer, keyPem: string, tag: string, commit: string): string | null {
-  if (!COMMIT_RE.test(commit)) return `'${shown(commit)}' is not a full commit sha, so there is nothing to check the manifest against`;
+/** Outside text on one line: spaces kept, anything else outside shown()'s allowlist a `?`. */
+function words(text: string, max: number): string {
+  return text.split(" ").map((w) => shown(w, max)).join(" ");
+}
+
+/** Throws Refused unless `manifest` is signed by `keyPem` and is exactly the line naming
+ *  `tag` at `commit`. The signature is checked first, over the bytes as they came:
+ *
+ *  - signed, and not that line: ManifestRefused, naming what it says;
+ *  - not signed, and of a manifest's shape: ManifestRefused, a manifest tampered with or
+ *    signed by another key;
+ *  - not signed, and no manifest at all (empty, a proxy's HTML, cut short), or an empty
+ *    signature: plain Refused, whatever is in the way, naming its size and first bytes.
+ *
+ *  So an unsigned manifest is read for its shape, its length and an escaped preview, and
+ *  nothing it says is shown as what a release names. */
+export function checkManifest(manifest: Buffer, signature: Buffer, keyPem: string, tag: string, commit: string): void {
+  if (!COMMIT_RE.test(commit)) throw new Refused(`'${shown(commit)}' is not a full commit sha, so there is nothing to check the manifest against`);
   let ours: boolean;
   try {
     ours = crypto.verify("sha256", manifest, keyPem, signature);
   } catch {
     ours = false; // an unreadable key or signature verifies nothing
   }
-  if (!ours) return "release-commit.txt.sig does not verify against the installed release signing key";
-  // Byte for byte the line the release workflow signs: one line, nothing more.
-  if (!manifest.equals(Buffer.from(`${tag} ${commit}\n`))) {
+  if (ours) {
+    // Byte for byte the line the release workflow signs: one line, nothing more.
+    if (manifest.equals(Buffer.from(`${tag} ${commit}\n`))) return;
     // Signed by our key, so it is ours to show, cut to one bounded line.
-    const said = manifest.subarray(0, 120).toString("latin1").split("\n")[0].split(" ").map((w) => shown(w, 120)).join(" ");
-    return `the signed manifest names '${said}', not ${shown(tag)} at ${commit}`;
+    const said = words(manifest.subarray(0, 120).toString("latin1").split("\n")[0], 120);
+    throw new ManifestRefused(`the signed manifest names '${said}', not ${shown(tag)} at ${commit}`);
   }
-  return null;
+  const size = (b: Buffer) => `${b.length} byte${b.length === 1 ? "" : "s"}`;
+  if (!MANIFEST_SHAPE.test(manifest.toString("latin1"))) {
+    const starts = manifest.length === 0 ? "" : `, starts '${words(manifest.subarray(0, PREVIEW).toString("latin1"), PREVIEW)}${manifest.length > PREVIEW ? "..." : ""}'`;
+    throw new Refused(`release-commit.txt for ${shown(tag)} came back empty or unreadable (${size(manifest)}${starts})`);
+  }
+  if (signature.length === 0) throw new Refused(`release-commit.txt.sig for ${shown(tag)} came back empty or unreadable (${size(signature)})`);
+  throw new ManifestRefused("release-commit.txt.sig does not verify against the installed release signing key");
 }
 
 /** Release `tag` at `commit`, checked from the checkout in the working directory. Throws Refused. */
@@ -147,14 +170,7 @@ export async function verifyRelease(tag: string, commit: string, fetchImpl: type
   }
   const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
   const signature = await downloadAsset(tag, "release-commit.txt.sig", fetchImpl);
-  // A 200 that is no manifest at all (empty, or a proxy's HTML) is the network in the way,
-  // not a release signed wrongly: still refused, but not as a verdict on the release.
-  // A manifest of the right shape that does not verify, or names another commit, is still
-  // ManifestRefused below.
-  if (!MANIFEST_SHAPE.test(manifest.toString("latin1"))) throw new Refused(`release-commit.txt for ${tag} came back empty or unreadable`);
-  if (signature.length === 0) throw new Refused(`release-commit.txt.sig for ${tag} came back empty or unreadable`);
-  const why = checkManifest(manifest, signature, keyPem, tag, commit);
-  if (why) throw new ManifestRefused(why);
+  checkManifest(manifest, signature, keyPem, tag, commit);
   return `release-commit.txt is signed by the installed release signing key and names ${tag} at ${commit.slice(0, 12)}`;
 }
 
@@ -167,8 +183,7 @@ async function main(): Promise<void> {
         process.exit(2);
       }
       const [, manifest, sig, key, tag, commit] = args;
-      const why = checkManifest(fs.readFileSync(manifest), fs.readFileSync(sig), fs.readFileSync(key, "utf8"), tag, commit);
-      if (why) throw new Refused(why);
+      checkManifest(fs.readFileSync(manifest), fs.readFileSync(sig), fs.readFileSync(key, "utf8"), tag, commit);
       console.log(`release-commit.txt is signed by the given key and names ${tag} at ${commit.slice(0, 12)}`);
       return;
     }

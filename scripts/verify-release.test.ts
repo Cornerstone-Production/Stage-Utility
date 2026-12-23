@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
-import { ASSET_CAP, checkManifest, downloadAsset } from "./verify-release.ts";
+import { ASSET_CAP, checkManifest, downloadAsset, ManifestRefused, Refused } from "./verify-release.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "verify-release.ts");
 const KEY = testSigningKey();
@@ -130,41 +130,107 @@ describe("verify-release downloadAsset", () => {
   });
 });
 
+/** What checkManifest decides: null when it passes, else the refusal's kind and message.
+ *  "verdict" is ManifestRefused, a verdict on the release (the workflow says to set
+ *  FIRST_SIGNED); "rerun" is a plain Refused, a check that could not be made. */
+function decided(run: () => void): { kind: "verdict" | "rerun"; why: string } | null {
+  try {
+    run();
+    return null;
+  } catch (err) {
+    if (err instanceof ManifestRefused) return { kind: "verdict", why: err.message };
+    if (err instanceof Refused && err.constructor === Refused) return { kind: "rerun", why: err.message };
+    throw err;
+  }
+}
+
 describe("verify-release checkManifest", () => {
   const line = `${TAG} ${SHA}\n`;
-  const check = (bytes: string, opts: { key?: typeof KEY; tag?: string; commit?: string; signed?: string } = {}) =>
-    checkManifest(Buffer.from(bytes), (opts.key ?? KEY).sign(opts.signed ?? bytes), KEY.publicPem, opts.tag ?? TAG, opts.commit ?? SHA);
+  /** `bytes` checked against KEY, with a signature by `key` over `signed`, or `sig` itself. */
+  const check = (bytes: string | Buffer, opts: { key?: typeof KEY; tag?: string; commit?: string; signed?: string; sig?: Buffer; pem?: string } = {}) =>
+    decided(() => checkManifest(Buffer.from(bytes), opts.sig ?? (opts.key ?? KEY).sign(opts.signed ?? bytes), opts.pem ?? KEY.publicPem, opts.tag ?? TAG, opts.commit ?? SHA));
+  const unsigned = (bytes: string | Buffer) => check(bytes, { signed: "not these bytes" });
+  const NOT_OURS = "release-commit.txt.sig does not verify against the installed release signing key";
 
   it("accepts the signed line for the tag and commit", () => {
     assert.equal(check(line), null);
   });
 
-  it("refuses a signed manifest that says anything more, or less", () => {
-    // Signed, so only the content compare can refuse these: a second line, a trailing blank line, no newline.
-    for (const bytes of [`${line}v9.9.9 ${SHA}\n`, `${line}\n`, line.trimEnd()]) {
-      assert.match(check(bytes) ?? "", /^the signed manifest names '.*', not v1\.2\.3 at 0123456789abcdef0123456789abcdef01234567$/, JSON.stringify(bytes));
-    }
-  });
+  // Signed, so only the content compare can refuse these, and what they say is shown:
+  // a verdict on the release, never "came back unreadable".
+  for (const [label, bytes] of [
+    ["a second line", `${line}extra\n`],
+    ["a second manifest line", `${line}v9.9.9 ${SHA}\n`],
+    ["a trailing blank line", `${line}\n`],
+    ["a leading newline", `\n${line}`],
+    ["no trailing newline", line.trimEnd()],
+    ["CRLF", `${TAG} ${SHA}\r\n`],
+    ["uppercase hex", `${TAG} ${SHA.toUpperCase()}\n`],
+    ["an empty body", ""],
+  ]) {
+    it(`refuses a signed manifest with ${label} as a verdict, naming what it says`, () => {
+      const d = check(bytes);
+      assert.equal(d?.kind, "verdict", JSON.stringify(d));
+      assert.match(d.why, /^the signed manifest names '[^\n]*', not v1\.2\.3 at 0123456789abcdef0123456789abcdef01234567$/);
+    });
+  }
 
   it("refuses a signed manifest for another tag or another commit", () => {
-    assert.match(check(line, { tag: "v1.2.4" }) ?? "", /^the signed manifest names 'v1\.2\.3 0123456789abcdef0123456789abcdef01234567', not v1\.2\.4 at/);
-    assert.match(check(line, { commit: "f".repeat(40) }) ?? "", /not v1\.2\.3 at f{40}$/);
+    assert.deepEqual(check(line, { tag: "v1.2.4" }), { kind: "verdict", why: `the signed manifest names '${TAG} ${SHA}', not v1.2.4 at ${SHA}` });
+    assert.match(check(line, { commit: "f".repeat(40) })?.why ?? "", /not v1\.2\.3 at f{40}$/);
   });
 
-  it("refuses a signature that is not the installed key's, or not over these bytes, and never reads the manifest", () => {
-    const sig = "release-commit.txt.sig does not verify against the installed release signing key";
-    assert.equal(check(line, { key: OTHER_KEY }), sig);
-    assert.equal(check(`${TAG} ${"f".repeat(40)}\n`, { signed: line, commit: "f".repeat(40) }), sig);
-    assert.equal(checkManifest(Buffer.from(line), KEY.sign(line), "not a key", TAG, SHA), sig);
+  // A manifest of the right shape whose signature does not verify was tampered with or
+  // signed by another key: a verdict, never a rerun, and what it says is not shown.
+  it("refuses a well-shaped manifest whose signature is not the installed key's, or not over these bytes, as a verdict", () => {
+    const verdict = { kind: "verdict", why: NOT_OURS };
+    assert.deepEqual(check(line, { key: OTHER_KEY }), verdict, "another key");
+    assert.deepEqual(check(`${TAG} ${"f".repeat(40)}\n`, { signed: line, commit: "f".repeat(40) }), verdict, "changed after signing");
+    assert.deepEqual(check(line, { sig: Buffer.alloc(384, 0x5a) }), verdict, "a garbage signature");
+    assert.deepEqual(check(line, { pem: "not a key" }), verdict, "a key that does not parse");
+  });
+
+  // Not signed, and no manifest at all: the network or GitHub in the way. Refused, as a
+  // check that could not be made, saying how much came back and how it starts.
+  it("refuses an unsigned body that is no manifest as a rerun, with its size and first bytes", () => {
+    const html = `<!DOCTYPE html>\n<html><head><title>502 Bad Gateway</title></head><body>${"x".repeat(1300)}</body></html>\n`;
+    assert.deepEqual(unsigned(""), { kind: "rerun", why: "release-commit.txt for v1.2.3 came back empty or unreadable (0 bytes)" });
+    assert.deepEqual(unsigned(html), { kind: "rerun", why: `release-commit.txt for v1.2.3 came back empty or unreadable (${Buffer.byteLength(html)} bytes, starts '??DOCTYPE html???html??head??title?502 B...')` });
+    assert.deepEqual(unsigned("v"), { kind: "rerun", why: "release-commit.txt for v1.2.3 came back empty or unreadable (1 byte, starts 'v')" });
+  });
+
+  // Each differs from a manifest's shape at one end, so each fails if the shape lost the
+  // anchor at that end and took it for a manifest (a verdict).
+  for (const [label, bytes] of [
+    ["a second line", `${line}extra\n`],
+    ["a leading newline", `\n${line}`],
+    ["no trailing newline", line.trimEnd()],
+    ["CRLF", `${TAG} ${SHA}\r\n`],
+    ["uppercase hex", `${TAG} ${SHA.toUpperCase()}\n`],
+  ]) {
+    it(`refuses an unsigned manifest with ${label} as a rerun`, () => {
+      assert.equal(unsigned(bytes)?.kind, "rerun");
+    });
+  }
+
+  it("refuses a well-shaped manifest with an empty signature as a rerun, saying the signature came back empty", () => {
+    assert.deepEqual(check(line, { sig: Buffer.alloc(0) }), { kind: "rerun", why: "release-commit.txt.sig for v1.2.3 came back empty or unreadable (0 bytes)" });
+  });
+
+  // What an unsigned body starts with is outside text: it cannot end the line, start a
+  // workflow command or reach the terminal.
+  it("shows an unsigned body's first bytes inert: no newline, escape or workflow command", () => {
+    assert.deepEqual(unsigned("\n::error::x"), { kind: "rerun", why: "release-commit.txt for v1.2.3 came back empty or unreadable (11 bytes, starts '???error??x')" });
+    assert.deepEqual(unsigned("\x1b[31m::set-output name=x::y\x1b[0m"), { kind: "rerun", why: "release-commit.txt for v1.2.3 came back empty or unreadable (31 bytes, starts '??31m??set-output name?x??y??0m')" });
   });
 
   it("refuses a commit that is not a full sha", () => {
-    assert.match(check(line, { commit: SHA.slice(0, 12) }) ?? "", /is not a full commit sha/);
+    assert.match(check(line, { commit: SHA.slice(0, 12) })?.why ?? "", /is not a full commit sha/);
   });
 
-  it("shows outside text on one bounded line", () => {
+  it("shows a signed manifest's text on one bounded line", () => {
     const bytes = `${TAG}\n[update] forged ${SHA}\n`;
-    const why = check(bytes) ?? "";
+    const why = check(bytes)?.why ?? "";
     assert.doesNotMatch(why, /\n|forged/);
   });
 });
@@ -186,6 +252,20 @@ describe("verify-release check, as the dry run runs it", () => {
     assert.equal(bad.status, 1, bad.stderr);
     assert.equal(bad.stdout, "release-commit.txt.sig does not verify against the installed release signing key\n");
     assert.equal(spawnSync(process.execPath, ["--no-warnings", SCRIPT], { encoding: "utf8" }).status, 2);
+  });
+
+  it("exits 1 with one inert line for a signed manifest that is not the line, a body that is no manifest, and a garbage signature", () => {
+    const run = (bytes: string, sig: Buffer) => spawnSync(process.execPath, ["--no-warnings", SCRIPT, "check", file("m", bytes), file("s", sig), KEY.publicFile(), TAG, SHA], { encoding: "utf8" });
+    for (const [bytes, sig, said] of [
+      [line.trimEnd(), KEY.sign(line.trimEnd()), `the signed manifest names '${TAG} ${SHA}', not ${TAG} at ${SHA}`],
+      ["\n::error::x", KEY.sign(line), "release-commit.txt for v1.2.3 came back empty or unreadable (11 bytes, starts '???error??x')"],
+      [line, Buffer.alloc(0), "release-commit.txt.sig for v1.2.3 came back empty or unreadable (0 bytes)"],
+      [line, Buffer.alloc(384, 0x5a), "release-commit.txt.sig does not verify against the installed release signing key"],
+    ] as const) {
+      const r = run(bytes, sig);
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.stdout, `${said}\n`);
+    }
   });
 });
 

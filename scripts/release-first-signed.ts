@@ -19,8 +19,10 @@
 //     or it was published without one (an older workflow, or by hand), and FIRST_SIGNED
 //     moves to this cut.
 //   - the manifest does not verify against the tree's key, or names another commit, as
-//     after a rotation of the release signing key: FIRST_SIGNED moves to this cut.
-//   - the manifest could not be fetched: a rerun settles it, and nothing is to be set.
+//     after a rotation of the release signing key: FIRST_SIGNED moves to this cut. A
+//     manifest signed by the key but not exactly its line is this too.
+//   - the manifest could not be fetched, or what came back is no manifest (empty, an
+//     error page) or has an empty signature: a rerun settles it, and nothing is to be set.
 //
 // Every release this lets through is FIRST_SIGNED or later, so the create step publishes
 // it signed or not at all.

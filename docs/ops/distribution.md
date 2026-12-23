@@ -442,9 +442,11 @@ so before it tags, the release job checks it against the release being cut
   manifest does not verify against scripts/kiosk/release-signing.pub.pem in this tree
   (release-commit.txt.sig does not verify against the installed release signing key).
   Set FIRST_SIGNED to v1.33.0, the release this run cuts`. A manifest naming another
-  commit stops the cut the same way.
-- **GitHub could not be reached.** `... whose signed manifest could not be checked
-  (<why>). Rerun this job`. Nothing is wrong with `FIRST_SIGNED`; set nothing.
+  commit, or signed by the key but not exactly its one line, stops the cut the same way.
+- **GitHub could not be reached**, answered with something other than 404, or sent back
+  a body that is no manifest (empty, an error page) or an empty signature. `... whose
+  signed manifest could not be checked (<why>). Rerun this job`. Nothing is wrong with
+  `FIRST_SIGNED`; set nothing.
 
 `FIRST_SIGNED` is changed like any other code, through a pull request. The run that
 stopped tagged nothing, so the next run after the change lands cuts the same version.

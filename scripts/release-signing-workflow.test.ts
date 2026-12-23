@@ -697,16 +697,34 @@ globalThis.fetch = async (input) => {
   // A 200 that is not the manifest (an empty body, a proxy's or an error page's HTML) is
   // GitHub or the network in the way, not a release that was signed wrongly: still
   // refused, with the rerun advice.
-  for (const [label, body] of [["an empty body", ""], ["an HTML error page", "<html><body>Bad gateway</body></html>"]] as const) {
+  for (const [label, body, came] of [
+    ["an empty body", "", "0 bytes"],
+    ["an HTML error page", "<html><body>Bad gateway</body></html>", "37 bytes, starts '?html??body?Bad gateway?/body??/html?'"],
+  ] as const) {
     it(`refuses, saying to rerun and to set nothing, when GitHub answers 200 with ${label}`, () => {
       const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n` }), { answers: { status: 200, body } });
       assert.equal(r.status, 1, r.out);
       const said = REFUSED.exec(r.out)?.[1] ?? r.out;
       assert.equal(
         said,
-        "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (release-commit.txt for v1.2.3 came back empty or unreadable). Rerun this job",
+        `FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (release-commit.txt for v1.2.3 came back empty or unreadable (${came})). Rerun this job`,
       );
       assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+    });
+  }
+
+  const unsigned = (bytes: (c: string) => string) => (c: string) => ({ "release-commit.txt": bytes(c), "release-commit.txt.sig": KEY.sign("other bytes") });
+
+  // What a body that is no manifest starts with reaches the run's log. It cannot start a
+  // workflow command of its own, or reach the terminal.
+  for (const [label, body] of [["a newline and a workflow command", "\n::error::x\n"], ["an escape sequence", "\x1b[31m::set-output name=x::y\x1b[0m"]] as const) {
+    it(`shows a body that starts with ${label} inert`, () => {
+      const r = cut("1.2.4", unsigned(() => body));
+      assert.equal(r.status, 1, r.out);
+      assert.equal(r.out.match(/::error/g)?.length, 1, r.out);
+      assert.doesNotMatch(r.out, /::error::x|::set-output/);
+      assert.ok(!r.out.includes("\x1b"), "an escape reached the log");
+      assert.match(REFUSED.exec(r.out)?.[1] ?? r.out, /came back empty or unreadable \(\d+ bytes, starts '[^']*'\)\)\. Rerun this job$/);
     });
   }
 });
