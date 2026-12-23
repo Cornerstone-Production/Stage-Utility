@@ -220,7 +220,7 @@ describe("the landing page switch", () => {
     VENUE.publish = published();
     const { refresh } = await mount();
     assert.equal(sw().getAttribute("aria-checked"), "false");
-    assert.match(text(), /Show on the landing pageAnyone who opens plots\.example\.workers\.dev sees Room One and can open its plots\./);
+    assert.match(text(), /Show on the landing pageAnyone who opens plots\.example\.workers\.dev sees Room One and can open its plots, without needing the secret link\./);
     await click(sw());
     assert.deepEqual(sent, ['POST /api/stageplots/venues/v-1/listed {"listed":true}']);
     await refresh();

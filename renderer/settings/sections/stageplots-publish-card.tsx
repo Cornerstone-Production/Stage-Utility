@@ -374,7 +374,7 @@ export function PublishCard({
                 </small>
               ) : (
                 <small className="block text-[11px] leading-[14px] text-fg-subtle">
-                  Anyone who opens {host} sees {venue.name} and can open its plots.
+                  Anyone who opens {host} sees {venue.name} and can open its plots, without needing the secret link.
                 </small>
               )}
             </span>
