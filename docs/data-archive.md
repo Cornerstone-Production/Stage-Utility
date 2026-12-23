@@ -104,7 +104,11 @@ What happens then depends on where the merge or import has got:
   A raw file whose write *failed* is different: the service's records land,
   so History shows it, and a retry brings that file in only if it is missing
   here, not if it is there with this machine's older copy (the panel says so
-  after a failed **Replace mine**). Choosing the file again after a stop lists
+  after a failed **Replace mine**). After a failed **Merge** the records land
+  merged while that file holds this machine's rows only, so **Rebuild from
+  raw** for the service would drop the archive's rows from its record; the
+  panel says so. A Merge retry merges the file again only while the merged
+  record still differs from the archive's. Choosing the file again after a stop lists
   each service it left unwritten as the first time did, new or recorded
   differently.
 - **Replacing a file, or removing the folder it merged away**: it cannot stop

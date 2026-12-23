@@ -254,6 +254,12 @@ export function DataArchivePanel() {
             // takes it for identical and fills only what is missing: a file
             // this machine already had keeps its own copy.
             (choice === "replace" ? " A file this machine already had keeps its own copy; importing again brings in only the files missing here." : "") +
+            // A merged service's records land merged; the file that failed
+            // keeps this machine's rows, and a retry whose merged record equals
+            // the archive's fills only missing files.
+            (choice === "merge"
+              ? " A file that failed holds this machine's rows only: the archive's rows for it are still in the archive file, and Rebuild from raw for that service would drop them from its record."
+              : "") +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +

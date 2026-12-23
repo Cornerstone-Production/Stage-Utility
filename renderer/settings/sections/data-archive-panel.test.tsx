@@ -350,9 +350,15 @@ test("a failed write under Replace mine says a file this machine had keeps its o
   );
 });
 
-test("a failed write under Merge does not say a file keeps its own copy", async () => {
+// Under Merge the records land merged while the file that failed holds this
+// machine's rows only; a retry whose merged record equals the archive's only
+// fills missing files, so it is not promised to fix that file.
+test("a failed write under Merge says the file holds this machine's rows only, and what Rebuild from raw would do", async () => {
   const text = await mergeWith([{ file: "2026-01-04_a/spl.csv", reason: "no space left on the disk" }]);
-  assert.match(text, /Check disk space, then import again — keep the file\./);
+  assert.match(
+    text,
+    /Check disk space, then import again — keep the file\. A file that failed holds this machine's rows only: the archive's rows for it are still in the archive file, and Rebuild from raw for that service would drop them from its record\./,
+  );
   assert.doesNotMatch(text, /keeps its own copy/);
 });
 
