@@ -8,5 +8,10 @@
     "commit": "4d1905bcd",
     "betaOnly": false,
     "reason": "The failed-write message after a Merge promised that importing again repairs the file on v1.31.1 too; the commit carries the trailer by mistake. A later commit on the same branch shows its sentence only for a failed write over a file that was here (keptHere)."
+  },
+  {
+    "commit": "55c514c15",
+    "betaOnly": true,
+    "reason": "Repairs a regression 0180af4d7 introduced on the same branch; main never wrote a start page."
   }
 ]

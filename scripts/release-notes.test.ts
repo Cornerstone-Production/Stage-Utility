@@ -749,12 +749,13 @@ describe("the overrides in docs/release-notes/overrides", () => {
     ]);
   });
 
-  it("1.32.0 corrects exactly the archive import trailers", () => {
+  it("1.32.0 corrects exactly the archive import and Mac kiosk start page trailers", () => {
     // Matched by subject, sorted, one per line: a wrong SHA cannot satisfy it.
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
       "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix(kiosk): the Mac browser kiosk writes its start page in the account's own folder",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
