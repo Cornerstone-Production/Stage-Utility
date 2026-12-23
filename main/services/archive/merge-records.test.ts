@@ -172,6 +172,90 @@ test("an incoming correction for a run only they have is carried", () => {
   assert.deepEqual(droppedItemTimeEdits, []);
 });
 
+// ── What counts as a dropped correction ──
+//
+// Dropped means it should have applied and did not. The kept set and every row
+// are as they were before the report was fixed: each case pins the merged record.
+
+const T0 = "2026-09-17T20:30:00.000Z";
+const song = () => [{ itemId: "song", sequence: 0, startedAt: T0 }];
+const fix = (endedAt: string, editedAt: string, sequence = 0) => ({ itemId: "song", sequence, endedAt, editedAt });
+const END1 = "2026-09-17T20:40:00.000Z";
+const END2 = "2026-09-17T20:45:00.000Z";
+const labels = (edits: { itemId: string; sequence: number }[]) => edits.map((e) => `${e.itemId}#${String(e.sequence)}`);
+
+test("two corrections for one run on one side: the later is kept and the earlier is not dropped", () => {
+  const r = mergeTimelineRecord({ items: song(), itemTimeEdits: [fix(END1, "a"), fix(END2, "b")] }, { items: [] });
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END2, "b")]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("two corrections for one run on THEIR side, whose run is only theirs: the later is kept, nothing dropped", () => {
+  const r = mergeTimelineRecord({ items: [] }, { items: song(), itemTimeEdits: [fix(END1, "a"), fix(END2, "b")] });
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END2, "b")]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("the same correction on both sides (this box's own archive re-imported) is kept and not dropped", () => {
+  const r = mergeTimelineRecord(
+    { items: song(), itemTimeEdits: [fix(END2, "b")] },
+    { items: song(), itemTimeEdits: [fix(END2, "b")] },
+  );
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END2, "b")]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("the same correction under their other numbering is still the same correction", () => {
+  const r = mergeTimelineRecord(
+    { items: [{ itemId: "song", sequence: 1, startedAt: T0 }], itemTimeEdits: [fix(END2, "b", 1)] },
+    { items: [{ itemId: "song", sequence: 5, startedAt: T0 }], itemTimeEdits: [fix(END2, "b", 5)] },
+  );
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END2, "b", 0)]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("a different correction for the same run on each side: theirs loses and is reported", () => {
+  const r = mergeTimelineRecord(
+    { items: song(), itemTimeEdits: [fix(END1, "mine")] },
+    { items: song(), itemTimeEdits: [fix(END2, "theirs")] },
+  );
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END1, "mine")]);
+  assert.deepEqual(r.droppedItemTimeEdits, [fix(END2, "theirs")]);
+});
+
+test("a correction for a run only the other side has, with none of this box's own, is still reported", () => {
+  const r = mergeTimelineRecord({ items: song() }, { items: song(), itemTimeEdits: [fix(END1, "theirs")] });
+  assert.equal(r.record.itemTimeEdits, undefined);
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#0"]);
+});
+
+test("a correction whose run is on neither side is reported, on each side", () => {
+  const r = mergeTimelineRecord(
+    { items: song(), itemTimeEdits: [fix(END1, "a", 9)] },
+    { items: [], itemTimeEdits: [fix(END2, "b", 3)] },
+  );
+  assert.equal(r.record.itemTimeEdits, undefined);
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#9", "song#3"]);
+});
+
+test("no corrections: nothing kept, nothing dropped, no key written", () => {
+  const r = mergeTimelineRecord({ items: song() }, { items: song() });
+  assert.ok(!("itemTimeEdits" in r.record));
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("corrections on both sides for different runs: both kept, nothing dropped", () => {
+  const r = mergeTimelineRecord(
+    { items: [{ itemId: "a", sequence: 0, startedAt: T0 }], itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: END1, editedAt: "m" }] },
+    { items: [{ itemId: "b", sequence: 0, startedAt: "2026-09-17T20:50:00.000Z" }], itemTimeEdits: [{ itemId: "b", sequence: 0, endedAt: END2, editedAt: "t" }] },
+  );
+  assert.deepEqual(r.record.itemTimeEdits, [
+    { itemId: "a", sequence: 0, endedAt: END1, editedAt: "m" },
+    { itemId: "b", sequence: 1, endedAt: END2, editedAt: "t" },
+  ]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
 test("attendance merge unions samples by timestamp and re-sorts", () => {
   const mine = { samples: [{ t: "2026-07-26T09:00:00.000Z", attendance: 10, occupancy: 10 }] };
   const theirs = {

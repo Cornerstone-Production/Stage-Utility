@@ -891,8 +891,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
           itemTimeEditsDropped.push({ serviceKey: a.serviceKey, runs });
           console.warn(
             `[archive] import into ${scrub(a.serviceKey)}: ` +
-              `${scrub(droppedItemTimeEdits.length)} item time correction(s) had no run left to apply ` +
-              `to after the merge (${scrub(runs.join(", "))}) — dropped.`,
+              `${scrub(droppedItemTimeEdits.length)} item time correction(s) were not applied ` +
+              `(${scrub(runs.join(", "))}): the run was gone after the merge, or this machine has its own correction for it.`,
           );
         }
         return record as never;

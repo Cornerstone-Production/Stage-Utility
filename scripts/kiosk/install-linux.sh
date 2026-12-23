@@ -170,8 +170,9 @@ BOUND_FILE="\$STATE_DIR/bound-to"
 TOKEN_FILE="\$STATE_DIR/token"
 
 # Only these characters reach the probe's JSON, so nothing read off this machine
-# can end a string in it.
-clean() { printf '%s' "\$1" | tr -cd 'A-Za-z0-9._:-'; }
+# can end a string in it. Byte by byte (LC_ALL=C), as install-macos.sh's launcher,
+# whose text this is too.
+clean() { printf '%s' "\$1" | LC_ALL=C tr -cd 'A-Za-z0-9._:-'; }
 
 ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 
