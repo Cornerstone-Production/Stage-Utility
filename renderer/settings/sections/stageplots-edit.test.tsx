@@ -828,6 +828,7 @@ describe("/stageplots/edit", () => {
     await openMenu();
     await click(screen.getByRole("menuitem", { name: "Rename" }));
     const field = screen.getByLabelText("Plot name") as HTMLInputElement;
+    assert.ok(document.activeElement === field, "focus is on the name field, not back on the menu's trigger");
     await act(async () => {
       fireEvent.change(field, { target: { value: "Renamed" } });
       fireEvent.keyDown(field, { key: "Enter" });
@@ -835,6 +836,7 @@ describe("/stageplots/edit", () => {
     });
     await settle();
     await settle();
+    // Not asserted: a saved rename re-renders the tab and its trigger is a new element, so there is no trigger left to hand focus back to.
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1"]);
     assert.deepEqual(sent[0].body, { name: "Renamed" });
     assert.equal(tabs()[0].textContent, "Renamed");
