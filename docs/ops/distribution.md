@@ -315,11 +315,10 @@ at `npm version`. Two ways out:
   gh run download <run-id> -n output-helper-x86_64 -D helper-dist/x86_64
   gh run download <run-id> -n release-signatures -D sig-dist
   git checkout v<version>
-  scripts/release-manifest.sh write <version> "$(git rev-parse 'v<version>^{commit}')" > release-commit.txt
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
   gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'
   gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest=<true|false> \
-    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig release-commit.txt
+    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig sig-dist/release-commit.txt
   ```
 
   `--latest=true` only when `<version>` is above every stable release the list prints,
@@ -327,11 +326,13 @@ at `npm version`. Two ways out:
 
   Check each signature first (`openssl dgst -sha256 -verify
   scripts/kiosk/release-signing.pub.pem -signature sig-dist/<name>.sig <file>`, the
-  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1` and the
-  manifest's the `release-commit.txt` just written, which the `release-signatures`
-  artifact does not carry), and that
-  the asset list is the one above, before you create it: a published release cannot be
-  corrected. The check matters because `gh run download -n` takes the first artifact the
+  launcher's file being `git show v<version>:scripts/kiosk/kiosk-windows.ps1`), that the
+  manifest the `release-signatures` artifact carries beside its signature checks out the
+  way a git install checks it (`node scripts/verify-release.ts check
+  sig-dist/release-commit.txt sig-dist/release-commit.txt.sig
+  scripts/kiosk/release-signing.pub.pem v<version> "$(git rev-parse 'v<version>^{commit}')"`),
+  and that the asset list is the one above, before you create it: a published release
+  cannot be corrected. The check matters because `gh run download -n` takes the first artifact the
   run lists under that name, and attempts of a re-run upload under the same names, so a
   zip and its signature can come from different attempts.
 

@@ -300,7 +300,7 @@ describe("release.yml", () => {
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
     const r = runSign(signStep, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"]);
     assert.ok(crypto.verify("sha256", LAUNCHER, KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "kiosk-windows.ps1.sig"))), "the tagged launcher's signature");
     assert.ok(crypto.verify("sha256", Buffer.from("arm"), KEY.publicPem, fs.readFileSync(path.join(tree, "sig-dist", "StageUtilityOutput-arm64.zip.sig"))));
   });
@@ -309,23 +309,25 @@ describe("release.yml", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt.sig"]);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"]);
     fs.rmSync(path.join(tree, "sig-dist"), { recursive: true });
     const missing = runSign(signStep!, {});
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /the RELEASE_SIGNING_KEY secret is not set/);
   });
 
-  it("signs a manifest naming the tag and the commit the release job tagged, which a git install checks byte for byte", () => {
+  // The manifest goes into the release-signatures artifact beside its signature, so a
+  // release published by hand from the run's artifacts attaches the bytes that were signed.
+  it("signs a manifest naming the tag and the commit the release job tagged, which a git install checks byte for byte, and hands it on beside its signature", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    const manifest = fs.readFileSync(path.join(tree, "payloads", "release-commit.txt"), "utf8");
+    const manifest = fs.readFileSync(path.join(tree, "sig-dist", "release-commit.txt"), "utf8");
     assert.equal(manifest, `v1.2.3 ${taggedCommit()}\n`);
     const sig = path.join(tree, "sig-dist", "release-commit.txt.sig");
     assert.ok(crypto.verify("sha256", Buffer.from(manifest), KEY.publicPem, fs.readFileSync(sig)));
     // The check update.sh and update.ps1 run on it, with the installed key.
-    const check = spawnSync(process.execPath, ["--no-warnings", path.join(HERE, "verify-release.ts"), "check", path.join(tree, "payloads", "release-commit.txt"), sig, KEY.publicFile(), "v1.2.3", taggedCommit()], { encoding: "utf8" });
+    const check = spawnSync(process.execPath, ["--no-warnings", path.join(HERE, "verify-release.ts"), "check", path.join(tree, "sig-dist", "release-commit.txt"), sig, KEY.publicFile(), "v1.2.3", taggedCommit()], { encoding: "utf8" });
     assert.equal(check.status, 0, check.stdout + check.stderr);
   });
 

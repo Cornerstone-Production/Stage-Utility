@@ -827,8 +827,12 @@ jobs:
             echo "::error title=Release signing::v$V is not at $COMMIT, the commit the release job tagged, so its manifest is not signed."
             exit 1
           fi
-          scripts/release-manifest.sh write "$V" "$COMMIT" > payloads/release-commit.txt
-          payloads=(payloads/kiosk-windows.ps1 payloads/release-commit.txt)
+          # Into sig-dist, so the release-signatures artifact carries the manifest
+          # beside its signature: a release published by hand from this run's
+          # artifacts attaches the bytes signed here.
+          mkdir -p sig-dist
+          scripts/release-manifest.sh write "$V" "$COMMIT" > sig-dist/release-commit.txt
+          payloads=(payloads/kiosk-windows.ps1 sig-dist/release-commit.txt)
           if [ -d helper-dist ]; then payloads+=(helper-dist/StageUtilityOutput-*.zip); fi
           scripts/sign-release-assets.sh sig-dist "${payloads[@]}"
 
