@@ -366,9 +366,12 @@ describe("the install-macos.sh --browser launcher, against replies from anything
         fs.symlinkSync(s.user, `${s.user}-link`);
         return `printf '%s\\n' '${s.user}-link'`;
       }, (s) => `${s.user}-link`],
+      // /usr: there on every Mac (and Linux), a real folder, root's, and a test
+      // cannot chown one of its own to another account. Run as root it would be ours.
+      ["getconf names a folder that is another account's", () => "printf '%s\\n' /usr/", () => "/usr"],
     ];
     for (const [label, getconf, got] of noFolder) {
-      it(`writes the page in the state folder, and says why, when ${label}`, () => {
+      it(`writes the page in the state folder, and says why, when ${label}`, { skip: label.includes("another account") && asRoot }, () => {
         const s = stateDir();
         const b = boot(s, [[A_CLAIMED]], { getconf: getconf(s) });
         assert.equal(b.log, NO_USER_DIR(got(s), s.dir));
@@ -422,6 +425,8 @@ describe("the install-macos.sh --browser launcher, against replies from anything
     // expands TOKEN or TARGET is one of these, nothing exports them, and nothing
     // traces the shell (set -x prints every expansion). Comments are left out,
     // whole lines only: a comment after code on its line still counts, and fails.
+    // What still beats it: a name reached indirectly, ${!v}, or assembled inside
+    // eval. The launcher needs neither, so the next test refuses both outright.
     it("expands the token and the address holding it only where it is checked and in the start page", () => {
       const text = render(MAC, MAC_LAUNCHER, { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications" });
       const page = /<<PAGE[^\n]*\n[\s\S]*?\nPAGE\n/.exec(text);
@@ -436,6 +441,32 @@ describe("the install-macos.sh --browser launcher, against replies from anything
       assert.deepEqual(code.filter((l) => /\bset\s+(-\w*[xa]|-o\s+(xtrace|allexport))\b/.test(l)), [], "the shell traces or exports everything");
       assert.ok(!/^#!.*\s-\w*x/.test(text), "the shebang traces the shell");
     });
+
+    it("has no eval and no indirect expansion anywhere in the launcher", () => {
+      const text = render(MAC, MAC_LAUNCHER, { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications" });
+      const lines = text.split("\n").filter((l) => !/^\s*#/.test(l));
+      assert.deepEqual(lines.filter((l) => /\beval\b/.test(l)), [], "eval");
+      assert.deepEqual(lines.filter((l) => l.includes("${!")), [], "indirect expansion");
+    });
+
+    // The start page is written by an unquoted here-document, so the shell runs
+    // anything in it that is a substitution. Both launchers' pages may only expand
+    // these variables, and run nothing: the parity test above cannot see a change
+    // made to both.
+    for (const [name, script, open] of [["install-macos.sh", MAC, MAC_LAUNCHER], ["install-linux.sh", LINUX, LINUX_LAUNCHER]] as const) {
+      it(`${name}'s start page expands only its variables and runs nothing`, () => {
+        const text = render(script, open, { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(script), APPS_DIR: "/Applications" });
+        const body = /<<PAGE[^\n]*\n([\s\S]*?)\nPAGE\n/.exec(text)?.[1];
+        assert.ok(body, "no start page");
+        assert.deepEqual(body.split("\n").filter((l) => /\$\(|`|<\(|>\(/.test(l)), [], "a substitution in the start page");
+        const names = [...new Set([...body.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]))].sort();
+        assert.deepEqual(names, [
+          "TARGET",
+          "URL",
+        ]);
+        assert.ok(!/\$[^A-Za-z_{]/.test(body), `a $ that is not a plain parameter expansion: ${body}`);
+      });
+    }
   });
 
   // The probe is JSON built in the shell. What it carries from this machine, its
