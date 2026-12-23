@@ -674,6 +674,8 @@ function leftOutBecause(s: LeftOutService): string {
 
 /** Where a bundle's raw entry lands, or null for a name that must not be written (said unless `quiet`). */
 function rawDestination(name: string, dirName: string, quiet = false): string | null {
+  // A zip's own directory entry (`archive/<dir>/`) is structure, not a file.
+  if (name.endsWith("/")) return null;
   // Reject '', '.', '..' and NUL leaves: '..' joins to the archive root (EISDIR
   // after records were written), '.' writes a file where the service dir belongs.
   const leaf = path.basename(name);

@@ -786,3 +786,26 @@ for (const mode of ["skip", "merge", "replace"] as const) {
     assert.ok(res.skipped.includes(key), JSON.stringify(res));
   });
 }
+
+// ── Entries that are not files ──
+
+test("a directory entry in the zip is neither counted as a missing file nor written as one", async () => {
+  const key = "st1:pDirEntry:t1";
+  const dirName = "2026-11-10_st1-pDirEntry-t1";
+  await splHistoryStore.upsert(record(key, "2026-11-10"));
+  await writeRaw(dirName, "at,db\n2026-11-10T09:00:00.000Z,80\n");
+  const entries = unzipSync(await buildArchive());
+  // An explicit directory entry, as many zip tools write one.
+  entries[`archive/${dirName}/`] = new Uint8Array(0);
+  const zip = zipSync(entries);
+  const before = (await fs.readdir(path.join(dataDir, "archive", dirName))).sort();
+
+  const plan = await inspectArchive(zip);
+  const res = await importArchive(zip);
+
+  assert.ok(!res.filled.includes(key), JSON.stringify(res.filled));
+  assert.deepEqual((await fs.readdir(path.join(dataDir, "archive", dirName))).sort(), before);
+  // Nothing here is missing a file: the count is what it is without the entry.
+  delete entries[`archive/${dirName}/`];
+  assert.equal(plan.identicalMissingFiles, (await inspectArchive(zipSync(entries))).identicalMissingFiles);
+});
