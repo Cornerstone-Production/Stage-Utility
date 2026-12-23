@@ -287,5 +287,8 @@ describe("spl-recorder: resuming a service whose folder a merge or import holds"
     // Not held: the rebuild runs as before.
     const free = await resume(stored);
     assert.equal(free.items[0]?.sampleCount, 1);
+    // Not held, with fewer readings in the raw rows than stored: resumed as stored, not rebuilt from less.
+    const more = { ...stored, items: [{ ...stored.items[0]!, metrics: { "SPL A Slow": { max: 95, avg: 90, leq: 90, count: 200 } }, sampleCount: 200 }] };
+    assert.equal((await resume(more)).items[0]?.sampleCount, 200, "a resume rebuilt the record from fewer readings than stored");
   });
 });
