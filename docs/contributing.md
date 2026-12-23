@@ -772,7 +772,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/slot-shape.ts` | Is a stored slot, or an entry of presets.json, one a reader can use? (what is not is skipped, said once, and kept in the file) | `readableSlots`, `readablePresets`, `isSavedLayout` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
-| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/services/zip-bounded.ts` | Unpacking an uploaded zip, counting what it really inflates to rather than what its headers claim | `inflateBounded` (each entry to a writer), `unzipToMemory`, `ZipLimitError` |

@@ -139,3 +139,18 @@ export function trailing(ms: number, flush: () => void): Trailing {
     },
   };
 }
+
+/**
+ * Whether `p` settles within `ms`: true when it resolves in time, false when
+ * the time runs out first. Rejects when `p` rejects in time, so a caller tells
+ * a failure from a wait that ran out. The timer is cleared either way.
+ */
+export async function settles(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | null = null;
+  const late = new Promise<false>((resolve) => (timer = armTimeout(() => resolve(false), Math.max(0, ms))));
+  try {
+    return await Promise.race([p.then(() => true as const), late]);
+  } finally {
+    cleared(timer);
+  }
+}
