@@ -242,6 +242,16 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.deepEqual(onDisk(file), [{ id: "a" }, { name: "kept, no id" }], "an unreadable file was replaced");
   });
 
+  test("a copy that cannot be named is said, not thrown out of the read", async (t) => {
+    // Its .corrupt- name is past the 255 a file name may have, so even asking whether it exists fails.
+    const lines = captureConsole(t, "error");
+    const file = `${"x".repeat(240)}.json`;
+    fs.writeFileSync(path.join(DIR, file), "{ not json");
+    const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
+    assert.deepEqual(await store.load(), []);
+    assert.equal(lines.filter((l) => l.includes("could not be moved aside (")).length, 1, lines.join("\n"));
+  });
+
   test("two files set aside in one millisecond keep both copies", async (t) => {
     t.mock.method(Date, "now", () => 1_700_000_000_000);
     const file = `kept-mechanism-${n++}.json`;

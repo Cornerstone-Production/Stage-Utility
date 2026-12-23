@@ -282,7 +282,17 @@ describe("a shape inside a file that once stopped every start", { timeout: 300_0
  * the two lists all unreadable.
  */
 describe("a list all of whose entries are kept aside is not a first run", { timeout: 300_000 }, () => {
-  const VIEWS = ["Left", "Centre", "Right"].map((name, i) => ({ id: `v${i + 1}`, name, kind: "custom", surface: "display", createdAt: "" }));
+  // Each view's layout holds an object each once-only pass would change: a legacy
+  // #191919 card (card grounds) and an 8% hairline (the card border).
+  const LAYOUT = {
+    version: 1,
+    canvas: { width: 1920, height: 1080 },
+    objects: [
+      { id: "card", x: 0, y: 0, w: 0.5, h: 0.5, z: 1, config: { type: "text" }, style: { background: "#191919", borderColor: "rgba(255,255,255,0.10)" } },
+      { id: "line", x: 0.5, y: 0, w: 0.5, h: 0.5, z: 1, config: { type: "text" }, style: { borderColor: "rgba(255,255,255,0.08)" } },
+    ],
+  };
+  const VIEWS = ["Left", "Centre", "Right"].map((name, i) => ({ id: `v${i + 1}`, name, kind: "custom", surface: "display", createdAt: "", layout: LAYOUT }));
   const SCREENS = VIEWS.map((v, i) => ({ id: `${i + 1}`, name: v.name, viewId: v.id }));
   const CASES: [string, unknown[], unknown[]][] = [
     ["screens with no id", VIEWS, SCREENS.map(({ id: _id, ...s }) => s)],
@@ -341,7 +351,10 @@ describe("a list all of whose entries are kept aside is not a first run", { time
         for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
         const settled = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
         const write = (file: string, body: string | null) => (body === null ? rmSync(path.join(dir, file), { force: true }) : writeFileSync(path.join(dir, file), body));
-        write("views.json", viewsFile);
+        // The operator's views beside the Home a settled install has, so no pass has a reason to write.
+        const home = (JSON.parse(readFileSync(path.join(from, "views.json"), "utf8")) as Json[]).filter((x) => x.id === "home");
+        write("views.json", viewsFile === JSON.stringify(VIEWS) ? JSON.stringify([...VIEWS, ...home], null, 2) : viewsFile);
+        const viewsBytes = existsSync(path.join(dir, "views.json")) ? readFileSync(path.join(dir, "views.json"), "utf8") : null;
         write("settings.json", settingsFile(settled));
         const viewsNow = () => (existsSync(path.join(dir, "views.json")) ? (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as Json[]) : null);
         const outputsNow = () => {
@@ -357,7 +370,14 @@ describe("a list all of whose entries are kept aside is not a first run", { time
           const at = `after start ${boot}`;
           assert.equal(booted.ended, "listening", `${at}: did not start:\n${booted.output.slice(-3000)}`);
           const v = viewsNow();
-          if (viewsFile === JSON.stringify(VIEWS)) for (const view of VIEWS) assert.ok(v?.some((x) => JSON.stringify(x) === JSON.stringify(view)), `${at}: views.json lost or changed ${view.name}: ${JSON.stringify(v)}`);
+          // A pre-views settings.json beside them is an old install whose once-only passes are
+          // owed: they restyle the views, so the views are checked by id and name there.
+          const owed = settingsWhat.startsWith("from before views");
+          if (viewsFile === JSON.stringify(VIEWS)) for (const view of VIEWS) assert.ok(v?.some((x) => (owed ? x.id === view.id && x.name === view.name : JSON.stringify(x) === JSON.stringify(view))), `${at}: views.json lost or changed ${view.name}: ${JSON.stringify(v)}`);
+          // Byte for byte where the operator's views existed, settings.json lost or not.
+          if (viewsFile === JSON.stringify(VIEWS) && !owed) {
+            assert.equal(readFileSync(path.join(dir, "views.json"), "utf8"), viewsBytes, `${at}: views.json was rewritten`);
+          }
           if (viewsFile === JSON.stringify([KEPT_VIEW])) assert.ok(v?.some((x) => JSON.stringify(x) === JSON.stringify(KEPT_VIEW)), `${at}: the kept view is gone: ${JSON.stringify(v)}`);
           if (settingsWhat === "holding screens") assert.deepEqual(outputsNow(), SCREENS_HELD, `${at}: the screens were replaced`);
           if (settingsWhat === "corrupt") assert.ok(copyHolds("settings.json", "{ not json"), `${at}: no copy holds the corrupt settings.json`);

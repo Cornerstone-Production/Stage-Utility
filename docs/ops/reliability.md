@@ -337,7 +337,11 @@ pre-views install). With `views.json` or `settings.json` set aside as corrupt,
 the start-up passes over views and screens are skipped and say so; with screens
 in `settings.json` and no views in `views.json` (a corrupt one set aside on an
 earlier start, say), nothing is written and a `[stage-controller]` line says
-what was found. Restore a backup, or put the copy back, to bring them back.
+what was found. The once-only passes that restyle views (card grounds, the 8% card
+border) record that they ran in `settings.json`; with that file lost beside views
+that exist, they are recorded as done without running, and a `[layout-defaults]`
+line says so, rather than run again over what was chosen since. Restore a
+backup, or put the copy back, to bring them back.
 
 #### An entry a store cannot use
 

@@ -216,6 +216,10 @@ export const settingsStore = {
   keepsAside(): boolean {
     return store.keepsAside();
   },
+  /** Whether the read found no settings.json: see DataStore.foundNoFile. */
+  foundNoFile(): boolean {
+    return store.foundNoFile;
+  },
   /** Whether this process found settings.json unparseable and set it aside: see DataStore.loadedFromCorrupt. */
   loadedFromCorrupt(): boolean {
     return store.loadedFromCorrupt;

@@ -11,7 +11,7 @@ import { registerStore, type RenamedFrom, type StoreClass } from "./store-regist
 import { WriteQueue, atomicWrite } from "./write-queue.js";
 import { fileExists } from "./file-exists.js";
 import { JsonParseError, parseJson } from "./parse-json.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
 import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
 
 export class StoreReadError extends Error {
@@ -163,6 +163,8 @@ export class DataStore<T> {
   // Refuse saves until restart because state built from defaults could replace the file.
   private servedDefaults: StoreReadError | null = null;
   private corruptLoad = false;
+  // Whether the last read found no file at all.
+  private noFile = false;
   private filePath: string | null = null;
   // What options.keep took out of the last file read, written back on each save.
   private kept: unknown = undefined;
@@ -280,6 +282,7 @@ export class DataStore<T> {
       console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
       this.readFailure = null;
     }
+    this.noFile = raw === null;
     if (raw === null) {
       this.forgetKept();
       this.cache = this.defaultValue;
@@ -355,7 +358,8 @@ export class DataStore<T> {
     if (corrupt !== null) {
       // Quarantined as a read quarantines it, before the save replaces it.
       this.forgetKept();
-      return this.moveAside(await this.getFilePath(), corrupt);
+      await this.moveAside(await this.getFilePath(), corrupt);
+      return;
     }
     this.kept = this.options.keep!.split(parsed).kept;
     this.keptKnown = true;
@@ -387,21 +391,24 @@ export class DataStore<T> {
 
   /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, saying so
    *  on [data-store]; best-effort, and the line says when it failed. */
-  private async moveAside(filePath: string, corrupt: string): Promise<void> {
-    // A name no copy has yet: two set aside in one millisecond must not replace each other.
+  private async moveAside(filePath: string, corrupt: string): Promise<string | null> {
+    // Best-effort: what fails (choosing a free name, the rename) is said and
+    // returned, never thrown out of a read.
     let aside = `${filePath}.corrupt-${Date.now()}`;
-    for (let n = 1; await fileExists(aside); n++) aside = `${filePath}.corrupt-${Date.now()}-${n}`;
-    let movedAside = true;
+    let failure: string | null = null;
     try {
+      // A name no copy has yet: two set aside in one millisecond must not replace each other.
+      for (let n = 1; await fileExists(aside); n++) aside = `${filePath}.corrupt-${Date.now()}-${n}`;
       await fs.rename(filePath, aside);
-    } catch {
-      movedAside = false; // best-effort backup; the log below says it failed
+    } catch (err) {
+      failure = errorMessage(err);
     }
     console.error(
-      movedAside
+      failure === null
         ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
-        : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
+        : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside (${scrubCause(failure)}); starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
     );
+    return failure;
   }
 
   /** Record a failed read, saying so once per run of failures rather than on
@@ -436,6 +443,11 @@ export class DataStore<T> {
    */
   get loadedFromCorrupt(): boolean {
     return this.corruptLoad;
+  }
+
+  /** Whether the last read found no file, and so served the defaults. */
+  get foundNoFile(): boolean {
+    return this.noFile;
   }
 
   /**
