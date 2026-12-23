@@ -392,3 +392,26 @@ describe("a slot edit while a plan's boards are read", () => {
     });
   }
 });
+
+describe("a plan's items read while the plan moves", () => {
+  it("are labelled with the plan they were read for", async () => {
+    await start("manual");
+    pco.listUpcomingPlans = async () => [A, B];
+    const items = gate();
+    const realItems = pco.listPlanItems;
+    pco.listPlanItems = async () => {
+      items.ask();
+      await items.wait;
+      return [];
+    };
+    try {
+      const reading = stageController.listCurrentPlanItems();
+      await within(items.asked, "the items read");
+      await within(stageController.setPlan(B.id), "a pick of another plan");
+      items.release();
+      assert.equal((await within(reading, "the items")).planId, HELD.id, "the items were labelled with the plan picked while they were read");
+    } finally {
+      pco.listPlanItems = realItems;
+    }
+  });
+});

@@ -1894,15 +1894,17 @@ export class StageController {
    * used by at least one item.
    */
   async listCurrentPlanItems(): Promise<PlanItemsDTO> {
-    const empty: PlanItemsDTO = { planId: this.state.planId, items: [], noteCategories: [] };
+    const pair = this.followed();
+    const empty: PlanItemsDTO = { planId: pair.planId, items: [], noteCategories: [] };
     if (!pcoHttp.configured) return empty;
-    if (!this.state.serviceTypeId || !this.state.planId) return empty;
+    if (!pair.serviceTypeId || !pair.planId) return empty;
     const acct = pcoHttp.account();
     const [items, categories] = await Promise.all([
-      pcoServicesApi.listPlanItems(this.state.serviceTypeId, this.state.planId, acct),
-      this.noteCategoryOrder(this.state.serviceTypeId, acct),
+      pcoServicesApi.listPlanItems(pair.serviceTypeId, pair.planId, acct),
+      this.noteCategoryOrder(pair.serviceTypeId, acct),
     ]);
-    return { planId: this.state.planId, items, noteCategories: columnsInOrder(items, categories) };
+    // Labelled with the plan they were read for, never one followed since.
+    return { planId: pair.planId, items, noteCategories: columnsInOrder(items, categories) };
   }
 
   /**
@@ -6810,10 +6812,11 @@ export class StageController {
    * await between its last turn check and this call, so nothing can land in
    * between; whatever lands after it finds a whole pair to supersede.
    *
-   * Everything that hangs off the pair goes with it: the live reading of a plan
-   * left, the plan's date, the roster of another pair. A new service type also
-   * empties every shown board until its own rows are read, so a broadcast in
-   * between shows the new pair with nothing on it, never another type's rows.
+   * What hangs off the pair goes with it: the live reading of a plan left and
+   * the plan's date at once; a new service type, or no plan, also empties the
+   * roster, and a new type every shown board, until their own reads land, so a
+   * broadcast in between never shows another type's names or rows. A new plan
+   * of the same type keeps the roster and rows it had until its own land.
    */
   private follow(type: { id: string; name: string } | null, plan: PlanDTO | null): FollowedPair {
     const typeChanged = (type?.id ?? null) !== this.state.serviceTypeId;
@@ -7094,9 +7097,10 @@ export class StageController {
     for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.rawSlotsByBoard.delete(id);
   }
 
-  /** One board's rows for what is in effect NOW — the current plan's override if
-   *  it has one, else the active service type's default. The single read used by
-   *  every path that needs a board's rows without reloading all of them. */
+  /** One board's rows for the pair followed when it is called, the plan's
+   *  override if it has one, else the type's default. Only a saved layout's
+   *  capture of a board not in memory uses it, and keeps what was followed when
+   *  the operator asked; it never writes the rows the screens show (loadBoard). */
   private rawFor(boardId: string): Promise<Slot[]> {
     return slotsStore.resolve(boardId, this.state.serviceTypeId, this.state.planId);
   }
