@@ -8,6 +8,7 @@
 
 import type { HomeCardSize, HomeVisibility, LayoutObject, LayoutObjectConfig } from "@main/types/views";
 import { LAYOUT_OBJECTS, defaultStyleFor } from "../../main/layout-objects";
+import { displayType } from "../../main/timer-config";
 import type { HomeMode, HomeModeOrUnknown } from "./home-mode";
 import { externKeyed } from "@main/types/extern-keyed";
 import { firstFree } from "@main/services/first-free";
@@ -160,12 +161,14 @@ export function replaceCard(objects: readonly LayoutObject[], next: LayoutObject
   return objects.map((o) => (o.id === next.id ? next : o));
 }
 
-export function setSize(objects: readonly LayoutObject[], id: string, size: HomeCardSize): LayoutObject[] {
-  return objects.map((o) => (o.id === id ? { ...o, home: { ...o.home, size } } : o));
-}
+const setHome = (objects: readonly LayoutObject[], id: string, patch: Partial<NonNullable<LayoutObject["home"]>>): LayoutObject[] =>
+  objects.map((o) => (o.id === id ? { ...o, home: { ...o.home, ...patch } } : o));
 
-export function setWhen(objects: readonly LayoutObject[], id: string, when: HomeVisibility): LayoutObject[] {
-  return objects.map((o) => (o.id === id ? { ...o, home: { ...o.home, when } } : o));
-}
+export const setSize = (objects: readonly LayoutObject[], id: string, size: HomeCardSize): LayoutObject[] => setHome(objects, id, { size });
+
+export const setWhen = (objects: readonly LayoutObject[], id: string, when: HomeVisibility): LayoutObject[] => setHome(objects, id, { when });
+
+export const cardLabel = (card: LayoutObject): string =>
+  LAYOUT_OBJECTS[displayType(card.config) as keyof typeof LAYOUT_OBJECTS]?.label ?? card.config.type;
 
 
