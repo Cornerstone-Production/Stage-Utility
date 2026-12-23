@@ -140,9 +140,6 @@ export const STATE_UNKNOWN = "A PCO service, if one is live (Planning Center's s
 
 const PRIMARY_DISPLAY_ID = "display-1";
 
-/** The fields that name a plan, as no plan. Every path that clears the plan
- *  writes all four, in memory and to settings.json: one left behind is the old
- *  plan's dates shown under "No plan selected", and restored at the next boot. */
 /** What took a turn at deciding the plan followed (see StageController.planTurns), as the log says it. */
 type PlanTurnKind = "scan" | "pick" | "service type" | "mode change";
 const PLAN_TURN_SAID: Record<PlanTurnKind, string> = {
@@ -152,6 +149,9 @@ const PLAN_TURN_SAID: Record<PlanTurnKind, string> = {
   "mode change": "a plan mode change",
 };
 
+/** The fields that name a plan, as no plan. Every path that clears the plan
+ *  writes all four, in memory and to settings.json: one left behind is the old
+ *  plan's dates shown under "No plan selected", and restored at the next boot. */
 const NO_PLAN = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null } as const;
 /** The upcoming list's keys in the controller's read cache: each window and allowlist's
  *  entry, and the last good list, whatever window it was read for. */
