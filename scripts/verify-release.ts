@@ -40,6 +40,8 @@ export const ASSET_TIMEOUT_MS = 30_000;
 
 const TAG_RE = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
+/** The shape of the line the release workflow signs, `<tag> <commit>`: what separates a manifest from an error page. */
+const MANIFEST_SHAPE = /^\S+ [0-9a-f]{40}\n$/;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** A refusal: its message is the one line the update scripts log. */
@@ -145,6 +147,12 @@ export async function verifyRelease(tag: string, commit: string, fetchImpl: type
   }
   const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
   const signature = await downloadAsset(tag, "release-commit.txt.sig", fetchImpl);
+  // A 200 that is no manifest at all (empty, or a proxy's HTML) is the network in the way,
+  // not a release signed wrongly: still refused, but not as a verdict on the release.
+  // A manifest of the right shape that does not verify, or names another commit, is still
+  // ManifestRefused below.
+  if (!MANIFEST_SHAPE.test(manifest.toString("latin1"))) throw new Refused(`release-commit.txt for ${tag} came back empty or unreadable`);
+  if (signature.length === 0) throw new Refused(`release-commit.txt.sig for ${tag} came back empty or unreadable`);
   const why = checkManifest(manifest, signature, keyPem, tag, commit);
   if (why) throw new ManifestRefused(why);
   return `release-commit.txt is signed by the installed release signing key and names ${tag} at ${commit.slice(0, 12)}`;

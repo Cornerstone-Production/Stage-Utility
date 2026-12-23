@@ -693,4 +693,20 @@ globalThis.fetch = async (input) => {
       assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
     });
   }
+
+  // A 200 that is not the manifest (an empty body, a proxy's or an error page's HTML) is
+  // GitHub or the network in the way, not a release that was signed wrongly: still
+  // refused, with the rerun advice.
+  for (const [label, body] of [["an empty body", ""], ["an HTML error page", "<html><body>Bad gateway</body></html>"]] as const) {
+    it(`refuses, saying to rerun and to set nothing, when GitHub answers 200 with ${label}`, () => {
+      const r = cut("1.2.4", (c) => ({ "release-commit.txt": `v1.2.3 ${c}\n` }), { answers: { status: 200, body } });
+      assert.equal(r.status, 1, r.out);
+      const said = REFUSED.exec(r.out)?.[1] ?? r.out;
+      assert.equal(
+        said,
+        "FIRST_SIGNED in main/services/release-tags.ts is v1.2.3, whose signed manifest could not be checked (release-commit.txt for v1.2.3 came back empty or unreadable). Rerun this job",
+      );
+      assert.doesNotMatch(said, /Set FIRST_SIGNED|set FIRST_SIGNED/);
+    });
+  }
 });
