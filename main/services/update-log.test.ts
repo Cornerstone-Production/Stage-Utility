@@ -91,7 +91,7 @@ describe("the replay of a run whose log was cut", () => {
       updateLogPath(),
       [
         "2026-12-23T10:00:00Z [update.sh] ==== update on main finished: FAILED ====",
-        "TOKEN_123@github.com/o/r.git/': Could not resolve host",
+        "TOKEN_123@example.com/o/r.git/': Could not resolve host",
         "[update] git fetch failed (offline?)",
         "2026-12-23T11:00:00Z [update.sh] ==== update on main finished: FAILED ====",
         "[update] git fetch --tags --force origin main",

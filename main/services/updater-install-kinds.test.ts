@@ -926,7 +926,7 @@ describe("a checkout after an update that failed", () => {
   it("serves a cut log tail without its first partial line", async (t: TestContext) => {
     const { u } = await failedOnce(t);
     // The last 4000 characters, the cut falling inside "https://u:FAKE_TOKEN_123@...".
-    const severed = "TOKEN_123@github.com/o/r.git/': Could not resolve host\n";
+    const severed = "TOKEN_123@example.com/o/r.git/': Could not resolve host\n";
     const last = "\n[update] git fetch failed (offline?)";
     const tail = severed + "[update] ".padEnd(4000 - severed.length - last.length, "x") + last;
     assert.equal(tail.length, 4000);

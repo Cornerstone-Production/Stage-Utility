@@ -100,7 +100,7 @@ export function withoutUserinfo(text: string): string {
 /**
  * A tail cut from a longer log (`cut`) with its first line dropped when that line may
  * be the severed end of a URL's userinfo, the end of a credential with nothing before
- * it to recognise (`TOKEN@github.com/...`): its first word holds an `@` and no `//`
+ * it to recognise (`TOKEN@example.com/...`): its first word holds an `@` and no `//`
  * (a cut through the scheme leaves the `//`, which withoutUserinfo finds). What an
  * operator loses: at most that one partial first line of a log tail.
  */

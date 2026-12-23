@@ -236,7 +236,7 @@ const LEAKS: [string, string][] = [
 const KEPT = [
   "git@github.com:owner/repo.git",
   "mail admin@example.com now",
-  "https://host/path@2x.png",
+  "https://example.com/img/logo@2x.png", // hygiene-allow: an @ in a path, which the scrubber must leave alone
   "mailto:someone@example.com",
   "a: b@c",
   "https://github.com/o/r.git",
@@ -280,9 +280,9 @@ test("withoutUserinfo holds no regular expression, the shape that went quadratic
 // A tail cut from a longer log can start in the middle of a URL's userinfo, so its
 // first line can hold the end of a credential with nothing before it to recognise.
 test("withoutSeveredFirstLine drops a cut tail's first partial line, and only a cut one", () => {
-  assert.equal(withoutSeveredFirstLine(`TOKEN_123@github.com/o/r.git\n[update] git fetch failed`, true), "[update] git fetch failed");
+  assert.equal(withoutSeveredFirstLine(`TOKEN_123@example.com/o/r.git\n[update] git fetch failed`, true), "[update] git fetch failed");
   assert.equal(withoutSeveredFirstLine(`[update] git fetch --tags\n[update] git fetch failed`, true), "[update] git fetch --tags\n[update] git fetch failed", "a whole first line is kept");
   assert.equal(withoutSeveredFirstLine(`Already up to date.\nnext`, true), "Already up to date.\nnext", "a first line that could not be a credential's end is kept");
   assert.equal(withoutSeveredFirstLine(`ab'cd@host/x': refused\nnext`, true), "next", "a quote in the severed password does not save it");
-  assert.equal(withoutSeveredFirstLine(`TOKEN_123@github.com/o/r.git`, false), `TOKEN_123@github.com/o/r.git`, "a tail that was not cut is whole");
+  assert.equal(withoutSeveredFirstLine(`TOKEN_123@example.com/o/r.git`, false), `TOKEN_123@example.com/o/r.git`, "a tail that was not cut is whole");
 });
