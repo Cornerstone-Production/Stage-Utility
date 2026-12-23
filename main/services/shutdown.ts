@@ -84,33 +84,33 @@ async function leave(): Promise<WayOut> {
   let wrote: ExitWrite | null = null;
   let failed: boolean;
   let unwritten = { rows: 0, kept: false };
+  // Rows still queued, or held by a merge or an import that will not finish.
+  // Bounded, and says on [archive] lines what it could not write. A throw in
+  // it is said, and the steps after it still run: the rows it did not write
+  // are kept at the end. Neither step after it can throw (step() catches, and
+  // a synchronous throw from flush() becomes a rejection step() reads), so the
+  // keeping is reached whatever threw.
   try {
-    // Rows still queued, or held by a merge or an import that will not finish.
-    // Bounded, and says on [archive] lines what it could not write. A throw in
-    // it leaves those rows to the step in `finally`.
-    try {
-      wrote = await sampleArchive.settleForExit();
-      failed = wrote.listenerFailures > 0;
-    } catch (err) {
-      console.error(`[archive] on the way out: writing the rows failed: ${scrubError(err)}`);
-      unfinished.push("writing the archive's rows");
-      failed = true;
-    }
-    if (stopping) await step("[server]", "stopping the services", stopping, started + wayLimits.stopByMs - Date.now(), unfinished);
-    // A press in the last 800 ms is still waiting on the timer's debounced save:
-    // last, once nothing can press anything.
-    await step("[baptism-timer]", "saving its state", (async () => baptismTimerService.flush())(), wayLimits.baptismSaveMs, unfinished);
-  } finally {
-    // Last, whatever threw above: rows the archive still has not written (some
-    // may have landed during the steps above) go to a file the next start
-    // writes from. Synchronous, so it is the one step without a bound of its own.
-    try {
-      unwritten = sampleArchive.keepUnwritten();
-    } catch (err) {
-      console.error(`[archive] on the way out: keeping the rows not written failed: ${scrubError(err)}`);
-      unfinished.push("keeping the archive's rows");
-      failed = true;
-    }
+    wrote = await sampleArchive.settleForExit();
+    failed = wrote.listenerFailures > 0;
+  } catch (err) {
+    console.error(`[archive] on the way out: writing the rows failed: ${scrubError(err)}`);
+    unfinished.push("writing the archive's rows");
+    failed = true;
+  }
+  if (stopping) await step("[server]", "stopping the services", stopping, started + wayLimits.stopByMs - Date.now(), unfinished);
+  // A press in the last 800 ms is still waiting on the timer's debounced save:
+  // last, once nothing can press anything.
+  await step("[baptism-timer]", "saving its state", (async () => baptismTimerService.flush())(), wayLimits.baptismSaveMs, unfinished);
+  // Last: rows the archive still has not written (some may have landed during
+  // the steps above) go to a file the next start writes from. Synchronous, so
+  // it is the one step without a bound of its own.
+  try {
+    unwritten = sampleArchive.keepUnwritten();
+  } catch (err) {
+    console.error(`[archive] on the way out: keeping the rows not written failed: ${scrubError(err)}`);
+    unfinished.push("keeping the archive's rows");
+    failed = true;
   }
   const seconds = Math.round((Date.now() - started) / 100) / 10;
   console.log(`[server] shutdown complete in ${scrub(seconds)} s` + (unfinished.length > 0 ? `; not finished: ${scrub(unfinished.join(", "))}` : ""));
