@@ -88,7 +88,7 @@ async function step(tag: string, what: string, work: Promise<unknown>, ms: numbe
       unfinished.push(what);
     }
   } catch (err) {
-    console.error(`${tag} ${what} failed on the way out:`, scrubError(err));
+    console.error(`${tag} ${what} failed on the way out: ${scrubError(err)}`);
     unfinished.push(what);
   } finally {
     if (timer) clearTimeout(timer);
