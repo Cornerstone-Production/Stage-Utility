@@ -17,6 +17,9 @@
 //   by its absolute path, sets GIT_ALLOW_PROTOCOL itself, or opens /dev/tcp. Nothing here
 //   can see which processes a step started outside the stand-ins, so those escapes are
 //   refused by reading the step before it runs: escapesIn(), which every run() calls.
+//   What NEITHER sees: a path built in a variable (`p=/usr/bin; $p/curl`), a relative
+//   path after a `cd` (`cd /usr/bin && ./curl`), a sourced file that names absolute
+//   paths, `awk`'s system(), and a child process started from a real `node -e`.
 // - evaluate(): the subset of the Actions expression language the release jobs' `if`s
 //   use, so a test asserts what an `if` decides rather than what it contains.
 
