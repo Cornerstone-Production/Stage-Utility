@@ -204,6 +204,11 @@ export interface ImportResult {
    *  marks a failed write over a file this machine already had, which keeps
    *  its own copy; one without it is missing here. Empty on a clean import. */
   rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Readers that could not be told of rows recorded while the import held a
+   *  folder and written when it let go, as `<folder> (<source>)`, each on an
+   *  [archive] line. The import is done; a page showing such a service may be
+   *  out of date until reloaded. Empty on a clean import. */
+  readersNotTold: string[];
   /** Services it would have added, merged or replaced whose raw files the stop
    *  left out: their records were not written either, so importing again in
    *  the same mode redoes each whole. In none of the four lists above. */
@@ -908,6 +913,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // in on a retry when it is missing. A service left out because it is
   // recording fills nothing: admit refuses it.
   const rawFilesFailed: ImportResult["rawFilesFailed"] = [];
+  const readersNotTold: string[] = [];
   const touchedKeys = new Set(touched.map((s) => s.serviceKey));
   const fillsOnly = (key: string) => !wantedKeys.has(key) && !contentDiffers(key);
   /** Whether this import writes `dest`: the same test for the write and for what a stop left out. */
@@ -979,7 +985,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
                 }
               }
             },
-            { stoppedMessage: IMPORT_STOPPED, startBy: Date.now() + holdLimits.importServiceMs },
+            { stoppedMessage: IMPORT_STOPPED, startBy: Date.now() + holdLimits.importServiceMs, notTold: readersNotTold },
           );
         } catch (err) {
           if (!(err instanceof HoldStoppedError)) throw err;
@@ -1115,6 +1121,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     leftOut: [...leftOut.values()],
     baptismSessionsAdded,
     rawFilesFailed,
+    readersNotTold,
     stoppedServices: [...stoppedKeys],
     recordsFlagged: bundle.flagged,
     samplesLeftOut,

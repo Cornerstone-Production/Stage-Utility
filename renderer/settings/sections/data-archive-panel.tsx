@@ -77,6 +77,8 @@ interface ImportOutcome {
   /** `stopped`: left out because the import stopped, not a failed write. */
   /** `keptHere`: the write failed over a file this machine had, which keeps its own copy. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
+  /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
+  readersNotTold?: string[];
   /** Services the stop left unwritten, records included: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
@@ -247,6 +249,10 @@ export function DataArchivePanel() {
           : "";
       // A service recording now was left out whole; importing again once it
       // has stopped brings it in. Said on every outcome, as the stop is.
+      // Rows recorded meanwhile were written, but a page that shows them was not
+      // told: said on every outcome, as the stop is.
+      const notToldNote =
+        (body.readersNotTold?.length ?? 0) > 0 ? " A page showing an imported service may be out of date until it is reloaded. The server log says which." : "";
       const leftOut = body.leftOut ?? [];
       const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
       if (failed.length > 0) {
@@ -267,7 +273,8 @@ export function DataArchivePanel() {
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +
-            splNote,
+            splNote +
+            notToldNote,
         );
       } else if (stopped > 0) {
         toast.error(
@@ -275,23 +282,24 @@ export function DataArchivePanel() {
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +
-            splNote,
+            splNote +
+            notToldNote,
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
-            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote,
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote,
         );
       } else if (body.recordsFlagged?.length) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
-            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote,
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote,
         );
-      } else if (leftOut.length > 0) {
-        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote);
+      } else if (leftOut.length > 0 || notToldNote) {
+        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote);
       } else {
         toast.success(
           (parts.length === 0

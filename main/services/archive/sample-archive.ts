@@ -171,6 +171,8 @@ interface HoldOp {
   done: boolean;
   /** Resolves when it lets rows through (letThrough), so a flush waiting on it stops waiting. */
   through: Promise<void>;
+  /** Readers whose push for rows it held threw, as `<folder> (<source>)`: its caller's (withHold's `notTold`). */
+  notTold: string[];
   goThrough: () => void;
 }
 
@@ -463,11 +465,15 @@ class SampleArchive {
    * nested withHold throw). If it passes while the work is `writing`, the work
    * stops at its next endWrite. No `startBy`, no deadline.
    *
+   * A reader told of the held rows whose push throws does not fail the work:
+   * it is said on an [archive] line and added to `opts.notTold`, for the
+   * caller to report.
+   *
    * Holds do not exclude each other: two operations on one folder are
    * serialised by their caller (history-edit's queue). A withHold inside `fn`
    * joins this one, so mergeInto can hold what a merge already holds.
    */
-  async withHold<T>(folders: string[], fn: () => Promise<T>, opts: { stoppedMessage?: string; startBy?: number } = {}): Promise<T> {
+  async withHold<T>(folders: string[], fn: () => Promise<T>, opts: { stoppedMessage?: string; startBy?: number; notTold?: string[] } = {}): Promise<T> {
     const held = [...new Set(folders)].sort();
     const parent = opInHand.getStore();
     if (parent?.stopped) throw parent.stopped;
@@ -496,6 +502,7 @@ class SampleArchive {
       done: false,
       through,
       goThrough,
+      notTold: opts.notTold ?? [],
     };
     const holds = held.map((folder) => this.hold(folder, op));
     if (opts.startBy !== undefined) op.deadline = armTimeout(() => this.deadlinePassed(op), opts.startBy - Date.now());
@@ -568,7 +575,7 @@ class SampleArchive {
     op.phase = "through";
     const mine = [...this.holds.values()].filter((h) => h.op === op);
     const drained = mine.flatMap((h) => h.parked.splice(0).map((p) => (h.movedTo ? { ...p, ctx: h.movedTo, recordedFor: p.ctx } : p)));
-    this.writeHeld(drained);
+    op.notTold.push(...this.writeHeld(drained));
     op.goThrough();
   }
 
@@ -642,14 +649,21 @@ class SampleArchive {
       hold.parked = [];
       done.push(hold);
     }
-    this.writeHeld(drained);
+    const notTold = this.writeHeld(drained);
+    for (const op of new Set(done.map((h) => h.op))) op.notTold.push(...notTold);
     for (const hold of done) hold.release();
   }
 
-  /** Hand rows a hold kept back to the writers, in the order they were recorded, and say whose they were: the service written into, and the one recorded for. */
-  private writeHeld(rows: ParkedRow[]): void {
+  /**
+   * Hand rows a hold kept back to the writers, in the order they were
+   * recorded, and say whose they were: the service written into, and the one
+   * recorded for. Returns the readers whose push threw, as `<folder>
+   * (<source>)`, for the merge or import that held them to report.
+   */
+  private writeHeld(rows: ParkedRow[]): string[] {
     rows.sort((a, b) => a.seq - b.seq);
     for (const p of rows) this.submit(p.ctx, p.base, p.headers, p.row, p.seq, p.at, p.held);
+    const notTold: string[] = [];
     const said = new Set<string>();
     for (const p of rows) {
       for (const ctx of p.recordedFor ? [p.ctx, p.recordedFor] : [p.ctx]) {
@@ -658,20 +672,21 @@ class SampleArchive {
         said.add(key);
         for (const fn of this.heldRowsWritten) {
           // The rows are with their writers already: one reader's push that
-          // throws stops neither the next reader nor the way out this may be
-          // running inside. Said here, and counted into the way out's report,
-          // whose exit is then 1.
+          // throws stops neither the next reader, nor the merge or import
+          // (whose work is done; it reports this), nor the way out (which
+          // counts it).
           try {
             fn(ctx, p.base);
           } catch (err) {
-            console.error(
-              `[archive] ${scrub(serviceDirName(ctx.serviceKey, ctx.serviceDate))}: telling a reader that rows a hold kept back were written failed: ${scrubCause(errorMessage(err))}`,
-            );
+            const folder = serviceDirName(ctx.serviceKey, ctx.serviceDate);
+            console.error(`[archive] ${scrub(folder)}: telling a reader that rows a hold kept back were written failed: ${scrubCause(errorMessage(err))}`);
+            notTold.push(`${folder} (${p.base})`);
             if (this.leaving) this.leaving.listenerFailures++;
           }
         }
       }
     }
+    return notTold;
   }
 
   /** Whether a merge or an import is working on this service's folder now. */
