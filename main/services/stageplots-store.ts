@@ -602,27 +602,26 @@ export function normalizeStagePlots(doc: StagePlotsDoc): StagePlotsDoc {
     }
     out = { ...out, overrides: [] };
   }
-  // A venue saved before addresses existed reads with none: it answers at its id until one is set.
-  if (Array.isArray(out.venues) && out.venues.some((v) => isRecord(v) && (v.slug === undefined || v.oldSlugs === undefined))) {
-    out = { ...out, venues: out.venues.map((v) => (isRecord(v) ? { ...v, slug: v.slug ?? null, oldSlugs: v.oldSlugs ?? [] } : v)) };
-  }
-  // An address the app has since taken for a page of its own (`manage` became /stageplots/manage)
-  // cannot stay a venue's: kept, every save would be refused for it. The venue answers at its id
-  // until a new address is set, and the log says so once per venue.
-  const isReserved = (s: unknown) => typeof s === "string" && RESERVED_SLUGS.has(s);
-  if (Array.isArray(out.venues) && out.venues.some((v) => isRecord(v) && (isReserved(v.slug) || (Array.isArray(v.oldSlugs) && v.oldSlugs.some(isReserved))))) {
-    out = {
-      ...out,
-      venues: out.venues.map((v) => {
-        if (!isRecord(v)) return v;
-        const taken = [v.slug, ...(Array.isArray(v.oldSlugs) ? v.oldSlugs : [])].filter(isReserved);
-        if (taken.length === 0) return v;
-        console.warn(
-          `[stageplots] venue ${scrub(String(v.id))}: the address ${scrub(taken.join(", "))} is the app's own page now and no longer opens it; set a new address in the editor`,
-        );
-        return { ...v, slug: isReserved(v.slug) ? null : v.slug, oldSlugs: Array.isArray(v.oldSlugs) ? v.oldSlugs.filter((s) => !isReserved(s)) : v.oldSlugs };
-      }),
-    };
+  if (Array.isArray(out.venues)) {
+    // A venue saved before addresses existed reads with none: it answers at its id until one is set.
+    const defaults = out.venues.some((v) => isRecord(v) && (v.slug === undefined || v.oldSlugs === undefined));
+    // An address the app has since taken for a page of its own (`manage` became /stageplots/manage)
+    // cannot stay a venue's: kept, every save would be refused for it. The venue answers at its id
+    // until a new address is set, and the log says so once per venue.
+    const isReserved = (s: unknown) => typeof s === "string" && RESERVED_SLUGS.has(s);
+    let changed = defaults;
+    const venues = out.venues.map((venue) => {
+      if (!isRecord(venue)) return venue;
+      const v = defaults ? { ...venue, slug: venue.slug ?? null, oldSlugs: venue.oldSlugs ?? [] } : venue;
+      const taken = [v.slug, ...(Array.isArray(v.oldSlugs) ? v.oldSlugs : [])].filter(isReserved);
+      if (taken.length === 0) return v;
+      changed = true;
+      console.warn(
+        `[stageplots] venue ${scrub(String(v.id))}: the address ${scrub(taken.join(", "))} is the app's own page now and no longer opens it; set a new address in the editor`,
+      );
+      return { ...v, slug: isReserved(v.slug) ? null : v.slug, oldSlugs: Array.isArray(v.oldSlugs) ? v.oldSlugs.filter((s) => !isReserved(s)) : v.oldSlugs };
+    });
+    if (changed) out = { ...out, venues };
   }
   out = fitBackgrounds(out);
   const pending = (out as { pendingRemovals?: unknown }).pendingRemovals;
