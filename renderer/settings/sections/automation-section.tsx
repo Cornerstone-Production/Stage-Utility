@@ -451,11 +451,7 @@ function RuleRow({
   const cueName = String(rule.trigger.params.name ?? "");
   const hidden = isHiddenFromHome(rule.trigger.params);
   const spoken = hasSpokenName(rule.trigger.params);
-  // `?? []`: a kiosk tab left open across an update, or a test fixture written
-  // before this field existed, is a server or a stub that never sends `issues`
-  // at all — read as "nothing to report" rather than throwing and blanking the
-  // whole list, the same reasoning ParamField's optionSources fallback uses.
-  const issues = rule.issues ?? [];
+  const { issues } = rule;
   const needsSetup = issues.length > 0;
 
   const summary = `When ${trigger?.label ?? rule.trigger.id}` +
@@ -1071,7 +1067,7 @@ export function AutomationSection({
         hidden={p.hidden}
         guarded={hasServiceGuard(p.on.conditions) && hasServiceGuard(p.off.conditions)}
         cueState={cueStateFor(cueStateData?.states, p.base)}
-        issues={[...(p.on.issues ?? []), ...(p.off.issues ?? [])]}
+        issues={[...p.on.issues, ...p.off.issues]}
         on={p.on}
         off={p.off}
         disarmed={settings.disarmed}
