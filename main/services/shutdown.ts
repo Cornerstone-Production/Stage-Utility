@@ -70,6 +70,10 @@ async function leave(): Promise<WayOut> {
   // crash while starting) there is nothing to stop.
   const stop = stopServices;
   const stopping = stop ? (async () => stop())() : null;
+  // A stop() that throws at once rejects before step() below is waiting on it:
+  // marked handled now, so it is not an unhandled rejection meanwhile. step()
+  // still reads the rejection and says it.
+  stopping?.catch(() => undefined);
   // Rows still queued, or held by a merge or an import that will not finish.
   // Bounded, never rejects, and says on [archive] lines what it could not write.
   const wrote = await sampleArchive.settleForExit();

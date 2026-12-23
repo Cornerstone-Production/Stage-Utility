@@ -152,6 +152,7 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_STOP: "throw", CHILD_HOLD_WAIT_MS: "200" });
     assert.deepEqual(r.values, ["1", "2", "3", "4"], `held rows lost behind a stop() that threw:\n${r.out}`);
     assert.match(r.out, /\[server\] stopping the services failed on the way out: Error: a stop that fails on purpose/, r.out);
+    assert.doesNotMatch(r.out, /uncaught exception|unhandled rejection/i, r.out);
     assert.match(r.out, /\[server\] shutdown complete in \d+(\.\d)? s; not finished: stopping the services/, r.out);
     assert.equal(r.code, 0, r.out);
   });
