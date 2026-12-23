@@ -33,14 +33,23 @@ On a Mac the same command installs the [Mac output helper](#installing-the-mac-o
 instead of a browser. For a Mac the helper cannot run on, `-s -- --browser` after
 `sh` installs a Chrome kiosk instead (Safari when Chrome is not installed). Its
 launcher, `/usr/local/bin/stage-utility-kiosk`, runs as the logged-in account and
-opens the browser on `start.html` in `/Library/Application Support/StageUtility/`,
-created 0600 for that account at each start, which waits for the server as the
-Linux page below does. The token stays in `token` in the same folder (0600 and owned
-by that account when it was logged in during the install) and is never on the
-browser's command line. A launcher that
-cannot read the token, or cannot write the page, says so on a `[kiosk]` line in the
-system log (`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'`);
-without the page it opens nothing and tries again a minute later. Nothing updates
+opens the browser on `stage-utility-start.html` in that account's own temporary
+folder (`getconf DARWIN_USER_TEMP_DIR`, which macOS keeps 0700 for it), created
+0600 at each start, which waits for the server as the Linux page below does. The
+token stays in `token` in `/Library/Application Support/StageUtility/` and is
+never on the browser's command line. With no such folder the page goes in the
+state folder instead. Each of these says so on a `[kiosk]` line in the system log
+(`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'`): no
+folder of the account's own, a token it cannot read, a page it cannot write.
+Without the page it opens nothing and tries again a minute later.
+
+Installed while the kiosk account is logged in, the state folder and the token
+(0600) are that account's, and nothing more is needed. Installed with nobody
+logged in, both stay root's, the token readable by administrators (0640): a
+Safari kiosk on an administrator account works; a Safari kiosk on a standard
+account cannot read the token, and Chrome cannot keep its profile in the state
+folder on any account, so for either run the installer again while the kiosk
+account is logged in. The installer says which when it finishes. Nothing updates
 a `--browser` kiosk on its own: it keeps the launcher it was installed with, and an
 older launcher gives the browser the address with the token on its command line.
 Run the installer again with `--browser` to replace it. The browser already

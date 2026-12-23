@@ -456,8 +456,16 @@ write_state() {
     # to prevent, and it presents as a screen that enrols for ever.
     chgrp admin "$STATE_DIR/token" || warn "could not give the administrators group the token"
     chmod 640 "$STATE_DIR/token"
-    say "    no console user yet: the token is readable by administrators. If the account"
-    say "    that logs in first is not one, re-run this installer after it has."
+    if [ "$MODE" = browser ] && [ -d "$APPS_DIR/Google Chrome.app" ]; then
+      say "    no console user yet: Chrome keeps its profile in $STATE_DIR, which only root can"
+      say "    write until then. Run this installer again while the kiosk account is logged in."
+    elif [ "$MODE" = browser ]; then
+      say "    no console user yet: the token is readable by administrators. If the kiosk account"
+      say "    is not one, run this installer again while it is logged in."
+    else
+      say "    no console user yet: the token is readable by administrators. If the account"
+      say "    that logs in first is not one, re-run this installer after it has."
+    fi
   fi
   say "    device id: $(cat "$STATE_DIR/device-id")"
 }
@@ -1699,7 +1707,19 @@ TOKEN="\$(clean "\$(cat "\$TOKEN_FILE" 2>/dev/null || true)")"
 # The page is made new, never rewritten, so it is 0600 from its first byte. Every
 # value in it is a checked address or cleaned text, so none can end a string. The
 # same page as install-linux.sh's launcher.
-START="\$STATE_DIR/start.html"
+#
+# It goes in this account's own temporary folder (getconf DARWIN_USER_TEMP_DIR:
+# macOS makes it on first ask, 0700, owned by the account), which this account can
+# write whoever owns the state folder: an install with nobody logged in leaves
+# that folder root's. Only when there is no such folder does it go in the state
+# folder, said on a line of its own; never in a folder other accounts can write.
+RUN_DIR="\$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+RUN_DIR="\${RUN_DIR%/}"
+if [ -z "\$RUN_DIR" ] || [ ! -d "\$RUN_DIR" ] || [ -L "\$RUN_DIR" ] || [ ! -O "\$RUN_DIR" ]; then
+  say "[kiosk] getconf DARWIN_USER_TEMP_DIR gave no folder of \$(id -un)'s own (\"\$RUN_DIR\"); writing the start page in \$STATE_DIR instead"
+  RUN_DIR="\$STATE_DIR"
+fi
+START="\$RUN_DIR/stage-utility-start.html"
 write_start() {
   rm -f "\$START" || return 1
   (umask 077; set -C; cat > "\$START") 2>/dev/null <<PAGE || return 1
@@ -1730,7 +1750,7 @@ if ! write_start; then
   sleep 60
   exit 1
 fi
-# The state folder's path has a space in it, and nothing else a URL would read.
+# Neither folder's path has anything a URL would read but a space.
 START_URL="file://\${START// /%20}"
 
 # Chrome if it is here, Safari if not. Chrome has a real kiosk mode; Safari is

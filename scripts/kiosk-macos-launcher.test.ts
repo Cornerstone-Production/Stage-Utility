@@ -67,17 +67,27 @@ function render(script: string, open: RegExp, vars: Record<string, string>): str
 const MAC_LAUNCHER = /cat >"\$BIN" <<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/;
 const LINUX_LAUNCHER = /<<LAUNCHER\n([\s\S]*?)\nLAUNCHER\n/;
 
-/** A state folder as the installer leaves it, and the folder the launcher looks for Chrome in. */
-function stateDir(): { dir: string; apps: string } {
+/** A state folder as the installer leaves it, the folder the launcher looks for
+ *  Chrome in, and the account's own temporary folder (DARWIN_USER_TEMP_DIR, 0700). */
+interface State { dir: string; apps: string; user: string }
+function stateDir(): State {
   const dir = fs.mkdtempSync(path.join(TMP, "state-"));
   fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
   fs.writeFileSync(path.join(dir, "token"), TOKEN);
-  return { dir, apps: path.join(dir, "Applications") };
+  const user = fs.mkdtempSync(path.join(TMP, "user-T-"));
+  fs.chmodSync(user, 0o700);
+  return { dir, apps: path.join(dir, "Applications"), user };
 }
+/** Where the launcher writes its start page when the account's own folder is there. */
+const startPage = (s: State) => path.join(s.user, "stage-utility-start.html");
 
 // Every program the launcher runs that is not a stub below. The launcher is run
 // with only the stubs' folder on PATH, so each of these is a stand-in that notes
-// its argv and then runs the real one; a program missing here fails the run.
+// its argv and then runs the real one, and a program it runs BY NAME that is
+// missing here fails the run. What this cannot see: a program run by its full
+// path (/usr/bin/printf, /bin/sh -c), which skips PATH, and what a program is
+// handed in its environment (an exported variable). The source guard in "the
+// device token" below covers those, from the rendered launcher's text.
 const TOOLS = ["awk", "cat", "grep", "head", "id", "rm", "sed", "sort", "tr", "wc"];
 const REAL = new Map(TOOLS.map((t) => {
   // The system's own, not whatever wraps it on this PATH.
@@ -111,11 +121,11 @@ interface Boot {
  * made unwritable.
  */
 function boot(
-  s: { dir: string; apps: string },
+  s: State,
   answers: string[][],
-  opts: { broadcasts?: string[]; chrome?: boolean; hostname?: string; ifconfig?: string } = {},
+  opts: { broadcasts?: string[]; chrome?: boolean; hostname?: string; ifconfig?: string; getconf?: string } = {},
 ): Boot {
-  const { dir, apps } = s;
+  const { dir, apps, user } = s;
   const out = fs.mkdtempSync(path.join(TMP, "out-"));
   const bin = fs.mkdtempSync(path.join(TMP, "bin-"));
   const record = `{ printf '%s' "\${0##*/}"; for a in "$@"; do printf '\\037%s' "$a"; done; echo; } >> "${out}/calls"`;
@@ -139,6 +149,8 @@ function boot(
   shim(path.join(bin, "open"), `for a in "$@"; do printf '%s\\n' "$a"; done > "${out}/argv"`);
   shim(path.join(bin, "logger"), `printf '%s\\n' "$*" >> "${out}/syslog"`);
   shim(path.join(bin, "sleep"), "exit 0");
+  // As macOS answers it: the folder, with a slash after it.
+  shim(path.join(bin, "getconf"), opts.getconf ?? `[ "$1" = DARWIN_USER_TEMP_DIR ] && printf '%s/\\n' '${user}'`);
   const name = opts.hostname ?? "mac-1";
   fs.writeFileSync(path.join(out, "hostname"), `${name}\n`);
   shim(path.join(bin, "hostname"), `cat '${path.join(out, "hostname")}'`);
@@ -292,8 +304,22 @@ describe("the install-macos.sh --browser launcher, against replies from anything
   // can read any process's arguments (ps). So the browser is given a start page that
   // holds it, and every program the launcher starts is noted to show none was given it.
   describe("the device token", () => {
+    const ME = os.userInfo().username;
     const START_MISSING = (dir: string) =>
-      `[kiosk] could not write ${dir}/start.html as ${os.userInfo().username}, so there is nothing to open; run the installer again while this account is logged in`;
+      `[kiosk] could not write ${dir}/stage-utility-start.html as ${ME}, so there is nothing to open; run the installer again while this account is logged in`;
+    const NO_USER_DIR = (got: string, dir: string) =>
+      `[kiosk] getconf DARWIN_USER_TEMP_DIR gave no folder of ${ME}'s own ("${got}"); writing the start page in ${dir} instead`;
+    /** Boot with the state folder as an install with nobody logged in leaves it to this account: not writable. */
+    const unwritable = (s: State, opts: Parameters<typeof boot>[2] = {}): Boot => {
+      fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
+      fs.chmodSync(s.dir, 0o555);
+      try {
+        return boot(s, [], opts);
+      } finally {
+        fs.chmodSync(s.dir, 0o755);
+      }
+    };
+    const asRoot = process.getuid?.() === 0 && "root writes anywhere";
 
     for (const chrome of [false, true]) {
       it(`is on no program's command line and in no output, and reaches ${chrome ? "Chrome" : "Safari"} through a start page only this account can read`, () => {
@@ -307,36 +333,60 @@ describe("the install-macos.sh --browser launcher, against replies from anything
         assert.ok(b.calls.includes(`cat\x1f${s.dir}/token\n`), b.calls);
         assert.ok(b.calls.includes("tr\x1f-cd\x1fA-Za-z0-9._:-\n"), b.calls);
         const page = b.argv.at(-1) ?? "";
-        const file = path.join(s.dir, "start.html");
-        assert.equal(fileURLToPath(page), file);
+        assert.equal(fileURLToPath(page), startPage(s));
         assert.equal(start(page).target, ENROLL, "the page holds the address with the token");
-        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        assert.equal(fs.statSync(startPage(s)).mode & 0o777, 0o600);
+        assert.equal(b.log, "");
       });
     }
 
     it("makes the start page anew, so one left readable by others is not reused", () => {
       const s = stateDir();
-      const file = path.join(s.dir, "start.html");
-      fs.writeFileSync(file, "old", { mode: 0o644 });
+      fs.writeFileSync(startPage(s), "old", { mode: 0o644 });
       const b = boot(s, [[A_CLAIMED]]);
-      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(startPage(s)).mode & 0o777, 0o600);
       assert.equal(target(b), ENROLL);
     });
 
-    it("says so, and opens nothing, when it cannot write its start page", { skip: process.getuid?.() === 0 && "root writes anywhere" }, () => {
+    // An install with nobody logged in leaves the state folder root's, 0755.
+    it("opens the browser on a 0600 page in the account's own folder when it cannot write the state folder", { skip: asRoot }, () => {
       const s = stateDir();
-      fs.writeFileSync(path.join(s.dir, "server"), "http://192.0.2.10:8788\n");
-      fs.chmodSync(s.dir, 0o555);
-      let b: Boot;
-      try {
-        b = boot(s, []);
-      } finally {
-        fs.chmodSync(s.dir, 0o755);
-      }
+      const b = unwritable(s);
+      assert.equal(b.log, "");
+      assert.equal(fileURLToPath(safari(b)), startPage(s));
+      assert.equal(target(b), `http://192.0.2.10:8788/enroll?device=dev-1&token=${TOKEN}`);
+      assert.equal(fs.statSync(startPage(s)).mode & 0o777, 0o600);
+      assert.ok(!fs.existsSync(path.join(s.dir, "stage-utility-start.html")));
+    });
+
+    const noFolder: [string, (s: State) => string, (s: State) => string][] = [
+      ["getconf fails", () => "exit 1", () => ""],
+      ["getconf names a folder that is not there", (s) => `printf '%s/\\n' '${s.user}/gone'`, (s) => `${s.user}/gone`],
+      ["getconf names a folder that is a link", (s) => {
+        fs.symlinkSync(s.user, `${s.user}-link`);
+        return `printf '%s\\n' '${s.user}-link'`;
+      }, (s) => `${s.user}-link`],
+    ];
+    for (const [label, getconf, got] of noFolder) {
+      it(`writes the page in the state folder, and says why, when ${label}`, () => {
+        const s = stateDir();
+        const b = boot(s, [[A_CLAIMED]], { getconf: getconf(s) });
+        assert.equal(b.log, NO_USER_DIR(got(s), s.dir));
+        assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${NO_USER_DIR(got(s), s.dir)}`]);
+        const file = path.join(s.dir, "stage-utility-start.html");
+        assert.equal(fileURLToPath(safari(b)), file);
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        assert.equal(target(b), ENROLL);
+      });
+    }
+
+    it("says so, and opens nothing, when it has no folder of its own and cannot write the state folder", { skip: asRoot }, () => {
+      const s = stateDir();
+      const b = unwritable(s, { getconf: "exit 1" });
       assert.equal(b.status, 1);
       assert.deepEqual(b.argv, [], "a browser was opened");
-      assert.equal(b.log, START_MISSING(s.dir));
-      assert.deepEqual(b.syslog, [`-t stage-utility-kiosk ${START_MISSING(s.dir)}`]);
+      assert.equal(b.log, `${NO_USER_DIR("", s.dir)}\n${START_MISSING(s.dir)}`);
+      assert.deepEqual(b.syslog, [NO_USER_DIR("", s.dir), START_MISSING(s.dir)].map((l) => `-t stage-utility-kiosk ${l}`));
       assert.ok(!b.calls.includes(TOKEN), b.calls);
     });
 
@@ -365,6 +415,26 @@ describe("the install-macos.sh --browser launcher, against replies from anything
         return found[0][1];
       };
       assert.equal(page(MAC), page(LINUX));
+    });
+
+    // The run above sees programs started by name. This sees the rest, from the
+    // launcher as the installer writes it: every line outside the start page that
+    // expands TOKEN or TARGET is one of these, nothing exports them, and nothing
+    // traces the shell (set -x prints every expansion). Comments are left out,
+    // whole lines only: a comment after code on its line still counts, and fails.
+    it("expands the token and the address holding it only where it is checked and in the start page", () => {
+      const text = render(MAC, MAC_LAUNCHER, { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications" });
+      const page = /<<PAGE[^\n]*\n[\s\S]*?\nPAGE\n/.exec(text);
+      assert.ok(page, "the launcher writes no start page");
+      const code = text.replace(page[0], "\n").split("\n").filter((l) => !/^\s*#/.test(l));
+      const uses = code.filter((l) => /\$\{?(TOKEN|TARGET)\b/.test(l)).map((l) => l.trim()).sort();
+      assert.deepEqual(uses, [
+        '[ -n "$TOKEN" ] && TARGET="$TARGET&token=$TOKEN"',
+        '[ -n "$TOKEN" ] || say "[kiosk] $TOKEN_FILE is missing, empty or not readable by $(id -un), so this screen opens without its token and the server cannot show anything on it; run the installer again while this account is logged in"',
+      ]);
+      assert.deepEqual(code.filter((l) => /\b(export|declare\s+-\w*x|typeset\s+-\w*x)\b/.test(l)), [], "a variable is exported");
+      assert.deepEqual(code.filter((l) => /\bset\s+(-\w*[xa]|-o\s+(xtrace|allexport))\b/.test(l)), [], "the shell traces or exports everything");
+      assert.ok(!/^#!.*\s-\w*x/.test(text), "the shebang traces the shell");
     });
   });
 
