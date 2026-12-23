@@ -125,9 +125,14 @@ describe("reading a messages.json", () => {
     assert.deepEqual(byId.get(hex(16))?.replies, []);
   });
 
-  test("says once how many messages it left out", () => {
+  test("says once how many messages it left out, and how many replies of the messages it kept", () => {
+    // The replies were dropped with no count: message 15 lost six of its seven
+    // and the log said nothing. A dropped message's replies go with it, in its count.
     const lines = warned.filter((l) => l.startsWith("[messages] messages.json"));
-    assert.deepEqual(lines, ["[messages] messages.json: left out 8 message(s) that could not be read"]);
+    assert.deepEqual(lines, [
+      "[messages] messages.json: left out 8 message(s) that could not be read",
+      "[messages] messages.json: left out 6 replies that could not be read",
+    ]);
   });
 
   test("keeps the date the thread was last cleared", () => {

@@ -479,3 +479,30 @@ describe("rekeyServiceKey", () => {
     }
   });
 });
+
+describe("deleteSession", () => {
+  it("does not write for an id that is not stored, so a refused save cannot fail it", async () => {
+    // It built a fresh filtered file whatever it found, and update() only skips
+    // the write for the draft it handed out; so a delete of nothing was a whole
+    // write, and a store refusing saves answered it with a 500 instead of false.
+    const spy = spyOnWrite();
+    try {
+      assert.equal(await baptismStore.deleteSession("bap-never-stored"), false);
+      assert.equal(spy.calls(), 0, "nothing was deleted, so nothing should reach the underlying write");
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it("still writes, and says so, for an id that is stored", async () => {
+    await baptismStore.addSession(session(801));
+    const spy = spyOnWrite();
+    try {
+      assert.equal(await baptismStore.deleteSession("bap-801"), true);
+      assert.equal(spy.calls(), 1);
+      assert.ok(!(await baptismStore.listSessions()).some((s) => s.id === "bap-801"));
+    } finally {
+      spy.restore();
+    }
+  });
+});

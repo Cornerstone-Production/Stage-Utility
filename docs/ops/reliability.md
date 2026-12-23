@@ -161,6 +161,11 @@ they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
 
+Old copies are removed only after the new one is written. A destination the
+service can write to but not list, or an old copy it cannot delete, leaves the
+new backup recorded as written, keeps more than N, and says so on a `[backup]`
+line each run.
+
 ### When a save fails after its file landed
 
 A store file is written to a temp file, flushed, renamed into place, and then its
