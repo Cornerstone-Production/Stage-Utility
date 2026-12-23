@@ -543,3 +543,76 @@ describe("a pick looked up in type 1 while a scan moves to type 2", () => {
     }
   });
 });
+
+// ── An operator's choice made in Auto, beside a scan already running ────
+//
+// Every case above that picks switches to Manual first, and Manual alone stops
+// the scan: these stay in Auto, so only the choice itself can set the scan aside.
+
+describe("an operator's choice in Auto while a scan runs", () => {
+  it("a plan picked by hand stays when the scan lands after it", async () => {
+    await inAuto();
+    const { scan } = await scanOut(() => stageController.selectGlobalNextPlan());
+    await within(stageController.setPlan(PICK.id), "the pick, in Auto");
+    releaseTypes();
+    await within(scan, "the scan");
+    await assertFollows(PICK.id, "auto", "a pick in Auto, then the older scan landed");
+  });
+
+  it("Next plan stays when the scan lands after it", async () => {
+    // Followed: NEXT, so Next plan moves to PICK and the scan would move back.
+    await inAuto();
+    ctl.state = { ...ctl.state, planId: NEXT.id, planTitle: NEXT.title, planDates: NEXT.dates };
+    await settingsStore.patch({ planId: NEXT.id, planTitle: NEXT.title, planDates: NEXT.dates });
+    const { scan } = await scanOut(() => stageController.selectGlobalNextPlan());
+    await within(stageController.selectNextPlan(), "Next plan, in Auto");
+    assert.equal(stageController.getState().planId, PICK.id, "precondition: Next plan moved on");
+    releaseTypes();
+    await within(scan, "the scan");
+    await assertFollows(PICK.id, "auto", "Next plan in Auto, then the older scan landed");
+  });
+
+  it("a service type picked by hand stays when the scan lands after it", async () => {
+    // The scan (types 1 and 2) wants type 1's plan. The operator picks type 2;
+    // Auto then looks up type 2's next plan (held), and the scan lands meanwhile.
+    const LATER_TWO = { ...TYPE_TWO_PLAN, sortDate: "2027-01-10T15:00:00Z", dates: "Jan 10" };
+    await inAuto();
+    let typeReads = 0;
+    let releaseScanTypes!: () => void;
+    const scanTypesHeld = new Promise<void>((r) => (releaseScanTypes = r));
+    let scanAsked!: () => void;
+    const scanOutNow = new Promise<void>((r) => (scanAsked = r));
+    pco.listServiceTypes = async () => {
+      if (typeReads++ === 0) {
+        scanAsked();
+        await scanTypesHeld;
+      }
+      return [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }];
+    };
+    const typeTwoNext = gate();
+    let typeTwoReads = 0;
+    pco.listUpcomingPlans = async (typeId: string) => {
+      if (typeId !== "2") return [NEXT, PICK];
+      if (typeTwoReads++ === 0) {
+        typeTwoNext.ask();
+        await typeTwoNext.wait;
+      }
+      return [LATER_TWO];
+    };
+    try {
+      const scan = stageController.selectGlobalNextPlan();
+      await within(scanOutNow, "the scan's first read");
+      const picking = stageController.setServiceType("2");
+      await within(typeTwoNext.asked, "Auto's look-up of type 2's next plan");
+      releaseScanTypes();
+      await within(scan, "the scan");
+      const s = stageController.getState();
+      assert.deepEqual({ t: s.serviceTypeId, p: s.planId }, { t: "2", p: null }, `the older scan replaced the service type picked by hand: following ${s.serviceTypeId}:${s.planId}`);
+      typeTwoNext.release();
+      await within(picking, "the service type pick");
+      assert.deepEqual({ t: stageController.getState().serviceTypeId, p: stageController.getState().planId }, { t: "2", p: LATER_TWO.id });
+    } finally {
+      await restoreReads();
+    }
+  });
+});
