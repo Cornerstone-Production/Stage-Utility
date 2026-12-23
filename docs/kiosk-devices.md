@@ -31,7 +31,18 @@ address already in it, is under *Setting up a screen* on the same card — click
 
 On a Mac the same command installs the [Mac output helper](#installing-the-mac-output-helper)
 instead of a browser. For a Mac the helper cannot run on, `-s -- --browser` after
-`sh` installs a Chrome kiosk instead. On Windows it installs a launcher that follows
+`sh` installs a Chrome kiosk instead (Safari when Chrome is not installed). Its
+launcher, `/usr/local/bin/stage-utility-kiosk`, runs as the logged-in account and
+opens the browser on `start.html` in `/Library/Application Support/StageUtility/`,
+created 0600 for that account at each start, which waits for the server as the
+Linux page below does. The token stays in `token` in the same folder (0600 and owned
+by that account when it was logged in during the install) and is never on the
+browser's command line. A launcher that
+cannot read the token, or cannot write the page, says so on a `[kiosk]` line in the
+system log (`/usr/bin/log show --last 1d --predicate 'eventMessage CONTAINS "[kiosk]"'`);
+without the page it opens nothing and tries again a minute later. Running the
+installer again with `--browser` replaces the launcher, which takes over the next
+time the browser quits or the account logs in. On Windows it installs a launcher that follows
 the server's version on its own: see [The Windows kiosk's launcher](#the-windows-kiosks-launcher).
 On Linux it runs the display as the desktop account (uid 1000, or `STAGE_KIOSK_UID`;
 failing that, the account that ran `sudo`, or `pi` when it was run from a root shell) and starts Chromium on a page in the

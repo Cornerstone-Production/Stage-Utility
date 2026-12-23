@@ -383,6 +383,9 @@ find_console_user() {
 put_file() {
   rm -f "$1" || return 1
   (
+    # Made readable only by its owner and then opened up as MODE says, so the token
+    # is never readable by anybody else, even between its write and the chmod.
+    umask 077
     set -C
     cat >"$1"
   ) || return 1
@@ -1503,9 +1506,8 @@ PORT=$PORT
 BAD_PORTS="$BAD_PORTS"
 CHROME="$APPS_DIR/Google Chrome.app/Contents/MacOS/Google Chrome"
 
-ID="\$(cat "\$STATE_DIR/device-id")"
-TOKEN="\$(cat "\$STATE_DIR/token" 2>/dev/null || true)"
 BOUND_FILE="\$STATE_DIR/bound-to"
+TOKEN_FILE="\$STATE_DIR/token"
 
 # A LaunchAgent's stderr goes nowhere, so each line also goes to the system log,
 # where \`/usr/bin/log show --predicate 'eventMessage CONTAINS "[kiosk]"'\` finds it.
@@ -1513,6 +1515,13 @@ say() {
   echo "\$1" >&2
   logger -t stage-utility-kiosk "\$1" 2>/dev/null || true
 }
+
+# Only these characters reach the probe's JSON or the start page, so nothing read
+# off this machine can end a string in either. The same text as install-linux.sh's,
+# which scripts/kiosk-macos-launcher.test.ts holds the two to.
+clean() { printf '%s' "\$1" | tr -cd 'A-Za-z0-9._:-'; }
+
+ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 
 # A discovery reply is unauthenticated: anything on the LAN can send one. Its url
 # goes to the browser and its serverId into every later probe, so both are held to
@@ -1675,16 +1684,60 @@ if [ -z "\$URL" ]; then
 fi
 
 TARGET="\$URL/enroll?device=\$ID"
+TOKEN="\$(clean "\$(cat "\$TOKEN_FILE" 2>/dev/null || true)")"
+[ -n "\$TOKEN" ] || say "[kiosk] \$TOKEN_FILE is missing, empty or not readable by \$(id -un), so this screen opens without its token and the server cannot show anything on it; run the installer again while this account is logged in"
 [ -n "\$TOKEN" ] && TARGET="\$TARGET&token=\$TOKEN"
 
+# That address carries this screen's secret, so the browser is not given it: a
+# process's arguments are readable by every account on this Mac (ps), and the
+# browser's error page prints the address it failed to load. It opens a page only
+# this account can read, which waits for the server to answer and then goes there.
+# The page is made new, never rewritten, so it is 0600 from its first byte. Every
+# value in it is a checked address or cleaned text, so none can end a string. The
+# same page as install-linux.sh's launcher.
+START="\$STATE_DIR/start.html"
+write_start() {
+  rm -f "\$START" || return 1
+  (umask 077; set -C; cat > "\$START") 2>/dev/null <<PAGE || return 1
+<!doctype html>
+<meta charset="utf-8">
+<title>Stage Utility</title>
+<style>html,body{height:100%;margin:0;background:#000;color:#777;font:2vw sans-serif;display:flex;align-items:center;justify-content:center}</style>
+<p id="m"></p>
+<script>
+var server = "\$URL", host = "\${URL#*://}", target = "\$TARGET";
+function go() {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 5000);
+  fetch(server + "/api/version", { mode: "no-cors", cache: "no-store", signal: ctl.signal })
+    .then(function () { location.replace(target); })
+    .catch(function () {
+      clearTimeout(t);
+      document.getElementById("m").textContent = "Waiting for Stage Utility at " + host;
+      setTimeout(go, 3000);
+    });
+}
+go();
+</script>
+PAGE
+}
+if ! write_start; then
+  # Never the address itself in its place: no page is better than the token in ps.
+  say "[kiosk] could not write \$START as \$(id -un), so there is nothing to open; run the installer again while this account is logged in"
+  sleep 60
+  exit 1
+fi
+# The state folder's path has a space in it, and nothing else a URL would read.
+START_URL="file://\${START// /%20}"
+
 # Chrome if it is here, Safari if not. Chrome has a real kiosk mode; Safari is
-# opened fullscreen and is the fallback rather than the choice.
+# opened fullscreen and is the fallback rather than the choice. -- ends Chrome's
+# switches, so nothing after it is read as one.
 if [ -x "\$CHROME" ]; then
   exec "\$CHROME" \\
     --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble \\
-    --user-data-dir="\$STATE_DIR/chrome" "\$TARGET"
+    --user-data-dir="\$STATE_DIR/chrome" -- "\$START_URL"
 else
-  exec open -a Safari "\$TARGET"
+  exec open -a Safari "\$START_URL"
 fi
 LAUNCHER
   chmod +x "$BIN"
