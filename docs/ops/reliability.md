@@ -107,6 +107,8 @@ service manager's own log shows an unclean stop. A restart exits 0 and a crash
 service manager relaunching after a failure, which nothing here shows for the
 Windows scheduled task, and the rows come back at the next start either way.
 A stop arriving during a crash's way out, or a crash during a stop's, exits 1.
+A stop arriving during a restart's way out makes it a stop: it exits 1 when
+rows were not confirmed written or a step failed, 0 otherwise.
 Rows not confirmed are kept in
 `archive-exit-rows.jsonl` and written on the next start ([What it
 keeps](../data-archive.md#what-it-keeps)).
