@@ -54,6 +54,7 @@ export const WORKER_TESTS = [
   "main/services/routes/stageplots-routes.test.ts",
   "main/services/secret-compare.test.ts",
   "main/services/servicecue-deployer.test.ts",
+  "main/services/servicecue-live-follows-plan.test.ts",
   "main/services/servicecue-publish-client.test.ts",
   "main/services/servicecue-publisher-deploy.test.ts",
   "main/services/servicecue-publisher-failures.test.ts",

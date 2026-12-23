@@ -55,6 +55,24 @@ export interface PcoLiveDTO {
   planTimes?: PlanTimeDTO[];
 }
 
+/** A live reading and the plan it was read for. The plan is beside the reading,
+ *  not in it: it is for the server to check the reading against the plan it
+ *  follows now, and goes nowhere the reading goes. */
+export interface PlanLive {
+  serviceTypeId: string;
+  planId: string;
+  live: PcoLiveDTO;
+}
+
+/** The plan a live reading was read for: the stamp that travels with it. */
+export type LiveReadFor = Pick<PlanLive, "serviceTypeId" | "planId">;
+
+/** Whether `followed` (the plan a stage state follows) is the plan a reading was read for. A reading of any
+ *  other plan is not this one's live state: not to show for it, file under it, or publish under it. */
+export function isReadFor(readFor: LiveReadFor, followed: { serviceTypeId: string | null; planId: string | null }): boolean {
+  return readFor.serviceTypeId === followed.serviceTypeId && readFor.planId === followed.planId;
+}
+
 /** One published Companion signal.
  *
  *  `error` sits ALONGSIDE the value rather than replacing it: a failed evaluation

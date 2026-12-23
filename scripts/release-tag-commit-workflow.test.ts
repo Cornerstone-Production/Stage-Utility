@@ -172,6 +172,8 @@ describe("the create step publishes only a tag still where the release job pushe
     fs.mkdirSync(path.join(tree, "dist"), { recursive: true });
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(tree, "dist", "stage-utility-1.2.3-linux-x64.tar.gz"), "x");
+    // What the choose step hands the create step.
+    fs.writeFileSync(path.join(dir, "release-assets"), "dist/stage-utility-1.2.3-linux-x64.tar.gz\n");
     const log = path.join(dir, "gh.log");
     fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >>"$GH_LOG"; done\n', { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -186,7 +188,7 @@ describe("the create step publishes only a tag still where the release job pushe
       env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: dir, GH_LOG: log, GH_TOKEN: "x", V: "1.2.3", LAST: "v1.2.2", STABLE: "v1.2.0", PRE: "true", RUNNER_TEMP: dir, COMMIT: commit(tagged) },
     });
     const gh = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
-    return { status: r.status, err: r.stdout + r.stderr, published: /^release\ncreate\n/m.test(gh), tagged };
+    return { status: r.status, err: r.stdout + r.stderr, published: /^release\ncreate\n/m.test(gh), args: gh.split("\n").filter(Boolean), tagged };
   }
   const MOVED = /::error title=Release commit::v1\.2\.3 is at (.+?) on GitHub, but the release job tagged ([0-9a-f]{40}), so v1\.2\.3 is not published/;
 
@@ -195,6 +197,14 @@ describe("the create step publishes only a tag still where the release job pushe
     assert.equal(r.status, 0, r.err);
     assert.ok(r.published, "gh release create ran");
     assert.doesNotMatch(r.err, /title=Release commit/);
+  });
+
+  // The check above reads the tag seconds before the create. Should it vanish in between,
+  // gh would otherwise make a new tag at the default branch's head and lock the release to it.
+  it("creates with --verify-tag, so gh never makes the tag itself", () => {
+    const r = runCreate((t) => t);
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.args.slice(0, 4), ["release", "create", "v1.2.3", "--verify-tag"]);
   });
 
   it("publishes an annotated tag on GitHub that points at that commit", () => {

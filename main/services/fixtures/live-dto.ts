@@ -10,7 +10,7 @@
 // that pulled a store in first would point it at the real data dir.
 // live-dto.test.ts drives the real poller and fails if the two orders differ.
 
-import type { PcoLiveDTO } from "../../types/stage.js";
+import type { LiveReadFor, PcoLiveDTO } from "../../types/stage.js";
 
 const BASE = {
   mode: "none",
@@ -41,20 +41,30 @@ export const LIVE_TICK_ORDER = [
   "baptism-timer",
 ] as const;
 
-type Consumers = Record<(typeof LIVE_TICK_ORDER)[number], { onLiveTick(live: PcoLiveDTO): Promise<void> }>;
+type Consumers = Record<(typeof LIVE_TICK_ORDER)[number], { onLiveTick(live: PcoLiveDTO, readFor: LiveReadFor): Promise<void> }>;
 let loaded: Consumers | null = null;
+let followed: (() => { serviceTypeId: string | null; planId: string | null }) | null = null;
+
+/** The stamp the live poller hands every consumer with a reading: the plan it was read for. A test's reading is of
+ *  the plan its state follows, as every reading the poller acts on is, so pass `stageController.getState()`. A
+ *  state that follows no plan stamps nulls, which only a test can do: the poller reads nothing without a plan. */
+export function readForState(state: { serviceTypeId: string | null; planId: string | null }): LiveReadFor {
+  return { serviceTypeId: state.serviceTypeId, planId: state.planId } as LiveReadFor;
+}
 
 /** Import the four consumers. Call once, after the test has set its data dir and
  *  before the first tick: feedLiveTick starts every consumer synchronously, as
  *  live-poller.ts does, and an import hop first would let a test that acts on the
  *  line after `tick()` run before any consumer has started. */
 export async function loadLiveConsumers(): Promise<void> {
-  const [spl, attendance, timeline, baptism] = await Promise.all([
+  const [spl, attendance, timeline, baptism, controller] = await Promise.all([
     import("../spl-recorder.js"),
     import("../attendance-recorder.js"),
     import("../service-timeline-recorder.js"),
     import("../baptism-timer-service.js"),
+    import("../stage-controller.js"),
   ]);
+  followed = () => controller.stageController.getState();
   loaded = {
     "spl-recorder": spl.splRecorder,
     "attendance-recorder": attendance.attendanceRecorder,
@@ -64,11 +74,13 @@ export async function loadLiveConsumers(): Promise<void> {
 }
 
 /** One tick to every consumer, started synchronously in LIVE_TICK_ORDER and
- *  settled separately so a rejection shows which consumer threw. */
+ *  settled separately so a rejection shows which consumer threw. Stamped as read
+ *  for the plan the state follows now. */
 export function feedLiveTickSettled(live: PcoLiveDTO): Promise<PromiseSettledResult<void>[]> {
-  if (!loaded) throw new Error("call loadLiveConsumers() before feeding a tick");
+  if (!loaded || !followed) throw new Error("call loadLiveConsumers() before feeding a tick");
   const by = loaded;
-  return Promise.allSettled(LIVE_TICK_ORDER.map((name) => by[name].onLiveTick(live)));
+  const readFor = readForState(followed());
+  return Promise.allSettled(LIVE_TICK_ORDER.map((name) => by[name].onLiveTick(live, readFor)));
 }
 
 /** One tick to every consumer; rethrows the first rejection. */

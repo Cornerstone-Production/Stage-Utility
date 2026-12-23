@@ -119,6 +119,7 @@ describe("how the scripts are started", () => {
       ".github/workflows/public-hygiene.yml: node scripts/check-public-hygiene.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/release-assets.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/release-first-signed.ts",
+      ".github/workflows/release.yml: node --no-warnings scripts/release-latest.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/release-notes.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/update-homebrew-formula.ts",
       ".github/workflows/release.yml: node --no-warnings scripts/verified-tree.ts",

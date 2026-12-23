@@ -10,7 +10,7 @@
 // was wrong by the browser's error.
 //
 // So it runs on its own interval. Drives the REAL poller: only
-// stageController.fetchLive and getLastLive are replaced, and fetchLive is made
+// stageController.fetchLiveReading and getLastLive are replaced, and fetchLiveReading is made
 // to HANG, which is what models a tick that is not coming back round for five
 // minutes. Any pco:live frame in that state is the keepalive's, because tick()
 // broadcasts nothing until its fetch resolves.
@@ -24,14 +24,15 @@ tempDataDir("stage-keepalive-", { home: true });
 
 const { livePoller } = await import("./live-poller.js");
 const { stageController } = await import("./stage-controller.js");
+const { readForState } = await import("./fixtures/live-dto.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
 
 type Controller = {
-  fetchLive: () => Promise<unknown>;
+  fetchLiveReading: () => Promise<unknown>;
   getLastLive: () => unknown;
 };
 const real = {
-  fetchLive: stageController.fetchLive.bind(stageController),
+  fetchLiveReading: stageController.fetchLiveReading.bind(stageController),
   getLastLive: stageController.getLastLive.bind(stageController),
 };
 
@@ -52,15 +53,16 @@ addBroadcastListener((channel, payload) => {
  *  poller's own tick broadcasts on each of its 1 s passes. */
 function fetchAdvances(): void {
   let n = 0;
-  (stageController as unknown as Controller).fetchLive = () => {
+  (stageController as unknown as Controller).fetchLiveReading = () => {
     fetchCalls++;
-    return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "item-1", label: `item ${n++}` }); // item mode always carries its id
+    // item mode always carries its id
+    return Promise.resolve({ ...readForState(stageController.getState()), live: { ...LAST_LIVE, mode: "item", currentItemId: "item-1", label: `item ${n++}` } });
   };
 }
 
 /** A fetch that never settles — a tick that is not coming back for five minutes. */
 function fetchHangs(): void {
-  (stageController as unknown as Controller).fetchLive = () => {
+  (stageController as unknown as Controller).fetchLiveReading = () => {
     fetchCalls++;
     return new Promise(() => {});
   };
@@ -166,9 +168,9 @@ describe("live-poller clock keepalive", () => {
     // service on it. Moving the SERVICE END header under a parked Live changes
     // nothing else in the reading, and was held back until the next keepalive.
     let n = 0;
-    (stageController as unknown as Controller).fetchLive = () => {
+    (stageController as unknown as Controller).fetchLiveReading = () => {
       fetchCalls++;
-      return Promise.resolve({ ...LAST_LIVE, mode: "item", currentItemId: "buffer", label: "Stream Buffer", serviceEnded: n++ > 0 });
+      return Promise.resolve({ ...readForState(stageController.getState()), live: { ...LAST_LIVE, mode: "item", currentItemId: "buffer", label: "Stream Buffer", serviceEnded: n++ > 0 } });
     };
     fakeClock(t);
     livePoller.start();

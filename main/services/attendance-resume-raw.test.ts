@@ -11,7 +11,7 @@ import { it, mock } from "node:test";
 
 import type { ServiceAttendance } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { makeLive } from "./fixtures/live-dto.js";
+import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-attendance-resume-raw-", { home: true });
@@ -62,7 +62,7 @@ it("a merged raw-count record that goes live again keeps every raw count", async
         mode: "item", currentItemId: "song", label: "song", itemType: "item", lengthSec: null, liveStartAt: iso(T0), targetAt: null,
         serverNow: iso(at), currentItemTitle: "song", nextItemTitle: null, serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0),
         serviceEnded: false, beforeServiceStart: false,
-      }),
+      }), readForState(stageController.getState()),
     );
   }
   const cur = recorder.current!;

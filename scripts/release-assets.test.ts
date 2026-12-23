@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { ARCHIVE_PLATFORMS, expectedAssets, missingAssets, missingLine } from "./release-assets.ts";
+import { ARCHIVE_PLATFORMS, expectedAssets, jobsFor, missingAssets, missingLine } from "./release-assets.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `stage-utility-1.29.1-beta.5-${p}.tar.gz`);
@@ -40,10 +40,15 @@ describe("expectedAssets", () => {
 
   it("is told the architectures the helper job builds", () => {
     const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
-      jobs: Record<string, { strategy?: { matrix?: { arch?: string[] } }; steps?: { env?: Record<string, string> }[] }>;
+      jobs: Record<string, { env?: Record<string, string>; steps?: { uses?: string; with?: Record<string, string>; env?: Record<string, string> }[] }>;
     };
-    const told = wf.jobs["artifacts"]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean);
-    assert.deepEqual(told, [wf.jobs["helper"]?.strategy?.matrix?.arch?.join(" ")]);
+    const built = wf.jobs["helper"]?.steps?.filter((s) => s.uses?.startsWith("./.github/actions/helper-arch")).map((s) => s.with?.["arch"]).join(" ");
+    assert.equal(built, "arm64 x86_64");
+    // Once per job: the completeness check reads it, and the fallback looks for it.
+    for (const job of ["artifacts", "helper-fallback"]) {
+      assert.deepEqual(wf.jobs[job]?.steps?.map((s) => s.env?.["ARCHES"]).filter(Boolean), [], `${job} sets ARCHES on a step`);
+      assert.equal(wf.jobs[job]?.env?.["ARCHES"], built, `${job}'s ARCHES is not what the helper job builds`);
+    }
   });
 });
 
@@ -75,47 +80,54 @@ describe("missingLine", () => {
   });
 });
 
-describe("the release workflow's missing-assets step", () => {
-  const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
-    jobs: Record<string, { steps?: { name?: string; run?: string; env?: Record<string, string> }[] }>;
-  };
-  const step = wf.jobs["artifacts"]?.steps?.find((s) => s.name === "Name what the release is missing");
+describe("jobsFor", () => {
+  it("names the job that makes each missing file, once, in run order", () => {
+    assert.deepEqual(jobsFor(["kiosk-windows.ps1.sig", "StageUtilityOutput-arm64.zip", ARCHIVES[0]!]), ["archives", "helper", "sign"]);
+    assert.deepEqual(jobsFor(HELPER), ["helper", "sign"]);
+    assert.deepEqual(jobsFor(["release-commit.txt", "release-commit.txt.sig"]), ["sign"], "the manifest is attached with the signatures, so the sign job makes it");
+    assert.deepEqual(jobsFor([]), []);
+  });
+});
 
-  /** The step's shell, with the archives the build left in dist/ and the assets `gh` reports. */
-  function runStep(built: string[], present: string[]) {
-    assert.ok(step?.run, "no missing-assets step");
+describe("the release workflow's completeness check, on a release published already", () => {
+  const wf = parse(fs.readFileSync(path.join(HERE, "..", ".github", "workflows", "release.yml"), "utf8")) as {
+    jobs: Record<string, { env?: Record<string, string>; steps?: { name?: string; run?: string; env?: Record<string, string> }[] }>;
+  };
+  const step = wf.jobs["artifacts"]?.steps?.find((s) => s.name === "Check the release is complete");
+
+  /** The step's shell, on a tree without the helper, for a release whose assets `gh` reports. */
+  function runStep(present: string[], pre: string) {
+    assert.ok(step?.run, "no completeness check");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-assets-"));
     try {
-      fs.mkdirSync(path.join(dir, "dist"));
-      for (const a of built) fs.writeFileSync(path.join(dir, "dist", a), "");
       fs.symlinkSync(HERE, path.join(dir, "scripts"));
       fs.mkdirSync(path.join(dir, "bin"));
       fs.writeFileSync(path.join(dir, "present"), present.join("\n"));
       fs.writeFileSync(path.join(dir, "bin", "gh"), `#!/bin/sh\ncat "${path.join(dir, "present")}"\n`, { mode: 0o755 });
-      const output = path.join(dir, "output");
       const r = spawnSync("bash", ["-c", step.run], {
         cwd: dir,
         encoding: "utf8",
-        env: { PATH: `${path.join(dir, "bin")}:${process.env.PATH ?? ""}`, V: "1.29.1-beta.5", HELPER: "false", ARCHES: step.env?.["ARCHES"] ?? "", GITHUB_OUTPUT: output },
+        env: { PATH: `${path.join(dir, "bin")}:${process.env.PATH ?? ""}`, V: "1.29.1-beta.5", ARCHES: wf.jobs["artifacts"]?.env?.["ARCHES"] ?? "", PRE: pre, PUBLISHED: "true", RELEASE_RESULT: "success", RUNNER_TEMP: dir },
       });
-      return { status: r.status, out: r.stdout + r.stderr, missing: fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "" };
+      return { status: r.status, out: r.stdout + r.stderr };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  it("names a platform whose archive was never built, though dist/ and the release agree", () => {
+  it("names what the published release lacks, read from GitHub, and stops nothing, since nothing can be added", () => {
     const linuxArm = "stage-utility-1.29.1-beta.5-linux-arm64.tar.gz";
-    const built = ARCHIVES.filter((a) => a !== linuxArm);
-    const r = runStep(built, [...built, ...SIGNED]);
-    assert.equal(r.status, 0, r.out);
-    assert.equal(r.missing, `missing=${linuxArm}\n`, r.out);
+    for (const pre of ["true", "false"]) {
+      const r = runStep([...ARCHIVES.filter((a) => a !== linuxArm), ...SIGNED], pre);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, new RegExp(`::error title=Release assets::\\[release\\] v1\\.29\\.1-beta\\.5 published without: ${linuxArm.replace(/\./g, "\\.")};`));
+    }
   });
 
   it("finds nothing missing on a complete release", () => {
-    const r = runStep(ARCHIVES, [...ARCHIVES, ...SIGNED]);
+    const r = runStep([...ARCHIVES, ...SIGNED], "false");
     assert.equal(r.status, 0, r.out);
-    assert.equal(r.missing, "missing=\n", r.out);
     assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 8 assets/);
+    assert.doesNotMatch(r.out, /::error/);
   });
 });
