@@ -103,14 +103,16 @@ export class CheckoutCheck {
   constructor(private readonly io: CheckoutIo) {}
 
   /** The status fields a check sets on a checkout. Throws when git fails. */
-  async check(): Promise<Partial<UpdateStatus>> {
+  /** `reads` are this check's own reads of GitHub, when the caller notes their
+   *  failures per check (Updater); the constructor's otherwise. */
+  async check(reads: Pick<CheckoutIo, "fetchReleases" | "fetchReleaseByTag"> = this.io): Promise<Partial<UpdateStatus>> {
     const { git } = this.io;
     const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
     const upstream = `origin/${branch}`;
     const allTags = await this.trackTags(branch, true);
     const tagBased = latestOnTrack(allTags, branch) !== null;
     // One request serves both the hold and the notes; a track with no tags needs neither.
-    const releases = tagBased ? await this.confirmPublished() : null;
+    const releases = tagBased ? await this.confirmPublished(reads) : null;
     // The newest tag at or behind HEAD.
     const headTag = tagBased
       ? (await git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"]).catch(() => "")) || null
@@ -139,7 +141,7 @@ export class CheckoutCheck {
     // What protects the install is the update itself: scripts/update-gate.ts and
     // scripts/verify-release.ts refuse a release without a verified signed manifest
     // on every apply. The schedule never applies it either (retryHeld).
-    const unpublishedTag = releases ? await this.confirmNewest(allTags, branch, currentTag) : null;
+    const unpublishedTag = releases ? await this.confirmNewest(reads, allTags, branch, currentTag) : null;
     const attempted = this.io.attempted();
     const tags = allTags.filter((t) => this.published.has(t) || this.foundByTag.has(t) || t === currentTag || (t === headTag && t === attempted));
     const target = tagBased ? latestOnTrack(tags, branch) : null;
@@ -228,10 +230,10 @@ export class CheckoutCheck {
    * during an outage starts with nothing confirmed). Saying that it cannot be read
    * is the Updater's, once per outage.
    */
-  private async confirmPublished(): Promise<ReleaseInfo[] | null> {
+  private async confirmPublished(reads: Pick<CheckoutIo, "fetchReleases">): Promise<ReleaseInfo[] | null> {
     let releases: ReleaseInfo[];
     try {
-      releases = await this.io.fetchReleases();
+      releases = await reads.fetchReleases();
     } catch {
       return null;
     }
@@ -247,14 +249,14 @@ export class CheckoutCheck {
    * for the panel to name, and said once on [updater]. A lookup that fails is the
    * Updater's to say (checkIncomplete), and leaves it neither.
    */
-  private async confirmNewest(tags: string[], branch: string, currentTag: string | null): Promise<string | null> {
+  private async confirmNewest(reads: Pick<CheckoutIo, "fetchReleaseByTag">, tags: string[], branch: string, currentTag: string | null): Promise<string | null> {
     const newest = latestOnTrack(tags, branch);
     const running = currentTag ? parseTag(currentTag) : null;
     if (!newest || (running && compareTags(newest, running) <= 0)) return null;
     if (this.published.has(newest.tag) || this.foundByTag.has(newest.tag)) return null;
     let found: ReleaseInfo | null;
     try {
-      found = await this.io.fetchReleaseByTag(newest.tag);
+      found = await reads.fetchReleaseByTag(newest.tag);
     } catch {
       return null;
     }

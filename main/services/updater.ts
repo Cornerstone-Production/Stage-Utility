@@ -139,13 +139,13 @@ export class Updater {
     this.strategy = selectStrategy(this.kind, process.platform);
     this.checkout = new CheckoutCheck({
       git: (args, timeoutMs) => this.git(args, timeoutMs),
-      fetchReleases: () => this.fetchReleases(),
-      fetchReleaseByTag: (tag) => this.fetchReleaseByTag(tag),
+      fetchReleases: () => this.fetchReleases(null),
+      fetchReleaseByTag: (tag) => this.fetchReleaseByTag(null, tag),
       running: () => this.version(),
       attempted: () => updateNoticesStore.peek()?.lastAttempt?.tag ?? null,
     });
     this.packaged = new PackagedCheck(this.kind, {
-      fetchReleases: () => this.fetchReleases(),
+      fetchReleases: () => this.fetchReleases(null),
       fetchTap: deps.fetchTap,
     });
     this.monitor = new RunMonitor(
@@ -252,38 +252,31 @@ export class Updater {
    *  The one fact the schedule reads to apply nothing (auto-apply-gate.ts). */
   private checkIncomplete: UpdateStatus["checkIncomplete"] = undefined;
   private lastCompleteAt: string | null = null;
-  /** The one time a check stamps everything it learns with, while it runs: taken at
-   *  its first read of GitHub (or its end, when it reads none), so when it read the
-   *  releases and when it checked are the same moment, not two clocks. And the first
-   *  thing that failed in it, which decides, once the check is over, whether updates
-   *  could be checked. */
-  private checkStamp: CheckStamp | null = null;
-
-  /** Now, as the running check's stamp when there is one. */
-  private stampNow(): string {
-    const now = () => new Date().toISOString();
-    return this.checkStamp ? (this.checkStamp.at ??= now()) : now();
-  }
-
-  /** Every read of GitHub's releases: the list, and one release by its tag. */
-  private fetchReleases(): Promise<ReleaseInfo[]> {
-    return this.readGitHub(() => (this.deps.fetchReleases ?? fetchReleases)());
+  /** Every read of GitHub's releases: the list, and one release by its tag. A read
+   *  inside a check is given that check's stamp, so its failure is noted there and
+   *  nowhere else; one outside a check (a track switch's) passes none and changes no
+   *  state. */
+  private fetchReleases(stamp: CheckStamp | null): Promise<ReleaseInfo[]> {
+    return this.readGitHub(stamp, () => (this.deps.fetchReleases ?? fetchReleases)());
   }
 
   /** One release by its tag, for a newer tag the list's page does not show. */
-  private fetchReleaseByTag(tag: string): Promise<ReleaseInfo | null> {
+  private fetchReleaseByTag(stamp: CheckStamp | null, tag: string): Promise<ReleaseInfo | null> {
     const fromSeam = this.deps.fetchReleaseByTag ??
       (this.deps.fetchReleases ? async (t: string) => (await this.deps.fetchReleases!()).find((r) => r.tag === t) ?? null : null);
-    return this.readGitHub(() => (fromSeam ?? fetchReleaseByTag)(tag));
+    return this.readGitHub(stamp, () => (fromSeam ?? fetchReleaseByTag)(tag));
   }
 
-  /** A read inside a check notes its failure for the check to decide on (noteCheck);
-   *  one outside a check (a track switch's) changes no state. */
-  private async readGitHub<T>(read: () => Promise<T>): Promise<T> {
+  private async readGitHub<T>(stamp: CheckStamp | null, read: () => Promise<T>): Promise<T> {
     try {
-      return await read();
+      const value = await read();
+      if (stamp) stamp.at ??= new Date().toISOString();
+      return value;
     } catch (err) {
-      if (this.checkStamp) this.checkStamp.failure ??= { ...readFailureOf(err), text: errorMessage(err) };
+      if (stamp) {
+        stamp.at ??= new Date().toISOString();
+        stamp.failure ??= { ...readFailureOf(err), text: errorMessage(err) };
+      }
       throw err;
     }
   }
@@ -418,12 +411,26 @@ export class Updater {
 
   /** Fetch upstream and recompute how far behind we are. Network-touching. */
   async checkForUpdate(): Promise<UpdateStatus> {
+    // One check at a time: a Check pressed while the hourly one runs is that check,
+    // and both callers get its answer, so the one the schedule reads is never another's.
+    this.checking ??= this.runCheck().finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
+  }
+
+  /** The check under way, which every caller of checkForUpdate shares. */
+  private checking: Promise<UpdateStatus> | null = null;
+
+  private async runCheck(): Promise<UpdateStatus> {
     // Don't stomp an in-flight apply.
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
+    // The one time this check stamps everything it learns with (when it first reads
+    // GitHub, or its end when it reads nothing), and the first thing that failed in
+    // it, passed to each of its reads as a value.
     const stamp: CheckStamp = { at: null };
-    this.checkStamp = stamp;
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
       // getStatus reads the last attempt synchronously; this read fills the store.
@@ -431,8 +438,8 @@ export class Updater {
       // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
       const checkout = await this.isCheckout();
       found = checkout
-        ? { fields: await this.checkout.check(), error: null }
-        : await this.packaged.check(this.version());
+        ? { fields: await this.checkout.check({ fetchReleases: () => this.fetchReleases(stamp), fetchReleaseByTag: (tag) => this.fetchReleaseByTag(stamp, tag) }), error: null }
+        : await this.packaged.check(this.version(), () => this.fetchReleases(stamp));
       this.builtForHead = checkout ? await this.readBuiltForHead() : null;
     } catch (err) {
       // Said by noteCheck, once per stretch of checks that cannot be completed, with why.
@@ -445,7 +452,7 @@ export class Updater {
       ...kept,
       ...found.fields,
       version: this.version(),
-      lastCheckedAt: this.stampNow(),
+      lastCheckedAt: (stamp.at ??= new Date().toISOString()),
       // Read now, not at the start: an apply can launch while the check
       // awaits, and the phase is then the run's. The result is kept, since a
       // failed or deferred-restart apply leaves this process to pin from it.
@@ -453,8 +460,6 @@ export class Updater {
       error: found.error,
     };
     this.noteCheck(stamp);
-    // A track switch's read after this is stamped with its own time.
-    if (this.checkStamp === stamp) this.checkStamp = null;
     this.broadcast();
     return this.getStatus();
   }
@@ -684,7 +689,7 @@ export class Updater {
     // called a checkout with a declared kind "packaged" while the check called
     // it git).
     if (!(await this.isCheckout())) {
-      return (await this.fetchReleases()).map((r) => r.tag);
+      return (await this.fetchReleases(null)).map((r) => r.tag);
     }
     // The same hold the check applies, so the pin cannot name a tag the check
     // would not offer.

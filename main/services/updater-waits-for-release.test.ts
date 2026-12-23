@@ -384,6 +384,33 @@ describe("a by-tag lookup that fails", () => {
   }
 });
 
+// The operator's Check can land while the hourly check runs. The check the schedule
+// reads must never come back complete when its own lookup failed.
+describe("two checks at once", () => {
+  it("are one check: both see its result, an incomplete one included", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    const page = Array.from({ length: 30 }, (_, i) => release(`v1.32.0-beta.${i + 1}`));
+    let lookups = 0;
+    const u = new Updater({
+      git: fakeGit(["v1.30.0-beta.4", "v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
+      fetchReleases: async () => page,
+      fetchReleaseByTag: async () => {
+        const mine = ++lookups;
+        await new Promise((r) => setTimeout(r, mine === 1 ? 50 : 150));
+        throw new TypeError("fetch failed");
+      },
+      version: () => "1.30.0-beta.3",
+    });
+    const first = u.checkForUpdate();
+    await new Promise((r) => setTimeout(r, 10));
+    const second = u.checkForUpdate();
+    const [a, b] = await Promise.all([first, second]);
+    assert.notEqual(a.checkIncomplete, undefined, "the first check's lookup failed, yet it came back complete");
+    assert.deepEqual(b.checkIncomplete, a.checkIncomplete);
+    assert.equal(lookups, 1, "the second check ran its own reads beside the first");
+  });
+});
+
 describe("merge commits never reach the commit-subject list", () => {
   function realRepo(): { dir: string; git: (args: string[]) => Promise<string> } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-merge-"));
