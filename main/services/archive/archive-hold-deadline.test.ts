@@ -24,7 +24,7 @@ const { readArchiveRows } = await import("./archive-rows.js");
 const { parseRows } = await import("../csv.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
-const { mergeServiceRecords } = await import("../history-edit.js");
+const { HISTORY_BUSY, mergeServiceRecords } = await import("../history-edit.js");
 const { mergingKeys } = await import("../service-recorder.js");
 const { handlerErrorStatus } = await import("../remote-server.js");
 const { replyMessage } = await import("../reply-error.js");
@@ -204,7 +204,7 @@ test("a merge replacing a file at its deadline is not stopped and drops nothing;
   assert.deepEqual(said.map((l) => l.match(/for (\d+) s; (\d+) row/)!.slice(1).join("/")), ["30/3", "60/3"], "the wait was not said once per warnAfterMs");
 });
 
-test("a merge whose first write does not begin within 8 s of being accepted answers 503 and changed nothing", async (t) => {
+test("a merge whose first write does not begin within mergeStartMs answers 503 and changed nothing", async (t) => {
   captureConsole(t, "log", "warn", "error");
   clock(t);
   const { A, T, aDir, tDir } = await pair("route");
@@ -247,26 +247,70 @@ test("a merge whose first write begins a moment before its deadline completes", 
   assert.equal(await attendanceStore.get(A), null);
 });
 
-test("a merge's deadline counts its wait behind another edit", async (t) => {
-  captureConsole(t, "log", "warn", "error");
-  clock(t);
-  const first = await pair("ahead");
-  const second = await pair("behind");
-  // The edit ahead is replacing a file, which no deadline stops.
+/**
+ * A merge `queued` ms behind another that is replacing a file (which no deadline
+ * stops), then let through. With `front`, the merge behind is held at its first
+ * read once it reaches the front of the queue.
+ */
+async function behindAnother(t: TestContext, prefix: string, queued: number, front = false) {
+  const first = await pair(`${prefix}-ahead`);
+  const second = await pair(`${prefix}-behind`);
+  const holds: string[][] = [];
+  const realHold = sampleArchive.withHold.bind(sampleArchive);
+  t.mock.method(sampleArchive, "withHold", (folders: string[], ...rest: unknown[]) => (holds.push(folders), (realHold as any)(folders, ...rest)));
   const paused = pauseAt(t, "rename", path.join(first.tDir, "attendance.csv"));
   const ahead = mergeServiceRecords(first.A, first.T);
   await paused.arrived;
+  const atFront = front ? pauseAt(t, "readFile", path.join(second.aDir, "attendance.csv")) : null;
   const behind = mergeServiceRecords(second.A, second.T);
-  mock.timers.tick(holdLimits.mergeStartMs);
+  mock.timers.tick(queued);
   assert.ok(await stillPending(behind), "setup: the second merge did not wait behind the first");
   paused.open();
   assert.ok(!((await within(ahead)) instanceof Error), "the merge ahead failed");
+  return { second, behind, atFront, holdsOf: (dir: string) => holds.filter((f) => f.includes(path.basename(dir))) };
+}
+
+test("a merge that waited past queueWaitMs behind another edit is refused as busy, before it touches anything", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const { second, behind, holdsOf } = await behindAnother(t, "busy", holdLimits.queueWaitMs + 100);
   const err = await within(behind);
-  assert.ok(err instanceof HoldStoppedError, `a merge that waited past its deadline was started: ${String(err)}`);
+  assert.ok(err instanceof Error, `a merge that waited past queueWaitMs was started: ${String(err)}`);
+  assert.equal(handlerErrorStatus(err), 409);
+  assert.equal(replyMessage(err), HISTORY_BUSY);
+  assert.deepEqual(holdsOf(second.tDir), [], "a merge refused as busy held its folders");
+  assert.deepEqual(mergingKeys(), [], "a merge refused as busy left its keys marked");
+  assert.ok(await attendanceStore.get(second.A), "a merge refused as busy removed its source's record");
+  assert.equal(((await readArchiveRows(second.tDir, "attendance")) ?? []).length, 1, "a merge refused as busy wrote into its target");
+});
+
+test("a merge that waited just under queueWaitMs has its whole mergeStartMs from the front of the queue", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const { second, behind, atFront } = await behindAnother(t, "front", holdLimits.queueWaitMs - 100, true);
+  await atFront!.arrived;
+  mock.timers.tick(holdLimits.mergeStartMs - 100);
+  atFront!.open();
+  const outcome = await within(behind);
+  assert.ok(outcome && typeof outcome === "object" && "merged" in outcome, `stopped though it began writing in time from the front: ${String(outcome)}`);
+  await sampleArchive.flush();
+  assert.equal(((await readArchiveRows(second.tDir, "attendance")) ?? []).length, 2);
+});
+
+test("a merge that reached the front in time but has not begun writing mergeStartMs later is stopped as too slow", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  clock(t);
+  const { second, behind, atFront } = await behindAnother(t, "slow", holdLimits.queueWaitMs - 100, true);
+  await atFront!.arrived;
+  mock.timers.tick(holdLimits.mergeStartMs);
+  const err = await within(behind);
+  assert.ok(err instanceof HoldStoppedError, `a merge stuck past mergeStartMs from the front was not stopped: ${String(err)}`);
+  assert.equal(handlerErrorStatus(err), 503);
   assert.equal(err.message, MERGE_STOPPED);
   assert.deepEqual(mergingKeys(), []);
-  assert.ok(await attendanceStore.get(second.A), "the refused merge removed its source's record");
-  assert.equal(((await readArchiveRows(second.tDir, "attendance")) ?? []).length, 1, "the refused merge wrote into its target");
+  atFront!.undo();
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(await attendanceStore.get(second.A), "the stopped merge removed its source's record");
 });
 
 test("a merge past its deadline while writing the records is not stopped", async (t) => {

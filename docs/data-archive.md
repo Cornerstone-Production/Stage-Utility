@@ -76,11 +76,13 @@ A recording outranks the edit, so each has a deadline by which it must have
 begun writing, whether or not anything was recorded meanwhile. Past it, the disk
 is taken as not answering:
 
-- **A merge**: 8 seconds from when the server accepts it, the wait behind other
-  History edits included, so the answer comes before the browser gives up at 15
-  seconds. A merge of two 12-hour services takes well under a second on an SSD
-  and a few seconds on a Raspberry Pi's SD card. One that waited past it behind
-  another edit is refused before it starts.
+- **A merge**: 8 seconds from when it reaches the front of the History edits'
+  queue. A merge of two 12-hour services takes well under a second on an SSD
+  and a few seconds on a Raspberry Pi's SD card. One that waited more than 5
+  seconds behind another edit is refused before it starts, with nothing
+  touched: `409` "History is busy with another change. Try again in a moment."
+  Together, 13 seconds at most, so the answer comes before the browser gives
+  up at 15.
 - **An import**: 60 seconds for each service's files, from when it takes that
   service's folder, about ten times the slowest healthy service on an SD card.
   Checked between files, so the files of that service already written stay.
