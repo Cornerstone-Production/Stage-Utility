@@ -718,6 +718,34 @@ describe("RelaySupervisor", () => {
     );
   });
 
+  it("a lookup that works again after failing says so once, and a lookup that never failed says nothing", async (t) => {
+    enableClock(t);
+    await fs.mkdir(relayDir(), { recursive: true });
+    await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
+    const lines = captureConsole(t, "warn", "log");
+    let broken = false;
+    const sup = new RelaySupervisor({
+      psImpl: async () => {
+        if (broken) throw new Error("spawn ps ENOENT");
+        return null;
+      },
+    });
+
+    await sup.stopLeftover("mediamtx");
+    assert.deepEqual(lines, [], "a check that never failed is never news");
+
+    broken = true;
+    await sup.stopLeftover("mediamtx");
+    await sup.stopLeftover("mediamtx");
+    broken = false;
+    await sup.stopLeftover("mediamtx");
+    await sup.stopLeftover("mediamtx");
+    assert.deepEqual(lines, [
+      "[video] could not tell whether a relay left over from the last run (pid 4242) is still running: spawn ps ENOENT; trying again at the next start",
+      "[video] the check for a relay left over from the last run is working again after 2 failed attempts (under a minute)",
+    ]);
+  });
+
   it("the real ps lookup failing (no ps on the PATH) is unknown, not \"nothing left over\"", async (t) => {
     await fs.mkdir(relayDir(), { recursive: true });
     await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
