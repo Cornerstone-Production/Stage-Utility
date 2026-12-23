@@ -1056,8 +1056,9 @@ export class StageController {
     }
 
     if ((storedOutputs?.length ?? 0) > 0 || settingsStore.keepsAside()) {
+      const held = (storedOutputs?.length ?? 0) > 0 ? `${storedOutputs?.length ?? 0} screen(s)` : "only screens it cannot read";
       console.warn(
-        `[stage-controller] settings.json holds ${(storedOutputs?.length ?? 0) > 0 ? `${scrub(storedOutputs?.length ?? 0)} screen(s)` : "only screens it cannot read"} but views.json holds no views; nothing is written at start-up. ` +
+        `[stage-controller] settings.json holds ${scrub(held)} but views.json holds no views; nothing is written at start-up. ` +
           "To bring the views back, restore a backup, or a views.json.corrupt- copy if one is beside it",
       );
       return { views: storedViews, outputs: storedOutputs ?? [] };
@@ -1109,7 +1110,7 @@ export class StageController {
    */
   /** The once-only passes recorded as done without running (see ONCE_ONLY_SKIPPED). */
   private async recordOnceOnlyPassesDone(): Promise<void> {
-    console.warn(ONCE_ONLY_SKIPPED);
+    console.warn(scrub(ONCE_ONLY_SKIPPED, 400));
     await settingsStore.patch({ layoutDefaultsCleaned: true, cardHairlineRaised: true, screenRolesFromView: true }).catch((err: unknown) => {
       console.error(`[layout-defaults] the once-only passes could not be recorded as done, so the next start may run them: ${scrubCause(errorMessage(err))}`);
     });
@@ -1137,7 +1138,7 @@ export class StageController {
     const done = await settingsStore.get();
     // Recorded as done without running when their flags were lost beside views
     // that exist: start-up never rewrites what it did not create.
-    if (flagsLost) console.warn(ONCE_ONLY_SKIPPED);
+    if (flagsLost) console.warn(scrub(ONCE_ONLY_SKIPPED, 400));
     const alreadyCleaned = flagsLost || done.layoutDefaultsCleaned === true;
     const cleaned = alreadyCleaned ? (seeded as View[]) : migrateNeverChosenDefaults(seeded as View[]);
     const cleanedCount = alreadyCleaned ? 0 : countNeverChosen(seeded as View[]);
