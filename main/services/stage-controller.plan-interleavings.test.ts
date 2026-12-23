@@ -33,11 +33,10 @@
 //       failure was said;
 //   (c) the last frame sent is it; no frame showed a plan, names or rows under
 //       another service type;
-//   (d) per key (each board, the roster): when a read for that pair landed
-//       since the pair was last written, the newest such success is held (a
-//       failed read wins nothing); when every one failed, it keeps what it
-//       showed, never another type's rows or another plan's roster; and a
-//       board edited under it holds a read made after the edit was saved;
+//   (d) a board is EITHER empty OR holds rows read for that pair, never
+//       another plan's, and never a read made before a saved edit to it; the
+//       roster, when a read for the pair landed since it was last written,
+//       is that pair's, else never another plan's;
 //   (e) every pair is written in the same synchronous run as the turn check
 //       that let it through, and never without one;
 //   (f) a save of several boards puts each board that names no plan under the
@@ -45,7 +44,9 @@
 //
 // Operations: picks of 2001 (past, type 1), 2002 and 2003 (type 1), 3001 and
 // 3002 (type 2); Next plan; a service type picked by hand (1, 2, or 3, which
-// has no plans); mode Auto and Manual; the hourly refresh, Refresh now and the
+// has no plans); mode Auto (possibly twice: pressed again while its scan is
+// out, the scan runs again) and Manual; a change of the allowed service types
+// (its scan, in Auto, is as old as the change); the hourly refresh, Refresh now and the
 // rollover (scans in Auto); a slot edit; a save of several boards, one board
 // naming a plan Planning Center is asked about first. Planning Center reads,
 // roster and board reads and a settings save may fail; in some schedules no
@@ -61,6 +62,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { after, before, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { within } from "./fixtures/within.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import type { StageState } from "../types/stage.js";
 
@@ -137,7 +139,7 @@ function rng(seed: number): () => number {
 /** Which operation an await belongs to: the async context it was made in. */
 const opOf = new AsyncLocalStorage<number>();
 type Pending = { op: number; label: string; decides: boolean; fails: boolean; go: () => void };
-type Event = { kind: "start"; op: number } | { kind: "release"; op: number; label: string; fails: boolean };
+type Event = { kind: "start"; op: number } | { kind: "release"; op: number; label: string; fails: boolean } | { kind: "scan"; op: number };
 let pool: Pending[] = [];
 let random: () => number = () => 0.5; // replaced per schedule before any use
 let schedule: string[] = [];
@@ -169,7 +171,7 @@ function held<T>(label: string, value: () => T, fails = false): Promise<T> {
       op,
       label,
       fails,
-      decides: LOOKUPS.test(label) || label === "mode save",
+      decides: LOOKUPS.test(label) || label === "setting save",
       go: () => {
         events.push({ kind: "release", op, label, fails: entry.fails });
         if (entry.fails) return reject(new Error("Planning Center answered 503"));
@@ -243,7 +245,7 @@ before(async () => {
   // settings.json, faithful to the store's queue: a write lands when it is
   // called, in call order; its caller hears on release. A pair save may fail.
   store.patch = (patch: Record<string, unknown>) => {
-    if (!("planId" in patch)) return held("mode save", () => ({}));
+    if (!("planId" in patch)) return held("setting save", () => ({}));
     const fails = random() < 0.08;
     if (fails) saveFailed = true;
     else disk = { t: patch.serviceTypeId as string | null, p: patch.planId as string | null };
@@ -261,6 +263,13 @@ before(async () => {
     queueMicrotask(() => {
       if (armed === mine) safety.push(`(e) ${by} passed its check, then awaited before writing the pair`);
     });
+  };
+  // When the code starts a scan of its own (Auto's, an allowed-types change's,
+  // a re-run): the model gives it the age of what last asked for it.
+  const realScan = stageController.selectGlobalNextPlan.bind(stageController);
+  (stageController as unknown as { selectGlobalNextPlan: typeof realScan }).selectGlobalNextPlan = (opts) => {
+    events.push({ kind: "scan", op: opOf.getStore() ?? -1 });
+    return realScan(opts);
   };
   ctl.follow = function (this: unknown, type, p) {
     if (!armed) safety.push(`(e) the pair ${type?.id ?? null}:${p?.id ?? null} was written with no check just before it`);
@@ -284,6 +293,7 @@ after(() => {
   ctl.refreshServiceWindows = real.windows;
   ctl.planTurnApplied = real.planTurnApplied as typeof ctl.planTurnApplied;
   ctl.follow = real.follow as typeof ctl.follow;
+  delete (stageController as unknown as Record<string, unknown>).selectGlobalNextPlan;
   restorePcoRequest(pcoHttp);
   stageController.pauseBackgroundWork();
 });
@@ -303,6 +313,8 @@ const OPS: Record<string, () => Promise<unknown>> = {
   "type 3": () => stageController.setServiceType("3"),
   "mode Auto": () => stageController.setPlanMode("auto"),
   "mode Manual": () => stageController.setPlanMode("manual"),
+  "allowed 1": () => stageController.setAllowedServiceTypes(["1"]),
+  "allowed 1+2": () => stageController.setAllowedServiceTypes(["1", "2"]),
   "hourly refresh": () => stageController.refresh(false),
   "Refresh now": () => stageController.refresh(true),
   rollover: () => {
@@ -336,6 +348,12 @@ type Kind = "choice" | "scan" | "mode";
 function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>; problems: string[] } {
   let pair: Pair = { t: "1", p: HELD.id };
   let mode = initialMode;
+  let allowed: string[] = [];
+  // Auto's and an allowed-types change's scans run one at a time in the code
+  // (a re-run asked for while one is out runs after it): one machine for them
+  // all, each scan as old as the last to ask for it before it began.
+  const reselect: Machine = { expect: null, on: () => {} };
+  let reselectAge: number | null = null;
   let rollover = false;
   let starts = 0;
   const applied: { start: number; kind: Kind }[] = [];
@@ -360,11 +378,12 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
   const scan = (m: Machine, start: number): void => {
     const failed = new Set<string>();
     const nearest: { t: string; p: Plan }[] = [];
+    let candidates = TYPES;
     let i = -1;
     const nextType = (): void => {
       i++;
-      if (i < TYPES.length) {
-        m.expect = `upcoming ${TYPES[i]!.id}`;
+      if (i < candidates.length) {
+        m.expect = `upcoming ${candidates[i]!.id}`;
         return;
       }
       settle();
@@ -390,9 +409,10 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
     m.on = (label, fails) => {
       if (label === "types") {
         if (fails) return done(m);
+        candidates = allowed.length > 0 ? TYPES.filter((x) => allowed.includes(x.id)) : TYPES;
         return nextType();
       }
-      const t = TYPES[i]!.id;
+      const t = candidates[i]!.id;
       if (label.startsWith("upcoming ")) {
         if (fails) {
           failed.add(t);
@@ -446,10 +466,16 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
     } else if (opName.startsWith("type ")) {
       // The type the operator asked for, with its nearest plan when Auto is on
       // as it applies, else none; its plans not answering never loses the type.
+      // Its plans are read only when Auto is on as the types answer (Manual
+      // reads none); Auto turned on after that is covered by Auto's own scan.
       const t = opName.slice(5);
       m.expect = "types";
       m.on = (_types, fails) => {
         if (fails) return done(m);
+        if (mode !== "auto") {
+          done(m);
+          return decide("choice", start, { t, p: null });
+        }
         m.expect = `upcoming ${t}`;
         m.on = (_plans, plansFailed) => {
           done(m);
@@ -459,12 +485,20 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
     } else if (opName.startsWith("mode ")) {
       const want = opName === "mode Auto" ? "auto" : "manual";
       mode = want;
-      m.expect = "mode save";
+      m.expect = "setting save";
       m.on = () => {
         applied.push({ start, kind: "mode" });
         done(m);
         // The scan Auto starts is as old as the press of Auto.
-        if (want === "auto") scan(m, start);
+        if (want === "auto") reselectAge = start;
+      };
+    } else if (opName.startsWith("allowed ")) {
+      allowed = opName.slice(8).split("+");
+      m.expect = "setting save";
+      m.on = () => {
+        done(m);
+        // Its scan, in Auto, is as old as the change.
+        if (mode === "auto") reselectAge = start;
       };
     } else if (opName === "hourly refresh" || opName === "Refresh now") {
       if (mode === "auto") scan(m, start);
@@ -500,8 +534,17 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
       begin(e.op, opNames[e.op]!);
       continue;
     }
-    if (!LOOKUPS.test(e.label) && e.label !== "mode save") continue;
-    const m = machines.get(e.op);
+    if (e.kind === "scan") {
+      const kindOf = opNames[e.op] ?? "";
+      if ((kindOf.startsWith("mode ") || kindOf.startsWith("allowed ")) && reselectAge !== null) scan(reselect, reselectAge);
+      continue;
+    }
+    if (!LOOKUPS.test(e.label) && e.label !== "setting save") continue;
+    const kindOf = opNames[e.op] ?? "";
+    let m = machines.get(e.op);
+    if ((kindOf.startsWith("mode ") || kindOf.startsWith("allowed ")) && e.label !== "setting save") {
+      m = reselect;
+    }
     if (!m || m.expect !== e.label) {
       problems.push(`(model) ${opNames[e.op] ?? "an unknown operation"} read "${e.label}", the model expected ${m?.expect ? `"${m.expect}"` : "no read"}`);
       continue;
@@ -509,6 +552,7 @@ function model(initialMode: "auto" | "manual"): { pair: Pair; asked: Set<string>
     m.on(e.label, e.fails);
   }
   for (const [op, m] of machines) if (m.expect) problems.push(`(model) ${opNames[op]} never read "${m.expect}"`);
+  if (reselect.expect) problems.push(`(model) Auto's scan never read "${reselect.expect}"`);
   return { pair, asked, problems };
 }
 
@@ -540,6 +584,10 @@ async function runSeed(seed: number): Promise<string[]> {
   ctl.state = { ...ctl.state, serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates, planMode: mode, allowedServiceTypeIds: [] };
   ctl.teamMembers = [{ id: `m1:${HELD.id}` }];
   (ctl as unknown as { teamMembersKey: string | null }).teamMembersKey = `1:${HELD.id}`;
+  // What each key's value was read for, as the loads keep it: plan 2001's.
+  const loadedFor = (ctl as unknown as { loadedFor?: Map<string, string> }).loadedFor;
+  loadedFor?.clear();
+  for (const b of [...ctl.rawSlotsByBoard.keys()]) loadedFor?.set(`board:${b}`, `1:${HELD.id}`);
   for (const b of [...ctl.rawSlotsByBoard.keys()]) {
     const rows: unknown[] = [];
     readFor.set(rows, `1:${HELD.id}#0`);
@@ -554,7 +602,8 @@ async function runSeed(seed: number): Promise<string[]> {
   const toStart: string[] = [];
   while (toStart.length < count) {
     const n = names[Math.floor(random() * names.length)]!;
-    if (!toStart.includes(n)) toStart.push(n);
+    // Auto pressed again while its scan is out re-runs the scan.
+    if (n === "mode Auto" || !toStart.includes(n)) toStart.push(n);
   }
   schedule.push(`start in ${mode}${upcoming === NO_WEEK ? ", no type has plans" : ""}, following 1:${HELD.id}`);
   const running: Promise<unknown>[] = [];
@@ -616,17 +665,19 @@ async function runSeed(seed: number): Promise<string[]> {
   // is never another type's (a board) or another plan's (the roster).
   const lastWrite = writes.map(name).lastIndexOf(name(pair)) + 1;
   const goodFor = (what: string): boolean => landed.some((l) => l.what === what && l.pair === name(pair) && l.afterWrites >= lastWrite);
+  // A board is EITHER empty (its read for the pair failed while it held another
+  // plan's rows, or rows made stale by a save) OR holds rows read for the pair
+  // followed, never another plan's, and never a read made before a saved edit.
   for (const [b, v] of ctl.rawSlotsByBoard) {
     const tag = tagOf(v).split("#")[0]!;
-    if (goodFor(b) ? tag !== name(pair) : tag !== "empty" && tag.split(":")[0] !== pair.t) broke.push(`(d) board ${b} holds rows read for ${tag} while ${name(pair)} is followed`);
+    if (tag !== "empty" && tag !== name(pair)) broke.push(`(d) board ${b} holds rows read for ${tag} while ${name(pair)} is followed`);
   }
   const roster = ctl.teamMembers.map((m) => m.id);
   if (goodFor("roster") ? roster.join() !== `m${name(pair)}` : roster.some((n) => n !== `m${name(pair)}`)) broke.push(`(d) the roster held is [${roster.join(", ")}] while ${name(pair)} is followed`);
   for (const e of edits) {
-    // Only when a read of that board made after the save landed: one that failed keeps what it showed.
-    if (e.pair !== name(pair) || !landed.some((l) => l.what === e.board && l.pair === e.pair && l.seq > e.after)) continue;
-    const seq = Number(tagOf(ctl.rawSlotsByBoard.get(e.board)).split("#")[1] ?? 0);
-    if (ctl.rawSlotsByBoard.has(e.board) && seq <= e.after) broke.push(`(d) board ${e.board} holds a read made before its edit was saved`);
+    if (e.pair !== name(pair)) continue;
+    const tag = tagOf(ctl.rawSlotsByBoard.get(e.board));
+    if (tag !== "empty" && Number(tag.split("#")[1] ?? 0) <= e.after) broke.push(`(d) board ${e.board} holds a read made before its edit was saved`);
   }
   return [...new Set(broke)];
 }
@@ -676,6 +727,10 @@ function scripted(mode: "auto" | "manual"): void {
   ctl.state = { ...ctl.state, serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates, planMode: mode, allowedServiceTypeIds: [] };
   ctl.teamMembers = [{ id: `m1:${HELD.id}` }];
   (ctl as unknown as { teamMembersKey: string | null }).teamMembersKey = `1:${HELD.id}`;
+  // What each key's value was read for, as the loads keep it: plan 2001's.
+  const loadedFor = (ctl as unknown as { loadedFor?: Map<string, string> }).loadedFor;
+  loadedFor?.clear();
+  for (const b of [...ctl.rawSlotsByBoard.keys()]) loadedFor?.set(`board:${b}`, `1:${HELD.id}`);
   disk = { t: "1", p: HELD.id };
   ctl.lastBroadcastSig = null;
 }
@@ -690,8 +745,23 @@ async function release(label: string, opName?: string): Promise<void> {
   pool.splice(i, 1)[0]!.go();
   await settle();
 }
+/** As release, for a replay of a schedule found on one build: a read the build
+ *  under test does not make is passed over, so the replay reaches its check. */
+async function releaseIf(label: string, opName: string): Promise<void> {
+  const i = pool.findIndex((p) => p.label === label && opNames[p.op] === opName);
+  if (i >= 0) pool.splice(i, 1)[0]!.go();
+  await settle();
+}
 async function drain(): Promise<void> {
-  for (let i = 0; i < 300 && pool.length > 0; i++) {
+  // Until nothing more is asked for over a few quiet turns: a read can be
+  // asked for a little after the one before it lands.
+  for (let i = 0, quiet = 0; i < 300 && quiet < 3; i++) {
+    if (pool.length === 0) {
+      quiet++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      continue;
+    }
+    quiet = 0;
     pool.shift()!.go();
     await settle();
   }
@@ -719,7 +789,7 @@ it("on paper (N3a): a pick made after Auto was pressed is not replaced by Auto's
     await settle();
     const pick = start("pick 2003");
     await settle();
-    await release("mode save"); // Auto applies; its scan starts reading
+    await release("setting save"); // Auto applies; its scan starts reading
     await release("upcoming 1", "pick 2003"); // the pick applies
     await drain(); // the scan lands
     await Promise.all([auto, pick.catch(() => null)]);
@@ -765,4 +835,102 @@ it("on paper (R6): a newer roster read that fails does not keep an older good on
     await Promise.all([pick.catch(() => null), refresh.catch(() => null)]);
   });
   assert.deepEqual(ctl.teamMembers.map((m) => m.id), ["m1:2002"], "the good roster read was kept off by a newer one that failed");
+});
+
+// ── A board read that fails on a plan change (review 7) ──────────────────
+
+const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
+const { callRoute } = await import("./routes/route-harness.js");
+const boardTags = (): Record<string, string> => Object.fromEntries([...ctl.rawSlotsByBoard].map(([b, v]) => [ctl.boards.has(b) ? stageController.describeBoard(b) : b, tagOf(v).split("#")[0]!]));
+
+it("on paper (R7-2a): a pick in Manual whose every board read fails shows those boards empty, never plan 2001's rows, and answers that it applied", async () => {
+  scripted("manual");
+  failing.add("roster 1:2002");
+  failing.add("boards 1:2002");
+  let reply: { status: number | null; json: unknown } = { status: null, json: null };
+  const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const op = opNames.push("pick 2002") - 1;
+    events.push({ kind: "start", op });
+    const answering = opOf.run(op, () => callRoute(serviceCueRoutes, "/api/plan", { method: "POST", body: { id: "2002" } })).catch((err: unknown) => ({ status: 500, json: String(err) }));
+    await settle();
+    await drain();
+    reply = await within(answering, "the pick's reply");
+    // Refresh now in Manual reads the roster again, and no boards: they stay as they are.
+    failing.clear();
+    const refresh = start("Refresh now");
+    await settle();
+    await drain();
+    await refresh.catch(() => null);
+  });
+  assert.equal(followedNow(), "1:2002");
+  assert.equal(name(disk), "1:2002");
+  assert.deepEqual(Object.values(boardTags()), Object.values(boardTags()).map(() => "empty"), `a board shows another plan's rows: ${JSON.stringify(boardTags())}`);
+  assert.equal(reply.status, 200, "the pick applied and was saved, and was answered as a failure");
+  const body = reply.json as { planId: string; unreadBoards?: { name: string; why: string }[] };
+  assert.equal(body.planId, "2002");
+  assert.deepEqual((body.unreadBoards ?? []).map((b) => b.name).sort(), Object.keys(boardTags()).sort(), "the reply does not name the boards that could not be read");
+  const said = lines.filter((l) => l.startsWith("[slots] a board could not be read for the plan followed, so it shows nothing until it is read again:"));
+  assert.equal(said.length, Object.keys(boardTags()).length, JSON.stringify(lines.filter((l) => l.includes("[slots]"))));
+  assert.ok(said.some((l) => l.includes('"Stage left"') && l.includes("1:2002")), said[0]);
+});
+
+let pickReads = 0;
+it("on paper (seed 463530561): an edit saved for 1:2002 is never replaced by plan 2001's rows when a later read of its board fails", async () => {
+  scripted("manual");
+  const left = [...ctl.rawSlotsByBoard.keys()].find((b) => ctl.boards.has(b) && stageController.describeBoard(b) === "Stage left")!;
+  const ops: Promise<unknown>[] = [];
+  pickReads = 0;
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    ops.push(start("Next plan").catch(() => null));
+    await settle();
+    await releaseIf("upcoming 1", "Next plan");
+    await releaseIf("save", "Next plan");
+    await releaseIf("roster 1:2002", "Next plan");
+    ops.push(start("pick 2003").catch(() => null));
+    await settle();
+    await releaseIf("boards 1:2002", "Next plan");
+    ops.push(start("slot edit").catch(() => null));
+    await settle();
+    await releaseIf("boards 1:2002", "Next plan");
+    await releaseIf("slots save", "slot edit");
+    await releaseIf("upcoming 1", "pick 2003");
+    await releaseIf("boards 1:2002", "slot edit");
+    ops.push(start("pick 2002").catch(() => null));
+    await settle();
+    await releaseIf("boards 1:2002", "Next plan");
+    await releaseIf("upcoming 1", "pick 2002");
+    // From here the pick of 2002's read of the edited board fails.
+    for (let i = 0; i < 300 && pool.length > 0; i++) {
+      const next = pool.shift()!;
+      if (opNames[next.op] === "pick 2002" && next.label === "boards 1:2002" && ++pickReads === 2) next.fails = true;
+      next.go();
+      await settle();
+    }
+    await Promise.all(ops);
+  });
+  assert.equal(followedNow(), "1:2002");
+  const tag = tagOf(ctl.rawSlotsByBoard.get(left)).split("#")[0];
+  assert.notEqual(tag, `1:${HELD.id}`, "the edited board shows plan 2001's rows, from before the edit, under plan 2002");
+  assert.ok(tag === "empty" || tag === "1:2002", `the edited board holds ${tag}`);
+});
+it("a service type picked in Manual reads no plans, and lands while Planning Center does not answer them", async () => {
+  scripted("manual");
+  const reads: string[] = [];
+  const realUpcoming = pco.listUpcomingPlans;
+  pco.listUpcomingPlans = async (t: string) => {
+    reads.push(`upcoming ${t}`);
+    throw new Error("Planning Center is unreachable");
+  };
+  try {
+    await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+      const choosing = start("type 2");
+      await settle();
+      await drain();
+      await choosing;
+    });
+  } finally {
+    pco.listUpcomingPlans = realUpcoming;
+  }
+  assert.deepEqual(reads, [], "a Manual type change read the type's plans");
+  assert.equal(followedNow(), "2:null");
 });
