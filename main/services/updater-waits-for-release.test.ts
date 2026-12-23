@@ -159,6 +159,17 @@ describe("a newer tag the releases page cannot show", () => {
     assert.equal(lines.filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(lines));
   });
 
+  it("is no longer named once its release is published", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let published = false;
+    const u = probe(async (tag) => (published ? release(tag) : null));
+    assert.equal((await u.checkForUpdate()).unpublishedTag, "v1.30.0-beta.4");
+    published = true;
+    const s = await u.checkForUpdate();
+    assert.equal(s.targetTag, "v1.30.0-beta.4");
+    assert.equal(s.unpublishedTag, undefined, "a tag offered for install is still named as having no release");
+  });
+
   it("a checkout on its newest tag, which the list names, is up to date and looks nothing up", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     const lookups: string[] = [];

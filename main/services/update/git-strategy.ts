@@ -209,7 +209,8 @@ export class CheckoutCheck {
       unreleasedCommits,
       tagBased,
       aheadOfRelease,
-      ...(unpublishedTag ? { unpublishedTag } : {}),
+      // Always set: the updater merges these fields over the last check's.
+      unpublishedTag: unpublishedTag ?? undefined,
       latestSha,
       latestDate,
       changelog: pending.slice(0, CHANGELOG_CAP),
