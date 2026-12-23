@@ -79,13 +79,40 @@ export function assertSaved(action: string, ...serviceKeys: string[]): void {
   for (const k of serviceKeys) if (RECORDERS.some((r) => r.isHolding(k))) throw new ServiceNotSavedError(action, k);
 }
 
+/** A recorder holds an open record of this service in memory, whether or not
+ *  a tick came lately: it saves that record over the store's when it closes. */
+function recorderHasOpen(serviceKey: string): boolean {
+  return RECORDERS.some((r) => r.getOpenRecord()?.serviceKey === serviceKey);
+}
+
 /**
- * Is a recorder on this box writing this service: an open record of it in
- * memory, whether or not a tick came lately (it saves that record over the
- * store's when it closes), or a closed one whose save it is retrying?
+ * Is a recorder on this box writing this service: an open record of it, or a
+ * closed one whose save it is retrying?
  */
 export function heldByRecorder(serviceKey: string): boolean {
-  return RECORDERS.some((r) => r.getOpenRecord()?.serviceKey === serviceKey || r.isHolding(serviceKey));
+  return recorderHasOpen(serviceKey) || RECORDERS.some((r) => r.isHolding(serviceKey));
+}
+
+/** Why a service's recording is open: see recordingOpen. */
+export type RecordingOpen = "recording" | "taper" | "baptism";
+
+/**
+ * Is this service's recording open, so that nothing may write over its records
+ * or raw files? Null when it is not, else why:
+ *
+ * - `recording`: a recorder holds an open record of it (recorderHasOpen).
+ * - `taper`: its attendance record has closed and the people count still
+ *   samples into it as the room empties (attendance-recorder isSampling):
+ *   that recorder saves its copy over the store's and writes attendance.csv.
+ * - `baptism`: a baptism session on it was started and not finished.
+ *
+ * Synchronous, so a caller can check it and take a hold with no await between.
+ */
+export function recordingOpen(serviceKey: string): RecordingOpen | null {
+  if (recorderHasOpen(serviceKey)) return "recording";
+  if (attendanceRecorder.isSampling() && attendanceRecorder.getCurrent()?.serviceKey === serviceKey) return "taper";
+  if (baptismTimerService.sessionOpenFor(serviceKey)) return "baptism";
+  return null;
 }
 
 /** The one definition of live, used by assertNotLive and GET /api/history/live. */

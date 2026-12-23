@@ -98,6 +98,12 @@ class BaptismTimerService {
     return this.state;
   }
 
+  /** A session on this service was started and not finished (nor reset). A
+   *  finished one is idle, though Undo can reopen it. */
+  sessionOpenFor(serviceKey: string): boolean {
+    return this.state.phase !== "idle" && this.state.serviceKey === serviceKey;
+  }
+
   /** finalize() broadcasts before addSession settles; flush so a reload on that push sees the session. */
   async listSessions(): Promise<BaptismSession[]> {
     await baptismStore.flush();

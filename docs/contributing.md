@@ -747,6 +747,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, and each subclass hands a base constructor, with every other reference listed) | `scanSource`, `SourceProgram`, `sourceFiles` |
 | `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
+| `main/services/history-edit.ts` | Is a service's recording open, so nothing may write over its records or raw files (an open record, the attendance taper, a baptism session not finished)? | `recordingOpen` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |

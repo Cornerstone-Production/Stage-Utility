@@ -139,7 +139,22 @@ decision, and it is one choice for the whole import:
 | **Replace mine** | discard the local copy of each and take the archive's |
 
 The choice applies only to services that actually differ, so the result matches the
-count shown. An import waits for a History edit or merge already in progress.
+count shown.
+
+**A service that is recording is left out.** An import writes nothing of a
+service whose recording is open on this machine, in any mode, a new service
+included: not its records, raw files or baptism sessions. Open means a recorder
+has its record open, the people count is still sampling it after it ended (the
+emptying-room taper, an hour by default), or a baptism session on it was
+started and not finished. The rest of the archive imports. The screen counts
+such services when the file is chosen, and again in the result; the result
+lists each with why (`leftOut`), and an `[archive]` line names it. Import the
+archive again once it has stopped. A service that starts recording while an
+import runs is left out the same way, unless the import had already begun
+writing it: its rows then wait for its raw files and are written after them
+(above).
+
+An import waits for a History edit or merge already in progress.
 While it runs, from the upload to the end, a History edit or merge, a Baptisms
 **Rebuild from raw**, or a second import, is refused at once with `409` "An archive import is running. Try again
 when it finishes." rather than waiting behind it.
@@ -205,8 +220,8 @@ for a source recorded under another metric, on a `[history-edit]` line.
 A record exported while its service was still recording arrives open. The import
 closes it as the server closes an orphan at startup: at the last moment its own
 stamps or an in-service people count show the service running, never at the time
-of the import. A service a recorder on this server is writing is left open. Each
-close is a `[history]` line.
+of the import. One a recorder on this server began writing after the import
+reached it is left open. Each close is a `[history]` line.
 
 History lists a service by its timeline or its attendance record, so a service that
 arrives with sound-level readings and neither is kept but does not appear there. The
