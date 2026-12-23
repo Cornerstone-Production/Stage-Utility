@@ -59,9 +59,10 @@ let leaving: Promise<WayOut> | null = null;
 
 /**
  * Run the way out. A second call while it runs (a signal during a restart's
- * way out) gets the same answer rather than a second run. A throw in any step
- * is caught, said and counted in `failed`, and rows not on disk are kept
- * whatever threw; exitAfterWayOut still exits if it rejects regardless.
+ * way out) gets the same answer rather than a second run. A throw in one of
+ * the archive's steps is said and counted in `failed`, one in another step is
+ * named in `unfinished`, and rows not on disk are kept whatever threw.
+ * exitAfterWayOut exits even if this rejects.
  */
 export function wayOut(): Promise<WayOut> {
   leaving ??= leave().finally(() => (leaving = null));
