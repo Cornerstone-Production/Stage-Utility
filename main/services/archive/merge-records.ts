@@ -8,7 +8,6 @@
 // stay: two boxes on one service overlap, so combining them would count the same
 // sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
-import { isDeepStrictEqual } from "node:util";
 import { cellsUnder } from "../csv.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
@@ -554,6 +553,7 @@ interface TimelineItem {
   itemId: string;
   sequence?: number;
   startedAt?: unknown;
+  endedAt?: unknown;
 }
 interface TimelineItemTimeEdit {
   itemId: string;
@@ -569,79 +569,33 @@ interface TimelineRecord {
 /** What a timeline merge produced, and what it could not keep. */
 export interface MergedTimelineRecord {
   record: TimelineRecord;
-  /** Corrections that should have applied and did not: their run did not
-   *  survive the merge, or they lost to a different correction for the run.
+  /** Corrections that should have applied and did not (MergedRuns.notApplied).
    *  Returned rather than dropped in silence — they are the operator's work, and
-   *  the import reports them. A correction that was superseded on its own side,
-   *  or is the same one the local run already carries, is not in it. */
+   *  the import reports them. */
   droppedItemTimeEdits: TimelineItemTimeEdit[];
 }
 
 /**
- * Union two timelines, and carry BOTH sides' item time corrections.
- *
- * Corrections are bound to item objects before the run union and re-keyed after
- * it; a correction whose run lost the clash is returned, not dropped.
+ * Union two timelines, and carry BOTH sides' item time corrections, by the
+ * same rules as History's merge (mergeRunsKeepingCorrections): this box keeps
+ * its runs and its corrections, and the archive's correction of a run both
+ * recorded comes across when this box has none, the runs are the same moment,
+ * and it fits this box's run.
  */
 export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: TimelineRecord): MergedTimelineRecord {
   // Copies, as mergeSplRecord: the runs are renumbered in place.
   const mine = structuredClone(theMine);
   const theirs = structuredClone(theTheirs);
-  const bound = new Map<TimelineItem, TimelineItemTimeEdit>();
-  const itemOf = new Map<TimelineItemTimeEdit, TimelineItem>();
-  const bind = (rec: TimelineRecord) => {
-    for (const edit of rec.itemTimeEdits ?? []) {
-      const item = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      // Two corrections for one run cannot both apply; the last wins, as
-      // overlaidTimeline does, rather than the first silently shadowing it.
-      if (item) {
-        bound.set(item, edit);
-        itemOf.set(edit, item);
-      }
-    }
-  };
-  bind(mine);
-  bind(theirs);
-
-  // Their run that lost the union, and the local run that stands for it.
-  const standsFor = pairRuns(mine.items ?? [], theirs.items ?? []);
-
-  const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
-
-  const kept: TimelineItemTimeEdit[] = [];
-  const carried = new Set<TimelineItemTimeEdit>();
-  for (const item of merged) {
-    const edit = bound.get(item);
-    if (!edit) continue;
-    carried.add(edit);
-    kept.push({ ...edit, itemId: item.itemId, sequence: item.sequence ?? edit.sequence });
-  }
-  // Dropped is a correction that should have applied and did not: its run is
-  // gone, or it lost to a different correction for the run. Not dropped: one a
-  // later correction for the same run on its own side superseded, or one the
-  // local side already carries, the same correction, for the run that stands for
-  // theirs (re-importing this box's own archive).
-  const sameCorrection = (a: TimelineItemTimeEdit, b: TimelineItemTimeEdit) =>
-    isDeepStrictEqual({ ...a, itemId: "", sequence: 0 }, { ...b, itemId: "", sequence: 0 });
-  const dropped = [...(mine.itemTimeEdits ?? []), ...(theirs.itemTimeEdits ?? [])].filter((e) => {
-    if (carried.has(e)) return false;
-    const item = itemOf.get(e);
-    if (!item) return true; // no run on its own side
-    if (bound.get(item) !== e) return false; // superseded
-    const local = standsFor.get(item);
-    const localEdit = local && bound.get(local);
-    return !(localEdit && carried.has(localEdit) && sameCorrection(e, localEdit));
-  });
-
+  const merged = mergeRunsKeepingCorrections(mine, theirs);
   const record: TimelineRecord = {
     // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
     // incoming array wholesale and by value.
     ...fillMissingFields(mine, theirs, ["items", "itemTimeEdits"]),
-    items: merged,
+    items: merged.items,
   };
-  if (kept.length) record.itemTimeEdits = kept;
+  if (merged.edits.length) record.itemTimeEdits = merged.edits;
   else delete record.itemTimeEdits;
-  return { record, droppedItemTimeEdits: dropped };
+  return { record, droppedItemTimeEdits: merged.notApplied };
 }
 
 /**

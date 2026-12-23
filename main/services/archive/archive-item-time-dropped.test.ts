@@ -87,3 +87,69 @@ test("a correction whose run exists on neither side is reported dropped", async 
   assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
   assert.ok(droppedLines(lines)[0]!.includes("(song#7)"), lines.join("\n"));
 });
+
+// ── A correction only the archive has ──
+
+type Run = { itemId: string; sequence: number; title: string; startedAt: string; endedAt: string };
+const run = (itemId: string, sequence: number, from: string, to: string): Run => ({ itemId, sequence, title: itemId, startedAt: at(from), endedAt: at(to) });
+type AnyEdit = { itemId: string; sequence: number; startedAt?: string; endedAt?: string; editedAt: string };
+
+async function importRuns(key: string, theirs: { items: Run[]; edits: AnyEdit[] }, mine: { items: Run[]; edits: AnyEdit[] }) {
+  await serviceTimelineStore.upsert({ ...timeline(key, [], "Plan"), items: theirs.items, itemTimeEdits: theirs.edits } as never);
+  const zip = await buildArchive();
+  await serviceTimelineStore.upsert({ ...timeline(key, [], "Edited here"), items: mine.items, itemTimeEdits: mine.edits } as never);
+  return importArchive(zip, { mode: "merge" });
+}
+
+test("a correction only the archive has, of a run this box recorded at the same moment, is kept and not reported", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:onesided";
+  const res = await importRuns(
+    key,
+    { items: [run("song", 0, "09:10", "09:30")], edits: [{ itemId: "song", sequence: 0, endedAt: at("09:25"), editedAt: "theirs" }] },
+    { items: [run("song", 0, "09:10", "09:30")], edits: [] },
+  );
+  assert.deepEqual(res.merged, [key], "precondition: the import merged this service");
+  assert.deepEqual((await serviceTimelineStore.get(key))!.itemTimeEdits?.map((e) => e.endedAt), [at("09:25")]);
+  assert.deepEqual(res.itemTimeEditsDropped, []);
+  assert.deepEqual(droppedLines(lines), []);
+});
+
+test("the same correction made on two machines at different moments is one copy, and nothing is reported", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:twice";
+  const res = await importRuns(
+    key,
+    { items: [run("song", 0, "09:10", "09:30")], edits: [{ itemId: "song", sequence: 0, endedAt: at("09:25"), editedAt: "2026-11-09T10:00:00.000Z" }] },
+    { items: [run("song", 0, "09:10", "09:30")], edits: [{ itemId: "song", sequence: 0, endedAt: at("09:25"), editedAt: "2026-11-08T12:00:00.000Z" }] },
+  );
+  assert.deepEqual((await serviceTimelineStore.get(key))!.itemTimeEdits, [{ itemId: "song", sequence: 0, endedAt: at("09:25"), editedAt: "2026-11-08T12:00:00.000Z" }]);
+  assert.deepEqual(res.itemTimeEditsDropped, []);
+  assert.deepEqual(droppedLines(lines), []);
+});
+
+test("the archive's correction of a reprise this box recorded only as the item's first run is not carried, and is reported", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:reprise";
+  const res = await importRuns(
+    key,
+    { items: [run("song", 0, "09:40", "09:45")], edits: [{ itemId: "song", sequence: 0, endedAt: at("09:44"), editedAt: "theirs" }] },
+    { items: [run("song", 0, "09:10", "09:15")], edits: [] },
+  );
+  assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined, "this box's Song keeps its own times");
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"] }]);
+  assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
+});
+
+test("the archive's correction that would leave this box's run ending before it starts is not carried, and is reported", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:inverted";
+  const res = await importRuns(
+    key,
+    { items: [run("song", 0, "09:12", "09:40")], edits: [{ itemId: "song", sequence: 0, startedAt: at("09:35"), editedAt: "theirs" }] },
+    { items: [run("song", 0, "09:10", "09:30")], edits: [] },
+  );
+  assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined);
+  assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"] }]);
+  assert.equal(droppedLines(lines).length, 1, lines.join("\n"));
+});

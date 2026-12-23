@@ -225,8 +225,33 @@ test("a different correction for the same run on each side: theirs loses and is 
   assert.deepEqual(r.droppedItemTimeEdits, [fix(END2, "theirs")]);
 });
 
-test("a correction for a run only the other side has, with none of this box's own, is still reported", () => {
+test("a correction only the other side has, of a run both recorded at the same moment, is kept and not reported", () => {
   const r = mergeTimelineRecord({ items: song() }, { items: song(), itemTimeEdits: [fix(END1, "theirs")] });
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END1, "theirs")]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("the same correction made at different moments on the two sides is one copy, and not reported", () => {
+  const r = mergeTimelineRecord({ items: song(), itemTimeEdits: [fix(END1, "mine")] }, { items: song(), itemTimeEdits: [fix(END1, "theirs")] });
+  assert.deepEqual(r.record.itemTimeEdits, [fix(END1, "mine")]);
+  assert.deepEqual(r.droppedItemTimeEdits, []);
+});
+
+test("their correction of a run recorded at another moment than this box's nth run is reported, not carried", () => {
+  // Their only Song is the reprise; this box's only Song is the first one.
+  const r = mergeTimelineRecord(
+    { items: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:10:00.000Z", endedAt: "2026-09-17T20:15:00.000Z" }] },
+    { items: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:40:00.000Z", endedAt: "2026-09-17T20:45:00.000Z" }], itemTimeEdits: [fix("2026-09-17T20:44:00.000Z", "theirs")] },
+  );
+  assert.equal(r.record.itemTimeEdits, undefined);
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#0"]);
+});
+
+test("their correction that would leave this box's run ending before it starts is reported, not carried", () => {
+  const r = mergeTimelineRecord(
+    { items: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:10:00.000Z", endedAt: "2026-09-17T20:30:00.000Z" }] },
+    { items: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:12:00.000Z", endedAt: "2026-09-17T20:40:00.000Z" }], itemTimeEdits: [{ itemId: "song", sequence: 0, startedAt: "2026-09-17T20:35:00.000Z", editedAt: "theirs" }] },
+  );
   assert.equal(r.record.itemTimeEdits, undefined);
   assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#0"]);
 });
@@ -316,7 +341,7 @@ test("a correction lands on the run the union keeps for it (generated pairs)", (
   let seed = 20261223;
   const rnd = (n: number) => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed % n;
+    return Math.floor((seed / 0x80000000) * n); // the high bits: an LCG's low bits cycle
   };
   let carried = 0;
   for (let n = 0; n < 1000; n++) {

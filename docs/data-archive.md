@@ -232,6 +232,14 @@ archive sample that is not a reading is left out. The import logs an
 `[archive]` line for each of these. Records imported before this alignment
 existed are left as they are.
 
+An item time correction comes across with its run. The archive's correction of
+a run this machine also recorded is kept when this machine has none, by the
+rule History's **Merge** uses (see
+[Editing a recording in History](#editing-a-recording-in-history)); when both
+have one, the same times are kept once and different ones keep this machine's.
+The import names each correction it did not apply in its result and on an
+`[archive]` line.
+
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines
 watching one service overlap almost entirely. The raw samples are merged, so the
