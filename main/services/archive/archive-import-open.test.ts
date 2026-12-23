@@ -651,6 +651,32 @@ test("an import whose only news is baptism sessions adds them in every mode, and
   }
 });
 
+test("an import that adds baptism sessions says so on one [archive] line, with those it left out", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error", "info");
+  const live = await tick(nextPlan());
+  release(t, live.key);
+  const closedKey = "st1:pSessionsLog:t1";
+  await splHistoryStore.upsert(closedSpl(closedKey, OTHER_DATE, "Closed") as never);
+  const closed = { key: closedKey, date: OTHER_DATE };
+  await baptismStore.addSession(sessionOf(closed, "b-log-1"));
+  await baptismStore.addSession({ ...(sessionOf(closed, "b-log-2") as object), startedAt: `${OTHER_DATE}T09:40:00.000Z` } as never);
+  const zip = await archiveLive(live, recorded(), ["b-log-open"]);
+  await baptismStore.deleteSession("b-log-1");
+  await baptismStore.deleteSession("b-log-2");
+  const sessionLines = () => lines.filter((l) => l.includes("baptism session(s)"));
+
+  await importAs(zip);
+  assert.deepEqual(sessionLines(), [
+    "[archive] import: added 2 baptism session(s) of 1 service(s); left out 1 of services whose recording is open (each named above).",
+  ]);
+  // Nothing new the second time: no line.
+  lines.length = 0;
+  await importAs(zip);
+  assert.deepEqual(sessionLines(), []);
+  await baptismStore.deleteSession("b-log-1");
+  await baptismStore.deleteSession("b-log-2");
+});
+
 // ── A taper that ends between the two reads ──
 
 test("a taper that ends between the check and the read of its times is imported as a closed service, not a failed import", async (t) => {

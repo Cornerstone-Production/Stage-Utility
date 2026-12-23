@@ -1034,9 +1034,17 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // addSessions once: addSession re-applies the cap per call.
   // A left-out service's sessions are left out with it, and a stopped one's
   // come with the retry that writes its records.
-  const baptismSessionsAdded = await baptismStore.addSessions(
-    freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? "")),
-  );
+  const sessionsToAdd = freshSessions.filter((x) => !leftOut.has(x.serviceKey ?? "") && !stoppedKeys.has(x.serviceKey ?? ""));
+  const baptismSessionsAdded = await baptismStore.addSessions(sessionsToAdd);
+  // One line per import: the services left out are each named above, with why.
+  const sessionsLeftOut = [...leftOut.values()].reduce((n, o) => n + o.newBaptismSessions, 0);
+  if (baptismSessionsAdded > 0) {
+    const ofServices = new Set(sessionsToAdd.map((x) => x.serviceKey ?? "")).size;
+    console.log(
+      `[archive] import: added ${scrub(baptismSessionsAdded)} baptism session(s) of ${scrub(ofServices)} service(s)` +
+        (sessionsLeftOut > 0 ? `; left out ${scrub(sessionsLeftOut)} of services whose recording is open (each named above).` : "."),
+    );
+  }
 
   // The boot repair ran before these records were here. Its failure is
   // returned, not thrown: the import itself has landed.

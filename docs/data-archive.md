@@ -179,7 +179,8 @@ such services when the file is chosen, and again in the result, saying why in
 plain words (for the taper, when the service ended and when the count stops),
 and leaves their baptism sessions out of the count it would add; the result
 lists each with why (`leftOut`), and an `[archive]` line names it and says the
-same. Import the archive again once it has stopped. A service that starts recording while an
+same. One more `[archive]` line counts the baptism sessions an import added, and
+those it left out with such a service. Import the archive again once it has stopped. A service that starts recording while an
 import runs is left out the same way, unless the import had already begun
 writing it: its rows then wait for its raw files and are written after them
 (above).
