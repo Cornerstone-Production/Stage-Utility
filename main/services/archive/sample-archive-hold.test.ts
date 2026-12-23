@@ -658,3 +658,71 @@ test("a kept file for a folder that is there and one that is gone sets aside onl
   assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
   await fsp.rm(aside);
 });
+
+// A cell with a comma, a quote and a line break goes through the spill and the
+// replay as the file would hold it, written once, and found on disk the second time.
+test("a cell with a comma, a quote and a line break is written once from a kept file", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-quoted";
+  await fsp.mkdir(serviceDirPath(K, DATE), { recursive: true });
+  const detail = 'Lights, "warm"\nthen up';
+  await keptThroughRefusingDisk(() => sampleArchive.recordEvent(ctxOf(K), "automation", "rule", detail));
+  const spill = await fsp.readFile(keptFile(), "utf8");
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  await fsp.writeFile(keptFile(), spill); // a start cut short: the same file again
+  const again = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  const rows = parseRows(await fsp.readFile(path.join(serviceDirPath(K, DATE), "events.csv"), "utf8")).slice(1);
+  assert.deepEqual([r.recovered, again.recovered, again.alreadyOnDisk], [1, 0, 1], lines.join("\n"));
+  assert.deepEqual(rows.map((row) => row[3]), [detail]);
+});
+
+// A row that cannot be written now and one for a gone folder in one file: the
+// whole file stays for the next start, which tries the first again; the gone
+// folder's row is said, and set aside once nothing else is left to try.
+test("a kept file with a row that cannot be written and one for a gone folder is kept whole", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const FAIL = "kept-both-fail";
+  const GONE = "kept-both-gone";
+  await seed(FAIL, []);
+  const line = (key: string, n: number) => keptLine(key, n).replace(/\}\n$/, ',"folderExisted":true}\n');
+  const text = line(FAIL, 1) + line(GONE, 2);
+  await fsp.writeFile(keptFile(), text);
+  const real = fsp.appendFile;
+  (fsp as any).appendFile = async () => {
+    throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await sampleArchive.recoverExitRows();
+  } finally {
+    (fsp as any).appendFile = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([r.recovered, r.failed, r.folderGone, r.keptAs], [0, 1, 1, null], lines.join("\n"));
+  assert.equal(await fsp.readFile(keptFile(), "utf8"), text, "the file was not kept whole for the next start");
+  assert.match(lines.join("\n"), /2026-09-13_kept-both-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there/);
+  const next = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([next.recovered, next.folderGone], [1, 1]);
+  assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!), "utf8"), line(GONE, 2));
+  await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, next.keptAs!));
+});
+
+// One service's rows from two exits: kept once while its folder was there, and
+// once before it was ever made. With the folder gone now, the first is set
+// aside and the second makes the folder and is written.
+test("one service's kept rows, some kept with its folder there and some before it was made", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-mixed-flag";
+  const was = (n: number) => keptLine(K, n).replace(/\}\n$/, ',"folderExisted":true}\n');
+  await fsp.writeFile(keptFile(), was(1) + keptLine(K, 2));
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.folderGone], [1, 1], lines.join("\n"));
+  assert.deepEqual(await values(K), ["2"]);
+  assert.equal(await fsp.readFile(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!), "utf8"), was(1));
+  await fsp.rm(path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!));
+});
