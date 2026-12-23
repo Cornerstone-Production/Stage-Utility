@@ -165,3 +165,61 @@ test("a failed write and a stopped import together each say their own", async ()
   assert.match(text, /Import finished, but 1 raw sample file could not be written \(no space left on the disk\)\. The services are here; their samples are not\. Check disk space/);
   assert.match(text, /1 other raw sample file was not imported: the disk was too slow to answer, so the import stopped\. Nothing recorded was lost; import the archive again to bring it in\./);
 });
+
+// A service recording now is left out of an import whole (recordingOpen in
+// history-edit.ts). The panel says so before the press, counting only what the
+// chosen mode would have written, and after it, naming the reason.
+const OPEN_PLAN = {
+  ...PLAN,
+  newServices: [{ serviceKey: "c", serviceDate: "2026-01-18", label: "Evening" }],
+  openServices: [
+    { serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "recording" },
+    { serviceKey: "c", serviceDate: "2026-01-18", label: "Evening", reason: "baptism" },
+  ],
+};
+
+function stubWith(plan: unknown, outcome: unknown) {
+  fetchStub.restore();
+  fetchStub = stubFetchWithLog((url, init) => {
+    if (url === "/api/archive/inspect") return ok(plan);
+    if (url === "/api/archive/import") {
+      imports.push(new Headers(init?.headers).get("X-Archive-Mode") ?? "");
+      return ok(outcome);
+    }
+    return ok({});
+  });
+}
+
+test("before the import, the services recording now are counted as left out, and not as added or replaced", async () => {
+  stubWith(OPEN_PLAN, { added: [], merged: [], replaced: ["b"], gapsRepaired: [], gapRepairFailed: null, leftOut: [] });
+  await pickFile();
+  let text = document.body.textContent ?? "";
+  // Keep mine: only the new one would have been written.
+  assert.match(text, /1 service has a baptism session running and would be left out; import again after the session is finished\./);
+  assert.doesNotMatch(text, /recording right now/);
+  assert.doesNotMatch(text, /would be added|No services in that file are new/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Replace mine" }));
+  text = document.body.textContent ?? "";
+  assert.match(text, /1 service is recording right now and would be left out; import again after it ends\./);
+  fireEvent.click(screen.getByRole("button", { name: "Replace 1" }));
+  await settle();
+  text = document.body.textContent ?? "";
+  assert.match(text, /recorded copy of 2026-01-11 \(items/, "the confirm did not name only the service it replaces");
+  assert.doesNotMatch(text, /recorded copy of 2026-01-04/);
+});
+
+test("after the import, a service left out because it is recording is named with when to import again", async () => {
+  stubWith(PLAN, {
+    added: [],
+    merged: [],
+    replaced: [],
+    gapsRepaired: [],
+    gapRepairFailed: null,
+    leftOut: [{ serviceKey: "a", serviceDate: "2026-01-04", label: "Morning", reason: "recording" }],
+  });
+  await mergeAll();
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Import done\. Left out 1 service that is recording right now; import again after it ends\./);
+  assert.doesNotMatch(text, /Nothing changed/);
+});

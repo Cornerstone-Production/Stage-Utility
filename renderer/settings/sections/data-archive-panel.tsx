@@ -41,19 +41,30 @@ interface ServiceMeta {
  *  Keeping what this machine has is always the default. */
 type Choice = "skip" | "merge" | "replace";
 
+/** A service an import leaves out whole because its recording is open
+ *  (recordingOpen in history-edit.ts). */
+interface LeftOut extends ServiceMeta {
+  reason: "recording" | "taper" | "baptism";
+}
+
 interface ImportPlan {
   newServices: ServiceMeta[];
   identicalServices: ServiceMeta[];
   differingServices: ServiceMeta[];
+  /** New or differing services recording now: the new ones are left out in
+   *  any mode, the differing ones under Merge or Replace mine. */
+  openServices?: LeftOut[];
   newBaptismSessions: number;
 }
 
 /** What the import route answers: the services it touched, any raw sample
  *  file it could not write, and what became of their boot-close gaps. */
 interface ImportOutcome {
-  added: ServiceMeta[];
-  merged: ServiceMeta[];
-  replaced: ServiceMeta[];
+  added: string[];
+  merged: string[];
+  replaced: string[];
+  /** Left out whole because their recording is open. */
+  leftOut?: LeftOut[];
   /** `stopped`: left out because the import stopped, not a failed write. */
   rawFilesFailed?: { file: string; reason: string; stopped?: true }[];
   /** Records written as they came although their fields are not what the
@@ -94,6 +105,41 @@ function summarise(services: ServiceMeta[]): string {
   return rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.join(", ");
 }
 
+/** Why a service was left out, as "1 service is …" / "2 services are …" goes
+ *  on, and when importing again brings it in. */
+const LEFT_OUT: Record<LeftOut["reason"], { one: string; many: string; after: [string, string] }> = {
+  recording: { one: "is recording right now", many: "are recording right now", after: ["it ends", "they end"] },
+  taper: {
+    one: "is still counting people after it ended",
+    many: "are still counting people after they ended",
+    after: ["the count stops", "the count stops"],
+  },
+  baptism: {
+    one: "has a baptism session running",
+    many: "have a baptism session running",
+    after: ["the session is finished", "the sessions are finished"],
+  },
+};
+
+/** One sentence per reason: "Left out 1 service that is recording right now;
+ *  import again after it ends." or, before the import, "1 service is
+ *  recording right now and would be left out; …". */
+function leftOutText(services: LeftOut[], when: "done" | "would"): string {
+  return (Object.keys(LEFT_OUT) as LeftOut["reason"][])
+    .map((reason) => {
+      const n = services.filter((s) => s.reason === reason).length;
+      if (n === 0) return "";
+      const why = LEFT_OUT[reason];
+      const state = n === 1 ? why.one : why.many;
+      const again = `import again after ${why.after[n === 1 ? 0 : 1]}.`;
+      return when === "done"
+        ? `Left out ${plural(n, "service")} that ${state}; ${again}`
+        : `${plural(n, "service")} ${state} and would be left out; ${again}`;
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function DataArchivePanel() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{ file: File; plan: ImportPlan } | null>(null);
@@ -127,12 +173,12 @@ export function DataArchivePanel() {
 
   async function runImport() {
     if (!pending) return;
-    if (choice === "replace" && pending.plan.differingServices.length > 0) {
-      const n = pending.plan.differingServices.length;
+    if (choice === "replace" && replacing.length > 0) {
+      const n = replacing.length;
       const ok = await confirm({
         title: `Replace ${plural(n, "service")} on this machine?`,
         message:
-          `This discards this machine's recorded copy of ${summarise(pending.plan.differingServices)} ` +
+          `This discards this machine's recorded copy of ${summarise(replacing)} ` +
           `(items and samples included) and takes the archive's instead. It cannot be undone.`,
         confirmLabel: "Replace",
         destructive: true,
@@ -171,6 +217,10 @@ export function DataArchivePanel() {
         splOnly > 0
           ? ` ${plural(splOnly, "service has", "services have")} only sound-level readings, so ${splOnly === 1 ? "it" : "they"} won't appear in History.`
           : "";
+      // A service recording now was left out whole; importing again once it
+      // has stopped brings it in. Said on every outcome, as the stop is.
+      const leftOut = body.leftOut ?? [];
+      const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
       if (failed.length > 0) {
         toast.error(
           `Import finished, but ${plural(failed.length, "raw sample file")} could not be written ` +
@@ -178,6 +228,7 @@ export function DataArchivePanel() {
             `then import again — keep the file.` +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
+            leftOutNote +
             splNote,
         );
       } else if (stopped > 0) {
@@ -185,21 +236,24 @@ export function DataArchivePanel() {
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but` +
             stopNote +
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
+            leftOutNote +
             splNote,
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
-            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + splNote,
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote,
         );
       } else if (body.recordsFlagged?.length) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
-            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + splNote,
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote,
         );
+      } else if (leftOut.length > 0) {
+        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote);
       } else {
         toast.success(
           (parts.length === 0
@@ -218,10 +272,17 @@ export function DataArchivePanel() {
   }
 
   const text = settingText("data-archive");
-  const fresh = pending?.plan.newServices.length ?? 0;
+  // A service recording now is left out: a new one in any mode, a differing
+  // one when the choice would write it. Not counted as added or changed.
+  const open = pending?.plan.openServices ?? [];
+  const isOpen = (s: ServiceMeta) => open.some((o) => o.serviceKey === s.serviceKey);
+  const fresh = pending?.plan.newServices.filter((s) => !isOpen(s)).length ?? 0;
   const identical = pending?.plan.identicalServices.length ?? 0;
   const differing = pending?.plan.differingServices ?? [];
-  const affected = choice === "skip" ? 0 : differing.length;
+  const replacing = differing.filter((s) => !isOpen(s));
+  const affected = choice === "skip" ? 0 : replacing.length;
+  const newKeys = new Set(pending?.plan.newServices.map((s) => s.serviceKey));
+  const leftOutNow = open.filter((o) => newKeys.has(o.serviceKey) || choice !== "skip");
   const willChange = fresh + affected;
 
   return (
@@ -259,11 +320,15 @@ export function DataArchivePanel() {
               <span className="text-caption2 text-gray-9">
                 {fresh > 0
                   ? `${plural(fresh, "service")} would be added.`
-                  : "No services in that file are new to this machine."}
+                  : newKeys.size === 0 && "No services in that file are new to this machine."}
                 {identical > 0 && ` ${plural(identical, "service")} already here and unchanged.`}
                 {pending.plan.newBaptismSessions > 0 &&
                   ` ${plural(pending.plan.newBaptismSessions, "baptism session")} would be added.`}
               </span>
+
+              {leftOutNow.length > 0 && (
+                <span className="text-caption2 text-amber-11">{leftOutText(leftOutNow, "would")}</span>
+              )}
 
               {/* The only case worth a decision: here already, but the two copies
                   disagree. One choice covers all of them — a control per service is
