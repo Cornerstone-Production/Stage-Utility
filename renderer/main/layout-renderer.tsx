@@ -312,6 +312,9 @@ function panelBody(
   return (panelH) => body(panelH || fallbackH, panelH || fallbackH, "panel");
 }
 
+const flexV = (v: string | undefined) => (v === "top" ? "flex-start" : v === "bottom" ? "flex-end" : "center");
+const flexH = (a: string | undefined) => (a === "left" ? "flex-start" : a === "right" ? "flex-end" : "center");
+
 /**
  * Box-level CSS (position handled by caller): background, border, radius, and
  * flex alignment derived from text/vertical alignment.
@@ -328,9 +331,8 @@ export function boxStyle(o: LayoutObject, H: number): CSSProperties {
   const css: CSSProperties = {
     display: "flex",
     flexDirection: "column",
-    justifyContent: s.vAlign === "top" ? "flex-start" : s.vAlign === "bottom" ? "flex-end" : "center",
-    alignItems:
-      s.textAlign === "left" ? "flex-start" : s.textAlign === "right" ? "flex-end" : "center",
+    justifyContent: flexV(s.vAlign),
+    alignItems: flexH(s.textAlign),
     overflow: "hidden",
     // Border draws inside the box so it never changes the object's footprint.
     boxSizing: "border-box",
@@ -353,8 +355,7 @@ export function boxStyle(o: LayoutObject, H: number): CSSProperties {
   // objects that do NOT use it. Every readout ignored the pad's top and bottom
   // rows entirely — three of the nine cells did anything at all.
   if (s.vAlign) {
-    (css as Record<string, unknown>)["--readout-v-align"] =
-      s.vAlign === "top" ? "flex-start" : s.vAlign === "bottom" ? "flex-end" : "center";
+    (css as Record<string, unknown>)["--readout-v-align"] = flexV(s.vAlign);
   }
   if (s.cornerRadius != null) css.borderRadius = `${s.cornerRadius * H}px`;
   // Clamp so a stray/legacy width can't swell into a solid fill.
@@ -577,12 +578,6 @@ const FIT_MAX_GROWTH = 3;
 /** How far it may shrink: small, never invisible. */
 const FIT_MIN_GROWTH = 0.3;
 
-/** Render one object's inner content (the positioned box wraps this). */
-// Format a signed pacing delta — over plan reads "+M:SS", under reads "−M:SS".
-function fmtSignedDuration(sec: number): string {
-  return formatSignedHms(sec, { days: true });
-}
-
 // 0–5 RF bars as filled/empty blocks, for the wireless-channel tile.
 export function rfBarsGlyph(bars: number): string {
   const n = clamp(Math.round(bars), 0, 5);
@@ -630,8 +625,8 @@ function FitText({ text, ts, vAlign }: { text: string; ts: CSSProperties; vAlign
       return baseLines === 1 && lines === 1;
     },
   });
-  const justify = vAlign === "top" ? "flex-start" : vAlign === "bottom" ? "flex-end" : "center";
-  const align = ts.textAlign === "left" ? "flex-start" : ts.textAlign === "right" ? "flex-end" : "center";
+  const justify = flexV(vAlign);
+  const align = flexH(ts.textAlign);
   return (
     <div ref={wrapRef} style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", justifyContent: justify, alignItems: align, overflow: "hidden" }}>
       <span ref={contentRef} style={{ ...ts, width: undefined, maxWidth: "100%", display: "inline-block", fontSize: `${value}px` }}>{text}</span>
@@ -654,7 +649,7 @@ function FitText({ text, ts, vAlign }: { text: string; ts: CSSProperties; vAlign
  */
 function Captioned({ caption, ts, children }: { caption?: string | null; ts: CSSProperties; children: ReactNode }) {
   if (!caption) return <>{children}</>;
-  const align = ts.textAlign === "left" ? "flex-start" : ts.textAlign === "right" ? "flex-end" : "center";
+  const align = flexH(ts.textAlign);
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", justifyContent: "center", alignItems: align, overflow: "hidden", minHeight: 0 }}>
       <span
@@ -791,6 +786,7 @@ function proFor(
     : { pro: ctx.propresenter, known: ctx.propresenterKnown };
 }
 
+/** Render one object's inner content (the positioned box wraps this). */
 function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
   // An object saved as one of the four widgets the Timer replaced reads as the
   // Timer from here on, so no arm below draws them and none can drift.
@@ -1104,7 +1100,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       }
 
       if (deltaSec == null) return nothingToSay();
-      const text = !behind && !ahead ? "0:00" : fmtSignedDuration(deltaSec);
+      const text = !behind && !ahead ? "0:00" : formatSignedHms(deltaSec, { days: true });
       // "behind" / "ahead" moves to the sub-line. It was an inline 0.6em span
       // riding on the number, which is the composition the idiom replaces: a
       // qualifier belongs under the value, not welded to the end of it.
@@ -1596,8 +1592,8 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // left the moment the fleet went dark — which is the moment it is being
       // looked at.
       if (ch.length === 0) return <Readout value="—" dim align={o.style?.textAlign} />;
-      const online = ch.filter((d) => d.online).length;
       const live = ch.filter((d) => d.online);
+      const online = live.length;
       const batteries = live.filter((d) => d.battery != null).map((d) => d.battery as number);
       const lowest = batteries.length ? Math.min(...batteries) : null;
       // The pack that runs out FIRST is the one that decides whether anybody has
@@ -1885,28 +1881,28 @@ function PeopleGraph({
   history,
   metric,
   config,
-  markers = [],
-  showTooltip = true,
-  toggle = null,
+  markers,
+  showTooltip,
+  toggle,
   ts,
   H,
-  serviceStartedAt = null,
-  serviceEndedAt = null,
-  unread = false,
+  serviceStartedAt,
+  serviceEndedAt,
+  unread,
 }: {
   history: PeopleHistoryPoint[];
   metric: "attendance" | "occupancy";
   config: Extract<LayoutObjectConfig, { type: "people-graph" }>;
-  markers?: { t: string; label: string }[];
-  showTooltip?: boolean;
-  toggle?: { mode: "live" | "recorded"; onToggle: () => void } | null;
+  markers: { t: string; label: string }[];
+  showTooltip: boolean;
+  toggle: { mode: "live" | "recorded"; onToggle: () => void } | null;
   ts: CSSProperties;
   H: number;
   /** Service-proper window (recorded mode) — dims the arrival ramp / emptying-room taper. */
-  serviceStartedAt?: string | null;
-  serviceEndedAt?: string | null;
+  serviceStartedAt: string | null;
+  serviceEndedAt: string | null;
   /** The recorded curve could not be read, which is not a service with none. */
-  unread?: boolean;
+  unread: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -3505,7 +3501,7 @@ export function LayoutRenderer({
   // with the window instead of the design canvas.
   // A console responds to the window; a display honours its design exactly. An
   // explicit fit on the layout wins over both.
-  const fit = fitFor({ surface } as View, canvas.fit);
+  const fit = fitFor({ surface }, canvas.fit);
   const responsive = fit === "responsive";
   const H = responsive ? dims.h || canvas.height : canvas.height;
   // Placements are computed once per render, from the live viewport. Absent when
