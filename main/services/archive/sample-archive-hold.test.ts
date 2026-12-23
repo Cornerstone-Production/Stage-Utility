@@ -242,6 +242,10 @@ for (const [where, fn, file] of [
   ["replacing the target's file", "rename", "tgt"],
   ["removing the merged-away folder", "rm", "srcDir"],
 ] as const) {
+  // Only the wait for the merge to let go is shortened. The writes are slow
+  // (80 ms each) and the event loop stalls once while they run, as on a loaded
+  // CI runner: a way out that stopped waiting while rows were still landing,
+  // or judged them by a timer, fails here on the rows on disk.
   test(`on the way out, a merge ${where} leaves no row it held unwritten`, async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     const savedExit = { ...exitLimits };
@@ -250,6 +254,7 @@ for (const [where, fn, file] of [
     const A = `exit-${fn}-src`, T = `exit-${fn}-tgt`;
     await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
     await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
+    slowWrites(t, 80, 300);
     const target =
       file === "src" ? path.join(serviceDirPath(A, DATE), "attendance.csv")
       : file === "tgt" ? path.join(serviceDirPath(T, DATE), "attendance.csv")
@@ -342,7 +347,31 @@ function wrapAppend(t: { after: (fn: () => void) => void }, wrap: (real: typeof 
 }
 
 /** Block the event loop for `ms`, as a busy server can. */
-const stallLoop = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function stallLoop(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Every appendFile and writeFile takes `ms` more, and the first stalls the event loop for `stallMs` once it is under way. */
+function slowWrites(t: { after: (fn: () => void) => void }, ms: number, stallMs: number) {
+  let stalled = false;
+  for (const name of ["appendFile", "writeFile"] as const) {
+    const real = fsp[name] as (...args: unknown[]) => Promise<void>;
+    (fsp as any)[name] = async (...args: unknown[]) => {
+      await wait(ms);
+      const write = real(...args);
+      if (!stalled) {
+        stalled = true;
+        stallLoop(stallMs);
+      }
+      return write;
+    };
+    t.after(() => {
+      (fsp as any)[name] = real;
+      syncBuiltinESMExports();
+    });
+  }
+  syncBuiltinESMExports();
+}
 
 // The event loop was busy past the write limit while the writes finished: a
 // timer then runs before the writes' own callbacks, and the way out once said
