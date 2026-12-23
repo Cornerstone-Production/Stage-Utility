@@ -156,7 +156,12 @@ and one kept, the kept one is not written. A row that
 cannot be written yet leaves the file for the start after; a line that does not
 read (a write the exit cut off) leaves it renamed
 `archive-exit-rows.unreadable-<time>.jsonl`, never deleted, with an `[archive]`
-line naming it. The file is not part of the archive, so an archive export taken
+line naming it. A row for a service whose folder was there when the row was
+kept and is gone by the next start (merged away or deleted since) is not
+written, so the folder is not made again; the file is renamed
+`archive-exit-rows.no-folder-<time>.jsonl` and a line names the folder. A
+service whose folder was never made, because its first rows were the ones
+kept, has it made. The file is not part of the archive, so an archive export taken
 while it is still waiting does not have those rows. Keeping them is the last
 thing before the exit: if the disk refuses that write too, a line says the rows
 are lost; on a disk that hangs rather than refusing, that write hangs as the

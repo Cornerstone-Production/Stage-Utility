@@ -8,12 +8,13 @@
 // lets go. See docs/data-archive.md.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { BaptismRawFields } from "../../types/stage.js";
 import { errnoCode, errorMessage, isNotFound } from "../errors.js";
+import { fileExists } from "../file-exists.js";
 import { parseJson } from "../parse-json.js";
 import { isRecord } from "../../types/is-record.js";
 import { scrub, scrubCause } from "../scrub.js";
@@ -113,6 +114,8 @@ interface KeptRow {
   base: string;
   headers: string[];
   row: string[];
+  /** Its service's folder was on disk when it was kept. A folder gone by the next start was merged away or deleted, and is not made again. */
+  folderExisted: boolean;
 }
 
 /** What recoverExitRows did. */
@@ -123,6 +126,8 @@ export interface ExitRowsRecovery {
   alreadyOnDisk: number;
   /** Rows that could not be written now; the file is kept for the next start. */
   failed: number;
+  /** Rows for a folder that was there when they were kept and is gone now: not written, and the file is kept aside. */
+  folderGone: number;
   /** Lines that would not read; the file is kept aside under this name. */
   unreadable: number;
   keptAs: string | null;
@@ -946,10 +951,12 @@ class SampleArchive {
     console.error(`[archive] on the way out: keeping the ${scrub(rows.length)} row(s) not confirmed written in ${scrub(name)}, to be written on the next start.`);
     try {
       mkdirSync(path.dirname(exitRowsFile()), { recursive: true });
-      const lines = rows.map(
-        ({ ctx, base, headers, row }) =>
-          JSON.stringify({ serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row: fileCells(headers, row) } satisfies KeptRow) + "\n",
-      );
+      const existed = new Map<string, boolean>();
+      const lines = rows.map(({ ctx, base, headers, row, folder }) => {
+        if (!existed.has(folder)) existed.set(folder, existsSync(serviceDirPathOf(folder)));
+        const kept: KeptRow = { serviceKey: ctx.serviceKey, serviceDate: ctx.serviceDate, base, headers, row: fileCells(headers, row), folderExisted: existed.get(folder)! };
+        return JSON.stringify(kept) + "\n";
+      });
       appendFileSync(exitRowsFile(), lines.join(""));
       // Kept now, and no write will answer for a refused row again; one still
       // unanswered leaves when it does (track), leaving being over.
@@ -981,7 +988,7 @@ class SampleArchive {
    * never deleted. Says what it did on [archive] lines and returns it.
    */
   async recoverExitRows(): Promise<ExitRowsRecovery> {
-    const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, unreadable: 0, keptAs: null, readError: null };
+    const out: ExitRowsRecovery = { recovered: 0, alreadyOnDisk: 0, failed: 0, folderGone: 0, unreadable: 0, keptAs: null, readError: null };
     const file = exitRowsFile();
     const name = path.basename(file);
     let text: string;
@@ -1012,11 +1019,24 @@ class SampleArchive {
     const writes: Promise<boolean>[] = [];
     for (const group of groups.values()) {
       const { serviceKey, serviceDate, base } = group[0]!;
+      const folder = serviceDirName(serviceKey, serviceDate);
       let onDisk: ArchiveRow[];
       try {
+        // A folder there when its rows were kept and gone now was merged away
+        // or deleted since: writing would make it again, bare. Its rows stay
+        // in the file, kept aside below. One never made yet is made.
+        if (group.some((k) => k.folderExisted) && !(await fileExists(serviceDirPath(serviceKey, serviceDate)))) {
+          const gone = group.filter((k) => k.folderExisted).length;
+          out.folderGone += gone;
+          console.error(
+            `[archive] ${scrub(folder)}: ${scrub(gone)} row(s) left from the last shutdown were not written: the folder was there when they were kept and is gone now (merged away or deleted since).`,
+          );
+          group.splice(0, group.length, ...group.filter((k) => !k.folderExisted));
+          if (group.length === 0) continue;
+        }
         onDisk = (await readArchiveRows(serviceDirPath(serviceKey, serviceDate), base)) ?? [];
       } catch (err) {
-        console.error(`[archive] ${scrub(serviceDirName(serviceKey, serviceDate))}: ${scrubCause(errorMessage(err))}; its rows left from the last shutdown are not written yet.`);
+        console.error(`[archive] ${scrub(folder)}: ${scrubCause(errorMessage(err))}; its rows left from the last shutdown are not written yet.`);
         out.failed += group.length;
         continue;
       }
@@ -1050,10 +1070,14 @@ class SampleArchive {
     try {
       if (out.failed > 0) {
         console.error(`[archive] ${scrub(out.failed)} row(s) left from the last shutdown could not be written; ${scrub(name)} is kept and tried again on the next start.`);
-      } else if (out.unreadable > 0) {
-        out.keptAs = name.replace(/\.jsonl$/, `.unreadable-${Date.now()}.jsonl`);
+      } else if (out.unreadable > 0 || out.folderGone > 0) {
+        out.keptAs = name.replace(/\.jsonl$/, `.${out.unreadable > 0 ? "unreadable" : "no-folder"}-${Date.now()}.jsonl`);
         await fs.rename(file, path.join(path.dirname(file), out.keptAs));
-        console.error(`[archive] ${scrub(name)}: ${scrub(out.unreadable)} line(s) could not be read and were not written; the file is kept as ${scrub(out.keptAs)}.`);
+        const notWritten = [
+          out.unreadable > 0 ? `${scrub(out.unreadable)} line(s) could not be read and were not written` : "",
+          out.folderGone > 0 ? `${scrub(out.folderGone)} row(s) for a folder that is gone were not written` : "",
+        ];
+        console.error(`[archive] ${scrub(name)}: ${notWritten.filter(Boolean).join("; ")}; the file is kept as ${scrub(out.keptAs)}.`);
       } else await fs.rm(file);
     } catch (err) {
       console.error(`[archive] ${scrub(name)} could not be removed after its rows were written; the next start finds them on disk and writes none twice: ${scrubCause(errorMessage(err))}`);
@@ -1196,7 +1220,10 @@ function keptRow(line: string): KeptRow | null {
   if (!(ARCHIVE_SOURCES as readonly unknown[]).includes(base)) return null;
   if (!Array.isArray(headers) || !Array.isArray(row) || headers.length !== row.length) return null;
   if (!headers.every((h) => typeof h === "string") || !row.every((c) => typeof c === "string")) return null;
-  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as string[] };
+  // Missing: taken as a folder not made yet, so its rows are written.
+  const { folderExisted = false } = v;
+  if (typeof folderExisted !== "boolean") return null;
+  return { serviceKey, serviceDate, base: base as string, headers: headers as string[], row: row as string[], folderExisted };
 }
 
 /** A row's cells as its file holds them once written and read back: a number as its text, NaN as `NaN`, null as empty. */

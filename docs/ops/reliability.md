@@ -161,7 +161,7 @@ machine's history rather than how you set it up:
 |---|---|
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
-| `archive-exit-rows.jsonl` | raw samples a stop could not confirm written, there only until the next start writes them into `archive/` ([What it keeps](../data-archive.md#what-it-keeps)) |
+| `archive-exit-rows.jsonl` | raw samples a stop, restart or crash could not confirm written, there until the next start writes them into `archive/`; renamed `archive-exit-rows.unreadable-<time>.jsonl` or `archive-exit-rows.no-folder-<time>.jsonl`, and kept, when some could not be ([What it keeps](../data-archive.md#what-it-keeps)) |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |

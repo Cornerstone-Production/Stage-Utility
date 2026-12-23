@@ -611,3 +611,27 @@ test("recovering counts copies: of two identical kept rows, one already on disk,
   assert.deepEqual([r.recovered, r.alreadyOnDisk], [1, 1], lines.join("\n"));
   assert.deepEqual(await values(K), ["1", "1"]);
 });
+
+// A row kept for a service whose folder is gone by the next start (a merge
+// that finished as the process exited, or a deletion) once made the folder
+// again, bare, with no line naming it. It is not written now, the file is
+// kept aside, and a line names the folder. A folder never made (the service's
+// first rows were the ones kept) is still made: the kept-torn case above.
+test("a kept row for a folder that is gone is not written, and is kept aside with a line naming the folder", async (t) => {
+  const lines = captureConsole(t, "log", "warn", "error");
+  const K = "kept-folder-gone";
+  await seed(K, []);
+  const [kept] = await keptThroughRefusingDisk(() => att(K, 1));
+  assert.equal((kept as { folderExisted?: unknown }).folderExisted, true, JSON.stringify(kept));
+  await fsp.rm(serviceDirPath(K, DATE), { recursive: true });
+  const r = await sampleArchive.recoverExitRows();
+  await sampleArchive.flush();
+  assert.deepEqual([r.recovered, r.folderGone, r.failed], [0, 1, 0], lines.join("\n"));
+  assert.equal(await fsp.stat(serviceDirPath(K, DATE)).catch(() => null), null, "the folder was made again");
+  assert.match(lines.join("\n"), /\[archive\] 2026-09-13_kept-folder-gone: 1 row\(s\) left from the last shutdown were not written: the folder was there when they were kept and is gone now \(merged away or deleted since\)\./);
+  assert.match(lines.join("\n"), /\[archive\] archive-exit-rows\.jsonl: 1 row\(s\) for a folder that is gone were not written; the file is kept as archive-exit-rows\.no-folder-\d+\.jsonl\./);
+  assert.equal(await fsp.stat(keptFile()).catch(() => null), null);
+  const aside = path.join(process.env.STAGE_UTILITY_DATA!, r.keptAs!);
+  assert.match(await fsp.readFile(aside, "utf8"), /kept-folder-gone/, "the file kept aside is not the one read");
+  await fsp.rm(aside);
+});
