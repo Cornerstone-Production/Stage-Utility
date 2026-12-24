@@ -951,8 +951,8 @@ from the server:
 - `<feed>: cleared the stored password: its address changed from <old> to
   <new>`, when an edit or an import moves a pull feed to another camera, or
   off an encrypted scheme; `<feed>: cleared a password left behind by an
-  earlier feed with the same id` when a new feed lands on the slot of one
-  removed before it. Neither line carries the password.
+  earlier feed with the same id` when a new feed, added or imported, lands on
+  the slot of one removed before it. Neither line carries the password.
 - A screen struggling with a feed — dropped frames and stalls, in the last
   minute — the moment its window crosses the threshold above, and playing it
   smoothly again the moment it clears; each once, not repeated while it stays

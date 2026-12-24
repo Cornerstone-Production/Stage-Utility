@@ -2222,6 +2222,10 @@ class VideoService {
           if (newKind === "push") {
             await this.setFeedPassword(id, generatePushPassword());
             newPushPasswords.push(parsed.name);
+          } else if ((await this.storedPassword(id)) !== undefined) {
+            // As addFeed: a new feed must not inherit a removed one's password.
+            await this.clearFeedSecret(id);
+            console.warn(`[video] ${scrub(parsed.name)}: cleared a password left behind by an earlier feed with the same id`);
           }
         } else {
           await this.updateFeedSecret(id, oldKind, newKind, undefined);
