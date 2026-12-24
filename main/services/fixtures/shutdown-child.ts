@@ -13,6 +13,8 @@
 //                       append never returns, a disk that does not answer.
 //   CHILD_STOP          "hang": the services' stop() never returns; "throw": it
 //                       throws. Either way it prints STOP CALLED first.
+//   CHILD_LAUNCHCTL     the stand-in launchctl a restart's kick runs, and
+//   CHILD_HELPER_PID_FILE where it writes the kick's pid (launchctl-stub.ts).
 //   CHILD_EXIT          what SIGUSR2 does: "restart", exitForRestart as the
 //                       updater calls it; "crash", an uncaught exception
 //                       with exitOnCrash registered as server.ts registers it.
@@ -23,6 +25,8 @@
 //                       "settle", settleForExit itself; "wayout", the way
 //                       out's last line, so wayOut() itself rejects.
 
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 
@@ -87,7 +91,20 @@ exitOnSignals(async () => {
   if (env.CHILD_STOP === "throw") throw new Error("a stop that fails on purpose");
 });
 process.on("SIGUSR2", () => {
-  if (env.CHILD_EXIT === "restart") exitForRestart(600);
+  // CHILD_LAUNCHCTL: the stand-in launchctl the kick runs (fixtures/launchctl-stub.ts),
+  // and CHILD_HELPER_PID_FILE where the kick's pid goes, so the test can wait for it.
+  if (env.CHILD_EXIT === "restart") {
+    exitForRestart(600, 0, env.CHILD_LAUNCHCTL
+      ? {
+          launchctl: env.CHILD_LAUNCHCTL,
+          spawn: (command, args, options) => {
+            const helper = spawn(command, args, options);
+            if (env.CHILD_HELPER_PID_FILE) writeFileSync(env.CHILD_HELPER_PID_FILE, String(helper.pid));
+            return helper;
+          },
+        }
+      : {});
+  }
   if (env.CHILD_EXIT === "crash") {
     setTimeout(() => {
       throw new Error("a crash on purpose");

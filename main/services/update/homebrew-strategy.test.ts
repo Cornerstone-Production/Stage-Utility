@@ -144,7 +144,7 @@ describe("HomebrewStrategy — the stale-registration failures", () => {
     // normal case, so it costs nothing and removes a variable from a failure that
     // is otherwise miserable to diagnose.
     for (const l of [line(), line({ track: "beta", checkout: true })]) {
-      assert.match(l, /launchctl print .*>\/dev\/null 2>&1 \|\| break/, "must poll until it clears");
+      assert.match(l, /launchctl print .*>\/dev\/null 2>&1; \} \|\| break/, "must poll until it clears");
       assert.match(l, /sleep 0\.25/, "must back off between polls");
     }
   });
@@ -243,11 +243,13 @@ describe("HomebrewStrategy — no-op upgrades and failure reporting", () => {
 // still writing. Run for real with a stand-in launchctl whose job never goes
 // and a stand-in sleep that only records: the waits add up to the bound.
 describe("HomebrewStrategy: the bootout waits out the server's way out", () => {
-  function run(stillLoaded: boolean): { slept: number[]; out: string } {
+  function run(stillLoaded: boolean | "system"): { slept: number[]; out: string } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bootout-"));
     try {
       const slept = path.join(dir, "slept");
-      fs.writeFileSync(path.join(dir, "launchctl"), `#!/bin/sh\n[ "$1" = print ] && exit ${stillLoaded ? 0 : 1}\nexit 0\n`, { mode: 0o755 });
+      // "system": a root service, which the gui domain does not have.
+      const print = stillLoaded === "system" ? `case "$2" in system/*) exit 0 ;; *) exit 113 ;; esac` : `exit ${stillLoaded ? 0 : 1}`;
+      fs.writeFileSync(path.join(dir, "launchctl"), `#!/bin/sh\nif [ "$1" = print ]; then ${print}; fi\nexit 0\n`, { mode: 0o755 });
       fs.writeFileSync(path.join(dir, "sleep"), `#!/bin/sh\necho "$1" >> "${slept}"\n`, { mode: 0o755 });
       const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
       // Never the real launchctl: it would boot out a service on this machine.
@@ -266,6 +268,11 @@ describe("HomebrewStrategy: the bootout waits out the server's way out", () => {
     assert.ok(waited * 1000 > EXIT_BOUND_MS, `the bootout wait gives up after ${waited} s, inside the way out (${EXIT_BOUND_MS} ms)`);
     assert.equal(waited, EXIT_WAIT_SEC);
     assert.equal(r.out, `[brew] homebrew.mxcl.${FORMULA.beta} was still loaded ${EXIT_WAIT_SEC} s after bootout; going on\n`, "giving up is said in update.log");
+  });
+
+  it("waits for a service in the system domain too", () => {
+    const waited = run("system").slept.reduce((a, b) => a + b, 0);
+    assert.equal(waited, EXIT_WAIT_SEC, `a root service still leaving was waited for ${waited} s`);
   });
 
   it("does not wait for a service already gone, and says nothing", () => {

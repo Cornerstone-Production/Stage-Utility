@@ -15,6 +15,10 @@ export const FORMULA = { main: "stage-utility", beta: "stage-utility-beta" } as 
 /** launchd's label for a formula's service. */
 export const serviceLabel = (formula: string): string => `homebrew.mxcl.${formula}`;
 
+/** True while the formula's label is registered in either domain: `brew services` as a user, or as root. */
+const loaded = (formula: string): string =>
+  `{ launchctl print "gui/$(id -u)/${serviceLabel(formula)}" >/dev/null 2>&1 || launchctl print "system/${serviceLabel(formula)}" >/dev/null 2>&1; }`;
+
 /**
  * Boot out the label because bootstrap refuses an existing registration, then
  * wait for it to be gone: the server leaves through its way out (shutdown.ts),
@@ -26,17 +30,19 @@ export const bootout = (formula: string): string =>
   `(launchctl bootout "gui/$(id -u)/${serviceLabel(formula)}" 2>/dev/null || ` +
   `launchctl bootout "system/${serviceLabel(formula)}" 2>/dev/null || true; ` +
   `for _ in $(seq 1 ${EXIT_WAIT_SEC * 4}); do ` +
-  `launchctl print "gui/$(id -u)/${serviceLabel(formula)}" >/dev/null 2>&1 || break; ` +
+  `${loaded(formula)} || break; ` +
   `sleep 0.25; done; ` +
-  `if launchctl print "gui/$(id -u)/${serviceLabel(formula)}" >/dev/null 2>&1; then ` +
+  `if ${loaded(formula)}; then ` +
   `echo "[brew] ${serviceLabel(formula)} was still loaded ${EXIT_WAIT_SEC} s after bootout; going on"; fi)`;
 
-export const kickstartLabel = (label: string, opts: { kill: boolean }): string => {
+/** `bin` is the launchctl to run, as shell text: the relaunch helper passes `"$lc"` (relaunch.ts). */
+export const kickstartLabel = (label: string, opts: { kill: boolean; bin?: string }): string => {
   // Use -k only where a surviving process would serve from a deleted keg.
   const flags = opts.kill ? "-k -p" : "-p";
+  const bin = opts.bin ?? "launchctl";
   return (
-    `launchctl kickstart ${flags} "gui/$(id -u)/${label}" 2>/dev/null || ` +
-    `launchctl kickstart ${flags} "system/${label}" 2>/dev/null || true`
+    `${bin} kickstart ${flags} "gui/$(id -u)/${label}" 2>/dev/null || ` +
+    `${bin} kickstart ${flags} "system/${label}" 2>/dev/null || true`
   );
 };
 
