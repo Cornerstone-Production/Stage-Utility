@@ -172,9 +172,9 @@ function Get-ServerIdentity {
 # Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
 # loopback address, with this update's token in a header), so it leaves through its
 # way out and writes what it holds. Returns @("asked", "") only for a 2xx whose JSON
-# says exiting is true; @("held", why) for a 409, the server holding the restart;
-# @("unasked", why) for anything else, a 404 from a server too old to have the route
-# included.
+# says exiting is true; @("held", why) for a 409 whose reason is restart-held;
+# @("unasked", why) for anything else: a 409 for no update running, a 404 from a server
+# too old to have the route.
 function Request-ServerExit {
   if (-not $script:ExitToken -or -not $env:STAGE_UPDATE_SERVER_URL -or -not $env:STAGE_UPDATE_EXIT_WAIT_SEC) {
     return @("unasked", "this server gave the update no way to ask it to stop")
@@ -187,7 +187,11 @@ function Request-ServerExit {
     $e = $_.Exception
     if ($e.Response) {
       $code = [int]$e.Response.StatusCode
-      if ($code -eq 409) { return @("held", "restart held: the server would not stop for the update (HTTP 409: a service is under way, or it is not running this update)") }
+      if ($code -eq 409) {
+        # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+        if ([string]$_.ErrorDetails.Message -cmatch '"reason"\s*:\s*"restart-held"') { return @("held", "restart held: the server would not stop for the update while a restart is held (HTTP 409)") }
+        return @("unasked", "the server says it is not running this update (HTTP 409)")
+      }
       if ($code -eq 404) { return @("unasked", "the server is too old to be asked to stop (HTTP 404)") }
       return @("unasked", "the server refused the request to stop (HTTP $code)")
     }
@@ -231,6 +235,12 @@ function Stop-Server {
       if (-not (Get-Process -Id ([int]$serverPid) -ErrorAction SilentlyContinue)) {
         return @($true, "the server (pid $serverPid) exited within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of being asked to stop")
       }
+      # Read again just before the force: in the wait the server may have gone and its
+      # number passed to another process.
+      $again = Get-ServerIdentity
+      if (-not $again -or $again.Name -ne $was.Name -or [Math]::Abs(($again.Started - $was.Started).TotalSeconds) -ge 1) {
+        return @($true, "the server (pid $serverPid) was asked to stop, and $wait s later that pid is not the server this update started beside; not forcing it")
+      }
       Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
       return @($true, "the server (pid $serverPid) was still running $wait s after it was asked to stop; forced it to stop, and anything it had not written is lost")
     } else {
@@ -245,6 +255,39 @@ function Stop-Server {
     }
   }
   return @($false, "$why; $pending")
+}
+# After Stop-Server has stopped the server, wait up to STAGE_UPDATE_COMEBACK_WAIT_SEC
+# (COMEBACK_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) for a
+# new one, and only if none comes, start the scheduled task. A new one is a server
+# answering GET /api/version on the loopback address with a pid other than the old
+# one's: the old process is confirmed gone and only one process can hold the port, so
+# no answer can be the old one's. Waiting first means the task is never started beside
+# an instance it started itself, whichever way Task Scheduler treats a clean exit.
+# The same function is in scripts/update.ps1 and install.ps1. Returns @(ok?, what
+# happened); not ok when the task could not be started, with the command to run.
+function Confirm-ServerBack([string]$TaskName) {
+  if (-not $env:STAGE_UPDATE_COMEBACK_WAIT_SEC -or -not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
+  $old = [string]$env:STAGE_UPDATE_SERVER_PID
+  $wait = [int]$env:STAGE_UPDATE_COMEBACK_WAIT_SEC
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.Elapsed.TotalSeconds -lt $wait) {
+    try {
+      $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/version" -TimeoutSec 2 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+      if ([string]$r.Content -match '"pid"\s*:\s*(\d+)' -and $Matches[1] -ne $old) {
+        return @($true, "the server came back by itself (pid $($Matches[1])) within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of the old one stopping")
+      }
+    } catch {
+      # Nothing answering yet is what this loop waits through; the outcome is said below.
+      $null = $_
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  try {
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    return @($true, "the server did not come back within $wait s; started the scheduled task $TaskName")
+  } catch {
+    return @($false, "the server did not come back within $wait s, and the scheduled task $TaskName could not be started: $($_.Exception.Message). Start it with: Start-ScheduledTask -TaskName $TaskName")
+  }
 }
 $script:ServerId = Get-ServerIdentity
 
@@ -414,6 +457,11 @@ try {
       Start-Sleep -Seconds 1  # let the HTTP response that triggered this flush
       $stop = Stop-Server
       if ($stop[1]) { Log-Update $stop[1] }
+      if ($stop[0]) {
+        $back = Confirm-ServerBack $taskName
+        if ($back[1]) { Log-Update $back[1] }
+        if (-not $back[0]) { exit 1 }
+      }
     } else {
       Log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
     }

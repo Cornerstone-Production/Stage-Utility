@@ -149,9 +149,9 @@ server_identity() {
 # loopback address, with this update's token), so it leaves through its way out and
 # writes what it holds. The token reaches curl as a config line on its standard
 # input, never as an argument `ps` would show. Prints "asked|" (a 2xx whose JSON says
-# exiting is true, the only answer that counts), "held|<why>" (409: the server holds
-# the restart) or "unasked|<why>" (anything else, a 404 from a server too old to
-# have the route included).
+# exiting is true, the only answer that counts), "held|<why>" (a 409 whose reason is
+# restart-held) or "unasked|<why>" (anything else: a 409 for no update running, a 404
+# from a server too old to have the route).
 request_server_exit() {
   local out rc=0 code
   if [ -z "${EXIT_TOKEN:-}" ] || [ -z "${STAGE_UPDATE_SERVER_URL:-}" ] || [ -z "${STAGE_UPDATE_EXIT_WAIT_SEC:-}" ]; then
@@ -167,7 +167,13 @@ request_server_exit() {
   case "$code" in
     2??)
       if grep -Eq '"exiting"[[:space:]]*:[[:space:]]*true' <<<"${out%$'\n'*}"; then echo "asked|"; else echo "unasked|the server answered the request to stop without agreeing (HTTP $code)"; fi ;;
-    409) echo "held|restart held: the server would not stop for the update (HTTP 409: a service is under way, or it is not running this update)" ;;
+    409)
+      # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+      if grep -Eq '"reason"[[:space:]]*:[[:space:]]*"restart-held"' <<<"${out%$'\n'*}"; then
+        echo "held|restart held: the server would not stop for the update while a restart is held (HTTP 409)"
+      else
+        echo "unasked|the server says it is not running this update (HTTP 409)"
+      fi ;;
     404) echo "unasked|the server is too old to be asked to stop (HTTP 404)" ;;
     *) echo "unasked|the server refused the request to stop (HTTP $code)" ;;
   esac
@@ -179,8 +185,9 @@ request_server_exit() {
 # (request_server_exit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
 # EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit;
 # only one still running then is killed (SIGKILL). One that could not be asked is
-# signalled (SIGTERM), which on Linux and macOS runs the same way out. A restart the
-# server holds (409), and whatever is not stopped, leaves the restart pending, so a
+# signalled (SIGTERM), which on Linux and macOS runs the same way out. The pid's
+# identity is read again right before any signal. A restart the server holds (a 409
+# whose reason is restart-held), and whatever is not stopped, leaves the restart pending, so a
 # server still running offers it in Settings rather than waiting on a restart that is
 # not coming. stop_note, which each script defines, says it is waiting before it does.
 # The same functions are in scripts/update.sh and install.sh, and their PowerShell
@@ -203,6 +210,12 @@ stop_server() {
         while kill -0 "$pid" 2>/dev/null && [ "$polls" -gt 0 ]; do sleep 0.2; polls=$((polls - 1)); done
         if ! kill -0 "$pid" 2>/dev/null; then
           echo "the server (pid $pid) exited within $((SECONDS - start + 1)) s of being asked to stop"
+          return 0
+        fi
+        # Read again just before the signal: in the wait the server may have gone and
+        # its number passed to another process.
+        if [ "$(server_identity)" != "$SERVER_ID" ]; then
+          echo "the server (pid $pid) was asked to stop, and $STAGE_UPDATE_EXIT_WAIT_SEC s later that pid is not the server this update started beside; not forcing it"
           return 0
         fi
         kill -9 "$pid" 2>/dev/null

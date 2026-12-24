@@ -296,11 +296,24 @@ The script asks, waits, and only then forces, and says which on `[update]` lines
   is lost` on Windows, where nothing does. Why is `the server is too old to be asked to
   stop (HTTP 404)`, `this server gave the update no way to ask it to stop` (an older
   server, or a script run by hand), `the server did not answer the request to stop (…)`,
-  `the server refused the request to stop (HTTP N)` or `the server answered the request
-  to stop without agreeing (HTTP N)`.
+  `the server says it is not running this update (HTTP 409)`, `the server refused the
+  request to stop (HTTP N)` or `the server answered the request to stop without agreeing
+  (HTTP N)`.
 - A server that holds the restart is not stopped, and the restart is left pending:
-  `restart held: the server would not stop for the update (HTTP 409: …); the new build is
-  installed and waits for a restart from Settings`.
+  `restart held: the server would not stop for the update while a restart is held (HTTP
+  409); the new build is installed and waits for a restart from Settings`.
+- The pid is checked again just before a forced stop. One that names another process by
+  then is left alone: `the server (pid N) was asked to stop, and 22 s later that pid is
+  not the server this update started beside; not forcing it`.
+- On Windows, once the old server has gone, the script waits up to 75 seconds
+  (`COMEBACK_WAIT_SEC`, handed over as `STAGE_UPDATE_COMEBACK_WAIT_SEC`) for a new one to
+  answer `/api/version` on the loopback address with another pid, and starts the
+  scheduled task only if none does, so it never starts a second instance: `the server
+  came back by itself (pid N) within S s of the old one stopping`, `the server did not
+  come back within 75 s; started the scheduled task StageUtility`, or `the server did
+  not come back within 75 s, and the scheduled task StageUtility could not be started:
+  <reason>. Start it with: Start-ScheduledTask -TaskName StageUtility`, which also ends
+  the script with exit status 1.
 
 On Linux the success line may be missing: systemd stops the service's whole control
 group once the server exits, the update script with it, so the asking line is the last
