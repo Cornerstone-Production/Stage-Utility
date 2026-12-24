@@ -165,8 +165,10 @@ stop_server() {
 SERVER_ID="$(server_identity)"
 
 # `write_result true unchanged`: finished, and nothing was moved, installed or restarted.
+# `write_result false untried`: a read that failed before anything changed (the fetch):
+# the release was not tried, and the app tries it again at its next scheduled time.
 write_result() {
-  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log,...(process.argv[4]==="unchanged"?{unchanged:true}:{})}))' \
+  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log,...(process.argv[4]==="unchanged"?{unchanged:true}:{}),...(process.argv[4]==="untried"?{untried:true}:{})}))' \
     "$1" "$RESULT" "$LOG" "${2:-}" 2>/dev/null || true
   persist_run "$([ "$1" = "true" ] && { [ "${2:-}" = unchanged ] && echo "nothing to do" || echo success; } || echo FAILED)"
 }
@@ -181,7 +183,7 @@ write_result() {
   # and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
-  git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
+  git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false untried; exit 1; }
 
   # The one commit this run decides on: the release the server pinned, or the tip a
   # hand run with the override follows. Resolved once, here. Every check below (the
