@@ -86,10 +86,11 @@ function splRecord(key: string, startMin: number, ids: string[]) {
   };
 }
 
-/** Raw files per side: every base the merge moves (ARCHIVE_SOURCES), the target's spl rolled. */
+/** Raw files per side: every base the merge moves (ARCHIVE_SOURCES), each side's spl rolled. */
 const RAW: Record<"a" | "t", Record<string, string>> = {
   a: {
     "spl.csv": ["at,itemId,item,dbA", `${iso(20)},a1,Welcome,91`, `${iso(21)},a1,Welcome,92`, `${iso(30)},a2,Song,93`].join("\n") + "\n",
+    "spl.2.csv": ["at,itemId,item,dbA,dbC", `${iso(33)},a2,Song,94,60`].join("\n") + "\n",
     "attendance.csv": ["at,attendance,occupancy,rawAttendance", `${iso(20)},0,0,0`, `${iso(21)},10,10,10`, `${iso(25)},5,5,5`].join("\n") + "\n",
     "events.csv": ["at,event,itemId,item", `${iso(20)},item,a1,Welcome`, `${iso(30)},item,a2,Song`].join("\n") + "\n",
     "baptism.csv": ["at,event,mode,phase,personNumber", `${iso(22)},start,grouped,testimony,1`, `${iso(23)},finish,grouped,testimony,1`].join("\n") + "\n",
@@ -114,7 +115,7 @@ async function multiset(dir: string, base: string): Promise<Map<string, number>>
   return out;
 }
 
-async function pair(prefix: string) {
+async function pair(prefix: string, aExtra: Record<string, string> = {}) {
   const A = `${prefix}-a`, T = `${prefix}-t`;
   await serviceTimelineStore.upsert(timeline(T, 0, ["t1", "t2"]));
   await serviceTimelineStore.upsert(timeline(A, 20, ["a1", "a2"]));
@@ -123,7 +124,7 @@ async function pair(prefix: string) {
   await splHistoryStore.upsert(splRecord(T, 0, ["t1", "t2"]) as never);
   await splHistoryStore.upsert(splRecord(A, 20, ["a1", "a2"]) as never);
   const aDir = serviceDirPath(A, DATE), tDir = serviceDirPath(T, DATE);
-  for (const [dir, files] of [[aDir, RAW.a], [tDir, RAW.t]] as const) {
+  for (const [dir, files] of [[aDir, { ...RAW.a, ...aExtra }], [tDir, RAW.t]] as const) {
     await fsp.mkdir(dir, { recursive: true });
     for (const [name, text] of Object.entries(files)) await fsp.writeFile(path.join(dir, name), text);
   }
@@ -206,158 +207,167 @@ type Reply = Awaited<ReturnType<typeof reply>>;
 
 const ALL_RECORDS = ["timeline", "attendance", "spl"];
 const MERGED = { timelineItems: ["t1", "t2", "a1", "a2"], attendanceSamples: 6, splItems: ["t1", "t2", "a1", "a2"] };
+const A_FILES = Object.keys(RAW.a).sort();
+/** A's raw files of these bases, as they sort in its folder. */
+const filesOf = (...bases: string[]) => A_FILES.filter((n) => bases.includes(n.split(".")[0]!));
 
-/** Make one step of the raw half fail: the rename that lands `<base>.csv` in the target, or the removal of A's folder. */
-const writeFails = (base: string) => (p: Pair) =>
-  withFs("rename", async (real, from, to) => {
-    if (String(to) === path.join(p.tDir, `${base}.csv`)) throw errno("ENOSPC");
-    return real(from, to);
+const DISK_FULL = "The server's disk is full. The log page has the cause.";
+const DATA_FOLDER = "The server could not read or write its data folder. The log page has the cause.";
+
+/** The first merge, with one fs/promises call made to fail when `matches` says so. */
+const failing = (name: "rename" | "rm", matches: (p: Pair, target: string) => boolean, code: string, opts: { land?: boolean } = {}) => (p: Pair) =>
+  withFs(name, async (real, target, ...rest) => {
+    if (!matches(p, String(name === "rename" ? rest[0] : target))) return real(target, ...rest);
+    if (opts.land) {
+      await real(target, ...rest);
+      throw errno(code);
+    }
+    throw errno(code);
   }, () => reply(p.A, p.T)) as Promise<Reply>;
+const targetFile = (base: string) => (p: Pair, to: string) => to === path.join(p.tDir, `${base}.csv`);
+const sourceFile = (name: string) => (p: Pair, target: string) => target === path.join(p.aDir, name);
+const sourceFolder = (p: Pair, target: string) => target === p.aDir;
+
+/** A record leg made to fail: the target's save, or the source's delete after it. */
+const recordFails = (method: "upsert" | "delete") => async (p: Pair) => {
+  const real = (attendanceStore[method] as (a: unknown) => Promise<unknown>).bind(attendanceStore);
+  const m = mock.method(attendanceStore, method, async (arg: unknown) => {
+    const key = method === "upsert" ? (arg as { serviceKey: string }).serviceKey : arg;
+    if (key === (method === "upsert" ? p.T : p.A)) throw errno(method === "upsert" ? "ENOSPC" : "EBUSY");
+    return real(arg);
+  });
+  try {
+    return await reply(p.A, p.T);
+  } finally {
+    m.mock.restore();
+  }
+};
 
 interface Case {
   name: string;
   first: (p: Pair) => Promise<Reply>;
+  /** A file the source holds that no source of the merge names. */
+  aExtra?: Record<string, string>;
   /** What the route answers the first attempt. */
   status: number;
   message: string;
-  /** Bases whose A rows are in the target after the first attempt. */
-  landed: readonly string[];
   /** A's folder after the first attempt; null when it is gone. */
   aLeft: string[] | null;
   /** A's records still there after the first attempt. */
   sourceLeft: string[];
   /** What the retry answers as merged. */
   retryMerged: string[];
-  /** Bases the retry holds A's rows twice in, today (see the skipped pins below). */
-  doubled: readonly string[];
+  /**
+   * Bases whose rows are in the target AND still in A after the first attempt,
+   * so the retry adds them again. Each is a skipped pin below; every other base
+   * holds each row once in T and A together, and once in T after the retry.
+   */
+  open: readonly string[];
 }
 
-const RAW_FILES = ["attendance.csv", "baptism.csv", "events.csv", "spl.csv"];
-const DISK_FULL = "The server's disk is full. The log page has the cause.";
-const DATA_FOLDER = "The server could not read or write its data folder. The log page has the cause.";
-
 const CASES: Case[] = [
-  // One per base, in the order the merge writes them (ARCHIVE_SOURCES): the bases before it have landed.
+  // One per base, in the order the merge writes them (ARCHIVE_SOURCES): the bases before it have moved.
   ...ARCHIVE_SOURCES.map((base, i): Case => ({
     name: `the write of the target's ${base}.csv fails`,
-    first: writeFails(base),
+    first: failing("rename", targetFile(base), "ENOSPC"),
     status: 500, message: DISK_FULL,
-    landed: ARCHIVE_SOURCES.slice(0, i), aLeft: RAW_FILES, sourceLeft: ALL_RECORDS,
-    retryMerged: ALL_RECORDS, doubled: ARCHIVE_SOURCES.slice(0, i),
+    aLeft: filesOf(...ARCHIVE_SOURCES.slice(i)), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   })),
   {
-    // Every base has landed; the last write's rename went through and its
-    // directory sync then failed, so A's folder is never reached.
-    name: "the last write lands and then fails, before A's folder is removed",
-    first: (p) =>
-      withFs("rename", async (real, from, to) => {
-        await real(from, to);
-        if (String(to) === path.join(p.tDir, `${ARCHIVE_SOURCES.at(-1)}.csv`)) throw errno("EIO");
-      }, () => reply(p.A, p.T)) as Promise<Reply>,
+    // The rename went through and the directory sync after it failed: the
+    // target's file is there but not known to be on disk, so A's copy stays.
+    name: "the last write lands and then fails",
+    first: failing("rename", targetFile("baptism"), "EIO", { land: true }),
     status: 500, message: DATA_FOLDER,
-    landed: ARCHIVE_SOURCES, aLeft: RAW_FILES, sourceLeft: ALL_RECORDS,
-    retryMerged: ALL_RECORDS, doubled: ARCHIVE_SOURCES,
+    aLeft: filesOf("baptism"), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["baptism"],
+  },
+  // Removing a moved base's files from A fails: the first, a middle and the last base.
+  ...(["spl", "events", "baptism"] as const).map((base): Case => ({
+    name: `A's ${base}.csv cannot be removed after it moved`,
+    first: failing("rm", sourceFile(`${base}.csv`), "EBUSY"),
+    status: 500, message: DATA_FOLDER,
+    aLeft: filesOf(...ARCHIVE_SOURCES.slice(ARCHIVE_SOURCES.indexOf(base))), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [base],
+  })),
+  {
+    // A's spl.csv went, its spl.2.csv did not.
+    name: "A's spl files are removed part-way after they moved",
+    first: failing("rm", sourceFile("spl.2.csv"), "EBUSY"),
+    status: 500, message: DATA_FOLDER,
+    aLeft: [...filesOf("attendance", "baptism", "events"), "spl.2.csv"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["spl"],
   },
   {
-    // A file in A held open (Windows) or a folder that will not go.
-    name: "A's folder cannot be removed",
-    first: (p) =>
-      withFs("rm", async (real, target, ...rest) => {
-        if (String(target) === p.aDir) throw errno("EBUSY");
-        return real(target, ...rest);
-      }, () => reply(p.A, p.T)) as Promise<Reply>,
+    // Every base moved and its files went; the emptied folder will not go (a file held open on Windows).
+    name: "A's emptied folder cannot be removed",
+    first: failing("rm", sourceFolder, "EBUSY"),
     status: 500, message: DATA_FOLDER,
-    landed: ARCHIVE_SOURCES, aLeft: RAW_FILES, sourceLeft: ALL_RECORDS,
-    retryMerged: ALL_RECORDS, doubled: ARCHIVE_SOURCES,
+    aLeft: [], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   },
   {
-    // The removal gets through every file but one: spl.csv stays.
-    name: "A's folder is removed part-way, spl.csv left behind",
-    first: (p) =>
-      withFs("rm", async (real, target, ...rest) => {
-        if (String(target) === p.aDir) {
-          for (const n of await fsp.readdir(p.aDir)) if (n !== "spl.csv") await real(path.join(p.aDir, n), { force: true });
-          throw errno("EBUSY");
-        }
-        return real(target, ...rest);
-      }, () => reply(p.A, p.T)) as Promise<Reply>,
+    // A file no source names stays with the folder until the folder goes, as it did before.
+    name: "A's folder, holding only a file the merge does not know, cannot be removed",
+    aExtra: { "notes.txt": "kept by hand\n" },
+    first: failing("rm", sourceFolder, "EBUSY"),
     status: 500, message: DATA_FOLDER,
-    landed: ARCHIVE_SOURCES, aLeft: ["spl.csv"], sourceLeft: ALL_RECORDS,
-    retryMerged: ALL_RECORDS, doubled: ["spl"],
+    aLeft: ["notes.txt"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   },
   {
-    // The record half, after the raw rows moved: the target's attendance save fails.
     name: "the target's attendance record cannot be saved",
-    first: async (p) => {
-      const real = attendanceStore.upsert.bind(attendanceStore);
-      const m = mock.method(attendanceStore, "upsert", async (r: { serviceKey: string }) => {
-        if (r.serviceKey === p.T) throw errno("ENOSPC");
-        return real(r as never);
-      });
-      try {
-        return await reply(p.A, p.T);
-      } finally {
-        m.mock.restore();
-      }
-    },
+    first: recordFails("upsert"),
     status: 500,
     message: `The merge stopped at the attendance record, which may be part-written: timeline had already merged, and the raw samples had moved to the target. ${DISK_FULL}`,
-    landed: ARCHIVE_SOURCES, aLeft: null, sourceLeft: ["attendance", "spl"],
-    retryMerged: ["attendance", "spl"], doubled: [],
+    aLeft: null, sourceLeft: ["attendance", "spl"], retryMerged: ["attendance", "spl"], open: [],
   },
   {
     // The target's merged attendance saved; the source's could not be deleted.
     // The retry merges A's attendance into the already-merged target again.
     name: "the source's attendance record cannot be deleted after the target's saved",
-    first: async (p) => {
-      const real = attendanceStore.delete.bind(attendanceStore);
-      const m = mock.method(attendanceStore, "delete", async (k: string) => {
-        if (k === p.A) throw errno("EBUSY");
-        return real(k);
-      });
-      try {
-        return await reply(p.A, p.T);
-      } finally {
-        m.mock.restore();
-      }
-    },
+    first: recordFails("delete"),
     status: 500,
     message: `The merge stopped at the attendance record, which may be part-written: timeline had already merged, and the raw samples had moved to the target. ${DATA_FOLDER}`,
-    landed: ARCHIVE_SOURCES, aLeft: null, sourceLeft: ["attendance", "spl"],
-    retryMerged: ["attendance", "spl"], doubled: [],
+    aLeft: null, sourceLeft: ["attendance", "spl"], retryMerged: ["attendance", "spl"], open: [],
   },
 ];
 
-/** The rows the target should hold for each base: A + T where A's landed, T alone where it has not. */
-async function assertRows(p: Pair, landed: readonly string[], when: string, bases: readonly string[] = ARCHIVE_SOURCES) {
+/** Per base, rows in T and A together against A + T as they were before the merge. */
+async function heldNow(p: Pair) {
+  const out: Record<string, { extra: string[]; missing: string[] }> = {};
+  for (const base of ARCHIVE_SOURCES) {
+    const now = await multiset(p.tDir, base);
+    for (const [k, n] of await multiset(p.aDir, base)) now.set(k, (now.get(k) ?? 0) + n);
+    const want = p.expected.get(base)!;
+    const extra: string[] = [], missing: string[] = [];
+    for (const k of new Set([...want.keys(), ...now.keys()])) {
+      const w = want.get(k) ?? 0, g = now.get(k) ?? 0;
+      if (g > w) extra.push(`${k} x${g} (want ${w})`);
+      if (g < w) missing.push(`${k} x${g} (want ${w})`);
+    }
+    out[base] = { extra, missing };
+  }
+  return out;
+}
+
+/** The target holds each row of A and T once, for these bases. */
+async function assertRows(p: Pair, when: string, bases: readonly string[] = ARCHIVE_SOURCES) {
   const diff = await rowDiff(p.tDir, p.expected);
   for (const base of bases) {
     const d = diff[base]!;
-    if (landed.includes(base)) {
-      assert.deepEqual([d.extra, d.missing], [[], []], `${when}: ${base} holds ${d.got} rows, want ${d.want} (A + T): ${JSON.stringify(d)}`);
-    } else {
-      // Not landed: the target holds its own rows only, and every one of A's is missing once.
-      assert.deepEqual(d.extra, [], `${when}: ${base} has rows it should not: ${JSON.stringify(d)}`);
-      assert.equal(d.got, d.want - ((await readArchiveRows(p.aDir, base)) ?? []).length, `${when}: ${base}: ${JSON.stringify(d)}`);
-    }
+    assert.deepEqual([d.extra, d.missing], [[], []], `${when}: ${base} holds ${d.got} rows, want ${d.want} (A + T): ${JSON.stringify(d)}`);
   }
 }
 
 /** The merge run once with `c`'s failure, then again with none. */
 async function failThenRetry(c: Case, prefix: string) {
-  const p = await pair(prefix);
+  const p = await pair(prefix, c.aExtra);
   const first = await c.first(p);
-  const afterFirst = { aFiles: await listing(p.aDir), records: await records(p.A, p.T) };
+  const afterFirst = { aFiles: await listing(p.aDir), records: await records(p.A, p.T), held: await heldNow(p) };
   // A failed attempt leaves no exit spill file: a restart before the retry has
   // nothing to replay (recoverExitRows), and reads the same files the retry does.
   const spill = await exists(exitRowsFile());
-  await assertRows(p, c.landed, "after the failed attempt");
   const retry = await reply(p.A, p.T);
   await wait(SETTLE_MS);
   await sampleArchive.flush();
   return { p, first, afterFirst, spill, retry };
 }
-
 
 test("control: a merge with no failure holds every row of A and T once, and a second press is refused", async (t) => {
   captureConsole(t, "log", "warn", "error");
@@ -367,13 +377,13 @@ test("control: a merge with no failure holds every row of A and T once, and a se
   assert.deepEqual((first as { body: { merged: string[] } }).body.merged, ALL_RECORDS);
   await wait(SETTLE_MS);
   await sampleArchive.flush();
-  await assertRows(p, ARCHIVE_SOURCES, "after the merge");
+  await assertRows(p, "after the merge");
   assert.equal(await exists(p.aDir), false);
   assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED });
   const again = await reply(p.A, p.T);
   assert.deepEqual(again, { status: 404, name: "MergeRefusedError", message: `Nothing to merge: no record found for "${p.A}".` });
   await wait(SETTLE_MS);
-  await assertRows(p, ARCHIVE_SOURCES, "after the second press");
+  await assertRows(p, "after the second press");
 });
 
 for (const [i, c] of CASES.entries()) {
@@ -384,17 +394,22 @@ for (const [i, c] of CASES.entries()) {
     assert.deepEqual(afterFirst.aFiles, c.aLeft, "A's folder after the failed attempt");
     assert.deepEqual(afterFirst.records.sourceLeft, c.sourceLeft, "A's records after the failed attempt");
     assert.equal(spill, false, "a failed merge left an exit spill file");
+    // Nothing is lost at any point; nothing is in both folders but the open bases.
+    for (const base of ARCHIVE_SOURCES) {
+      const { extra, missing } = afterFirst.held[base]!;
+      assert.deepEqual(missing, [], `after the failed attempt, ${base} rows are in neither folder`);
+      if (!c.open.includes(base)) assert.deepEqual(extra, [], `after the failed attempt, ${base} rows are in both folders`);
+      else assert.notDeepEqual(extra, [], `setup: ${base} is listed open but holds no row twice`);
+    }
 
     assert.equal(retry.status, 200, JSON.stringify(retry));
     const body = (retry as { body: { merged: string[]; archivesMoved: boolean } }).body;
     assert.deepEqual(body.merged, c.retryMerged);
-    assert.equal(body.archivesMoved, true);
     assert.equal(await exists(p.aDir), false, "A's folder outlived the retry");
     assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED }, "the records are not one merged service");
     assert.deepEqual((await fsp.readdir(p.tDir)).filter((n) => n.endsWith(".tmp")), [], "a scratch file was left in the target");
     assert.deepEqual(await othersIn(p.aDir, p.tDir), p.others, "the merge wrote outside the two folders");
-    // The bases the retry does not double hold every row once. The others are the pins below.
-    await assertRows(p, ARCHIVE_SOURCES, "after the retry", ARCHIVE_SOURCES.filter((b) => !c.doubled.includes(b)));
+    await assertRows(p, "after the retry", ARCHIVE_SOURCES.filter((b) => !c.open.includes(b)));
 
     const rowsBefore = JSON.stringify(await rowDiff(p.tDir, p.expected));
     const third = await reply(p.A, p.T);
@@ -405,32 +420,31 @@ for (const [i, c] of CASES.entries()) {
 }
 
 // KNOWN LIMITATION, pinned red and skipped. mergeInto (sample-archive.ts)
-// rewrites the target's <base>.csv as its own rows plus A's, with no
-// de-duplication, and removes A's folder only after every base. A merge that
-// stops after any base landed (a later write fails, or A's folder cannot be
-// removed) leaves A's rows in both folders, and pressing Merge again, as
-// docs/data-archive.md says to, adds them to the target a second time. The
-// reply to the retry is 200 and the records (timeline, attendance, SPL) read
-// correctly; only the raw files, which a rebuild reads, hold the extra rows.
-// Observed on this fixture (A: spl 3, attendance 3, events 2, baptism 2;
-// T: spl 4 over spl.csv + spl.2.csv, attendance 3, events 2, baptism 2):
-//   write of attendance.csv fails -> spl 10/7
-//   write of events.csv fails     -> spl 10/7, attendance 9/6
-//   write of baptism.csv fails    -> spl 10/7, attendance 9/6, events 6/4
-//   last write lands then fails   -> spl 10/7, attendance 9/6, events 6/4, baptism 6/4
-//   A's folder cannot be removed  -> the same as the line above
-//   A's folder removed part-way   -> spl 10/7 (spl.csv was the file left)
-// Each of A's rows in a doubled base is there twice (the row both sides held
-// identically, three times); none is lost.
+// removes a source's files from the merged-away folder once the target's file
+// holding their rows is in place and synced. Two failures leave a base's rows
+// in both folders, and pressing Merge again adds them to the target a second
+// time: the target's write landing and the sync after it failing (the file is
+// not known to be on disk, so the source's copy is kept), and the source's
+// copy failing to be removed. Closed by a per-base journal with content
+// hashes, carded as the proper fix after 1.32.
+// Observed on this fixture (A: spl 4 over spl.csv + spl.2.csv, attendance 3,
+// events 2, baptism 2; T: spl 4 over spl.csv + spl.2.csv, attendance 3, events 2,
+// baptism 2), after the retry:
+//   the last write lands and then fails            -> baptism 6/4
+//   A's spl.csv cannot be removed after it moved     -> spl 12/8
+//   A's events.csv cannot be removed after it moved  -> events 6/4
+//   A's baptism.csv cannot be removed after it moved -> baptism 6/4
+//   A's spl files are removed part-way               -> spl 9/8 (spl.2.csv's row)
+// None is lost; every other base holds each row once.
 for (const [i, c] of CASES.entries()) {
-  if (c.doubled.length === 0) continue;
+  if (c.open.length === 0) continue;
   test(
     `${c.name}, then merged again: the target holds each row of A and T once`,
-    { skip: "known defect: a retried merge adds the rows that already landed again (mergeInto does not de-duplicate); remove the skip with the fix" },
+    { skip: "known limitation: a base whose rows are in both folders is added again by a retry; closed by a per-base journal with content hashes, carded after 1.32" },
     async (t) => {
       captureConsole(t, "log", "warn", "error");
       const { p } = await failThenRetry(c, `pin${i}`);
-      await assertRows(p, ARCHIVE_SOURCES, "after the retry");
+      await assertRows(p, "after the retry");
     },
   );
 }

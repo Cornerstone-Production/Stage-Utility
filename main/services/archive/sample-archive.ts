@@ -1156,6 +1156,12 @@ class SampleArchive {
    * is read before the first write. Both folders are held throughout; rows
    * recorded for the source meanwhile are written into the target. Returns rows
    * moved per source. Throws to the operator.
+   *
+   * The source's files for a source are removed as soon as the target's file
+   * holding their rows is in place and synced, before the next source is
+   * written. A merge stopped part-way and run again then finds only what had
+   * not moved. Only the files it read: one written beside them on the way out
+   * (settleForExit) holds rows it never read, and stays for that next run.
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
@@ -1163,17 +1169,18 @@ class SampleArchive {
     if (srcDir === tgtDir) return {};
     const srcFolder = path.basename(srcDir);
     return this.withHold([srcFolder, path.basename(tgtDir)], async () => {
-      const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
+      const plan: { base: string; srcFiles: string[]; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
       for (const base of ARCHIVE_SOURCES) {
-        const srcRows = await readArchiveRows(srcDir, base);
+        const srcFiles = await rolledFiles(srcDir, base);
+        const srcRows = await readArchiveRows(srcDir, base, (name) => srcFiles.includes(name));
         if (!srcRows || srcRows.length === 0) continue;
         // Every target file reads, or nothing is written; base.csv is the one it rewrites.
         const tgtRows = (await readArchiveRows(tgtDir, base, (name) => name === `${base}.csv`)) ?? [];
-        plan.push({ base, srcRows, tgtRows });
+        plan.push({ base, srcFiles, srcRows, tgtRows });
       }
 
       const moved: Record<string, number> = {};
-      for (const { base, srcRows, tgtRows } of plan) {
+      for (const { base, srcFiles, srcRows, tgtRows } of plan) {
         const all = rowsByTime([...tgtRows, ...srcRows]);
         const header = unionHeader(all);
         await fs.mkdir(tgtDir, { recursive: true });
@@ -1182,6 +1189,8 @@ class SampleArchive {
         this.beginWrite(path.join(tgtDir, `${base}.csv`));
         await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
         moved[base] = srcRows.length;
+        // Its rows are in the target for good: the source's copy goes now.
+        for (const name of srcFiles) await fs.rm(path.join(srcDir, name), { force: true });
       }
 
       this.beginRemove(srcFolder, target);
