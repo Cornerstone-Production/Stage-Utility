@@ -35,11 +35,15 @@ class World {
   /** How far the browser's WALL clock is ahead of true time. */
   hostErrorMs = 0;
   readonly logs: string[] = [];
+  readonly readings: string[] = [];
 
   readonly clock = new ServerClock({
     wall: () => this.serverMs + this.hostErrorMs,
     mono: () => this.monoMs,
-    log: (m) => this.logs.push(m),
+    log: (m, reading) => {
+      this.logs.push(m);
+      this.readings.push(reading);
+    },
   });
 
   /** Time passes: true time and the monotonic counter move together. */
@@ -437,5 +441,19 @@ describe("ServerClock — slew and step", () => {
     w.deliverPaired(0);
     assert.equal(w.logs.length, 1);
     assert.match(w.logs[0], /7h 2m fast/);
+  });
+
+  test("each line carries the reading behind it: a late frame is old by a right host clock, a real lead is not", () => {
+    const held = new World(); // 40 s of nothing, then a frame stamped 40 s ago
+    held.syncUnpaired();
+    held.deliver(40_000);
+    assert.deepEqual(held.readings, ["pushed, 40.0s old here, 40.0s after the last"]);
+
+    const led = new World(); // a prompt reply once the server's clock is set back 40 s
+    led.deliverPaired(400);
+    led.serverMs -= 40_000;
+    led.advance(31_000);
+    led.deliverPaired(400);
+    assert.deepEqual(led.readings, ["0.4s round trip, 0.2s old here, 31.4s after the last"]);
   });
 });

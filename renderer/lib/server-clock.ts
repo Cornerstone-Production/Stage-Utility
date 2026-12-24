@@ -150,13 +150,14 @@ export const SERVER_CLOCK_MIN_SPREAD_MS = 1_000;
 /** What the clock reads its two times and writes its log through. Injected so a
  *  test drives the real class with a clock it controls rather than sleeping. */
 export interface ServerClockSources {
-  /** The host's wall clock. Used ONLY before the first sample lands — once the
-   *  clock is synced it is never read again, which is the whole point. */
+  /** The host's wall clock. Shown ONLY before the first sample lands — once the
+   *  clock is synced only the log line reads it, which is the whole point. */
   wall: () => number;
   /** Monotonic elapsed milliseconds. Must not move when the host clock does. */
   mono: () => number;
-  /** One line for an operator, for a correction big enough to be worth reading. */
-  log: (message: string) => void;
+  /** One line for an operator, for a correction big enough to be worth reading,
+   *  and the reading that caused it: a late frame and a clock really out differ there. */
+  log: (message: string, reading: string) => void;
 }
 
 interface Sample {
@@ -219,6 +220,8 @@ function describeOffset(ms: number): string {
   return `${(abs / 1000).toFixed(1)}s ${dir}`;
 }
 
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
+
 export class ServerClock {
   /**
    * TWO POOLS, never one.
@@ -248,6 +251,8 @@ export class ServerClock {
   /** True while consecutive corrections are hitting the backward clamp, so the
    *  log line is written once per episode rather than once per sample. */
   private clamping = false;
+  /** The latest reading, used or refused, for the log line only. */
+  private latest = { atMs: Number.NaN, text: "" };
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly src: ServerClockSources) {}
@@ -288,6 +293,9 @@ export class ServerClock {
     if (!Number.isFinite(serverMs)) return "ignored";
     const at = this.src.mono();
     const isPaired = rttMs != null && Number.isFinite(rttMs) && rttMs >= 0;
+    const age = seconds(this.src.wall() - serverMs);
+    const gap = Number.isNaN(this.latest.atMs) ? "the first" : `${seconds(at - this.latest.atMs)} after the last`;
+    this.latest = { atMs: at, text: `${isPaired ? `${seconds(rttMs)} round trip` : "pushed"}, ${age} old here, ${gap}` };
     this.dropOld(this.paired, at);
     this.dropOld(this.unpaired, at);
 
@@ -346,6 +354,7 @@ export class ServerClock {
     this.targetOffsetMs = null;
     this.slewing = false;
     this.clamping = false;
+    this.latest = { atMs: Number.NaN, text: "" };
     this.slewFromMs = 0;
     this.slewStartedAtMs = 0;
   }
@@ -375,7 +384,7 @@ export class ServerClock {
       this.slewing = false;
       const hostErrMs = this.src.wall() - (at + target);
       if (Math.abs(hostErrMs) >= SERVER_CLOCK_STEP_MS) {
-        this.src.log(`this browser's clock is ${describeOffset(hostErrMs)} — showing server time instead`);
+        this.src.log(`this browser's clock is ${describeOffset(hostErrMs)} — showing server time instead`, this.latest.text);
       }
       this.announceStep();
       return "step";
@@ -388,7 +397,7 @@ export class ServerClock {
       this.targetOffsetMs = target;
       this.slewing = false;
       this.clamping = false;
-      this.src.log(`stepped ${describeOffset(diff)} to follow the server`);
+      this.src.log(`stepped ${describeOffset(diff)} to follow the server`, this.latest.text);
       this.announceStep();
       return "step";
     }
@@ -404,6 +413,7 @@ export class ServerClock {
         this.src.log(
           `holding the clock back: the server reads ${describeOffset(diff)} of where this display had it, ` +
             `easing rather than jumping`,
+          this.latest.text,
         );
       }
     } else if (diff >= 0) {
@@ -452,12 +462,20 @@ export function monotonicNow(): number {
     : Date.now();
 }
 
+let transport = (): string => "unknown transport";
+/** api.ts says how this page gets its events, for the log line. */
+export function setClockTransport(name: () => string): void {
+  transport = name;
+}
+
 /** The page's clock. One per document — every surface reads and feeds this one,
  *  so two widgets cannot disagree about what time it is. */
 export const serverClock = new ServerClock({
   wall: () => Date.now(),
   mono: monotonicNow,
-  log: (message) => logToServer("clock", message),
+  // The browser goes last: the server cuts a line at 300 characters.
+  log: (message, reading) =>
+    logToServer("clock", `${message} (${reading}; ${transport()}, ${globalThis.document?.visibilityState}) ${globalThis.navigator?.userAgent}`),
 });
 
 /**
