@@ -81,3 +81,49 @@ test("an update line that cannot be written is reported once per outage, then re
     `no recovery line: ${lines.join(" | ")}`,
   );
 });
+
+// update.sh appends the tail of each run's log (`tail -c 8000`) under its header line,
+// so a run's first line in update.log can start in the middle of a URL's userinfo:
+// the end of a credential with nothing before it to recognise. The replay drops it.
+describe("the replay of a run whose log was cut", () => {
+  test("drops a first line cut through a credential, and keeps one that starts whole", () => {
+    fs.writeFileSync(
+      updateLogPath(),
+      [
+        "2026-12-23T10:00:00Z [update.sh] ==== update on main finished: FAILED ====",
+        "TOKEN_123@example.com/o/r.git/': Could not resolve host",
+        "[update] git fetch failed (offline?)",
+        "2026-12-23T11:00:00Z [update.sh] ==== update on main finished: FAILED ====",
+        "[update] git fetch --tags --force origin main",
+      ].join("\n") + "\n",
+    );
+    initUpdateLog();
+    const replayed = getLogLines().map((l) => l.msg).filter((m) => m.startsWith("[last-update]"));
+    assert.ok(!replayed.some((m) => m.includes("TOKEN_123")), JSON.stringify(replayed));
+    assert.ok(replayed.includes("[last-update] [update] git fetch --tags --force origin main"), "a whole first line was dropped");
+  });
+});
+
+// The replay shows the last 150 lines. When a run's header falls just outside that window
+// the window's first line is the run's cut first line, with no header before it to say
+// so: the first line of the window is always read as possibly cut.
+describe("the replay window's first line", () => {
+  const FAKE = "FAKE_PW_S3C";
+  const URL = `https://er:${FAKE}@example.com/o/r.git/': The requested URL returned error: 403`;
+  for (const tailLines of [149, 150, 151]) {
+    for (const offset of [9, 12, 16]) {
+      test(`a run of ${tailLines} lines whose cut first line starts ${offset} characters into a URL leaks no piece of the secret`, () => {
+        const lines = ["2026-12-23T10:00:00Z [update.sh] ==== update on beta finished: FAILED ====", URL.slice(offset)];
+        for (let i = lines.length; i < tailLines + 1; i++) lines.push(`npm notice line ${i}`);
+        fs.writeFileSync(updateLogPath(), lines.join("\n") + "\n");
+        const before = getLogLines().length;
+        initUpdateLog();
+        const replayed = getLogLines().slice(before).map((l) => l.msg);
+        for (let k = 0; k + 3 <= FAKE.length; k++) {
+          const piece = FAKE.slice(k, k + 3);
+          assert.ok(!replayed.some((m) => m.includes(piece)), `${piece} replayed: ${JSON.stringify(replayed.filter((m) => m.includes(piece)))}`);
+        }
+      });
+    }
+  }
+});
