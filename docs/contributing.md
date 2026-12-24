@@ -738,7 +738,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
 | `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
-| `main/services/data-store.ts` | Persisting a store | `DataStore` |
+| `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields) | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
@@ -751,6 +751,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
+| `main/services/kept-entries.ts` | Which entries of a stored list its store keeps aside, and naming them (the store's line, a backup's line, a restore's reply; `restoreKept` in `restore-check.ts` restores them as they are) | `idProblem`, `unreadIn`, `describeKept` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
 | `main/services/pco-http.ts` | A request to Planning Center: its auth header, version pin, concurrency gate, rate limit and retry. The one transport for Services, Live, People and Calendar | `pcoHttp` |

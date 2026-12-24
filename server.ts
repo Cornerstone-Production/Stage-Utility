@@ -88,7 +88,6 @@ import { cacheMaintenance } from "./main/services/cache-maintenance.js";
 import { calendarBroadcaster } from "./main/services/calendar-broadcaster.js";
 import { reconcileAtBoot } from "./main/services/boot-reconcile.js";
 import { updater } from "./main/services/updater.js";
-import { videoService } from "./main/services/video/video-service.js";
 import { servicecuePublisher } from "./main/services/servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "./main/services/stageplots-publish-instance.js";
 
@@ -144,12 +143,6 @@ await sampleArchive.recoverExitRows().catch((err) => console.error("[archive] re
 console.log("[server] initialising services...");
 await streamStartStore.init();
 await stageController.init();
-// Before integrationManager: its own init() calls applyVideo() (fire-and-
-// forget, but still synchronous up to that call), which reads
-// videoService.current() for the "configured" badge's feed count — that
-// must already be the real snapshot, not the pre-init default, and
-// loadSeen() must have already run before anything can attach a relay.
-await videoService.init();
 await integrationManager.init();
 await baptismTimerService.init();
 // Stage messages: load the day's thread, clear it if the date has moved on while

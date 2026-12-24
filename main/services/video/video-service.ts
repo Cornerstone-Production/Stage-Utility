@@ -605,8 +605,11 @@ class VideoService {
    *  push feed's password is never on this view at all; it has its own
    *  dedicated GET (pushAddress()). */
   async view(feed: VideoFeed): Promise<VideoFeedView> {
+    // A pull feed stored without a username (a hand edit, an older file) is served
+    // with an empty one, as VideoSource says; the file keeps what it holds.
+    const source = feed.source.kind === "pull" && typeof feed.source.username !== "string" ? { ...feed.source, username: "" } : feed.source;
     const out: VideoFeedView = {
-      id: feed.id, name: feed.name, kind: feed.source.kind, source: feed.source,
+      id: feed.id, name: feed.name, kind: feed.source.kind, source,
       sourceLine: this.sourceLine(feed), play: this.play(feed), status: this.feedStatus(feed),
     };
     if (feed.source.kind === "pull") {

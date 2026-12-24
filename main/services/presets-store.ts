@@ -2,7 +2,8 @@
 
 import type { SlotPreset } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { asArray, checked, checkingOnDiskNow, restoredAround } from "./restore-check.js";
+import { asArray, checked, checkingOnDiskNow, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
 import { isSavedLayout, slotReadProblem } from "./slot-shape.js";
 
@@ -24,7 +25,7 @@ const restoreCheck = checked((raw) =>
     // line, once: they leave it out and every save keeps it, as the boot does.
     if (checkingOnDiskNow() && !isSavedLayout(p, i, all)) return [];
     if (!isRecord(p) || typeof p.id !== "string" || !p.id) {
-      restoredAround("slots", what, p, "not a saved layout with an id; left out");
+      restoredEntry("slots", whichEntry("presets.json", i, p), "not a saved layout with an id; left out");
       return [];
     }
     const entry = { ...p };
@@ -38,7 +39,7 @@ const restoreCheck = checked((raw) =>
     } else {
       p.slots.forEach((slot, j) => {
         const problem = slotReadProblem(slot);
-        if (problem) restoredAround("slots", `slot ${j + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+        if (problem) restoredEntry("slots", `${whichEntry("", j, slot, "slot")} of ${what} (${problem})`, "kept as it is, for the reader to skip");
       });
     }
     return [entry];

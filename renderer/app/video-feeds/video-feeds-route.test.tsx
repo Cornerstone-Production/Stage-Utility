@@ -2324,3 +2324,23 @@ test("Save sends the address, username and embed reference without surrounding s
     g.restore();
   }
 });
+
+test("a pull feed stored with no username opens, and its save sends an empty one", async () => {
+  // A hand-edited file can hold one; the server serves it with "" (VideoSource),
+  // and the page must not throw on one that reaches it without.
+  const noUser = pullFeed({ source: { kind: "pull", url: "rtsp://192.0.2.21:8554/stream2" } as never });
+  const g = stubGlobals(makeState([noUser]));
+  try {
+    const { container } = mount();
+    await pageReady();
+    fireEvent.change(container.querySelector('input[aria-label="Name"]') as HTMLInputElement, { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    await settle();
+    const patch = g.calls.find((c) => c.method === "PATCH" && c.url.includes("/api/video/feeds/feed-pull"));
+    assert.ok(patch, "expected a video:updateFeed request");
+    assert.equal((patch!.body as { source: { username: string } }).source.username, "");
+  } finally {
+    g.restore();
+  }
+});

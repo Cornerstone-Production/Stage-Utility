@@ -45,7 +45,7 @@ let fetchStub: { restore: () => void } | null = null;
 /** How many screens /api/devices says are set up here. */
 let boundHere = 0;
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
+function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; kept?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
   restores = [];
   boundHere = opts.bound ?? 0;
   fetchStub = stubFetchWithLog((url, init) => {
@@ -54,7 +54,7 @@ function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snap
       restores.push({ url, body });
       // The server's update lock: a service under way refuses a restore without override.
       if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
-      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) });
+      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.kept ? { kept: opts.kept } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) });
     }
     if (url.includes("/api/config/snapshots")) {
       return ok([{
@@ -202,6 +202,45 @@ describe("what a restore left out", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall" }));
     await eventually(() => assert.equal(shown(), true, "the left-out view is not on screen"));
     assert.equal(sticky, true, "the left-out view is on a toast that runs out");
+  });
+});
+
+describe("what a restore kept as it is", () => {
+  // Not left out: restored as it was in the backup, and read by nothing until it
+  // is fixed. A notice that stays until it is read, apart from the red left-out list.
+  const LEFT = `Left out view "Odd kind": this version does not know its kind. It is still in the backup file.`;
+  const KEPT = `osc-targets.json: kept as it is, and read by nothing until it is fixed or removed: entry 2 (id "o2", "Lectern"): no config.`;
+  const realError = toast.error;
+  const realInfo = toast.info;
+  let errors: { message: string; sticky?: boolean }[] = [];
+  let infos: { message: string; sticky?: boolean }[] = [];
+  beforeEach(() => {
+    __resetToastsForTests();
+    errors = [];
+    infos = [];
+    toast.error = (message, opts) => {
+      errors.push({ message: String(message), sticky: opts?.sticky });
+      realError(message, opts);
+    };
+    toast.info = (message, opts) => {
+      infos.push({ message: String(message), sticky: opts?.sticky });
+      realInfo(message, opts);
+    };
+  });
+  afterEach(() => {
+    toast.error = realError;
+    toast.info = realInfo;
+  });
+
+  test("a reply with one of each shows the kept entry on a sticky notice and the left-out view on a red toast", async () => {
+    stubFetch(null, { leftOut: [LEFT], kept: [KEPT] });
+    mount();
+    await settle();
+    const dialog = await upload(OWN);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await eventually(() => assert.ok((document.body.textContent ?? "").includes(KEPT), "the kept entry is not on screen"));
+    assert.deepEqual(infos, [{ message: KEPT, sticky: true }]);
+    assert.deepEqual(errors, [{ message: LEFT, sticky: true }]);
   });
 });
 

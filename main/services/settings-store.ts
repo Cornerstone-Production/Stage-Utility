@@ -6,10 +6,10 @@ import { NO_APP_ICON, type AppIconSettings } from "./app-icon.js";
 import { setAppTimeZone } from "./app-timezone.js";
 import { externalizeBrandingImages } from "./branding-image-store.js";
 import { DEFAULT_BAPTISM_AUTO_START } from "./baptism-autostart.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
 import { ID_KINDS, initialFloor, isUsableFloor, MAX_ID_NUMBER, nextId, type IdKind } from "./id-allocator.js";
 import { scrub } from "./scrub.js";
-import { settingsRestoreCheck } from "./settings-restore-check.js";
+import { screenProblem, settingsRestoreCheck } from "./settings-restore-check.js";
 
 /** AppIconSettings is spread into settings so the icon fields stay in sync. */
 export interface SettingsData extends AppIconSettings {
@@ -184,6 +184,8 @@ export const DEFAULT_TAPER_WINDOW = { preMin: 60, postMin: 60 };
 const store = new DataStore<SettingsData>("settings.json", DEFAULT_SETTINGS, "config", {
   // Key by key, each with what its settings route applies: see the table there.
   restoreCheck: settingsRestoreCheck,
+  // A screen is found by its text id: a null one made every boot exit.
+  keep: keepUnreadableEntriesIn("settings.json", "stage-controller", { outputs: screenProblem }),
 });
 
 /** Keep the process-wide zone in step with what was just read or written. Every
@@ -210,6 +212,18 @@ function storedFloor(floors: SettingsData["idFloors"], kind: IdKind): number {
 }
 
 export const settingsStore = {
+  /** Whether settings.json holds screens kept aside: see DataStore.keepsAside. */
+  keepsAside(): boolean {
+    return store.keepsAside();
+  },
+  /** Whether the read found no settings.json: see DataStore.foundNoFile. */
+  foundNoFile(): boolean {
+    return store.foundNoFile;
+  },
+  /** Whether this process found settings.json unparseable and set it aside: see DataStore.loadedFromCorrupt. */
+  loadedFromCorrupt(): boolean {
+    return store.loadedFromCorrupt;
+  },
   async load(): Promise<SettingsData> {
     return syncTimeZone(await store.load());
   },

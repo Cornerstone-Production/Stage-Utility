@@ -24,7 +24,8 @@ import { cutText, fitOneLine, isOneLine, isRecord } from "../types/is-record.js"
 import { MAX_VIEW_NAME } from "../types/views.js";
 import { isSafeKey } from "./safe-key.js";
 import { scrub } from "./scrub.js";
-import { fitTargetEntry, type ConfigFieldRule } from "./target-list.js";
+import { fitTargetEntry, storedTargetProblem, type ConfigFieldRule } from "./target-list.js";
+import { describeKept, unreadIn, whichEntry, type EntryProblem } from "./kept-entries.js";
 
 /** Set while config-snapshot runs the files already on disk through their
  *  checks at boot, where nothing is restored: see restoredAround. A plain flag,
@@ -68,8 +69,21 @@ export function restoredAround(area: string, what: string, value: unknown, outco
   }
 }
 
+/** Passed as a value a line must not show: a kept entry, which may hold
+ *  anything, a password included. It is named by place, id and name instead. */
+export const NOT_SHOWN = Symbol("not shown");
+
+/**
+ * Say that a restore went around a whole entry (kept as it is, or left out), named
+ * by `which` (whichEntry) and never shown: an entry may hold anything.
+ */
+export function restoredEntry(area: string, which: string, outcome: string): void {
+  restoredAround(area, which, NOT_SHOWN, outcome);
+}
+
 /** A bad field's value as a restore line shows it: "was <its JSON, cut>", or "is missing". */
 export function heldText(value: unknown): string {
+  if (value === NOT_SHOWN) return "(content not shown)";
   let shown: string;
   try {
     shown = value === undefined ? "" : (JSON.stringify(value) ?? String(value));
@@ -85,23 +99,26 @@ export type RestoreSay = (what: string, value: unknown, outcome: string) => void
 /**
  * What a check returns. `leftOut` is one plain sentence for the operator per
  * check that leaves whole entries out, naming them all, for the restore's
- * reply; absent when none.
+ * reply; `kept` the same for entries restored as they are that nothing reads
+ * (restoreKept), which were not left out. Each absent when none.
  */
-export type RestoreResult = { ok: true; value: unknown; leftOut?: string[] } | { ok: false; reason: string };
+export type RestoreResult = { ok: true; value: unknown; leftOut?: string[]; kept?: string[] } | { ok: false; reason: string };
 export type RestoreCheck = (raw: unknown) => RestoreResult | Promise<RestoreResult>;
 
 /**
  * A check written as a function that returns the value to write and throws to
  * refuse. Any throw is a refusal and its message the reason: the throw is
  * returned to the caller, not swallowed. `leaveOut` takes the sentence naming
- * the whole entries the check leaves out (RestoreResult's `leftOut`).
+ * the whole entries the check leaves out (RestoreResult's `leftOut`), and
+ * `keptAsIs` the one naming entries restored as they are (`kept`).
  */
-export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void) => unknown): RestoreCheck {
+export function checked(fn: (raw: unknown, leaveOut: (sentence: string) => void, keptAsIs: (sentence: string) => void) => unknown): RestoreCheck {
   return async (raw) => {
     const leftOut: string[] = [];
+    const kept: string[] = [];
     try {
-      const value = await fn(raw, (sentence) => leftOut.push(sentence));
-      return { ok: true, value, ...(leftOut.length > 0 ? { leftOut } : {}) };
+      const value = await fn(raw, (sentence) => leftOut.push(sentence), (sentence) => kept.push(sentence));
+      return { ok: true, value, ...(leftOut.length > 0 ? { leftOut } : {}), ...(kept.length > 0 ? { kept } : {}) };
     } catch (err) {
       return { ok: false, reason: errorMessage(err) };
     }
@@ -220,31 +237,94 @@ export function namedEntries(raw: unknown, what: string): Record<string, unknown
   });
 }
 
+/** Why an entry of a saved-layout or saved-group library is kept aside by its store,
+ *  or null: a delete and the image prune read every entry's fields, which one
+ *  that is not an object does not have. */
+export function libraryProblem(e: unknown): string | null {
+  return isRecord(e) ? null : "not an object";
+}
+
 /**
  * A saved-layout or saved-group library, restored around rather than refused: an
- * entry that is not an object with a text id, or whose `body` a reader cannot
- * use, is left out, and a name a rename would refuse is fitted (restoredName),
- * each on one [config-snapshot] line. Only a file that is not a list is refused.
+ * entry its store keeps aside (libraryProblem) is restored as it is (restoreKept);
+ * an object with no text id, or whose `body` a reader cannot use, is left out,
+ * and a name a rename would refuse is fitted (restoredName), each on one
+ * [config-snapshot] line. Only a file that is not a list is refused.
  */
-export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean): unknown[] {
-  return asArray(raw, what).flatMap((e, i) => {
-    if (!isRecord(e) || typeof e.id !== "string" || !body(e)) {
-      restoredAround("layout-library", `${noun} ${i + 1}`, e, "not one a reader can use; left out");
-      return [];
+export function libraryEntries(raw: unknown, what: string, noun: string, body: (e: Record<string, unknown>) => boolean, file: string, keptAsIs: (sentence: string) => void): unknown[] {
+  return restoreKept(asArray(raw, what), file, "layout-library", libraryProblem, keptAsIs, (entry, i) => {
+    const e = entry as Record<string, unknown>;
+    if (typeof e.id !== "string" || !body(e)) {
+      restoredEntry("layout-library", whichEntry(file, i, e), `not a ${noun} a reader can use; left out`);
+      return LEFT;
     }
     const name = restoredName("layout-library", `${noun} ${e.id}'s name`, e.name, e.id);
-    return [name === e.name ? e : { ...e, name }];
-  });
+    return name === e.name ? e : { ...e, name };
+  }).filter((e) => e !== LEFT);
+}
+
+/** An entry libraryEntries leaves out. */
+const LEFT = Symbol("left out");
+
+/**
+ * A list whose store keeps aside the entries `problem` refuses (DataStore's
+ * keepUnreadableEntries, with the same `problem`), restored the way that store
+ * reads it: each such entry as it is, in its place, since the server the backup
+ * came from kept it so and this one keeps it the same way, said per entry on
+ * `area`'s line and in one sentence of the restore's reply. A backup of a server
+ * holding one is never refused for it. `check` runs on every other entry, and may
+ * refuse. At boot, over the file already on disk, the store's own line says it.
+ */
+export function restoreKept(
+  list: readonly unknown[],
+  file: string,
+  area: string,
+  problem: EntryProblem,
+  keptAsIs: (sentence: string) => void,
+  check: (entry: unknown, i: number) => unknown,
+  leaveOutKept?: (sentence: string) => void,
+): unknown[] {
+  const kept = unreadIn(list, problem);
+  const at = new Set(kept.map((k) => k.at));
+  // A store that keeps credentials out of its file (`leaveOutKept`) takes no kept
+  // entry from a backup: it cannot tell which fields of one it does not read are
+  // credentials, so it fails closed. The rest of the backup restores.
+  if (leaveOutKept) {
+    if (kept.length > 0 && !checkingOnDisk) {
+      for (const k of kept) restoredEntry(area, whichEntry(file, k.at, k.entry), `not restored (${k.why}): this file never takes a credential from a backup, and an entry it cannot read may hold one`);
+      leaveOutKept(`${file}: not restored, as this file never takes a credential from a backup and an entry it cannot read may hold one: ${describeKept(kept)}.`);
+    }
+    return list.flatMap((entry, i) => (at.has(i) ? [] : [check(entry, i)]));
+  }
+  if (kept.length > 0 && !checkingOnDisk) {
+    // Named by place, id and name, never shown: it may hold anything.
+    for (const k of kept) restoredEntry(area, whichEntry(file, k.at, k.entry), `kept as it is; nothing reads it (${k.why})`);
+    keptAsIs(`${file}: kept as it is, and read by nothing until it is fixed or removed: ${describeKept(kept)}.`);
+  }
+  return list.map((entry, i) => (at.has(i) ? entry : check(entry, i)));
 }
 
 /** Targets as the OSC, RossTalk and wireless routes keep them: a text name, a boolean
- *  `enabled`, an object `config`. A name or config text past what a route takes
- *  (fitTargetEntry, with the list's `configRules`) is fitted or dropped and said
- *  on `area`'s line, never refused. */
-export function targetEntries(raw: unknown, what: string, area: string, configRules: Record<string, ConfigFieldRule> = {}): Record<string, unknown>[] {
-  return namedEntries(raw, what).map((t, i) => {
+ *  `enabled`, an object `config`. One its store keeps aside (storedTargetProblem: no
+ *  text id, or no config) is restored as it is (restoreKept), so a backup of a server
+ *  holding one restores. A name or config text past what a route takes
+ *  (fitTargetEntry, with the list's `configRules`) is fitted or dropped and said on
+ *  `area`'s line, never refused. `each` checks a stored entry further. */
+export function targetEntries(
+  raw: unknown,
+  what: string,
+  area: string,
+  configRules: Record<string, ConfigFieldRule>,
+  file: string,
+  keptAsIs: (sentence: string) => void,
+  each: (t: Record<string, unknown>, i: number) => unknown = (t) => t,
+  leaveOutKept?: (sentence: string) => void,
+): unknown[] {
+  const list = restoreKept(asArray(raw, what), file, area, storedTargetProblem, keptAsIs, (entry, i) => {
+    const t = asObject(entry, `${what} entry ${i + 1}`);
+    required(t.name, "string", `${what} entry ${i + 1}'s name`);
     optional(t.enabled, "boolean", `${what} entry ${i + 1}'s enabled`);
-    asObject(t.config ?? {}, `${what} entry ${i + 1}'s config`);
-    return fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome));
-  });
+    return each(fitTargetEntry(t, configRules, (field, value, outcome) => restoredAround(area, `${field} in ${what}`, value, outcome)), i);
+  }, leaveOutKept);
+  return list;
 }

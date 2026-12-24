@@ -377,6 +377,104 @@ it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
 line, and the store starts from its defaults and takes saves at once. Recover
 what it held from that copy.
 
+Start-up never replaces screens or views it did not create. Only a server with
+no views and no screens stored is set up as new (Display 1, or the screens of a
+pre-views install). With `views.json` or `settings.json` set aside as corrupt,
+the start-up passes over views and screens are skipped and say so; with screens
+in `settings.json` and no views in `views.json` (a corrupt one set aside on an
+earlier start, say), nothing is written and a `[stage-controller]` line says
+what was found. The once-only passes that restyle views (card grounds, the 8% card
+border) record that they ran in `settings.json`; with that file lost beside views
+that exist, they are recorded as done without running, and a `[layout-defaults]`
+line says so, rather than run again over what was chosen since. Restore a
+backup, or put the copy back, to bring them back.
+
+#### An entry a store cannot use
+
+A list the server reads at start-up can hold one entry it cannot use beside
+good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
+RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
+with no `id`, a video feed with no `id` or `source` (or an embed with no usable
+player or reference, an external feed with no usable address), a saved colour
+that is not text, a followed team this build cannot poll, a saved layout or group
+that is not an object, and `null` in any of them. The server starts with
+the good entries in use and the bad one:
+
+- **left out** of the page, the panel and everything that sends,
+- **named once** on `/log` under the store's tag, with the file, its place in the
+  list, its id and name when it has them, and what is wrong with it (said again
+  only when the file holds a different set). Its id and name are shown, when they
+  are text, cut and with any user and password an address in them carries taken
+  out, so you can tell which entry it is; the rest of what it holds is not,
+- **kept in the file as it is**, at the place it held. Every save of that list
+  writes it back, so nothing is lost until you fix or delete it by hand.
+
+```
+[osc] osc-targets.json: skipped 1 entry(s) no reader can use, and kept them in
+the file as they are: entry 2 (id "…", "Lectern"): no config
+```
+
+A list whose every entry is kept aside is still a stored list: a `settings.json`
+whose screens all lack an id, or a `views.json` whose views all do, is not taken
+for a new install, and nothing is rebuilt over them.
+
+Fix the entry in the file, or remove it, and restart.
+
+A kept entry is left as it is on disk and in **Download config**, byte for
+byte: if it holds a credential, the backup holds it too. Taking a backup says so
+on a `[config-snapshot]` line (`this backup carries entries nothing reads …`,
+naming each). A restore of it takes the entry as it is, in its place, and names
+it on a notice that stays until it is read, apart from the red list of what a
+restore left out (`osc-targets.json: kept as it is, and read by nothing until it
+is fixed or removed: entry 2 …`): the restored server skips, names and keeps it
+exactly as this one does.
+
+Wireless connections and video feeds keep credentials out of their files, and a
+restore cannot tell which fields of an entry it cannot read are credentials. A
+kept entry in either is left out of the restore and named on the red list
+(`wireless-connections.json: not restored, as this file never takes a credential
+from a backup and an entry it cannot read may hold one: entry 2 …`); the rest of
+the backup restores. A restore never fills in a missing `config`. An entry bad
+in a way its store does not keep aside (a target whose name is not text, a rule
+whose trigger is not an object) still refuses the restore, naming it.
+
+In `automation-rules.json`, `bar-config.json`, `history-milestones.json`,
+`host-names.json`, `layout-groups.json`, `layout-templates.json`,
+`messaging.json`, `notes.json`, `osc-targets.json`, `rosstalk-targets.json`,
+`saved-colors.json`, `scores-favourites.json`, `servicecue-layouts.json`,
+`settings.json`, `video-feeds.json`, `views.json` and
+`wireless-connections.json`, every line and reply about an entry no reader can
+use, at a start, on a save, in a backup and on a restore, shows its place, id
+and name and nothing else of it. That covers an entry, not a single setting: in
+`settings.json` and `servicecue-layouts.json` a setting or layout field that
+holds the wrong kind of value is still shown on the restore line that leaves it
+out. Other files are not yet held to that. Not all
+of them keep such an entry through a save: `messaging.json` drops it on its next
+save, and a context bar set you save replaces whatever the file held for it.
+
+### When an integration does not start
+
+Each integration starts on its own at boot. One whose start throws (a bug, or
+something it read that it cannot use) does not stop the server: the others
+start, the server listens and `/log` stays reachable. Its row on the
+Integrations page shows an error, `did not start: …`, whatever the row reports
+in between, and `/log` carries the reason once:
+
+```
+[integration-manager] osc did not start: …
+```
+
+The error stays until that integration is applied again and starts (a change to
+its settings, or switching it off and on), or the server restarts. OSC, RossTalk,
+wireless and the video service start by reading what they run on, so for those
+only a restart clears it. Until then a change to an OSC, RossTalk or wireless list
+is refused with a 503 naming the file to fix: saving the empty list in memory
+would replace every stored target.
+
+Fix the cause the line names, then restart. What every page needs is not one of
+these: a failure reading settings, or starting the stage controller, still stops
+the start, and the supervisor restarts it.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may

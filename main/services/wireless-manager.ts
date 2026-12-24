@@ -33,7 +33,6 @@ import { MaskWithTextRefused } from "./credential-fold.js";
 import { credentialTargetMoved, describeTarget } from "./credential-target.js";
 import { hasSecretValue, isTypedSecret } from "./mask.js";
 import { wirelessStore } from "./wireless-store.js";
-import { isRecord } from "../types/is-record.js";
 
 /** How long Test waits for an answer: past a Shure connect's own 10 s timeout,
  *  under the browser's 15 s request timeout. */
@@ -62,6 +61,7 @@ class WirelessManager {
   private readonly saved = new SavedList<WirelessConnection>({
     tag: "wireless",
     noun: "wireless connection",
+    file: "wireless-connections.json",
     read: () => this.connections,
     // The runtime fields are the driver's, not the edit's. reconcile(), run after an
     // operator's edit, sets every row's; a certificate save runs no reconcile, so a
@@ -90,6 +90,7 @@ class WirelessManager {
 
   async init(): Promise<void> {
     console.log("[wireless] init");
+    this.saved.loading();
     const settings = await settingsStore.load();
     // Not written back: the operator's saved value stays until they set one.
     const saved = settings.wirelessMeterRateMs;
@@ -106,13 +107,8 @@ class WirelessManager {
     }
     deviceManager.setMeterRate(this.meterRateMs);
 
-    // An entry that is not a connection (a hand edit) is left out, and said once:
-    // destructuring a null one made every boot exit.
-    const stored = await wirelessStore.load();
-    const configs = stored.filter((c) => isRecord(c));
-    if (configs.length !== stored.length) {
-      console.warn(`[wireless] wireless-connections.json holds ${scrub(stored.length - configs.length)} entry(s) that are not connections; they are left out, and the next save of the connections drops them`);
-    }
+    // The store keeps aside, and names, an entry that is not a connection.
+    const configs = await wirelessStore.load();
 
     // Hydrate with default runtime fields, and fold each connection's credentials
     // back in from the encrypted store — the drivers need the real password, only
@@ -132,6 +128,7 @@ class WirelessManager {
         };
       }),
     );
+    this.saved.loaded();
 
     // Use all providers' credential keys because a provider switch can leave cleartext under a schema without a password field.
     const legacy = configs.filter((cfg) => allCredentialKeys().some((k) => cfg.config[k]));

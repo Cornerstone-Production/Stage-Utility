@@ -7,11 +7,11 @@ import * as path from "node:path";
 import type { OscTargetConfig } from "../types/osc.js";
 import { isRecord } from "../types/is-record.js";
 import { getUserDataPath } from "./app-paths.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { parseJson } from "./parse-json.js";
 import { checked, targetEntries } from "./restore-check.js";
-import { OSC_CONFIG_RULES } from "./target-list.js";
+import { OSC_CONFIG_RULES, storedTargetProblem } from "./target-list.js";
 import { scrub } from "./scrub.js";
 
 const FILE = "osc-targets.json";
@@ -67,7 +67,7 @@ export async function readSwitchedOnTargets(): Promise<{ switchedOn: OscTargetCo
     return { switchedOn: [], unreadable: errorMessage(err) };
   }
   if (!Array.isArray(raw)) return { switchedOn: [] };
-  return { switchedOn: readAsSwitchedOn(raw.filter(isRecord) as unknown as OscTargetConfig[]).switchedOn };
+  return { switchedOn: readAsSwitchedOn(raw.filter((t) => storedTargetProblem(t) === null) as OscTargetConfig[]).switchedOn };
 }
 
 /**
@@ -78,14 +78,7 @@ export async function readSwitchedOnTargets(): Promise<{ switchedOn: OscTargetCo
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
 export const oscStore = new DataStore<OscTargetConfig[]>(FILE, [], "config", {
-  restoreCheck: checked((raw) => targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES)),
-  normalize: (raw) => {
-    // An entry that is not a target (a hand edit) is left out, and said once:
-    // reading `host` off a null one made every boot exit.
-    const targets = raw.filter(isRecord);
-    if (targets.length !== raw.length) {
-      console.warn(`[osc] osc-targets.json holds ${scrub(raw.length - targets.length)} entry(s) that are not targets; they are left out, and the next save of the targets drops them`);
-    }
-    return readAsSwitchedOn(targets).list;
-  },
+  restoreCheck: checked((raw, _leaveOut, kept) => targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES, FILE, kept)),
+  keep: keepUnreadableEntries(FILE, "osc", storedTargetProblem),
+  normalize: (targets) => readAsSwitchedOn(targets).list,
 });

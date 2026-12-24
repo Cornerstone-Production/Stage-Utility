@@ -26,6 +26,7 @@ import {
 } from "../types/messages.js";
 import { DataStore } from "./data-store.js";
 import { asObject, checked, restoredAround } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { MessageRefused, checkedText, fittedText } from "./message-rules.js";
 import { plural } from "./plural.js";
 import { scrub } from "./scrub.js";
@@ -172,16 +173,15 @@ function readEntries(raw: Record<string, unknown>): {
     const ids = new Set<string>();
     const names = new Set<string>();
     out.groups = [];
-    for (const entry of raw.groups) {
+    for (const [at, entry] of raw.groups.entries()) {
       const result = attempt((): MessageGroup => {
         if (out.groups.length >= GROUPS_MAX) throw new MessageRefused(`groups can hold at most ${GROUPS_MAX}`);
         const row = groupRow(entry);
         return { id: checkedGroupId(row.id, ids), name: checkedGroupName(fit(row.name, false, "a group name"), names) };
       });
       if ("why" in result) {
-        const row = entry as { id?: unknown; name?: unknown } | null;
-        const label = typeof row?.name === "string" && row.name.trim() !== "" ? row.name.trim() : row?.id;
-        skipped.push(`group ${scrub(label, 40)}: ${result.why}`);
+        // Named by its place, id and name (whichEntry), never by what it holds.
+        skipped.push(`${whichEntry("", at, entry, "group")}: ${result.why}`);
         continue;
       }
       ids.add(result.value.id);
@@ -192,13 +192,13 @@ function readEntries(raw: Record<string, unknown>): {
   const list = (value: unknown, fallback: string[], max: number, each: number, what: string, whats: string, multiline: boolean, once = false): string[] => {
     if (!Array.isArray(value)) return fallback;
     const kept: string[] = [];
-    for (const entry of value) {
+    for (const [at, entry] of value.entries()) {
       const result = attempt(() => {
         if (kept.length >= max) throw new MessageRefused(`${whats} can hold at most ${max}`);
         return checkedText(fit(entry, multiline, `a ${what}`), `a ${what}`, each, { multiline });
       });
       if ("why" in result) {
-        skipped.push(`${what} ${scrub(typeof entry === "string" ? entry.trim() : entry, 40)}: ${result.why}`);
+        skipped.push(`${whichEntry(`a ${what}:`, at, entry)}: ${result.why}`);
         continue;
       }
       if (once && kept.includes(result.value)) {
