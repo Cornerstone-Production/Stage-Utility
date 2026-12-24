@@ -209,7 +209,7 @@ export function editedTooltip(it: ServiceTimelineItem): string {
  *  describeRebuild), because unlike the other three it is a MERGE, never a
  *  replace, with its own six-way split of what happened to each session;
  *  `gapRepair` is what the boot repair's rule did afterwards, said on its own. */
-type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair">;
+type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair" | "itemTimeEditsRemoved">;
 
 /**
  * The noun each REPLACE-style leg counts, in the order they are reported.
@@ -298,6 +298,14 @@ export function describeRebuild(out: RebuildOutcome): string {
   if (out.failed.length) parts.push(`could not save: ${out.failed.join(", ")}`);
   const gap = GAP_REPAIR_CLAUSE[out.gapRepair ?? "none"];
   if (gap) parts.push(gap);
+  // A correction the rebuilt runs no longer take: how many, and where its times are.
+  const removed = out.itemTimeEditsRemoved?.length ?? 0;
+  if (removed > 0) {
+    parts.push(
+      `${removed} time correction${removed === 1 ? "" : "s"} no longer ${removed === 1 ? "fits" : "fit"} the rebuilt recording and ` +
+        `${removed === 1 ? "was" : "were"} removed; ${removed === 1 ? "its" : "their"} times are in the server log`,
+    );
+  }
   return parts.join(" · ");
 }
 

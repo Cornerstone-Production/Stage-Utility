@@ -300,6 +300,15 @@ export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, remov
   );
 }
 
+/** Report the corrections a Rebuild from raw left out of the rebuilt record. */
+export function logRemovedByRebuild(serviceKey: string, removed: readonly RemovedCorrection[], serviceDate: string): void {
+  if (removed.length === 0) return;
+  console.warn(
+    `[history] ${scrub(serviceKey)}: a rebuild from raw removed ${scrub(removed.length)} item time correction(s) that no longer fit ` +
+      `the rebuilt record (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); re-enter them in Edit times if they still apply.`,
+  );
+}
+
 /** Report, once per merge, the items whose counted setting on the source the
  *  merged record does not hold. The merge keeps counted as it always has (the
  *  target's run wins); until it can ask, the operator learns of it here. */

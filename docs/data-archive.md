@@ -408,6 +408,13 @@ an archive, and it treats the raw layer differently in each direction:
   nothing reads them for a service with no record. Removing an operator's raw
   samples is a bigger decision than "delete this recording" asks for; the
   directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand.
+- **No correction is stored that Edit times would refuse.** The edit itself
+  refuses one that ends before it starts or falls outside the recording's
+  window; a merge, an import in any mode and Rebuild from raw leave such a
+  correction out of what they write and name it, item and times. The one
+  write that keeps a record's corrections unchecked is a merge that only moves
+  the source's record onto the target, which changes neither its items nor its
+  window.
 - **Correcting one item's times never touches the raw rows.** An item's start
   and end are an observation the raw `events.csv` also holds, so a correction is
   stored beside the items as an overlay (`itemTimeEdits`) and applied on every
@@ -486,7 +493,13 @@ refused, as is one whose service is still recording.
 What survives: the recording's identity and window, the pacing reset, the
 per-item include/exclude overrides, and the per-item time corrections — those
 are an overlay over the rebuilt run rather than a change to it, so the rebuild
-re-derives the raw timings and the correction goes straight back on top.
+re-derives the raw timings and the correction goes straight back on top. A
+correction the rebuilt run no longer takes is left out: a raw row is stamped
+when the sound-level recorder saw the change, which can be after Planning
+Center's go-live the recording started the item at, so a correction ending
+within those seconds would end before its rebuilt run starts. The rebuild
+names each one it left out, item and times, on a `[history]` line and in its
+reply, and History says how many.
 
 A correction follows its RUN, not its row number. The rebuild pairs the nth run
 of an item to the nth run, the same way it carries the recorder's own

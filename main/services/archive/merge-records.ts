@@ -178,12 +178,21 @@ export function sameCorrection(a: RunStamps, b: RunStamps): boolean {
 }
 
 /**
- * The last step before a merged or imported record is written: of the
- * corrections on it, the ones the edit route (setItemTimes) would take on that
- * record. A correction is kept only where its run is in the record, it leaves
- * the run a span (correctionFits), and it lies inside the record's window
+ * Of the corrections on a record, the ones the edit route (setItemTimes) would
+ * take on it: its run is in the record, it leaves the run a span
+ * (correctionFits), and it lies inside the record's window
  * (correctionInWindow); the rest are refused. `record` is the record as it
  * will be written: its runs in their final numbering and its final window.
+ *
+ * The rule it holds: no writer of a History record stores a correction the
+ * edit route would refuse. The edit route refuses it; History's merge
+ * (mergeRunsKeepingCorrections), an archive import in any mode (its one write,
+ * and again once it has closed a record that arrived open), and Rebuild from
+ * raw each pass what they write through this and name what it left out. The
+ * one write that does not is a merge's source-only MOVE (adoptIdentity, in
+ * history-edit.ts): it copies the target's identity onto the source's record
+ * and changes neither its runs nor its window, so its corrections, valid for
+ * that record, still are.
  */
 export function correctionsTheRecordTakes<E extends RunCorrection>(
   record: RunStamps & { items?: ({ itemId: string; sequence?: number } & RunStamps)[] },
@@ -234,13 +243,11 @@ interface RunsRecord<I, E> {
  * recorded is `mine`'s (pairRuns), so a correction `theirs` made of it lands on
  * `mine`'s run when that run has none and the two runs are the same moment.
  *
- * The rule: a merge never writes a correction the edit route (setItemTimes)
- * would refuse for the merged record. It holds by construction: once the runs
- * are merged, EVERY correction on them, either side's, goes through
- * correctionsTheRecordTakes against the merged runs and `window`, the merged
- * record's final window (an import: this box's, a gap filled from the
- * archive's; History: the target's start to the later end). Only what it takes
- * is returned to be written.
+ * Once the runs are merged, EVERY correction on them, either side's, goes
+ * through correctionsTheRecordTakes (see the rule there) against the merged
+ * runs and `window`, the merged record's final window (an import: this box's, a
+ * gap filled from the archive's; History: the target's start to the later end).
+ * Only what it takes is returned to be written.
  *
  * The one merge of corrections: History's merge and an archive import's.
  * Renumbers the run objects in place, as mergeRunsInTimeOrder does.

@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, correctionFits, correctionInWindow, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, pairRuns } from "./archive/merge-records.js";
+import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
@@ -34,6 +34,7 @@ import {
   logCountedNotKept,
   logNotAppliedByMerge,
   logOwnRemovedByMerge,
+  logRemovedByRebuild,
   removedCorrections,
   type RemovedCorrection,
   logOrphanedItemTimeEdits,
@@ -689,6 +690,9 @@ export interface RebuildOutcome {
   failed: string[];
   /** Result of repairBootCloseGaps, or "none" when there was no gap. */
   gapRepair?: GapRepairOutcome;
+  /** Item time corrections the rebuilt timeline no longer takes (correctionsTheRecordTakes),
+   *  left out of it: each with its item and the times it set, so it can be entered again. */
+  itemTimeEditsRemoved: RemovedCorrection[];
 }
 
 /** See RebuildOutcome.gapRepair. */
@@ -735,6 +739,7 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     attendance: { ...NO_RECORD },
     baptism: { ...NO_RECORD },
     failed: [],
+    itemTimeEditsRemoved: [],
   };
 
   // Derive every leg before writing any, so a bad row costs nothing.
@@ -753,11 +758,20 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
       const rows = await readArchiveRows(dir, "events");
       if (rows && rows.length > 0) {
         const next = rebuildTimelineRecord(tl, rows);
+        // The rebuilt runs can start later than the stored ones (a raw row is
+        // stamped when the sound-level recorder saw the change), so a carried
+        // correction is judged again on the record as it will be written.
+        const { taken, refused } = correctionsTheRecordTakes(next, next.itemTimeEdits ?? []);
+        if (taken.length) next.itemTimeEdits = taken;
+        else delete next.itemTimeEdits;
+        const removed = removedCorrections(refused, next.items);
         outcome.timeline = { rebuilt: true, items: next.items.length, missing: false };
         pending.push({
           name: "timeline",
           write: async () => {
             await serviceTimelineStore.upsert(next);
+            outcome.itemTimeEditsRemoved = removed;
+            logRemovedByRebuild(serviceKey, removed, next.serviceDate);
             broadcastTimeline(next);
           },
         });
