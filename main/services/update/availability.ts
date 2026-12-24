@@ -38,6 +38,6 @@ export function autoApplyWaitSentence(blocked: AutoApplyBlocked): string {
     case "orphan":
       return "Automatic updates wait: the last update's result names no release. The next update you start here resumes them.";
     case "build":
-      return "Automatic updates wait: whether the last build finished cannot be read. They resume once it can, or after the next update you start here.";
+      return "Automatic updates wait: whether the last build finished cannot be read. They resume once it can; an update you start here writes that record again when its install and build finish.";
   }
 }

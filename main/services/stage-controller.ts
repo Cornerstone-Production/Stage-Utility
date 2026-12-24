@@ -4094,7 +4094,14 @@ export class StageController {
         // auto-install applies the build but leaves the restart to the operator,
         // so an update can land on Saturday and be taken on Monday.
         // The release decided on, which applyUpdate asks the hold about again after its awaits.
-        await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install", scheduled: { tag: status.targetTag ?? null } });
+        try {
+          await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install", scheduled: { tag: status.targetTag ?? null } });
+        } catch (err) {
+          // Refused on its second look: said as what it is, not as a failed check. Nothing
+          // above this timer to return it to; anything else goes to the catch below.
+          if (!(err instanceof Refused)) throw err;
+          logUpdateEvent(scrub(errorMessage(err), 600));
+        }
       }
     } catch (err) {
       console.error("[stage-controller] update check failed:", scrubError(err));
