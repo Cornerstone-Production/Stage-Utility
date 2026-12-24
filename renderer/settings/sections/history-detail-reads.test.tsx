@@ -40,7 +40,8 @@ const teardown = installRenderDom({ intersectionObserver: true });
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { ServiceHistorySection } = await import("./service-history-section.js");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());

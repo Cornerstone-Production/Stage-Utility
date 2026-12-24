@@ -147,7 +147,7 @@ const failed = (status: number, error: string) => ({ ok: false, status, json: as
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 

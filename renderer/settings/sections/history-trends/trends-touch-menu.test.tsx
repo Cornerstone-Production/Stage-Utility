@@ -21,7 +21,7 @@ Object.defineProperty(Element.prototype, "getBoundingClientRect", {
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { TrendsCard } = await import("./trends-card.js");
-const { TooltipProvider } = await import("../../../components/ui/index.js");
+const { TooltipProvider } = await import("../../../test-fixtures/tooltip-with-queries.js");
 const { LONG_PRESS_MS } = await import("../../../components/ui/context-menu-trigger.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 

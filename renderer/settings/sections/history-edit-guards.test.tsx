@@ -109,7 +109,8 @@ function held() {
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 

@@ -14,6 +14,7 @@
 // never appears.
 
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 
 import { errorMessage } from "@main/services/errors";
@@ -35,6 +36,7 @@ import {
 } from "../../components/ui";
 import type { StoredMilestone } from "./history-trends/trends";
 import { logFailure } from "../../lib/report-failure";
+import { MILESTONES_QUERY_KEY, useMilestones } from "./history-milestones-query";
 
 /** Read `channel` once on mount and hand the answer to `set`; an answer landing after unmount is dropped. */
 function useMountRead<T, R, K extends string>(
@@ -68,8 +70,6 @@ const typeNames = (list: ServiceTimeline[]) => {
   return [...seen].map(([id, name]) => ({ id, name }));
 };
 
-const milestoneList = (l: StoredMilestone[]) => l ?? [];
-
 /** Every service type that has ever recorded, for the optional scope picker. */
 function useServiceTypes(): { types: { id: string; name: string }[]; unread: boolean } {
   const [types, setTypes] = useState<{ id: string; name: string }[]>([]);
@@ -88,18 +88,15 @@ function useServiceTypes(): { types: { id: string; name: string }[]; unread: boo
 const EVERY_TYPE = "__all";
 
 export function HistoryMilestonesPanel() {
-  const [list, setList] = useState<StoredMilestone[]>([]);
+  const queryClient = useQueryClient();
+  const { data: list = [], isError } = useMilestones();
+  // A save or a delete answers with the whole list, which settles the read either way.
+  const setList = (next: StoredMilestone[]) => queryClient.setQueryData(MILESTONES_QUERY_KEY, next);
   const [date, setDate] = useState("");
   const [label, setLabel] = useState("");
   const [typeId, setTypeId] = useState(EVERY_TYPE);
   const [saving, setSaving] = useState(false);
   const { types, unread: typesUnread } = useServiceTypes();
-  // A failed read is not "No milestones yet". A save or a delete
-  // answers with the whole list, which settles it either way.
-  const { failed, fail, clear } = useFailedReads<"list">("history");
-
-  useMountRead("history:listMilestones", milestoneList, setList, fail, "list", "the milestones");
-
   // A ref, not `saving`: two Enters inside one tick both read the same render's
   // state, and the server stores every save under a fresh id, so the second
   // would be a duplicate row.
@@ -115,7 +112,6 @@ export function HistoryMilestonesPanel() {
         label: label.trim(),
         serviceTypeId: typeId === EVERY_TYPE ? null : typeId,
       }));
-      clear("list");
       setDate("");
       setLabel("");
       setTypeId(EVERY_TYPE);
@@ -137,7 +133,6 @@ export function HistoryMilestonesPanel() {
     }))) return;
     try {
       setList(await invoke<StoredMilestone[]>("history:deleteMilestone", { id: m.id }));
-      clear("list");
     } catch (e) {
       toast.error(`Couldn't delete that milestone: ${errorMessage(e)}`);
       logFailure("history", "delete that milestone", e);
@@ -171,7 +166,7 @@ export function HistoryMilestonesPanel() {
             </Button>
           </div>
         ))}
-        {failed.has("list") ? (
+        {isError ? (
           <ErrorNote>Couldn't load the milestones.</ErrorNote>
         ) : (
           list.length === 0 && <p className="text-caption2 text-fg-subtle">No milestones yet.</p>

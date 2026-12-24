@@ -91,7 +91,8 @@ function installFetch(refusal: { current: Answer }, logs: ClientLogLine[], write
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 

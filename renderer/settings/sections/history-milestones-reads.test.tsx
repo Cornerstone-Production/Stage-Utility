@@ -20,7 +20,8 @@ const { render, screen, cleanup, fireEvent } = await import("@testing-library/re
 const React = await import("react");
 const { HistoryMilestonesPanel } = await import("./history-milestones-panel.js");
 const { MAX_LABEL_LENGTH } = await import("@main/services/history-milestone-limits");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {

@@ -420,6 +420,9 @@ way — a hand edit, a restored backup — is skipped rather than drawn at a dat
 nothing happened on, is **left in the file** rather than deleted by the next
 save, and the server names it on a `[history]` line.
 
+The card and the Settings list read the same list, so a milestone added or
+removed in Settings is on the card as soon as it is shown, with no reload.
+
 If the milestone list cannot be read at all, the card says *milestones
 unavailable* and the reason is logged. The derived series-change marks still
 draw.

@@ -77,7 +77,8 @@ function installFetch(refusal: Refusal) {
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
+const { Toaster } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 

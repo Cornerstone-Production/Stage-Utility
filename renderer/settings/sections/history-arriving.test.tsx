@@ -115,7 +115,8 @@ function installFetch(state: { list: unknown[]; attList: unknown[]; heldAttendan
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { ConfirmHost } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 /** The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx)
  *  and mounts one ConfirmHost — every row here carries a tooltip and the delete

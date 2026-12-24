@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom } from "../../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -33,7 +33,7 @@ const React = (await import("react")).default;
 const { Sparkline } = await import("./sparkline.js");
 const { TrendsCard, pctChange, pctLabel, basisLabel, noPriorCaption } = await import("./trends-card.js");
 type TrendClock = import("./trends.js").TrendClock;
-const { TooltipProvider } = await import("../../../components/ui/index.js");
+const { TooltipProvider } = await import("../../../test-fixtures/tooltip-with-queries.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 
 afterEach(() => {
@@ -1116,7 +1116,7 @@ describe("when the milestone list will not load", () => {
         "the card must say the marks are missing, not just be missing them",
       );
       assert.ok(
-        warned.some((l) => l.startsWith("[history] could not read the milestone list") && l.includes("nope")),
+        warned.some((l) => l.startsWith("[history] could not read the milestones") && l.includes("nope")),
         `no tagged line carrying the reason: ${warned.join(" | ")}`,
       );
     } finally {
@@ -1168,6 +1168,8 @@ async function renderCard(
     );
     for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
   });
+  // The milestones come through a shared query, which settles in turns of its own.
+  await settle({ turns: 3 });
   return view;
 }
 

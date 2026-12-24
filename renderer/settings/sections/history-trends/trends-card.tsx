@@ -33,8 +33,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { cn } from "../../../lib/cn";
 import { errorMessage } from "@main/services/errors";
-import { invoke } from "../../../lib/api";
 import { logToServer } from "../../../lib/client-log";
+import { useMilestones } from "../history-milestones-query";
 import { readStored, writeStored } from "../../../lib/safe-storage";
 import { HistoryChart, useStoredKeys, type ChartMilestone, type StripHover } from "../history-chart";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, toast } from "../../../components/ui";
@@ -348,6 +348,8 @@ function TrendTile({
   );
 }
 
+const NO_MILESTONES: StoredMilestone[] = [];
+
 export function TrendsCard({
   recordings,
   /**
@@ -408,17 +410,9 @@ export function TrendsCard({
    * drop a type that had not recorded in the chosen range.
    */
   const [hidden, toggleHidden, replaceHidden] = useStoredKeys(SERIES_KEY, null, []);
-  const [stored, setStored] = useState<StoredMilestone[]>([]);
-  /**
-   * Set when the milestone list could not be read.
-   *
-   * The failure used to be swallowed: the chart drew the derived series-change
-   * marks and simply lacked the operator's own, which is indistinguishable from
-   * having none — somebody who had just added one would be looking at a chart
-   * that silently disagreed with Settings. Said on the card AND logged, because
-   * the reason is in the console and the fact is on screen.
-   */
-  const [milestonesFailed, setMilestonesFailed] = useState(false);
+  // A failed read is said on the card, not drawn as no milestones: the chart would
+  // lack the operator's own marks and silently disagree with Settings.
+  const { data: stored = NO_MILESTONES, isError: milestonesFailed } = useMilestones();
   /**
    * What the pointer is on, taken OUT of the chart — see HistoryChart.onHover.
    *
@@ -429,20 +423,6 @@ export function TrendsCard({
    * and already the place the card explains itself.
    */
   const [hover, setHover] = useState<StripHover | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    invoke<StoredMilestone[]>("history:listMilestones")
-      .then((list) => !cancelled && setStored(list ?? []))
-      .catch((err) => {
-        if (cancelled) return;
-        setMilestonesFailed(true);
-        logToServer("history", `could not read the milestone list: ${errorMessage(err)}`);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   function pickRange(next: RangeWeeks) {
     setWeeks(next);

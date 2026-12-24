@@ -80,7 +80,7 @@ function installFetch({ recordFails = false, heldList }: { recordFails?: boolean
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import(
   "@tanstack/react-router"
 );

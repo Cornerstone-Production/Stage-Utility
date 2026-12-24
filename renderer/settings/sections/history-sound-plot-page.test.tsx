@@ -122,7 +122,7 @@ function installFetch(opts: { timelineRecords?: unknown[] } = {}) {
 
 const { render, cleanup, fireEvent, screen, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 

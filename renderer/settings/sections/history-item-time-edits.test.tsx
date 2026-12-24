@@ -112,7 +112,8 @@ function installFetch(state: { items: Item[]; posts: Posted[] }) {
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { ConfirmHost } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 
 function mountSection(Section: React.ComponentType) {
   return render(

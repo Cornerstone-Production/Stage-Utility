@@ -159,7 +159,7 @@ function installFetch(opts: { extra?: ServiceTimeline[]; baptisms?: BaptismSessi
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { TooltipProvider } = await import("../../test-fixtures/tooltip-with-queries.js");
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { serviceKpis, serviceRowFigures } = await import("./history-service-header.js");
 const { baptismSessionFixture } = await import("./baptisms/baptism-session-fixture.js");
