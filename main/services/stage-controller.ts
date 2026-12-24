@@ -4062,9 +4062,10 @@ export class StageController {
         const { blocked } = decision;
         const failed = blocked.why === "failed" && status.failedUpdate?.tag === blocked.tag ? status.failedUpdate : undefined;
         const key = `${blocked.why} ${blocked.tag ?? ""} ${failed?.failedAt ?? ""}`;
-        // The record that cannot be read or written is said by the updater itself, once per
-        // change, since it refuses an operator's update too.
-        const saidByUpdater = blocked.why === "unreadable" || blocked.why === "unwritable";
+        // A record that cannot be read or written (which refuses an operator's update too),
+        // or that is lost with only a corrupt copy left, is said by the updater itself,
+        // once per change.
+        const saidByUpdater = blocked.why === "unreadable" || blocked.why === "unwritable" || blocked.why === "setaside";
         if (this.retryHeldSaid !== key && !saidByUpdater) {
           this.retryHeldSaid = key;
           logUpdateEvent(scrub(failed

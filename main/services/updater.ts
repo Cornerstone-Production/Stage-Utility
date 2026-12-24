@@ -460,6 +460,7 @@ export class Updater {
     const io = this.recordIoBlock();
     if (checkout !== false && io) return io;
     if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
+    if (checkout !== false && this.setAsideOnly) return { why: "setaside" };
     if (status.checkIncomplete) return { why: "check" };
     if (checkout === false) return undefined; // a packaged install: retried as before
     if (checkout === null || notices === null) return { why: "check" }; // nothing read yet since start
@@ -532,6 +533,21 @@ export class Updater {
     if (io) logUpdateEvent(autoApplyWaitSentence(io));
     else logUpdateEvent(`${NOTICES_FILE} can be read and written again; updates start as usual`);
     this.recordIoSaid = key;
+  }
+
+  /**
+   * No update record on disk, and a copy of one set aside as corrupt beside it: the
+   * record was lost and its "lost" mark never written (the disk was full, say), so this
+   * is no fresh install, whatever the empty store says. Held until an update started
+   * here records a release; said once per change. A fresh install has neither file.
+   */
+  private setAsideOnly = false;
+
+  private noteSetAsideOnly(): void {
+    const dir = getUserDataPath();
+    const was = this.setAsideOnly;
+    this.setAsideOnly = !this.recordRewritten && !fs.existsSync(path.join(dir, NOTICES_FILE)) && fs.readdirSync(dir).some((f) => f.startsWith(`${NOTICES_FILE}.corrupt-`));
+    if (this.setAsideOnly && !was) logUpdateEvent(autoApplyWaitSentence({ why: "setaside" }));
   }
 
   /** What this process knows of whether it is a checkout: null until first asked. */
@@ -614,6 +630,7 @@ export class Updater {
     if (updateNoticesStore.loadedFromCorrupt && !this.recordRewritten && !notices.recordLost) {
       await updateNoticesStore.update((cur) => ({ ...cur, recordLost: true }));
     }
+    this.noteSetAsideOnly();
     // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
     this.knownCheckout = await this.isCheckout();
     // Whether the record can be read and written: the card says so before anyone presses.

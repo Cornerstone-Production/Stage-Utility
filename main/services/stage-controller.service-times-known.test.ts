@@ -252,6 +252,7 @@ describe("shouldAutoApply and the cached service windows", () => {
       // Said by the updater (once per change, as it refuses Update now too), not by the tick.
       unreadable: [{ why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" }, ""],
       unwritable: [{ why: "unwritable", file: "update-notices.json", error: "EROFS: read-only file system" }, ""],
+      setaside: [{ why: "setaside" }, ""],
     };
     const u = updater as unknown as Record<string, unknown>;
     const realCheck = u.checkForUpdate;

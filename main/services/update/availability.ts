@@ -29,6 +29,8 @@ export function autoApplyWaitSentence(blocked: AutoApplyBlocked): string {
       return "Automatic updates wait until a check completes.";
     case "record":
       return "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them.";
+    case "setaside":
+      return "Automatic updates wait: update-notices.json is missing and only a copy set aside as corrupt is left beside it, so past updates here are not known. The next update you start here resumes them.";
     case "unreadable":
       return `Updates cannot start: ${blocked.file} in the data folder cannot be read (${blocked.error}). Fix that, then restart the server, and updates start again.`;
     case "unwritable":

@@ -426,13 +426,14 @@ export interface UpdateStatus {
 /** Why automatic updates wait (UpdateStatus.autoApplyBlocked). `failed`: the release on
  *  offer failed or did not finish here; `restart`: it installed here and waits for its
  *  restart; `check`: the last check could not be completed;
- *  `record`: the record of past updates was found corrupt and set aside; `unreadable`
+ *  `record`: the record of past updates was found corrupt and set aside; `setaside`: it
+ *  is missing, and only a copy set aside as corrupt is left; `unreadable`
  *  and `unwritable`: it cannot be read, or written, at all (permissions, the disk; its
  *  `file` and the OS `error`), which refuses Update now and Try again too; `orphan`:
  *  the last update's result names no release; `build`: whether the last build finished
  *  cannot be read. */
 export interface AutoApplyBlocked {
-  why: "failed" | "restart" | "check" | "record" | "unreadable" | "unwritable" | "orphan" | "build";
+  why: "failed" | "restart" | "check" | "record" | "setaside" | "unreadable" | "unwritable" | "orphan" | "build";
   /** The release, for `failed` and `restart`. */
   tag?: string;
   /** For `unreadable` and `unwritable`: the file's name in the data folder, and the OS
