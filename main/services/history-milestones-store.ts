@@ -22,7 +22,8 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { DataStore } from "./data-store.js";
-import { asArray, checked, restoredAround, restoredEntry } from "./restore-check.js";
+import { asArray, checked, NOT_SHOWN, restoredAround, restoredEntry } from "./restore-check.js";
+import { withoutCredentials } from "./video/redact-url.js";
 import { isWireId } from "./field-rules.js";
 import { fitOneLine, isOneLine, isRecord, UNSAFE_TEXT } from "../types/is-record.js";
 import { isCalendarDate } from "./calendar-date.js";
@@ -42,6 +43,10 @@ export interface HistoryMilestone {
   serviceTypeId: string | null;
 }
 
+/** A label as a line shows it: text without the user and password an address in it
+ *  may carry, anything else not shown. */
+const shownText = (v: unknown): unknown => (typeof v === "string" ? withoutCredentials(v) : NOT_SHOWN);
+
 /**
  * A restored file, restored around rather than refused: a row's label that is not one
  * line (milestoneProblem's rule) is read as one, and an id `save` would not mint is
@@ -56,7 +61,7 @@ const restoreCheck = checked((raw) =>
     if (!isRecord(entry)) return entry;
     const row = fitMilestone(entry, `milestone ${i + 1}`);
     const problem = milestoneProblem(row, null);
-    if (problem) restoredAround("history", `milestone ${i + 1}`, entry.label, `${problem}; kept as it is, for the reader to skip`);
+    if (problem) restoredAround("history", `milestone ${i + 1}`, shownText(entry.label), `${problem}; kept as it is, for the reader to skip`);
     return row;
   }),
 );
@@ -70,12 +75,12 @@ function fitMilestone(row: Record<string, unknown>, who: string): Record<string,
   let out = row;
   if (typeof row.label === "string" && row.label.trim() !== "" && !isOneLine(row.label.trim(), row.label.trim().length)) {
     const label = fitOneLine(row.label, MAX_LABEL_LENGTH) || row.label;
-    restoredAround("history", `${who}'s label`, row.label, `not one line; kept as "${label}"`);
+    restoredAround("history", `${who}'s label`, withoutCredentials(row.label), `not one line; kept as "${withoutCredentials(label)}"`);
     out = { ...out, label };
   }
   if (row.id !== undefined && row.id !== "" && !isWireId(row.id)) {
     // Shown only when it is text an operator could have typed; anything else is named, never shown.
-    if (typeof row.id === "string") restoredAround("history", `${who}'s id`, row.id, "not an id this app mints; dropped, so the reader derives one");
+    if (typeof row.id === "string") restoredAround("history", `${who}'s id`, withoutCredentials(row.id), "not an id this app mints; dropped, so the reader derives one");
     else restoredEntry("history", `${who}'s id`, "not an id this app mints; dropped, so the reader derives one");
     const { id: _dropped, ...rest } = out;
     out = rest;
@@ -191,7 +196,8 @@ function reportSkipped(skipped: string[]): void {
       console.log("[history] a milestone entry with no label has no valid date, skipped");
       continue;
     }
-    console.log(`[history] milestone "${scrub(label)}" has no valid date, skipped`);
+    // Without the user and password an address in it may carry.
+    console.log(`[history] milestone "${scrub(withoutCredentials(label))}" has no valid date, skipped`);
   }
 }
 

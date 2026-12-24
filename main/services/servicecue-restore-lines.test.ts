@@ -1,6 +1,8 @@
 // What a restore goes around in the ServiceCue roles and landing page settings is said, one
 // [config-snapshot] line per field: a backup is never refused for one of them, so the line
-// is the only place an operator can see what did not come back.
+// is the only place an operator can see what did not come back. The last block holds
+// the same lines to naming a value that is not text, never showing it, in the publishing
+// settings, the context bar and the history milestones. Every marker is invented.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
@@ -48,5 +50,31 @@ describe("a restored servicecue-config.json", () => {
     const { value, said } = await restore("servicecue-config.json", {});
     assert.deepEqual(value, { serviceTypeIds: [] });
     assert.deepEqual(said, ["[config-snapshot] restore: servicecue-config.json serviceTypeIds is missing; restored as no service types"]);
+  });
+});
+
+const FAKE = "FAKE-SECRET-not-real-7c2e";
+
+describe("a restored servicecue-publish.json, bar-config.json or history-milestones.json", () => {
+  it("names a publishing address that is not text, never shows it", async () => {
+    const { value, said } = await restore("servicecue-publish.json", { enabled: true, url: { k: FAKE } });
+    assert.deepEqual(value, { enabled: false, url: "" });
+    assert.deepEqual(said, ["[config-snapshot] restore: servicecue-publish.json url (content not shown); restored as publishing off with no page address"]);
+  });
+
+  it("names a bar set that is not a list, never shows it", async () => {
+    const { said } = await restore("bar-config.json", { items: { k: FAKE }, mobileItems: [] });
+    assert.deepEqual(said, ["[config-snapshot] restore: the bar's items (content not shown); not a list; kept as it is and read as no items, until the bar is next saved"]);
+  });
+
+  it("names a milestone's label that is not text, and shows a text one without an address's password", async () => {
+    const { said } = await restore("history-milestones.json", [
+      { label: { k: FAKE } },
+      { label: `see https://user:${FAKE}@host.invalid/x` },
+    ]);
+    assert.equal(said.length, 2, JSON.stringify(said));
+    assert.ok(said.every((l) => !l.includes(FAKE)), JSON.stringify(said));
+    assert.match(said[0]!, /^\[config-snapshot\] restore: milestone 1 \(content not shown\); /);
+    assert.match(said[1]!, /^\[config-snapshot\] restore: milestone 2 was "see https:\/\/host\.invalid\/x"; /);
   });
 });

@@ -10,7 +10,7 @@
 
 import { urlWithoutCredentials } from "./video/redact-url.js";
 import { DataStore } from "./data-store.js";
-import { asObject, checked, restoredAround } from "./restore-check.js";
+import { asObject, checked, NOT_SHOWN, restoredAround } from "./restore-check.js";
 import { PUBLISH_SECRET_SLOT } from "./secret-slots.js";
 import { secretsStore } from "./secrets.js";
 import { parsePublishUrl, type PublishOrigin } from "./servicecue-publish-rules.js";
@@ -38,8 +38,9 @@ export const servicecuePublishStore = new DataStore<ServiceCuePublishSettings>(
     restoreCheck: checked((raw) => {
       const s = asObject(raw, "the publishing settings");
       const off = (what: string, value: unknown, why: string, url: string) => {
-        // An address is shown without its user and password, which is what one refused here may carry.
-        restoredAround("servicecue-publish", `servicecue-publish.json ${what}`, typeof value === "string" ? urlWithoutCredentials(value) : value, `restored as publishing off${url ? "" : " with no page address"}${why}`);
+        // An address is shown without its user and password, which is what one refused here may
+        // carry; a value that is not text is not shown.
+        restoredAround("servicecue-publish", `servicecue-publish.json ${what}`, typeof value === "string" ? urlWithoutCredentials(value) : NOT_SHOWN, `restored as publishing off${url ? "" : " with no page address"}${why}`);
         return { ...s, enabled: false, url };
       };
       if (s.url !== undefined && typeof s.url !== "string") return off("url", s.url, "", "");
