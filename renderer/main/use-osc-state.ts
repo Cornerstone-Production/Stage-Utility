@@ -23,9 +23,9 @@ export function useOscState(enabled = true): OscFeedbackDTO | null {
 
 /** The configured OSC targets, kept live via the "osc:targets-changed" channel.
  *  Used by the layout editor's OSC-button inspector (target picker). */
-export function useOscTargets(): OscTarget[] {
+export function useOscTargets(enabled = true): OscTarget[] {
   const read = useCallback(() => invoke<OscTarget[]>("osc:listTargets"), []);
-  return useStatusChannel<OscTarget[]>(read, "osc:targets-changed").value ?? NO_TARGETS;
+  return useStatusChannel<OscTarget[]>(read, "osc:targets-changed", enabled).value ?? NO_TARGETS;
 }
 
 /** Resolve a button's feedback "active" state from the latest values. */
