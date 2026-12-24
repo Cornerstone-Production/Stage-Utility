@@ -73,7 +73,7 @@ export async function bootServer(
     const timer = setTimeout(() => resolve("timeout"), timeoutMs);
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
-      port ||= Number(/^\[held-port\] (\d+)$/m.exec(output)?.[1] ?? 0);
+      port ||= heldPortIn(output);
       if (asked || !port || !output.includes(`[remote-server] listening on 0.0.0.0:${port} `)) return;
       asked = true;
       fetch(`http://127.0.0.1:${port}/api/state`).then(
@@ -113,6 +113,12 @@ export async function bootServer(
   await closed;
   if (failed) throw (failed as { err: unknown }).err;
   return { ended, stateStatus, output };
+}
+
+/** The port held-port.ts named in `output`, or 0 before its whole line is in:
+ *  a chunk can end mid-number. */
+export function heldPortIn(output: string): number {
+  return Number(/^\[held-port\] (\d+)\n/m.exec(output)?.[1] ?? 0);
 }
 
 /** Every file directly in `dir` with its bytes, to compare before and after a

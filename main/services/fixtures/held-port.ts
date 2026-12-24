@@ -19,6 +19,9 @@ await new Promise<void>((resolve, reject) => {
   held.once("error", reject);
   held.listen(0, "0.0.0.0", () => resolve());
 });
+// Held, not served: a process that fails before its server takes the socket
+// ends as it would have without it, rather than waiting on a socket nobody uses.
+held.unref();
 /** The port the server will serve on, already bound. */
 export const port = (held.address() as net.AddressInfo).port;
 process.env.STAGE_UTILITY_PORT = String(port);
@@ -30,6 +33,10 @@ net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
   if (args[0] !== port) return listen.apply(this, args as Parameters<typeof listen>);
   net.Server.prototype.listen = listen;
   // listen(handle) serves on the bound socket; a callback, if one was passed, is kept.
+  // ref(): the socket is now this server's, and keeps the process up as any
+  // listening server does.
   const cb = args.find((a) => typeof a === "function") as (() => void) | undefined;
-  return cb ? listen.call(this, held, cb) : listen.call(this, held);
+  const served = cb ? listen.call(this, held, cb) : listen.call(this, held);
+  this.ref();
+  return served;
 } as typeof listen;

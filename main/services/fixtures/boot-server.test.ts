@@ -8,12 +8,16 @@
 // looked at two starts.
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
-import { bootServer } from "./boot-server.js";
+import { bootServer, heldPortIn } from "./boot-server.js";
+
+const HELD_PORT = path.join(path.dirname(fileURLToPath(import.meta.url)), "held-port.ts");
 
 const dirs: string[] = [];
 const held: net.Server[] = [];
@@ -72,5 +76,59 @@ describe("bootServer", { timeout: 120_000 }, () => {
     const booted = await bootServer(dir, 30_000, undefined, { preload });
     assert.equal(booted.ended, 1, booted.output.slice(-1500));
     assert.deepEqual(readFileSync(path.join(dir, "starts"), "utf8").split("\n").filter(Boolean), ["start"], "the server was started more than once on one data dir");
+  });
+
+  it("the child cannot lose its port either: a port let go in it is taken at once, and the start still listens", async () => {
+    // Loaded after held-port.ts: any port a server in the child closes is taken
+    // by another listener there, as an outbound connection could.
+    const dir = dataDir();
+    const thief = path.join(dir, "thief.mjs");
+    writeFileSync(
+      thief,
+      `import net from "node:net";\n` +
+        `const close = net.Server.prototype.close;\n` +
+        `const thieves = new Set();\n` +
+        `net.Server.prototype.close = function (...args) {\n` +
+        `  const a = this.address();\n` +
+        `  const out = close.apply(this, args);\n` +
+        `  if (!thieves.has(this) && a && typeof a === "object" && a.port > 0) {\n` +
+        `    const t = net.createServer(); thieves.add(t); t.on("error", () => {}); t.listen(a.port, "0.0.0.0");\n` +
+        `  }\n` +
+        `  return out;\n` +
+        `};\n`,
+    );
+    const booted = await bootServer(dir, 30_000, undefined, { preload: thief });
+    assert.equal(booted.ended, "listening", `the server did not start:\n${booted.output.slice(-1500)}`);
+    assert.doesNotMatch(booted.output, /in use/);
+  });
+
+  it("a process that loads held-port.ts and fails before anything listens exits at once", async () => {
+    // An in-process test that throws before its server starts: the held socket
+    // must not keep the file's process running past the failure.
+    const child = spawn(process.execPath, ["--import", "tsx", "--import", HELD_PORT, "-e", "console.error('failed before listening'); process.exitCode = 1;"], { stdio: ["ignore", "pipe", "pipe"] });
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    const within = await Promise.race([exited, new Promise<"still running">((r) => setTimeout(() => r("still running"), 5_000))]);
+    if (within === "still running") {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    assert.equal(within, 1, "the process was still running 5 s after it failed: the held port kept it open");
+  });
+
+  it("a server that took the held socket keeps its process up, as any listening server does", async () => {
+    const child = spawn(process.execPath, ["--import", "tsx", "--import", HELD_PORT, "-e", "require('node:net').createServer().listen(Number(process.env.STAGE_UTILITY_PORT), '0.0.0.0');"], { stdio: "ignore" });
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    const within = await Promise.race([exited, new Promise<"still running">((r) => setTimeout(() => r("still running"), 2_000))]);
+    if (within === "still running") {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    assert.equal(within, "still running", `the process ended (${String(within)}) with its server listening: the socket it was handed is not holding it up`);
+  });
+
+  it("reads the port only from a whole [held-port] line", () => {
+    // A chunk can end mid-number: "[held-port] 51" of 51839 is not a port.
+    assert.equal(heldPortIn("[server] x\n[held-port] 51"), 0);
+    assert.equal(heldPortIn("[server] x\n[held-port] 51" + "839\n[server] y"), 51839);
   });
 });
