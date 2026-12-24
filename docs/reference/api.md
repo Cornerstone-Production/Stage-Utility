@@ -294,7 +294,7 @@ others. See [Health from the screens](../integrations/video-feeds.md#health-from
 | GET | `/api/integrations/wireless/channels` | Bindable channels — `{id, label, deviceType}` per configured channel, whether or not it has ever reported. For pickers; `deviceType` is what lets one offer mics without charger bays |
 | GET | `/api/integrations/wireless/statuses` | Live telemetry — full `DeviceStatus` per RF channel (RF, battery, runtime, frequency, audio). Chargers excluded. For widgets |
 | GET | `/api/integrations/wireless/chargers` | Every charger bay, `ChargerBayDTO[]` (battery, charging, cycles, health, temperature, time to full, fault, storage mode), the snapshot `wireless:chargers` also carries |
-| GET / POST | `/api/wireless/meter-rate` | Get / set the polling interval, `{ms}`; `POST` takes a number from `0` to `60000` (`400` otherwise) and answers the value in force, never below `100` |
+| GET / POST | `/api/wireless/meter-rate` | Get / set the polling interval, `{ms}`; `POST` takes a number from `100` to `60000` (`400` otherwise, nothing stored) and answers the value stored |
 
 `PATCH /api/wireless/connections/:id` also accepts `POST`, and takes either the
 fields themselves or `{patch: {…}}`. The same is true of `/api/osc/targets/:id`.
