@@ -11,7 +11,8 @@ export const EXIT_BOUND_MS = 15_500;
 
 /**
  * How long anything that waits for this server to exit (the relaunch kick on
- * launchd, a Homebrew update's bootout, scripts/stage-upgrade's) waits
+ * launchd, a Homebrew update's bootout, scripts/stage-upgrade's, and the four
+ * update scripts, which the updater hands it as STAGE_UPDATE_EXIT_WAIT_SEC) waits
  * before it ends the process: the way out, plus exitForRestart's longest delay
  * (1.2 s) before it, with room for a loaded machine. A process still there
  * after this is past every bound its way out has. relaunch.test.ts holds it

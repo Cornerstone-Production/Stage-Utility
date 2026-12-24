@@ -35,9 +35,11 @@ export interface LaunchctlCall {
 export const REFUSING_DIR = path.join(os.tmpdir(), `stage-utility-launchctl-refuses-${process.getuid?.() ?? "u"}`);
 const REFUSED_LOG = path.join(REFUSING_DIR, "refused-calls");
 
-function refusingLaunchctl(): void {
+/** REFUSING_DIR, made: put it on PATH before the system's dirs wherever a script under test could run launchctl. */
+export function refusingLaunchctl(): string {
   fs.mkdirSync(REFUSING_DIR, { recursive: true });
   fs.writeFileSync(path.join(REFUSING_DIR, "launchctl"), `#!/bin/sh\necho "$*" >> "${REFUSED_LOG}"\nexit 1\n`, { mode: 0o755 });
+  return REFUSING_DIR;
 }
 
 /** Calls that reached the refusing launchctl, from any test, ever. */

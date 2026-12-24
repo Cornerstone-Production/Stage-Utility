@@ -29,6 +29,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { refusingLaunchctl } from "../main/services/fixtures/launchctl-stub.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
@@ -557,7 +558,7 @@ function runUpdate(
   const server = !c.restart ? undefined : "start" in c.restart ? c.restart.start(repo) : { url: c.restart.url, serverPid: c.restart.serverPid ?? standInServer() };
   const env = {
     ...process.env,
-    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    PATH: `${bin}${path.delimiter}${refusingLaunchctl()}${path.delimiter}${process.env.PATH}`,
     NODE_OPTIONS: `--import=${pathToFileURL(stubFetch(dir)).href}`,
     STAGE_UPDATE_REPO: repo,
     STAGE_UPDATE_BRANCH: "main",
@@ -1443,7 +1444,8 @@ esac
 `,
         { mode: 0o755 },
       );
-      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
+      // A launchctl the installer reached would be refused, never the real one.
+      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: `${bin}${path.delimiter}${refusingLaunchctl()}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
     } else {
       const source = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
       const admin = /\$isAdmin = \(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?\.IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)/g;
