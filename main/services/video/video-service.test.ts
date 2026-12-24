@@ -3456,3 +3456,17 @@ test("attachRelay always wins over a stale setPreAttachStatus — a supervisor's
     await videoService.detachRelay();
   }
 });
+
+test("a stored pull feed with no username is served with an empty one, as its type says, and the file keeps it as it is", async () => {
+  const { videoFeedsStore } = await import("./feed-store.js");
+  const before = await videoFeedsStore.load();
+  const feed = { id: "no-user", name: "No user", source: { kind: "pull", url: "rtsp://192.0.2.10/stream" } };
+  await videoFeedsStore.save({ ...before, feeds: [...before.feeds, feed as never] });
+  try {
+    const served = (await videoService.state()).feeds.find((f) => f.id === "no-user");
+    assert.deepEqual(served?.source, { kind: "pull", url: "rtsp://192.0.2.10/stream", username: "" });
+    assert.deepEqual((await videoFeedsStore.load()).feeds.find((f) => f.id === "no-user")?.source, feed.source);
+  } finally {
+    await videoFeedsStore.save(before);
+  }
+});

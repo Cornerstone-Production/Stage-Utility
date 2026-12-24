@@ -57,15 +57,16 @@ describe("reading the list", () => {
       [
         '[history] milestone "Kickoff" has no valid date, skipped',
         '[history] milestone "Two services" has no valid date, skipped',
-        '[history] milestone "just a string" has no valid date, skipped',
       ],
       "an operator looking for a mark that never appeared must have something to read",
     );
   });
 
   test("a row that is not an entry is not quoted as a label named after its value", () => {
+    // A null and a string row: neither has a label, and what a row holds is never shown.
     const lines = logged.filter((l) => l.startsWith("[history] a milestone entry"));
-    assert.deepEqual(lines, ["[history] a milestone entry with no label has no valid date, skipped"]);
+    assert.deepEqual(lines, ["[history] a milestone entry with no label has no valid date, skipped", "[history] a milestone entry with no label has no valid date, skipped"]);
+    assert.equal(logged.filter((l) => l.includes("just a string")).length, 0);
     assert.equal(logged.filter((l) => l.includes('milestone "null"')).length, 0);
   });
 

@@ -9,8 +9,10 @@ import { adoptLegacyStoreFile } from "./store-file-adoption.js";
 import type { RestoreCheck } from "./restore-check.js";
 import { registerStore, type RenamedFrom, type StoreClass } from "./store-registry.js";
 import { WriteQueue, atomicWrite } from "./write-queue.js";
+import { fileExists } from "./file-exists.js";
 import { JsonParseError, parseJson } from "./parse-json.js";
-import { scrub, scrubError } from "./scrub.js";
+import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { describeKept, unreadIn, type EntryProblem } from "./kept-entries.js";
 
 export class StoreReadError extends Error {
   readonly code: string;
@@ -46,6 +48,81 @@ interface StoreOptions<T> {
 export interface KeepAside<T> {
   split: (parsed: T) => { value: T; kept: unknown };
   join: (value: T, kept: unknown) => unknown;
+  /** What `split` would set aside of a file's contents, named, or null. Says nothing. */
+  describe?: (contents: unknown) => string | null;
+}
+
+/**
+ * A list store's `keep` for entries no reader can use (a hand edit, an old file,
+ * a backup): `problem` says what is wrong with one, or null when it reads. Each
+ * is left out of what the store serves, named on one `[tag]` line (the file, its
+ * place, its id and name when it has text ones, and the problem), and written
+ * back at the place it held on every save, so an edit to the rest neither drops
+ * nor rewrites it. The line is said again only when a read finds a different set
+ * (a restore), not on every read.
+ */
+export function keepUnreadableEntries<E>(filename: string, tag: string, problem: EntryProblem): KeepAside<E[]> {
+  let said = "";
+  return {
+    split(parsed) {
+      const kept = unreadIn(parsed, problem);
+      const value = parsed.filter((entry) => problem(entry) === null);
+      // Said once per set of entries, not per place: a save that moves one (the
+      // list around it shortened) and the read after it are the same news.
+      const print = JSON.stringify(kept.map(({ entry, why }) => `${JSON.stringify(entry)} ${why}`).sort());
+      if (print !== said && kept.length > 0) {
+        console.warn(`[${scrub(tag)}] ${scrub(filename)}: skipped ${scrub(kept.length)} entry(s) no reader can use, and kept them in the file as they are: ${scrub(describeKept(kept), 1000)}`);
+      }
+      said = print;
+      return kept.length === 0 ? { value: parsed, kept: undefined } : { value, kept: kept.map(({ at, entry }) => ({ at, entry })) };
+    },
+    join(value, kept) {
+      const out: unknown[] = [...value];
+      for (const { at, entry } of kept as { at: number; entry: unknown }[]) out.splice(Math.min(at, out.length), 0, entry);
+      return out;
+    },
+    describe(contents) {
+      const kept = Array.isArray(contents) ? unreadIn(contents, problem) : [];
+      return kept.length > 0 ? `${filename}: ${describeKept(kept)}` : null;
+    },
+  };
+}
+
+/**
+ * keepUnreadableEntries for lists held in fields of an object store, one
+ * `problem` per field: what a field's list holds that no reader can use is kept
+ * aside and written back into that list, named on the line as `<file>'s <field>`.
+ * A field that is not a list is left to the store's own reading.
+ */
+export function keepUnreadableEntriesIn<T extends object>(filename: string, tag: string, fields: Record<string, EntryProblem>): KeepAside<T> {
+  const lists = Object.entries(fields).map(([field, problem]) => [field, keepUnreadableEntries<unknown>(`${filename}'s ${field}`, tag, problem)] as const);
+  return {
+    split(parsed) {
+      const value = { ...parsed } as Record<string, unknown>;
+      const kept: Record<string, unknown> = {};
+      for (const [field, list] of lists) {
+        const held = value[field];
+        if (!Array.isArray(held)) continue;
+        const split = list.split(held);
+        value[field] = split.value;
+        if (split.kept !== undefined) kept[field] = split.kept;
+      }
+      return Object.keys(kept).length === 0 ? { value: parsed, kept: undefined } : { value: value as T, kept };
+    },
+    join(value, kept) {
+      const out = { ...value } as Record<string, unknown>;
+      for (const [field, list] of lists) {
+        const held = (kept as Record<string, unknown>)[field];
+        if (held !== undefined) out[field] = list.join(Array.isArray(out[field]) ? (out[field] as unknown[]) : [], held);
+      }
+      return out;
+    },
+    describe(contents) {
+      if (typeof contents !== "object" || contents === null) return null;
+      const named = lists.map(([field, list]) => list.describe!((contents as Record<string, unknown>)[field])).filter((d) => d !== null);
+      return named.length > 0 ? named.join("; ") : null;
+    },
+  };
 }
 
 type JsonKind = "list" | "object" | "other";
@@ -86,9 +163,14 @@ export class DataStore<T> {
   // Refuse saves until restart because state built from defaults could replace the file.
   private servedDefaults: StoreReadError | null = null;
   private corruptLoad = false;
+  // Whether the last read found no file at all.
+  private noFile = false;
   private filePath: string | null = null;
   // What options.keep took out of the last file read, written back on each save.
   private kept: unknown = undefined;
+  // Whether `kept` is what the file holds: false until a read has looked, so a
+  // save made before any read looks first rather than drop what it never saw.
+  private keptKnown = false;
   private writes = new WriteQueue();
   // Told after every write that landed. See onSaved().
   private savedListeners: ((previous: T | null, next: T) => void)[] = [];
@@ -108,6 +190,8 @@ export class DataStore<T> {
       renamedFrom: options.renamedFrom,
       restoreCheck: options.restoreCheck,
       jsonKinds: options.kinds ?? [jsonKind(defaultValue)],
+      keptIn: options.keep?.describe,
+      rewrite: async () => this.save(await this.load()),
     });
   }
 
@@ -132,6 +216,7 @@ export class DataStore<T> {
     }
     // A failure throws with the cache untouched: readers go on seeing what is on
     // disk, and the caller sees the error.
+    if (this.options.keep && !this.keptKnown) await this.readKept();
     const previous = this.cache;
     this.writesBegun++;
     this.writing++;
@@ -197,49 +282,23 @@ export class DataStore<T> {
       console.log(`[data-store] ${this.filename} is readable again; restart the server to save to it`);
       this.readFailure = null;
     }
+    this.noFile = raw === null;
     if (raw === null) {
+      this.forgetKept();
       this.cache = this.defaultValue;
       return this.cache;
     }
-    let parsed!: T;
-    // Why the file cannot be used, or null: it will not parse, or it is valid
-    // JSON of a kind no reader expects (`null`, a number, a list where the store
-    // keeps an object, or the reverse; a `null` settings.json made every boot
-    // exit, and a normalizer is only ever handed the kind it was written for).
-    let corrupt: string | null = null;
-    try {
-      parsed = parseJson(raw, this.filename) as T;
-      const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
-      const got = jsonKind(parsed);
-      if (!kinds.includes("other") && !kinds.includes(got)) {
-        const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
-        corrupt = `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}`;
-      }
-    } catch (err) {
-      // Where it broke, never the parse message: that quotes the file, and
-      // settings.json can hold credentials (see parse-json.ts).
-      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
-      corrupt = `could not be parsed (corrupt${at})`;
-    }
-    if (corrupt !== null) {
+    const read = this.classify(raw);
+    if (read.corrupt !== null) {
+      const corrupt = read.corrupt;
+      this.forgetKept();
       // Install defaults before awaiting quarantine so a concurrent save can replace them.
       this.corruptLoad = true;
       this.cache = this.defaultValue;
       // A write already under way counts as one begun since: its file may land
       // during the rename too.
       const writesBefore = this.writesBegun - this.writing;
-      const aside = `${filePath}.corrupt-${Date.now()}`;
-      let movedAside = true;
-      try {
-        await fs.rename(filePath, aside);
-      } catch {
-        movedAside = false; // best-effort backup; the log below says it failed
-      }
-      console.error(
-        movedAside
-          ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
-          : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside; starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
-      );
+      await this.moveAside(filePath, corrupt);
       // A save that landed before the rename ran had its file moved aside, not
       // the corrupt one: rewrite what is served once that write is done. Counted
       // by writes, because a save is served only after its flush, which can come
@@ -260,14 +319,98 @@ export class DataStore<T> {
       // rename. What this load found is still the defaults, not nothing.
       return this.cache ?? this.defaultValue;
     }
+    let parsed = read.parsed;
     // Normalize outside the parse check so a normalizer bug cannot quarantine the file.
     if (this.options.keep) {
       const { value, kept } = this.options.keep.split(parsed);
       parsed = value;
       this.kept = kept;
+      this.keptKnown = true;
     }
     this.cache = this.options.normalize ? this.options.normalize(parsed) : parsed;
     return this.cache;
+  }
+
+  /** The file is gone or set aside: nothing of it is held to write back. */
+  private forgetKept(): void {
+    this.kept = undefined;
+    this.keptKnown = true;
+  }
+
+  /**
+   * What the file holds that `keep` sets aside, for a save made before any read
+   * (writeRaw): read in the write queue, so nothing lands between. A file that is
+   * not there holds nothing to keep; one that does not parse as the kind this
+   * store keeps is moved aside first, as a read moves it; one that cannot be read
+   * fails the save, since the write would replace it.
+   */
+  private async readKept(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(await this.getFilePath(), "utf-8");
+    } catch (err) {
+      if (isNotFound(err)) return this.forgetKept();
+      // A file that cannot be read is not an empty one: replacing it would lose
+      // what it holds, so the save fails and says why.
+      throw new StoreReadError(this.filename, err, "was not saved: it could not be read, and saving would replace what it holds");
+    }
+    const { parsed, corrupt } = this.classify(raw);
+    if (corrupt !== null) {
+      // Quarantined as a read quarantines it, before the save replaces it.
+      this.forgetKept();
+      const failed = await this.moveAside(await this.getFilePath(), corrupt);
+      // Not moved aside, so the save would replace it: the save fails instead.
+      if (failed !== null) throw new StoreReadError(this.filename, new Error(failed), "was not saved: it could not be read as this store keeps it, nor moved aside, and saving would replace it");
+      return;
+    }
+    this.kept = this.options.keep!.split(parsed).kept;
+    this.keptKnown = true;
+  }
+
+  /**
+   * The file's bytes as this store reads them, or why it cannot use them: they
+   * will not parse, or they are valid JSON of a kind no reader expects (`null`, a
+   * number, a list where the store keeps an object, or the reverse; a `null`
+   * settings.json made every boot exit, and a normalizer is only ever handed the
+   * kind it was written for).
+   */
+  private classify(raw: string): { parsed: T; corrupt: null } | { parsed?: undefined; corrupt: string } {
+    let parsed: T;
+    try {
+      parsed = parseJson(raw, this.filename) as T;
+    } catch (err) {
+      // Where it broke, never the parse message: that quotes the file, and
+      // settings.json can hold credentials (see parse-json.ts).
+      const at = err instanceof JsonParseError && err.line !== null ? `, at line ${err.line}, column ${err.column}` : "";
+      return { corrupt: `could not be parsed (corrupt${at})` };
+    }
+    const kinds = this.options.kinds ?? [jsonKind(this.defaultValue)];
+    const got = jsonKind(parsed);
+    if (kinds.includes("other") || kinds.includes(got)) return { parsed, corrupt: null };
+    const held = got === "other" ? (parsed === null ? "null" : `a ${typeof parsed}`) : KIND_WORDS[got];
+    return { corrupt: `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}` };
+  }
+
+  /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, saying so
+   *  on [data-store]; best-effort, and the line says when it failed. */
+  private async moveAside(filePath: string, corrupt: string): Promise<string | null> {
+    // Best-effort: what fails (choosing a free name, the rename) is said and
+    // returned, never thrown out of a read.
+    let aside = `${filePath}.corrupt-${Date.now()}`;
+    let failure: string | null = null;
+    try {
+      // A name no copy has yet: two set aside in one millisecond must not replace each other.
+      for (let n = 1; await fileExists(aside); n++) aside = `${filePath}.corrupt-${Date.now()}-${n}`;
+      await fs.rename(filePath, aside);
+    } catch (err) {
+      failure = errorMessage(err);
+    }
+    console.error(
+      failure === null
+        ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+        : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside (${scrubCause(failure)}); starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
+    );
+    return failure;
   }
 
   /** Record a failed read, saying so once per run of failures rather than on
@@ -304,6 +447,11 @@ export class DataStore<T> {
     return this.corruptLoad;
   }
 
+  /** Whether the last read found no file, and so served the defaults. */
+  get foundNoFile(): boolean {
+    return this.noFile;
+  }
+
   /**
    * Why every save to this store is refused, or null when none is: set by the
    * first failed read and kept until the server restarts, even once the file
@@ -313,6 +461,12 @@ export class DataStore<T> {
    */
   refusingSaves(): StoreReadError | null {
     return this.servedDefaults;
+  }
+
+  /** Whether the file last read holds entries `keep` set aside: a list that reads
+   *  as empty is not an empty one then. */
+  keepsAside(): boolean {
+    return this.kept !== undefined;
   }
 
   /** The committed value as a copy, now, or null if nothing has read the store

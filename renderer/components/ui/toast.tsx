@@ -107,7 +107,8 @@ export const toast = {
   success: (message: string): void => void addToast("success", message),
   /** `sticky`: stays until dismissed, for what must not be missed. */
   error: (message: string, opts?: { sticky?: boolean }): void => void addToast("error", message, opts),
-  info: (message: string, opts?: { action?: ToastAction }): void => void addToast("info", message, opts),
+  /** `sticky`: stays until dismissed, for a notice that must be read but is not an error. */
+  info: (message: string, opts?: { action?: ToastAction; sticky?: boolean }): void => void addToast("info", message, opts),
   /** An info toast carrying an action, returning its id for `dismiss`. */
   withAction: (message: string, action: ToastAction): string => addToast("info", message, { action }),
   /** Take a toast down early: an Undo a newer change has made stale. */

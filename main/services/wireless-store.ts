@@ -3,9 +3,9 @@
 // (connection/message/certificateChange) are never persisted.
 
 import { pinFromStored, toStoredPin } from "../providers/wireless/tls-certificate.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { checked, optional, targetEntries } from "./restore-check.js";
-import { WIRELESS_CONFIG_RULES } from "./target-list.js";
+import { WIRELESS_CONFIG_RULES, storedTargetProblem } from "./target-list.js";
 import { splitConfig } from "./wireless-credentials.js";
 
 export interface WirelessConnectionConfig {
@@ -25,7 +25,11 @@ export interface WirelessConnectionConfig {
  * added nothing else, in seven files. It had to be edited every time the store's
  * own API grew, and it hid update() and reload() from callers for no reason.
  */
-export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless-connections.json", [], "config", {
+const FILE = "wireless-connections.json";
+
+
+export const wirelessStore = new DataStore<WirelessConnectionConfig[]>(FILE, [], "config", {
+  keep: keepUnreadableEntries(FILE, "wireless", storedTargetProblem),
   // PATCH /api/wireless/connections/:id: a text name and provider, a boolean
   // enabled, an object config — and a credential in the config never reaches
   // this file, which splitConfig keeps out on a save. A restore cannot write
@@ -35,14 +39,14 @@ export const wirelessStore = new DataStore<WirelessConnectionConfig[]>("wireless
   // damaged file, of any shape, which every backup of that box carries) is
   // restored as it is and loads as unreadable: nothing is sent to that base
   // station until a certificate is trusted.
-  restoreCheck: checked((raw) =>
-    targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES).map((c, i) => {
+  restoreCheck: checked((raw, leaveOut, kept) =>
+    targetEntries(raw, "the wireless connections", "wireless", WIRELESS_CONFIG_RULES, FILE, kept, (c, i) => {
       optional(c.providerId, "string", `wireless connection ${i + 1}'s provider`);
       const { tlsPin, ...rest } = c;
-      const entry = { ...rest, config: splitConfig((c.config ?? {}) as Record<string, unknown>).safe };
+      const entry = { ...rest, config: splitConfig(c.config as Record<string, unknown>).safe };
       if (tlsPin === undefined) return entry;
       const pin = pinFromStored(tlsPin);
       return { ...entry, tlsPin: pin ? toStoredPin(pin) : tlsPin };
-    }),
+    }, leaveOut),
   ),
 });
