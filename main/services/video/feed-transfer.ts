@@ -23,17 +23,13 @@ import {
 } from "../../types/video.js";
 import { audioFieldsOf, resolveAudioFields, type AudioFields } from "./audio-input.js";
 import { FEED_ID_PATTERN, isReservedFeedId } from "./feed-id.js";
+import { PUSH_PASSWORD_FORMAT } from "./feed-secrets.js";
 import { feedUrlOf, keptPassphraseError, MAX_FEEDS, MAX_NAME_LENGTH, parseFeedInput, passphraseProblem, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved } from "../credential-target.js";
 import { PORT_KEYS, parsePorts } from "./ports.js";
 import { isRecord } from "../../types/is-record.js";
 
 export const VIDEO_FEEDS_BUNDLE_KIND = "stage-utility-video-feeds";
-
-/** What a push feed's publish password looks like: the base62 `generatePushPassword`
- *  makes. A file's own is held to the same shape, because it ends up inside an SRT
- *  stream id, an RTMP query and the relay's config. */
-const PUSH_PASSWORD_FORMAT = /^[A-Za-z0-9]{16,64}$/;
 
 // ── The file ────────────────────────────────────────────────────────────────
 

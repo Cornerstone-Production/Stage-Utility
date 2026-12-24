@@ -532,6 +532,13 @@ function ImportDone({ report, preview, onAgain }: { report: ImportReport; previe
           the password saved here for the old one was cleared: enter it again if the new address needs it.
         </Note>
       )}
+      {report.passwordsLeftBehind.length > 0 && (
+        <Note tone="warn">
+          {report.passwordsLeftBehind.length} imported {report.passwordsLeftBehind.length === 1 ? "feed needs" : "feeds need"} a password entered
+          again: {joinWithAnd(report.passwordsLeftBehind)}. A password was stored under the same id, and a stored password is never reused for
+          a newly imported feed.
+        </Note>
+      )}
       {newPull.length > 0 && (
         <Note tone="info">
           {joinWithAnd(newPull)} {newPull.length === 1 ? "is" : "are"} pulled from {newPull.length === 1 ? "a device" : "devices"} on the

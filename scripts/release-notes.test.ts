@@ -760,6 +760,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
       "fix(slots): a stray saved-layouts entry stays where it is on import, and is said once however it moves",
       "fix(updater): an install with no .git is not asked git whether it is a checkout",
+      "fix(video): an import names the new feeds whose leftover password it cleared",
       "fix: a merge that stops after the baptism timer moved says the sessions moved",
     ]);
     assert.deepEqual(decided(false), [

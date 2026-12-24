@@ -378,6 +378,9 @@ export interface ImportReport {
    *  where it was encrypted) and no password in the file: the one stored here
    *  was entered for the old address and is gone. */
   passwordsCleared: string[];
+  /** New feeds whose id held a password left by an earlier feed: it was
+   *  cleared, never reused, so each needs its password entered again. */
+  passwordsLeftBehind: string[];
   passwordsWritten: number;
   portsApplied: boolean;
   /** Set when the ports were asked for and could not be saved; the feeds are already in. */
