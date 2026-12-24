@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { UNSAFE_TEXT } from "../types/is-record.js";
-import { hideAddresses, scrub, scrubCause, withoutSeveredFirstLine, withoutUserinfo, withoutUserinfoBounded } from "./scrub.js";
+import { hideAddresses, scrub, scrubCause, withoutSeveredFirstLine, withoutCredentials } from "./scrub.js";
 
 // Control characters are written as escapes throughout. A test file containing
 // literal ones is treated as binary by git and cannot be reviewed.
@@ -243,31 +243,32 @@ const KEPT = [
   "mailto:someone@example.com",
   "a: b@c",
   "https://github.com/o/r.git",
-  "see https://host/ and admin@example.com",
   "a//b//c",
   "// a comment, admin@example.com",
 ];
 
-test("withoutUserinfo takes every credential in a URL out, and leaves the rest of the text", () => {
+test("withoutCredentials takes every credential in a URL out, and leaves the rest of the text", () => {
   for (const [name, text] of LEAKS) {
-    for (const [fn, f] of [["withoutUserinfo", withoutUserinfo], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
+    for (const [fn, f] of [["withoutCredentials", withoutCredentials], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
       assert.ok(!f(text).includes(FAKE), `${fn}, ${name}: ${JSON.stringify(f(text))}`);
     }
   }
-  assert.equal(withoutUserinfo(`https://u:p@${FAKE}@host/x`), "https://host/x", "the LAST @ before the host ends the userinfo");
+  assert.equal(withoutCredentials(`https://u:p@${FAKE}@host/x`), "https://host/x", "the LAST @ before the host ends the userinfo");
   // An @ later in a URL's word takes everything through it: more is lost, never a piece of a password.
-  assert.equal(withoutUserinfo(`https://u:${FAKE}@host/p?x=a@b`), "https://b");
-  assert.equal(withoutUserinfo("https://example.com/img/logo@2x.png"), "https://2x.png"); // hygiene-allow: an @ in a path, the cost
-  assert.equal(withoutUserinfo(`https://u:p?${FAKE}@host/o/r.git`), "https://host/o/r.git");
-  for (const text of KEPT) assert.equal(withoutUserinfo(text), text);
+  assert.equal(withoutCredentials(`https://u:${FAKE}@host/p?x=a@b`), "https://b");
+  assert.equal(withoutCredentials("https://example.com/img/logo@2x.png"), "https://2x.png");
+  // A later address on the line takes the URL before it: the cost of rule 2.
+  assert.equal(withoutCredentials("see https://host/ and admin@example.com"), "see https://example.com"); // hygiene-allow: an @ in a path, the cost
+  assert.equal(withoutCredentials(`https://u:p?${FAKE}@host/o/r.git`), "https://host/o/r.git");
+  for (const text of KEPT) assert.equal(withoutCredentials(text), text);
 });
 
 // Outside text reaches this unbounded (a request's path and Host header are logged), so
 // it must cost time in proportion to its length: a regex with a word boundary before a
 // repeated class went quadratic, ten seconds for 200 KB.
-test("withoutUserinfo, scrub: 200 KB of adversarial text in well under 200 ms", () => {
+test("withoutCredentials, scrub: 200 KB of adversarial text in well under 200 ms", () => {
   for (const text of ["a.".repeat(100_000) + "://", "a-".repeat(100_000) + "://", "x://a".repeat(40_000), "//".repeat(100_000), "a:@".repeat(66_000) + "://"]) {
-    for (const [fn, f] of [["withoutUserinfo", withoutUserinfo], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
+    for (const [fn, f] of [["withoutCredentials", withoutCredentials], ["scrub", (x: string) => scrub(x, 100_000)]] as const) {
       const t0 = performance.now();
       f(text);
       const ms = performance.now() - t0;
@@ -278,13 +279,14 @@ test("withoutUserinfo, scrub: 200 KB of adversarial text in well under 200 ms", 
 
 // A URL that starts inside the bound and holds its @ past it: the @ is cut off with the
 // rest, so nothing marks the credential, and the URL's open end goes instead.
-test("withoutUserinfoBounded drops a URL still open where the bound cuts it", () => {
+test("withoutCredentials drops a URL still open where the bound cuts it", () => {
   const text = `fatal: https://u:${FAKE}${"a".repeat(5000)}@host/o/r.git`;
-  const out = withoutUserinfoBounded(text, 100);
+  const out = withoutCredentials(text, 100);
   assert.ok(!out.includes(FAKE), out);
   assert.equal(out, "fatal: https://");
-  assert.equal(withoutUserinfoBounded("see https://host/ and more", 12), "see https://");
-  assert.equal(withoutUserinfoBounded("https://host/ ok then", 18), "https://host/ ok t");
+  assert.equal(withoutCredentials("see https://host/ and more", 12), "see https://");
+  // A URL on the bounded last line with no @ found goes to the end: the @ may be past the bound.
+  assert.equal(withoutCredentials("https://host/ ok then", 18), "https://");
   for (const [fn, f] of [["scrub", (x: string) => scrub(x, 100)]] as const) assert.ok(!f(text).includes(FAKE), `${fn}: ${f(text)}`);
 });
 // A tail cut from a longer log can start in the middle of a URL's userinfo, so its

@@ -126,8 +126,7 @@ function opensUrlAt(text: string, at: number): boolean {
 
 /**
  * `text` with the user and password taken out of every URL in it, found by parsing, not
- * by pattern. At a scheme's `//` (`[a-zA-Z][a-zA-Z0-9+.-]*://`, or a bare `//` starting
- * a word), the authority section runs to the first `/`, `?`, `#` or space:
+ * by pattern. At each `//` that opens a URL (below):
  *
  * 1. An `@` anywhere later in the word the URL starts (up to the next space), in the
  *    authority, the path, the query or the fragment: everything through the word's LAST
@@ -136,16 +135,23 @@ function opensUrlAt(text: string, at: number): boolean {
  *    goes. The cost, taken on purpose: an address in a URL's path or query goes with it
  *    (`https://example.com/path?contact=ops@example.org` keeps `https://example.org`).
  *    A scrub fails closed by removing too much, never too little.
- * 2. A host and port alone: nothing goes, unless it ends at a space and, later on that
- *    line, a `:` and then an `@` followed by a host come (`https://us er:pw@host`, a user
- *    name holding a space): then up to that `@`.
- * 3. With no `@` in the word, a host straight followed by prose punctuation
- *    (`https://example.com, then`) ends the URL there.
- * 4. Anything else (a password holding a space, `/`, `?` or `#`, a control character, an
- *    unbalanced bracket): up to the first `@` later on that line that a host follows;
- *    with none, the authority goes whole. Fail closed: a host name lost from a log line
- *    costs less than a credential kept in it. `open` is a text cut short by a bound: an
- *    authority with no such `@` on its last line goes to the end, the `@` may be past it.
+ * 2. With no `@` in its word: when a later word on the same line holds an `@` a host
+ *    follows, everything from after the `//` through that `@` goes. That takes a password
+ *    holding a space (`https://u:123 secret@host`) whatever its first part looks like.
+ *    The cost, taken on purpose: an unrelated address later on the line takes the URL
+ *    with it (`see https://example.com/x, then mail ops@example.org` keeps
+ *    `see https://example.org`).
+ * 3. Otherwise a host (and port) alone, or one straight followed by prose punctuation
+ *    (`https://example.com, then`), stays.
+ * 4. Anything else (a control character, an unbalanced bracket) goes whole: a host name
+ *    lost from a log line costs less than a credential kept in it. `open` is a text cut
+ *    short by a bound: a URL on its last line with no `@` found goes to the end, since
+ *    the `@` that marks a credential may be past the bound.
+ *
+ * A `//` opens a URL after a scheme (`[a-zA-Z][a-zA-Z0-9+.-]*://`), at a word's start, or
+ * anywhere an `@` comes later in its word: a tail cut right after the scheme
+ * (`://u:secret@host`) is one. The authority section runs to the first `/`, `?`, `#` or
+ * space.
  *
  * Outside a URL, a word in scp form that carries a secret (`user:secret@host:path`) loses
  * everything up to its `@`; `git@host:path`, `mailto:a@b` and an address in prose stay.
@@ -160,30 +166,26 @@ function opensUrlAt(text: string, at: number): boolean {
  * a bounded number of times. No lookbehind: this module reaches the stage display's
  * bundle, which old panel browsers must parse.
  */
-export function withoutUserinfo(text: string, open = false): string {
+function withoutUserinfo(text: string, open: boolean): string {
   const n = text.length;
   const lastLine = text.lastIndexOf("\n");
   let out = "";
   let kept = 0;
   // The shared cursor: the first `@` at or after `qScan` that a host follows, with the
-  // last line break and `:` seen before it.
+  // last line break seen before it.
   let qScan = 0;
   let qFound = -1;
   let qBreak = -1;
-  let qColon = -1;
   let seenBreak = -1;
-  let seenColon = -1;
   const nextHostAt = (from: number): number => {
     if (qFound >= from) return qFound;
     for (let k = Math.max(from, qScan); k < n; k++) {
       const c = text[k]!;
       if (c === "\n" || c === "\r") seenBreak = k;
-      else if (c === ":") seenColon = k;
       else if (c === "@" && hostFollows(text, k)) {
         qScan = k + 1;
         qFound = k;
         qBreak = seenBreak;
-        qColon = seenColon;
         return k;
       }
     }
@@ -218,7 +220,9 @@ export function withoutUserinfo(text: string, open = false): string {
       i++;
       continue;
     }
-    if (c === "/" && text[i + 1] === "/" && opensUrlAt(text, i)) {
+    // A `//` opens a URL after a scheme, at a word's start, or wherever an `@` comes later
+    // in its word: a tail cut right after the scheme (`://u:secret@host`) is one too.
+    if (c === "/" && text[i + 1] === "/" && (opensUrlAt(text, i) || lastAtInWord(i + 2) !== -1)) {
       wordIsUrl = true;
       const s = i + 2;
       let bEnd = s;
@@ -231,20 +235,21 @@ export function withoutUserinfo(text: string, open = false): string {
         // follow it, or the whole authority goes.
         cut = tokenAt < bEnd && !hostFollows(text, tokenAt) ? bEnd : tokenAt + 1;
       } else if (bEnd > s) {
+        // `wordEnd` is this word's end (lastAtInWord just scanned it).
+        const q = nextHostAt(wordEnd);
         const h = hostAt(text, s);
-        if (h === bEnd) {
-          // 2: a host alone, or a user name with a space in it before its `:`.
-          if (bEnd < n && text[bEnd] !== "\n" && text[bEnd] !== "\r" && SPACE.has(text[bEnd]!)) {
-            const q = nextHostAt(bEnd);
-            if (q !== -1 && qBreak < bEnd && qColon > bEnd) cut = q + 1;
-          }
-        } else if (h !== -1 && h < bEnd && PROSE_END.has(text[h]!)) {
-          // 3: the URL ends at the punctuation; what follows is prose.
-          next = h;
+        if (q !== -1 && qBreak < s) {
+          // 2: a later word on the line holds an `@` a host follows: through it.
+          cut = q + 1;
+        } else if (open && s > lastLine) {
+          // The bound cut this line: the `@` that marks a credential may be past it.
+          cut = n;
+        } else if (h === bEnd || (h !== -1 && h < bEnd && PROSE_END.has(text[h]!))) {
+          // 3: a host (and port) alone, or straight followed by prose punctuation.
+          next = h === bEnd ? bEnd : h;
         } else {
-          // 4
-          const q = nextHostAt(bEnd);
-          cut = q !== -1 && qBreak < s ? q + 1 : open && s > lastLine ? n : bEnd;
+          // 4: an authority that does not parse goes whole.
+          cut = bEnd;
         }
       }
       if (cut > s) {
@@ -270,21 +275,25 @@ export function withoutUserinfo(text: string, open = false): string {
 }
 
 /**
- * withoutUserinfo of at most `keep` characters of `text`: never run on unbounded input,
- * and never cut first, which could sever a credential from the `@` that marks it. A text
- * that was bounded is parsed as open (withoutUserinfo, rule 4): an authority on its last
- * line whose `@` is past the bound goes to the end.
+ * THE credential scrub, the one every path calls whatever its text: scrub() (the
+ * console), the /log buffer (log-buffer.ts) and every reply and result-log tail
+ * (replyText). At most `keep` characters of `text`, never run on unbounded input and
+ * never cut first, which could sever a credential from the `@` that marks it; a text that
+ * was bounded is parsed as open (withoutUserinfo, rule 4). No fast path: a bounded text
+ * whose `@` was cut off, or an authority that does not parse, has no `@` to look for.
  */
-export function withoutUserinfoBounded(text: string, keep: number): string {
-  return text.length <= keep ? withoutUserinfo(text) : withoutUserinfo(text.slice(0, keep), true);
+export function withoutCredentials(text: string, keep = Number.POSITIVE_INFINITY): string {
+  const bounded = text.length > keep;
+  return withoutUserinfo(bounded ? text.slice(0, keep) : text, bounded);
 }
 
 /**
- * A tail cut from a longer log (`cut`) with its first line dropped when that line may
- * hold the severed end of a URL's userinfo, the end of a credential with nothing before
- * it to recognise (`TOKEN@example.com/...`, `er:pw ss@host`): it holds an `@` before any
- * `//` (a cut through the scheme leaves the `//`, which withoutUserinfo finds). What an
- * operator loses: at most that one partial first line of a log tail.
+ * A tail cut from a longer log (`cut`), its first line read as if it might start anywhere
+ * inside a URL. An `@` before any `//` on it may be the severed end of a userinfo with
+ * nothing before it to recognise (`TOKEN@example.com/...`, `er:pw ss@host`): the line
+ * goes. A `//` before the `@` (a cut anywhere up to and through the scheme, `://u:pw@host`
+ * included) is a URL withoutCredentials opens, since an `@` comes later in its word. What
+ * an operator loses: at most that one partial first line of a log tail.
  */
 export function withoutSeveredFirstLine(text: string, cut: boolean): string {
   if (!cut) return text;
@@ -322,7 +331,7 @@ export function scrub(value: unknown, max = MAX): string {
 
   // Scrubbed on a bounded prefix, then cut: never on unbounded input, and never cut
   // first, which could sever a credential from the `@` that marks it.
-  const escaped = escapeControl(withoutUserinfoBounded(text, max + SCRUB_MARGIN))
+  const escaped = escapeControl(withoutCredentials(text, max + SCRUB_MARGIN))
     // A no-op at runtime: the pass above has already turned every newline into
     // the two characters backslash-n, so there is nothing left for this to
     // remove. It is here because static analysis recognises exactly this shape

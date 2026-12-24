@@ -8,7 +8,7 @@
 // write, the buffer and the disk sink all get that one escaped string.
 
 import { cutText } from "../types/is-record.js";
-import { escapeControl, SCRUB_MARGIN, withoutUserinfoBounded } from "./scrub.js";
+import { escapeControl, SCRUB_MARGIN, withoutCredentials } from "./scrub.js";
 
 // Held in memory and mirrored to disk by log-persist.ts, which replays this many
 // lines back on boot — so /log shows the run-up to a restart, not just what has
@@ -69,7 +69,7 @@ function capLine(text: string, total = text.length): string {
 function push(level: LogLevel, msg: string, t: string): LogLine {
   // Scrubbed on a bounded prefix (the line's own cap, plus room for a URL that runs
   // past it), then cut: never on unbounded input, and never cut first.
-  const line: LogLine = { seq: nextSeq++, t, level, msg: capLine(escapeControl(withoutUserinfoBounded(msg, MAX_LINE_CHARS + SCRUB_MARGIN)), msg.length) };
+  const line: LogLine = { seq: nextSeq++, t, level, msg: capLine(escapeControl(withoutCredentials(msg, MAX_LINE_CHARS + SCRUB_MARGIN)), msg.length) };
   lines.push(line);
   if (lines.length > MAX) lines.splice(0, lines.length - MAX);
   return line;
