@@ -28,6 +28,7 @@ import { APP_ROOT } from "./app-root.js";
 import { clockWithDayOf } from "./app-timezone.js";
 import { pkgVersion } from "./app-version.js";
 import { updateNoticesStore, type UpdateAttempt, type UpdateNotices } from "./update-notices-store.js";
+import { setAsideCopies } from "./data-store.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -550,11 +551,10 @@ export class Updater {
    */
   private setAsideOnly = false;
 
-  private noteSetAsideOnly(): void {
-    const dir = getUserDataPath();
+  private async noteSetAsideOnly(): Promise<void> {
     const was = this.setAsideOnly;
     // Set aside by this process: that is the corrupt-record hold ("record"), not this one.
-    const lostBefore = !updateNoticesStore.loadedFromCorrupt && !fs.existsSync(path.join(dir, NOTICES_FILE)) && fs.readdirSync(dir).some((f) => f.startsWith(`${NOTICES_FILE}.corrupt-`));
+    const lostBefore = !updateNoticesStore.loadedFromCorrupt && !fs.existsSync(path.join(getUserDataPath(), NOTICES_FILE)) && (await setAsideCopies(NOTICES_FILE)).length > 0;
     this.setAsideOnly = !this.recordRewritten && (was || lostBefore);
     if (this.setAsideOnly && !was) logUpdateEvent(autoApplyWaitSentence({ why: "setaside" }));
   }
@@ -635,7 +635,7 @@ export class Updater {
   async readLocal(): Promise<void> {
     // getStatus reads the last attempt synchronously; this read fills the store.
     const notices = await updateNoticesStore.load();
-    this.noteSetAsideOnly();
+    await this.noteSetAsideOnly();
     // Found corrupt and set aside, in this process or (a missing record beside its corrupt
     // copy) in one before it: said on disk at the first write that lands, so every later
     // write keeps it (the tick's announcement writes the store too) and a restart still

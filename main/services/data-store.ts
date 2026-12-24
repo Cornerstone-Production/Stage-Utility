@@ -139,6 +139,26 @@ export function onAnyStoreSaved(listener: () => void): void {
 }
 
 /** The top-level kind of a JSON value, as a store's shape check sees it. */
+/** What a copy of a store's file set aside as corrupt is named after: `<file>.corrupt-<time>`. */
+const SET_ASIDE = ".corrupt-";
+
+/**
+ * The copies of the store file `filename` a store set aside as corrupt, by name, sorted:
+ * none when the data folder does not exist yet. A listing that fails throws. A reader
+ * whose answer to an empty store would lose something asks it (the stage-plot tidy, the
+ * updater's hold on a record lost with only its corrupt copy left).
+ */
+export async function setAsideCopies(filename: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await fs.readdir(getUserDataPath());
+  } catch (err) {
+    if (isNotFound(err)) return [];
+    throw err;
+  }
+  return names.filter((f) => f.startsWith(`${filename}${SET_ASIDE}`)).sort();
+}
+
 const KIND_WORDS: Record<JsonKind, string> = { list: "a list", object: "an object", other: "a value" };
 
 function jsonKind(v: unknown): JsonKind {
@@ -396,11 +416,11 @@ export class DataStore<T> {
   private async moveAside(filePath: string, corrupt: string): Promise<string | null> {
     // Best-effort: what fails (choosing a free name, the rename) is said and
     // returned, never thrown out of a read.
-    let aside = `${filePath}.corrupt-${Date.now()}`;
+    let aside = `${filePath}${SET_ASIDE}${Date.now()}`;
     let failure: string | null = null;
     try {
       // A name no copy has yet: two set aside in one millisecond must not replace each other.
-      for (let n = 1; await fileExists(aside); n++) aside = `${filePath}.corrupt-${Date.now()}-${n}`;
+      for (let n = 1; await fileExists(aside); n++) aside = `${filePath}${SET_ASIDE}${Date.now()}-${n}`;
       await fs.rename(filePath, aside);
     } catch (err) {
       failure = errorMessage(err);
