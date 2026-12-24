@@ -55,6 +55,12 @@ drawn against settings it was not about. OSC targets, RossTalk targets and
 wireless connections say "Couldn’t load …" with **Retry** when their list cannot
 be read, never an empty list.
 
+The answer always comes back to the dialog, but it goes on the integration's card
+(its connection and message) only while the integration is switched on. A
+switched-off card is left as it was, for a passing Test and a failing one, so a
+Test cannot make a card read Connected over a link nothing holds; `/log` says so
+on a `[integration-manager]` line.
+
 ## Credentials
 
 Any field a card shows masked — a password, an API key, a token, SenSource's
