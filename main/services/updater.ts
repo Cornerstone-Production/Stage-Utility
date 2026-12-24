@@ -269,6 +269,10 @@ export class Updater {
    * (autoApplyRefusal holds nothing for a packaged install).
    */
   private async isCheckout(): Promise<boolean> {
+    // No `.git` here: not a checkout, and git is not asked. A packaged install's git can
+    // be anything (macOS's xcrun stub with no Command Line Tools, a parent repository
+    // owned by someone else), and its failure must not stop that install updating.
+    if (!fs.existsSync(path.join(REPO_ROOT, ".git"))) return false;
     let top: string;
     try {
       top = await this.git(["rev-parse", "--show-toplevel"]);
