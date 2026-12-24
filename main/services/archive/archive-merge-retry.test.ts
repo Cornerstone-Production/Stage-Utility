@@ -469,3 +469,33 @@ for (const [i, c] of CASES.entries()) {
     },
   );
 }
+
+// A row recorded for A while the merge holds it, after A's sound levels had
+// already moved and their file had gone, and the merge then stops: the hold
+// writes the row into A's own folder (a fresh spl.csv), not the target, since
+// the merge never got to removing A. Pressing Merge again moves it once.
+test("a row recorded for A mid-merge, after A's spl moved, survives the stop and is moved once by the retry", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const p = await pair("mid");
+  const first = await withFs("rename", async (real, from, to) => {
+    if (String(to) === path.join(p.tDir, "attendance.csv")) {
+      assert.equal(await exists(path.join(p.aDir, "spl.csv")), false, "setup: A's spl.csv had not gone yet");
+      sampleArchive.recordSpl({ serviceKey: p.A, serviceDate: DATE }, "a2", "Song", { dbA: 99 });
+      await wait(50);
+      throw errno("ENOSPC");
+    }
+    return real(from, to);
+  }, () => reply(p.A, p.T));
+  assert.equal((first as Reply).status, 500);
+  await sampleArchive.flush();
+  const is99 = (rows: Record<string, string>[] | null) => (rows ?? []).filter((r) => r.dbA === "99").length;
+  assert.equal(is99(await readArchiveRows(p.aDir, "spl")), 1, "the held row is not in A's folder after the stop");
+  assert.equal(is99(await readArchiveRows(p.tDir, "spl")), 0, "the held row reached the target before the merge moved it");
+  assert.equal((await reply(p.A, p.T)).status, 200);
+  await wait(SETTLE_MS);
+  await sampleArchive.flush();
+  assert.equal(is99(await readArchiveRows(p.tDir, "spl")), 1, "the held row is not in the target once");
+  assert.equal(await exists(p.aDir), false);
+  const diff = await rowDiff(p.tDir, p.expected);
+  assert.deepEqual([diff.spl!.missing, diff.spl!.got], [[], diff.spl!.want + 1], JSON.stringify(diff.spl));
+});
