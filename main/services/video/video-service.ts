@@ -415,11 +415,10 @@ class VideoService {
   // ── The last poll's answer, and what is derived from it ─────────────────
   private lastPaths = new Map<string, RelayPath>();
   private readonly bframesMarks = new Map<string, BFramesMark>();
-  /** Feed ids whose B-frames close was logged before their path was ready,
-   *  resolved by the next ready poll in settleFeeds(). */
-  private readonly pendingBFrames = new Set<string>();
-  /** When each pending mark first went pending — see PENDING_MARK_TTL_MS. */
-  private readonly pendingBFramesAt = new Map<string, number>();
+  /** Feeds whose B-frames close was logged before their path was ready, and
+   *  when each first went pending (see PENDING_MARK_TTL_MS): resolved by the
+   *  next ready poll in settleFeeds(). */
+  private readonly pendingBFrames = new Map<string, number>();
   /** The readyTime a mark was last announced at, per feed, so one open session
    *  logs once. */
   private readonly bframesAnnouncedAt = new Map<string, string | null>();
@@ -904,7 +903,6 @@ class VideoService {
     // later, unrelated session once some other relay (or this one
     // reconfigured) makes the same feed id ready again.
     this.pendingBFrames.clear();
-    this.pendingBFramesAt.clear();
     this.bframesMarks.clear();
     this.bframesAnnouncedAt.clear();
   }
@@ -1066,17 +1064,15 @@ class VideoService {
 
       if (this.observeSourceCodec(feed, this.lastPaths.get(listenPathName(feed.id)))) audioChanged = true;
 
-      if (this.pendingBFrames.has(feed.id)) {
-        const pendingSince = this.pendingBFramesAt.get(feed.id) ?? 0;
+      const pendingSince = this.pendingBFrames.get(feed.id);
+      if (pendingSince !== undefined) {
         if (now - pendingSince >= PENDING_MARK_TTL_MS) {
           // 30 s with no ready poll — forgotten, not left to bind whenever
           // this feed next happens to become ready, possibly long after the
           // actual B-frames report stopped meaning anything.
           this.pendingBFrames.delete(feed.id);
-          this.pendingBFramesAt.delete(feed.id);
         } else if (path?.ready) {
           this.pendingBFrames.delete(feed.id);
-          this.pendingBFramesAt.delete(feed.id);
           this.bindBFramesMark(feed, path.readyTime);
         }
       }
@@ -1349,8 +1345,7 @@ class VideoService {
       // to find out.
       await this.publish();
     } else {
-      if (!this.pendingBFrames.has(feedId)) this.pendingBFramesAt.set(feedId, Date.now());
-      this.pendingBFrames.add(feedId);
+      if (!this.pendingBFrames.has(feedId)) this.pendingBFrames.set(feedId, Date.now());
     }
   }
 
@@ -1937,7 +1932,6 @@ class VideoService {
     this.bframesMarks.delete(id);
     this.bframesAnnouncedAt.delete(id);
     this.pendingBFrames.delete(id);
-    this.pendingBFramesAt.delete(id);
     this.requestedAt.delete(id);
     this.unansweredSince.delete(id);
     this.lastLoggedState.delete(id);
