@@ -83,8 +83,10 @@ export function initUpdateLog(): void {
   addLogLine("info", "[last-update] ---- recent update activity (persisted across restart) ----");
   let lastT: string | undefined;
   // Each run's log follows its header as `tail -c` cut it, so the first line after a
-  // header can begin inside a URL's userinfo: dropped when it does not start whole.
-  let afterHeader = false;
+  // header can begin inside a URL's userinfo: dropped when it does not start whole. The
+  // window's own first line is read the same way, header or not: the header of the run
+  // it belongs to may be just outside the window, and the file is trimmed by bytes.
+  let afterHeader = true;
   for (const line of tail) {
     const raw = afterHeader ? withoutSeveredFirstLine(line, true) : line;
     afterHeader = /\[update\.(?:sh|ps1)\] ==== /.test(line);

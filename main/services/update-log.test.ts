@@ -103,3 +103,27 @@ describe("the replay of a run whose log was cut", () => {
     assert.ok(replayed.includes("[last-update] [update] git fetch --tags --force origin main"), "a whole first line was dropped");
   });
 });
+
+// The replay shows the last 150 lines. When a run's header falls just outside that window
+// the window's first line is the run's cut first line, with no header before it to say
+// so: the first line of the window is always read as possibly cut.
+describe("the replay window's first line", () => {
+  const SECRET = "S3CRET-pw0rd";
+  const URL = `https://er:${SECRET}@example.com/o/r.git/': The requested URL returned error: 403`;
+  for (const tailLines of [149, 150, 151]) {
+    for (const offset of [9, 12, 16]) {
+      test(`a run of ${tailLines} lines whose cut first line starts ${offset} characters into a URL leaks no piece of the secret`, () => {
+        const lines = ["2026-12-23T10:00:00Z [update.sh] ==== update on beta finished: FAILED ====", URL.slice(offset)];
+        for (let i = lines.length; i < tailLines + 1; i++) lines.push(`npm notice line ${i}`);
+        fs.writeFileSync(updateLogPath(), lines.join("\n") + "\n");
+        const before = getLogLines().length;
+        initUpdateLog();
+        const replayed = getLogLines().slice(before).map((l) => l.msg);
+        for (let k = 0; k + 3 <= SECRET.length; k++) {
+          const piece = SECRET.slice(k, k + 3);
+          assert.ok(!replayed.some((m) => m.includes(piece)), `${piece} replayed: ${JSON.stringify(replayed.filter((m) => m.includes(piece)))}`);
+        }
+      });
+    }
+  }
+});
