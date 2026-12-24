@@ -1526,10 +1526,15 @@ async function mergeLeg(
   }
 }
 
+/** What became of the raw archive in a merge: moved; nothing left to move (a
+ *  stopped merge run again after every row had moved), the source's folder
+ *  removed; or left alone, a date missing on one side. */
+type ArchiveMove = "moved" | "nothing left to move" | "left in place";
+
 /** Move the source's raw rows into the target's archive, and say what moved.
  *  Logged rather than silent: this rewrites the source of truth and deletes a
  *  directory, and the operator's only other evidence is the merged record. */
-async function mergeArchives(sourceKey: string, targetKey: string): Promise<boolean> {
+async function mergeArchives(sourceKey: string, targetKey: string): Promise<ArchiveMove> {
   const [sourceDate, targetDate] = await Promise.all([
     serviceDateOf(sourceKey),
     serviceDateOf(targetKey),
@@ -1539,18 +1544,19 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
       `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: no service date on one side, ` +
         "leaving the raw archive alone. The merged record will not survive a rebuild.",
     );
-    return false;
+    return "left in place";
   }
   const moved = await sampleArchive
     .mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate })
     .catch((err: unknown) => {
       if (!(err instanceof MergeStoppedPartWayError)) throw err;
-      const list = (bases: string[]) => bases.join(", ") || "none";
+      const stop = new MergeStoppedPartWay(sourceKey, targetKey, err);
+      const list = (kinds: string[]) => kinds.join(", ") || "none";
       console.error(
         `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
-          `moved [${scrub(list(err.moved))}], in both folders [${scrub(list(err.inBoth ? [err.inBoth] : []))}], not moved [${scrub(list(err.notMoved))}]: ${scrubCause(errorMessage(err))}`,
+          `moved [${scrub(list(stop.moved))}], in both folders [${scrub(list(stop.inBoth))}], not moved [${scrub(list(stop.notMoved))}]: ${scrubCause(errorMessage(err))}`,
       );
-      throw new Error(rawMergeStopped(sourceKey, targetKey, err), { cause: err });
+      throw stop;
     });
   const summary = Object.entries(moved)
     .map(([base, n]) => `${n} ${base}`)
@@ -1559,34 +1565,49 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(summary || "no rows")} ` +
       `into ${scrub(targetDate)}; removed the source archive.`,
   );
-  // Only what this run moved: a merge run again after a stop may find nothing left to move.
-  return summary !== "";
+  return summary !== "" ? "moved" : "nothing left to move";
 }
+
+/** The `code` the merge route answers a MergeStoppedPartWay with. */
+export const MERGE_STOPPED_PART_WAY = "merge-stopped-part-way";
 
 /** Each raw source as the operator knows it, for what a stopped merge says. */
 const RAW_SAMPLE_NAMES: ReadonlyMap<string, string> = new Map([
-  ["spl", "sound levels"],
-  ["attendance", "attendance counts"],
-  ["events", "plan item changes"],
-  ["baptism", "baptism timings"],
+  ["spl", "the sound levels"],
+  ["attendance", "the attendance counts"],
+  ["events", "the item timings"],
+  ["baptism", "the baptism timings"],
 ]);
 
 /**
- * What the operator is told when a merge stops part-way through the raw
- * samples (mergeInto), after something moved. Every sentence of it is here.
+ * A merge that stopped after some of the source's raw rows had moved (500,
+ * MERGE_STOPPED_PART_WAY): the sources moved, in both folders and not moved,
+ * and its message, which is every sentence the operator is told about it.
+ * A stop before anything moved is not one of these: it answers as the cause does.
  */
-function rawMergeStopped(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError): string {
-  const names = (bases: string[]) => joinWithAnd(bases.map((b) => RAW_SAMPLE_NAMES.get(b) ?? b));
-  const [from, into] = [`"${scrub(sourceKey)}"`, `"${scrub(targetKey)}"`];
-  const where = [
-    stop.moved.length > 0 && (stop.inBoth || stop.notMoved.length > 0 ? `the ${names(stop.moved)} had moved to ${into}` : `every raw sample had moved to ${into}`),
-    stop.inBoth && `the ${names([stop.inBoth])} were written to ${into} but are still in ${from} too`,
-    stop.notMoved.length > 0 && `the ${names(stop.notMoved)} had not moved`,
-  ].filter(Boolean);
-  const next = stop.inBoth
-    ? `Pressing Merge again finishes it, but counts the ${names([stop.inBoth])} twice.`
-    : "Press Merge again to finish it.";
-  return `The merge of ${from} into ${into} stopped part-way through the raw samples: ${where.join("; ")}. No record had merged yet. ${next} ${replyMessage(stop.cause)}`;
+export class MergeStoppedPartWay extends Error {
+  readonly moved: string[];
+  readonly inBoth: string[];
+  readonly notMoved: string[];
+  constructor(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError) {
+    const [moved, inBoth, notMoved] = [stop.moved, stop.inBoth ? [stop.inBoth] : [], stop.notMoved];
+    const names = (bases: string[]) => joinWithAnd(bases.map((b) => RAW_SAMPLE_NAMES.get(b) ?? b));
+    const [from, into] = [`"${scrub(sourceKey)}"`, `"${scrub(targetKey)}"`];
+    const cause = replyMessage(stop.cause);
+    const parts =
+      inBoth.length === 0 && notMoved.length === 0
+        ? [`The merge of ${from} into ${into} stopped before it finished: everything recorded had moved to ${into}.`, "Press Merge again to finish it."]
+        : [
+            `The merge of ${from} into ${into} stopped part-way.`,
+            moved.length > 0 && `Moved to ${into}: ${names(moved)}.`,
+            inBoth.length > 0 && `In both: ${names(inBoth)}.`,
+            notMoved.length > 0 && `Not moved yet: ${names(notMoved)}.`,
+            inBoth.length > 0 ? `Pressing Merge again finishes it but counts some or all of ${names(inBoth)} twice.` : "Press Merge again to finish it.",
+          ];
+    super([...parts.filter(Boolean), cause].join(" "), { cause: stop });
+    this.name = "MergeStoppedPartWay";
+    [this.moved, this.inBoth, this.notMoved] = [moved, inBoth, notMoved];
+  }
 }
 
 /**
@@ -1662,7 +1683,8 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
-  outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
+  const archive = await mergeArchives(sourceKey, targetKey);
+  outcome.archivesMoved = archive === "moved";
   // The raw files are done with, moved or left alone: rows recorded from here
   // on are written at once. Throws if a recording stopped the merge before it
   // got here, so no record is touched.
@@ -1839,7 +1861,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ` +
       `merged [${scrub(outcome.merged.join(", ") || "none")}], ` +
       `re-keyed [${scrub(outcome.moved.join(", ") || "none")}], ` +
-      `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
+      `archive ${scrub(archive)}.`,
   );
   return outcome;
 }

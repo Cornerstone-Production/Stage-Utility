@@ -245,18 +245,18 @@ samples stay in the archive and nothing in the app removes them. Export a fresh
 archive after merging.
 
 A History merge moves the raw samples one kind at a time (sound levels,
-attendance counts, plan item changes, baptism timings), and removes each kind's
-files from the merged-away folder as soon as the merged file holding them is
-written and synced; the records merge after all four. A merge that fails
-part-way says which kinds had moved and which had not, in its reply and on a
-`[history]` line, and pressing **Merge** again moves the rest and merges the
-records. One kind can be left in both folders: when its merged file was
-written but the sync after it failed, or its files could not be removed from
-the merged-away folder. The reply and the line name it, and pressing **Merge**
-again counts its rows twice. Remove that kind's files from the merged-away
-service's folder by hand first (`spl`, `attendance`, `events` or `baptism`:
-`<kind>.csv` and any `<kind>.N.csv`); the service it was merged into already
-holds them.
+attendance counts, item timings, baptism timings), and removes each kind's
+files from the merged-away service's folder as soon as the merged file holding
+them is written and synced; the records merge after all four. A merge that
+stops part-way says, in its reply and on a `[history]` line, which kinds had
+moved and which had not. Pressing **Merge** again moves the rest and merges
+the records.
+
+Two stops leave a kind in both folders: its merged file was written but could
+not be confirmed on disk (or could not be read back to tell), or its files could
+not be removed from the merged-away service's folder. The notice names that kind under "In both", and
+pressing **Merge** again counts some or all of its rows twice. This is a known
+limit, and a fix is planned.
 
 Finish a stopped merge (press **Merge** again) before importing an archive. Importing an older archive in
 between can bring the merged-away service's raw samples back, and the merge then counts them twice.

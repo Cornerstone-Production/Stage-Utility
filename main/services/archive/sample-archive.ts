@@ -1210,7 +1210,9 @@ class SampleArchive {
         this.beginWrite(file);
         await atomicWrite(file, body).catch(async (err: unknown) => {
           // Renamed into place and the sync after it failed: in the target, not known to be on disk.
-          if ((await fs.readFile(file, "utf8").catch(() => null)) === body) inBoth = base;
+          // A target that cannot be read back may hold them too: said so, never "not moved".
+          const now = await fs.readFile(file, "utf8").catch((e: unknown) => (isNotFound(e) ? "" : null));
+          if (now === null || now === body) inBoth = base;
           throw err;
         });
         moved[base] = srcRows.length;

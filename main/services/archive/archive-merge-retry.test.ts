@@ -38,7 +38,8 @@ const { canonicalJson } = await import("../canonical-json.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { splHistoryStore } = await import("../spl-history-store.js");
-const { mergeServiceRecords } = await import("../history-edit.js");
+const { historyRoutes } = await import("../routes/history-routes.js");
+const { callRoute } = await import("../routes/route-harness.js");
 const { replyStatus, replyMessage } = await import("../reply-error.js");
 
 const SHORT_MS = 400;
@@ -177,10 +178,28 @@ async function records(A: string, T: string) {
 const exists = (p: string) => fsp.access(p).then(() => true, () => false);
 const listing = async (dir: string) => ((await exists(dir)) ? (await fsp.readdir(dir)).sort() : null);
 
-/** What the route answers for a merge: its body, or the status and message a thrown error is replied with. */
-async function reply(A: string, T: string) {
+/** A merge's reply, whatever the merge does. */
+interface Reply {
+  status: number | null;
+  body?: { merged: string[]; archivesMoved: boolean };
+  name?: string;
+  message?: string;
+  code?: string;
+  moved?: string[];
+  inBoth?: string[];
+  notMoved?: string[];
+}
+
+/**
+ * What POST /api/history/merge answers: its own reply (200, or a 500 for a merge
+ * stopped part-way), or for a throw the dispatcher answers (remote-server.ts),
+ * the status and message it replies with.
+ */
+async function reply(A: string, T: string): Promise<Reply> {
   try {
-    return { status: 200, body: await mergeServiceRecords(A, T) };
+    const out = await callRoute(historyRoutes, "/api/history/merge", { method: "POST", body: { sourceKey: A, targetKey: T } });
+    const { error: message, ...rest } = out.json as { error?: string } & Record<string, unknown>;
+    return out.status === 200 ? { status: 200, body: rest as Reply["body"] } : { status: out.status, message, ...rest };
   } catch (err) {
     return { status: replyStatus(err), name: (err as Error).name, message: replyMessage(err) };
   }
@@ -189,7 +208,7 @@ async function reply(A: string, T: string) {
 const errno = (code: string) => Object.assign(new Error(`${code}: injected`), { code });
 
 /** Patch one fs/promises function for the length of `fn` (as archive-merge.test.ts does). */
-async function withFs<K extends "rename" | "rm">(name: K, fake: (real: (...a: unknown[]) => Promise<void>, ...a: unknown[]) => Promise<void>, fn: () => Promise<unknown>) {
+async function withFs<K extends "rename" | "rm" | "readFile">(name: K, fake: (real: (...a: unknown[]) => Promise<void>, ...a: unknown[]) => Promise<void>, fn: () => Promise<unknown>) {
   const real = (fsp[name] as unknown as (...a: unknown[]) => Promise<void>).bind(fsp);
   const m = mock.method(fsp, name, ((...a: unknown[]) => fake(real, ...a)) as never);
   syncBuiltinESMExports();
@@ -203,7 +222,6 @@ async function withFs<K extends "rename" | "rm">(name: K, fake: (real: (...a: un
 
 
 type Pair = Awaited<ReturnType<typeof pair>>;
-type Reply = Awaited<ReturnType<typeof reply>>;
 
 const ALL_RECORDS = ["timeline", "attendance", "spl"];
 const MERGED = { timelineItems: ["t1", "t2", "a1", "a2"], attendanceSamples: 6, splItems: ["t1", "t2", "a1", "a2"] };
@@ -213,21 +231,35 @@ const filesOf = (...bases: string[]) => A_FILES.filter((n) => bases.includes(n.s
 
 const DISK_FULL = "The server's disk is full. The log page has the cause.";
 const DATA_FOLDER = "The server could not read or write its data folder. The log page has the cause.";
-const NAMES: Record<string, string> = { spl: "sound levels", attendance: "attendance counts", events: "plan item changes", baptism: "baptism timings" };
+const NAMES: Record<string, string> = { spl: "the sound levels", attendance: "the attendance counts", events: "the item timings", baptism: "the baptism timings" };
 const names = (bases: readonly string[]) => {
   const n = bases.map((b) => NAMES[b]!);
   return n.length <= 1 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`;
 };
-/** What a merge stopped part-way through the raw samples answers (history-edit.ts rawMergeStopped). */
-const stoppedPartWay = (moved: readonly string[], inBoth: string | null, cause: string) => (p: Pair) => {
+/** A stop after something moved: the kinds where they are, and its sentence (history-edit.ts MergeStoppedPartWay). */
+interface PartWay {
+  moved: string[];
+  inBoth: string[];
+  notMoved: string[];
+  message: (p: Pair) => string;
+}
+const stoppedPartWay = (moved: readonly string[], inBoth: string | null, cause: string): PartWay => {
+  const both = inBoth ? [inBoth] : [];
   const notMoved = ARCHIVE_SOURCES.filter((b) => !moved.includes(b) && b !== inBoth);
-  const where = [
-    moved.length > 0 && (inBoth || notMoved.length > 0 ? `the ${names(moved)} had moved to "${p.T}"` : `every raw sample had moved to "${p.T}"`),
-    inBoth && `the ${names([inBoth])} were written to "${p.T}" but are still in "${p.A}" too`,
-    notMoved.length > 0 && `the ${names(notMoved)} had not moved`,
-  ].filter(Boolean);
-  const next = inBoth ? `Pressing Merge again finishes it, but counts the ${names([inBoth])} twice.` : "Press Merge again to finish it.";
-  return `The merge of "${p.A}" into "${p.T}" stopped part-way through the raw samples: ${where.join("; ")}. No record had merged yet. ${next} ${cause}`;
+  const message = (p: Pair) => {
+    if (both.length === 0 && notMoved.length === 0) {
+      return `The merge of "${p.A}" into "${p.T}" stopped before it finished: everything recorded had moved to "${p.T}". Press Merge again to finish it. ${cause}`;
+    }
+    return [
+      `The merge of "${p.A}" into "${p.T}" stopped part-way.`,
+      moved.length > 0 && `Moved to "${p.T}": ${names(moved)}.`,
+      both.length > 0 && `In both: ${names(both)}.`,
+      notMoved.length > 0 && `Not moved yet: ${names(notMoved)}.`,
+      both.length > 0 ? `Pressing Merge again finishes it but counts some or all of ${names(both)} twice.` : "Press Merge again to finish it.",
+      cause,
+    ].filter(Boolean).join(" ");
+  };
+  return { moved: [...moved], inBoth: both, notMoved, message };
 };
 
 /** The first merge, with one fs/promises call made to fail when `matches` says so. */
@@ -266,7 +298,8 @@ interface Case {
   aExtra?: Record<string, string>;
   /** What the route answers the first attempt. */
   status: number;
-  message: string | ((p: Pair) => string);
+  /** A plain failure's sentence, or a stop after something moved (its code, kinds and sentence). */
+  message: string | PartWay;
   /** A's folder after the first attempt; null when it is gone. */
   aLeft: string[] | null;
   /** A's records still there after the first attempt. */
@@ -325,6 +358,27 @@ const CASES: Case[] = [
     first: failing("rm", sourceFolder, "EBUSY"),
     status: 500, message: stoppedPartWay(ARCHIVE_SOURCES, null, DATA_FOLDER),
     aLeft: ["notes.txt"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
+  },
+  {
+    // The rename fails and the target's file then cannot be read back to tell
+    // whether it landed: said to be in both, the cautious answer, never "not moved".
+    name: "the write of the target's attendance.csv fails and the file cannot be read back",
+    first: (p) => {
+      const file = path.join(p.tDir, "attendance.csv");
+      let renamed = false;
+      return withFs("rename", async (real, from, to) => {
+        if (String(to) !== file) return real(from, to);
+        renamed = true;
+        throw errno("EIO");
+      }, () =>
+        withFs("readFile", async (real, target, ...rest) => {
+          if (renamed && String(target) === file) throw errno("EIO");
+          return real(target, ...rest);
+        }, () => reply(p.A, p.T)),
+      ) as Promise<Reply>;
+    },
+    status: 500, message: stoppedPartWay(["spl"], "attendance", DATA_FOLDER),
+    aLeft: filesOf("attendance", "baptism", "events"), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   },
   {
     name: "the target's attendance record cannot be saved",
@@ -390,7 +444,7 @@ test("control: a merge with no failure holds every row of A and T once, and a se
   const p = await pair("ctl");
   const first = await reply(p.A, p.T);
   assert.equal(first.status, 200, JSON.stringify(first));
-  assert.deepEqual((first as { body: { merged: string[] } }).body.merged, ALL_RECORDS);
+  assert.deepEqual(first.body!.merged, ALL_RECORDS);
   await wait(SETTLE_MS);
   await sampleArchive.flush();
   await assertRows(p, "after the merge");
@@ -406,7 +460,15 @@ for (const [i, c] of CASES.entries()) {
   test(`${c.name}: what the first attempt answers and leaves, and what the retry answers`, async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     const { p, first, afterFirst, spill, retry } = await failThenRetry(c, `c${i}`);
-    assert.deepEqual({ status: first.status, message: (first as { message?: string }).message }, { status: c.status, message: typeof c.message === "string" ? c.message : c.message(p) });
+    if (typeof c.message === "string") {
+      assert.deepEqual({ status: first.status, message: first.message, code: first.code }, { status: c.status, message: c.message, code: undefined });
+    } else {
+      const { moved, inBoth, notMoved } = c.message;
+      assert.deepEqual(
+        { status: first.status, message: first.message, code: first.code, moved: first.moved, inBoth: first.inBoth, notMoved: first.notMoved },
+        { status: c.status, message: c.message.message(p), code: "merge-stopped-part-way", moved, inBoth, notMoved },
+      );
+    }
     // A stop after something moved says on one [history] line what had and had not.
     const said = lines.filter((l) => l.startsWith(`[history] merge of ${p.A} into ${p.T} stopped part-way through the raw samples: moved [`));
     assert.equal(said.length, typeof c.message === "string" ? 0 : 1, lines.join("\n"));
@@ -422,10 +484,13 @@ for (const [i, c] of CASES.entries()) {
     }
 
     assert.equal(retry.status, 200, JSON.stringify(retry));
-    const body = (retry as { body: { merged: string[]; archivesMoved: boolean } }).body;
+    const body = retry.body!;
     assert.deepEqual(body.merged, c.retryMerged);
     // Moved by this run: false when the first attempt had already moved every row.
-    assert.equal(body.archivesMoved, (c.aLeft ?? []).some((n) => A_FILES.includes(n)), "archivesMoved");
+    const movedNow = (c.aLeft ?? []).some((n) => A_FILES.includes(n));
+    assert.equal(body.archivesMoved, movedNow, "archivesMoved");
+    const archiveSaid = lines.filter((l) => l.startsWith(`[history-edit] merge ${p.A} -> ${p.T}: merged [`)).map((l) => /archive ([a-z ]+)\.$/.exec(l)?.[1]);
+    assert.deepEqual(archiveSaid, [movedNow ? "moved" : "nothing left to move"], lines.join("\n"));
     assert.equal(await exists(p.aDir), false, "A's folder outlived the retry");
     assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED }, "the records are not one merged service");
     assert.deepEqual((await fsp.readdir(p.tDir)).filter((n) => n.endsWith(".tmp")), [], "a scratch file was left in the target");
@@ -498,4 +563,22 @@ test("a row recorded for A mid-merge, after A's spl moved, survives the stop and
   assert.equal(await exists(p.aDir), false);
   const diff = await rowDiff(p.tDir, p.expected);
   assert.deepEqual([diff.spl!.missing, diff.spl!.got], [[], diff.spl!.want + 1], JSON.stringify(diff.spl));
+});
+
+// The three sentences as an operator reads them, word for word: rows moved and
+// the rest not; every row moved and the folder left; a kind in both folders.
+test("a merge stopped part-way answers in these words", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const cases: [string, (p: Pair) => Promise<Reply>, string][] = [
+    ["lit-a", failing("rename", targetFile("events"), "ENOSPC"),
+      'The merge of "lit-a-a" into "lit-a-t" stopped part-way. Moved to "lit-a-t": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it. The server\'s disk is full. The log page has the cause.'],
+    ["lit-b", failing("rm", sourceFolder, "EBUSY"),
+      'The merge of "lit-b-a" into "lit-b-t" stopped before it finished: everything recorded had moved to "lit-b-t". Press Merge again to finish it. The server could not read or write its data folder. The log page has the cause.'],
+    ["lit-c", failing("rm", sourceFile("events.csv"), "EBUSY"),
+      'The merge of "lit-c-a" into "lit-c-t" stopped part-way. Moved to "lit-c-t": the sound levels and the attendance counts. In both: the item timings. Not moved yet: the baptism timings. Pressing Merge again finishes it but counts some or all of the item timings twice. The server could not read or write its data folder. The log page has the cause.'],
+  ];
+  for (const [prefix, first, said] of cases) {
+    const p = await pair(prefix);
+    assert.equal((await first(p)).message, said);
+  }
 });
