@@ -492,7 +492,11 @@ export class Updater {
       // it: the run installed another release (a Homebrew upgrade installs the tap's, whatever
       // was asked). Nothing about this one failed, so it is not held.
     }
-    if (result && !result.ok && !notices.lastAttempt) return { why: "orphan" };
+    // A failed result no attempt names. On a packaged install, one from before the release
+    // it runs was installed is a run this install has moved past (upgraded outside the app,
+    // whose runs recorded no attempts until this release): not held.
+    const movedPast = this.installedAt !== null && Date.parse(result?.finishedAt ?? "") < this.installedAt;
+    if (result && !result.ok && !notices.lastAttempt && !movedPast) return { why: "orphan" };
     return undefined;
   }
 
@@ -639,16 +643,24 @@ export class Updater {
    */
   private readInstalledForRunning(): boolean | null {
     try {
-      const installed = readInstalledVersion(REPO_ROOT).replace(/^v/, "");
+      const { version, file } = readInstalledVersion(REPO_ROOT);
       this.builtRecordUnread = null;
-      return installed === this.version().replace(/^v/, "");
+      // When the file was written into this folder: its ctime, which neither tar nor
+      // Homebrew can set back, unlike the mtime they copy from the archive.
+      this.installedAt = fs.statSync(file).ctimeMs;
+      return version.replace(/^v/, "") === this.version().replace(/^v/, "");
     } catch (err) {
+      this.installedAt = null;
       const why = (err as NodeJS.ErrnoException).code ?? errorMessage(err);
       if (this.builtRecordUnread !== why) logUpdateEvent(`could not read which release this install folder holds (VERSION): ${scrubCause(errorMessage(err))}; whether its install finished is not known`);
       this.builtRecordUnread = why;
       return null;
     }
   }
+
+  /** When a packaged install's version file was written into its folder (epoch ms); null
+   *  on a checkout or when it could not be read. */
+  private installedAt: number | null = null;
 
   /** Why the build record could not be read at the last check, so it is said once. */
   private builtRecordUnread: string | null = null;

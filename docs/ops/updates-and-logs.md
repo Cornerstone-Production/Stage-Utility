@@ -402,7 +402,10 @@ before it tried anything against the release is not a failure of it: the install
 download failing, a Homebrew run that could not refresh the tap (`brew update failed`)
 or found nothing newer in it (`brew has no newer build yet`). Its result says so
 (`"untried": true`), the panel shows why it failed, and the schedule tries the release
-again at its next time. A Homebrew upgrade installs the tap's version whatever was
+again at its next time. A failed result that names no release and is older than the
+release the install runs (written before its version file was, which is the case after
+`brew upgrade`, `stage-upgrade` or the installer run outside the app) is a run the
+install has moved past, and holds nothing; one newer than that still waits, as below. A Homebrew upgrade installs the tap's version whatever was
 asked: a run that reports success while the server comes back on an older release than
 the one asked holds nothing, and the release asked for is applied on the schedule once
 the tap has it.
