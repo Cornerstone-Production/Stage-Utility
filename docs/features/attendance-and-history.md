@@ -980,9 +980,11 @@ not lengthen it. Window, Recalculate, Rebuild from raw and the item edits all do
 this, and so does an edit that is refused or fails. A taper already over when the
 edit finishes, or a recorder holding another recording by then, is not picked back
 up. Deleting the service or merging it ends the taper. Each says so on an
-`[attendance-recorder]` line, with the minutes left. If the edit saved but the
-record could not be read back, the edit says the change was saved and that the
-people count is not sampled for the rest of the window.
+`[attendance-recorder]` line, a delete or merge and a taper carried on with the
+minutes left, a taper not picked back up with the reason. If the edit saved but
+the record could not be read back, its reply carries a `taperNotResumed` note
+saying the change was saved and that the people count is not sampled for the rest
+of the window.
 
 A service shows up in History as soon as its attendance recording begins — up to
 60 minutes before the scheduled start by default (the arrival-ramp window above)

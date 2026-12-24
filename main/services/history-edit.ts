@@ -252,13 +252,14 @@ function logTaperEnded(what: "delete" | "merge", tapers: Taper[]): void {
   }
 }
 
-/** The edit saved, but the attendance recorder could not pick its taper back up. */
-export class TaperNotResumedError extends Error {
-  constructor() {
-    super("The change was saved, but the people count could not be picked back up for the rest of the service's post-service window. The log says why.");
-    this.name = "TaperNotResumedError";
-  }
+/** Added to an edit's reply when the edit saved but the attendance recorder could not pick its taper back up. */
+export interface TaperNote {
+  /** Why the people count is no longer sampled for the rest of the post-service window; the log has the cause. */
+  taperNotResumed?: string;
 }
+
+const TAPER_UNREAD = "The change was saved, but the record could not be read back, so the people count is not sampled for the rest of the post-service window.";
+const TAPER_GONE = "The change was saved, but no attendance record was found to pick the people count back up on for the rest of the post-service window.";
 
 /**
  * Hand an edited record back to the attendance recorder for the rest of its
@@ -268,20 +269,24 @@ export class TaperNotResumedError extends Error {
  * was, when the edit changed nothing), and adopted with no await between the
  * read and the adoption (adoptEditedForTaper decides and takes it in one
  * synchronous call). A taper that is over by now, or a recorder that holds
- * something again, is said on the log and is no failure. A re-read that throws
- * is: the log has the cause and the edit's caller is told.
+ * something again, is said on the log and is no failure. A record that cannot
+ * be read back, or is gone, is: the log has the cause, and the reason comes
+ * back for the edit's reply (the edit itself has saved).
  */
-async function resumeTaper(tapers: Taper[]): Promise<void> {
+async function resumeTaper(tapers: Taper[]): Promise<string | null> {
+  let notResumed: string | null = null;
   for (const { serviceKey, until } of tapers) {
     let record: ServiceAttendance | null;
     try {
       record = await attendanceStore.get(serviceKey);
     } catch (err) {
       console.warn(`[attendance-recorder] ${scrub(serviceKey)}: could not read the record back after a History edit, so its taper is not sampled any more: ${scrubCause(errorMessage(err))}`);
-      throw new TaperNotResumedError();
+      notResumed = TAPER_UNREAD;
+      continue;
     }
     if (!record) {
       console.warn(`[attendance-recorder] ${scrub(serviceKey)}: no attendance record to pick the taper back up after a History edit, so it is not sampled any more`);
+      notResumed = TAPER_GONE;
       continue;
     }
     const outcome = attendanceRecorder.adoptEditedForTaper(record, until);
@@ -293,6 +298,7 @@ async function resumeTaper(tapers: Taper[]): Promise<void> {
       console.log(`[attendance-recorder] ${scrub(serviceKey)}: the taper was not picked back up after a History edit: it is over`);
     }
   }
+  return notResumed;
 }
 
 /**
@@ -304,7 +310,7 @@ async function resumeTaper(tapers: Taper[]): Promise<void> {
  * record back after it.
  */
 const edits = new WriteQueue();
-function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+function oneEditAtATime<A extends unknown[], R extends object>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R & TaperNote> {
   return async (...args) => {
     refuseWhileImporting();
     return edits.enqueue(async () => {
@@ -318,8 +324,8 @@ function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>
         await resumeTaper(released.splice(0)).catch(() => undefined);
         throw err;
       }
-      await resumeTaper(released.splice(0));
-      return result;
+      const taperNotResumed = await resumeTaper(released.splice(0));
+      return taperNotResumed ? { ...result, taperNotResumed } : result;
     });
   };
 }
@@ -578,7 +584,7 @@ function noRecord(serviceKey: string, what = ""): Refused {
 }
 
 /** Overrides whether every run of this plan item counts toward the service timers. */
-export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
+export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<object> {
   await assertEditable("edited", serviceKey);
   forgetForEdit("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
@@ -592,6 +598,7 @@ export const setItemCounted = oneEditAtATime(async function setItemCounted(servi
   }
   await serviceTimelineStore.upsert(tl);
   broadcastTimeline(tl);
+  return {};
 });
 
 /** A correction the record itself refuses. 400, not 500: the request was
@@ -732,7 +739,7 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
 
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
-export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
+export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<object> {
   await assertEditable("recalculated", serviceKey);
   forgetForEdit("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
@@ -741,6 +748,7 @@ export const recalcAttendance = oneEditAtATime(async function recalcAttendance(s
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
   sayNotRebased(serviceKey, "Recalculate", skipped);
+  return {};
 });
 
 export interface RebuiltRecord {

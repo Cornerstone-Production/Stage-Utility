@@ -35,7 +35,7 @@ const { historyRoutes } = await import("./routes/history-routes.js");
 const { statusRoutes } = await import("./routes/status-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
-const { ServiceIsLiveError, STILL_RECORDING, TaperNotResumedError, recordingOpen } = await import("./history-edit.js");
+const { ServiceIsLiveError, STILL_RECORDING, recordingOpen } = await import("./history-edit.js");
 const { sensourceService } = await import("./sensource-service.js");
 const { sampleArchive, holdLimits } = await import("./archive/sample-archive.js");
 const { readArchiveRows } = await import("./archive/archive-rows.js");
@@ -623,9 +623,8 @@ test("a record the recorder already holds is not replaced by an edited one", asy
   assert.equal(attendanceRecorder.getCurrent(), held, "a live service's record was replaced");
 });
 
-test("an edit whose re-read of the record fails is saved, says so, and logs the cause", async (t) => {
-  useClock(t);
-  const { s, lines } = await taperScene(t);
+/** The attendance store with its reads failing (or answering nothing) once the edit's own write has landed. */
+function readBackFails(t: TestContext, how: "throws" | "gone"): void {
   const upsert = attendanceStore.upsert.bind(attendanceStore);
   let written = false;
   t.mock.method(attendanceStore, "upsert", async (r: Parameters<typeof upsert>[0]) => {
@@ -634,18 +633,23 @@ test("an edit whose re-read of the record fails is saved, says so, and logs the 
   });
   const get = attendanceStore.get.bind(attendanceStore);
   t.mock.method(attendanceStore, "get", async (k: string) => {
-    if (written) throw new Error("the disk went away");
-    return get(k);
+    if (!written) return get(k);
+    if (how === "throws") throw new Error("the disk went away");
+    return null;
   });
+}
+
+test("an edit whose re-read of the record fails answers as saved, with a note, and logs the cause", async (t) => {
+  useClock(t);
+  const { s, lines } = await taperScene(t);
+  readBackFails(t, "throws");
   const startedAt = new Date(Date.now() - 120 * MIN).toISOString();
-  // The failure is the caller's: the dispatcher answers a throw with no status as a 500 (remote-server.ts).
-  const failure = await callRoute(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt } }).then(
-    () => null,
-    (err: unknown) => err,
-  );
-  assert.ok(failure instanceof TaperNotResumedError, `the edit answered ${String(failure)}`);
-  assert.match(replyMessage(failure), /The change was saved, but/);
-  written = false;
+  const res = await callRoute(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt } });
+  assert.equal(res.status, 200);
+  const body = res.json as { ok?: boolean; taperNotResumed?: string };
+  assert.equal(body.ok, true);
+  assert.match(body.taperNotResumed ?? "", /The change was saved, but the record could not be read back/);
+  t.mock.restoreAll();
   assert.equal((await attendanceStore.get(s.live))?.startedAt, startedAt, "the edit was not saved");
   assert.equal(attendanceRecorder.getCurrent(), null);
   assert.deepEqual(
@@ -654,24 +658,64 @@ test("an edit whose re-read of the record fails is saved, says so, and logs the 
   );
 });
 
+test("a rebuild whose taper cannot be picked back up keeps its outcome and adds the note", async (t) => {
+  useClock(t);
+  const { s } = await taperScene(t);
+  readBackFails(t, "throws");
+  const res = await callRoute(historyRoutes, "/api/history/rebuild", { method: "POST", body: { serviceKey: s.live } });
+  assert.equal(res.status, 200);
+  const body = res.json as { attendance?: { rebuilt: boolean }; failed?: string[]; taperNotResumed?: string };
+  assert.equal(body.attendance?.rebuilt, true, "the rebuild's outcome was lost");
+  assert.deepEqual(body.failed, []);
+  assert.match(body.taperNotResumed ?? "", /The change was saved/);
+});
+
+test("an edit that picks the taper back up adds no note to its reply", async (t) => {
+  useClock(t);
+  const { s } = await taperScene(t);
+  const res = await callRoute(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
+  assert.deepEqual(res.json, { ok: true });
+});
+
 test("an edit whose record is gone when the taper is picked back up says so, and the edit stands", async (t) => {
   useClock(t);
   const { s, lines } = await taperScene(t);
-  const upsert = attendanceStore.upsert.bind(attendanceStore);
-  let written = false;
-  t.mock.method(attendanceStore, "upsert", async (r: Parameters<typeof upsert>[0]) => {
-    await upsert(r);
-    written = true;
-  });
-  const get = attendanceStore.get.bind(attendanceStore);
-  t.mock.method(attendanceStore, "get", async (k: string) => (written ? null : get(k)));
-  const a = await send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
-  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  readBackFails(t, "gone");
+  const res = await callRoute(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
+  assert.equal(res.status, 200);
+  assert.match((res.json as { taperNotResumed?: string }).taperNotResumed ?? "", /no attendance record was found/);
   assert.equal(attendanceRecorder.getCurrent(), null);
   assert.deepEqual(
     lines.filter((l) => l.startsWith("[attendance-recorder]")),
     [`[attendance-recorder] ${s.live}: no attendance record to pick the taper back up after a History edit, so it is not sampled any more`],
   );
+});
+
+test("the same service live again after a picked-up taper: the key stays forgotten until it reopens, and a failed close is held and retried", async (t) => {
+  useClock(t);
+  const { s, lines } = await taperScene(t);
+  const held = attendanceRecorder as unknown as { forgotten: Set<string>; adopted: unknown };
+  const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt: new Date(Date.now() - 120 * MIN).toISOString() } });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  // Picked up, not yet reopened: an establish waiting on the store would still drop the pre-edit copy it read.
+  assert.ok(attendanceRecorder.getCurrent(), "the taper was not picked back up");
+  assert.ok(held.forgotten.has(s.live), "the key left forgotten before the record reopened");
+  assert.ok(held.adopted);
+
+  advance(t, MIN);
+  await tick(s.live.split(":")[1]!); // the same service goes live again
+  assert.equal(attendanceRecorder.getOpenRecord()?.serviceKey, s.live, "the record did not reopen");
+  assert.equal(held.adopted, null);
+  assert.ok(!held.forgotten.has(s.live), "the reopened record is still counted as forgotten");
+
+  advance(t, MIN);
+  t.mock.method(attendanceStore, "upsert", async () => {
+    throw new Error("disk full");
+  });
+  await stoppedTick(); // closes; the closing save fails
+  const dropped = lines.filter((l) => l.includes("could not save") && l.includes("changed in History meanwhile"));
+  assert.deepEqual(dropped, [], "the closing save was dropped as an edit's");
+  assert.equal(attendanceRecorder.isHolding(s.live), true, "the closed record is not held for a retry");
 });
 
 test("an edit of a service whose taper is over, or never ran, logs nothing about a taper", async (t) => {

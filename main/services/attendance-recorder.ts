@@ -183,7 +183,12 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   /** The taper window of the record held: the setting, cut short at the end an adopted record's taper had. */
   private postMsFor(record: ServiceAttendance | null): number {
     if (!record?.endedAt || this.adopted?.record !== record) return this.postMs;
-    return Math.min(this.postMs, this.adopted.untilMs - Date.parse(record.endedAt));
+    return this.postMsUntil(record.endedAt, this.adopted.untilMs);
+  }
+
+  /** The taper window of a record that ended at `endedAt`, cut short at `untilMs`. */
+  private postMsUntil(endedAt: string, untilMs: number): number {
+    return Math.min(this.postMs, untilMs - Date.parse(endedAt));
   }
 
   /**
@@ -236,8 +241,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   adoptEditedForTaper(record: ServiceAttendance, until: string): "resumed" | "holding" | "taper-over" {
     if (this.current) return "holding";
     const untilMs = Date.parse(until);
-    const endMs = Date.parse(record.endedAt ?? "");
-    if (!inTaper(record.endedAt, Math.min(this.postMs, untilMs - endMs))) return "taper-over";
+    if (!record.endedAt || !inTaper(record.endedAt, this.postMsUntil(record.endedAt, untilMs))) return "taper-over";
     this.current = record;
     this.currentKey = record.serviceKey;
     this.adopted = { record, untilMs };
@@ -289,7 +293,12 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       if (phase === "service") {
         if (this.current.endedAt) {
           this.current.endedAt = null; // resumed after a lull/cooldown
-          this.adopted = null; // the record runs again: its next taper is its own
+          // The record runs again: its next taper is its own, and it is no
+          // longer one an edit released. Here, after ensureRecord under the busy
+          // latch, so no establish is half done: one waiting on the store needs
+          // the key forgotten to drop the pre-edit copy it read.
+          if (this.adopted?.record === this.current) this.unforget(this.current.serviceKey);
+          this.adopted = null;
           changed = true;
         }
         if (!this.current.serviceStartedAt) {
