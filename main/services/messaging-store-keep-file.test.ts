@@ -148,13 +148,17 @@ describe("the route's save (MessagesService.updateConfig)", () => {
     const { stageController } = await import("./stage-controller.js");
     const ctl = stageController as unknown as { state: { outputs: Output[]; [k: string]: unknown }; broadcast: () => void };
     ctl.broadcast = () => {};
-    ctl.state = { ...ctl.state, outputs: [] };
+    // g-0b0b0b0b is the group kept aside for its name; g-deadbeef is in no entry at all.
+    ctl.state = { ...ctl.state, outputs: [{ id: "wall", name: "Wall", viewId: null, groups: ["g-0a0a0a0a", "g-0b0b0b0b", "g-deadbeef"] }] as Output[] };
     fs.writeFileSync(FILE, JSON.stringify(SEED));
     await messagingStore.reload();
     const config = messagingStore.get();
     await new MessagesService().updateConfig({ ...config, quickReplies: [...config.quickReplies, "Ready"] });
     assertKeptInPlace(onDisk(), { ...SEED, quickReplies: [...SEED.quickReplies, "Ready"] });
     assert.deepEqual(marksIn(lines.join("\n")), [], `an entry's content reached the log:\n${lines.join("\n")}`);
+    // A group kept aside is not unknown: the screen keeps it, for when the entry is fixed.
+    assert.deepEqual(ctl.state.outputs.map((o) => o.groups), [["g-0a0a0a0a", "g-0b0b0b0b"]], "a save took a kept group off a screen");
+    assert.ok(lines.some((l) => l.includes("group g-deadbeef is not in the config; taken off 1 screen")), lines.join("\n"));
   });
 });
 

@@ -75,7 +75,6 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
     ["a file whose groups is not a list", '{"version":2,"groups":"Green room","quickMessages":[],"quickReplies":[]}', "2 groups on the screens were left alone"],
     ["a file with no groups at all", '{"version":2,"quickMessages":[],"quickReplies":[]}', "2 groups on the screens were left alone"],
     ["a file that lost an entry", config([{ id: GREEN, name: "Green room" }, { id: "not-an-id", name: "Broken" }]), "1 group on the screens was left alone"],
-    ["a file holding a group it keeps aside, with an id a screen holds", config([{ id: GREEN, name: "Green room" }, { id: STAGE, name: "x".repeat(41) }]), "1 group on the screens was left alone"],
     ["no file", null, "2 groups on the screens were left alone"],
   ];
   for (const [what, content, said] of cases) {
@@ -87,6 +86,13 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
       assert.deepEqual(logged("[messages] group"), [], "something was taken off a screen");
     });
   }
+
+  test("a group the file keeps aside is not unknown: its screens keep it, and nothing is said", async () => {
+    await bootWith(config([{ id: GREEN, name: "Green room" }, { id: STAGE, name: "x".repeat(41) }]), [[GREEN], [GREEN, STAGE], []]);
+    assert.deepEqual(held(), [["screen-0", [GREEN]], ["screen-1", [GREEN, STAGE]], ["screen-2", undefined]], "a screen lost its groups");
+    assert.deepEqual(logged(skip), []);
+    assert.deepEqual(logged("[messages] group"), [], "something was taken off a screen");
+  });
 
   test("a clean read earlier in the process does not carry over to the file read next", async () => {
     await bootWith(config([{ id: GREEN, name: "Green room" }]), [[GREEN]]);

@@ -31,6 +31,7 @@ import {
   type MessagingConfig,
 } from "../types/messages.js";
 import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
+import { isRecord } from "../types/is-record.js";
 import { asObject, checked, restoreKept, restoredAround } from "./restore-check.js";
 import { unreadIn, whichEntry, type EntryProblem } from "./kept-entries.js";
 import { MessageRefused, checkedText, fittedText } from "./message-rules.js";
@@ -289,11 +290,25 @@ function readEntries(raw: Record<string, unknown>): {
 /** Whether memory holds what messaging.json held, whole, or a valid config since saved. Set by readFile. */
 let readClean = false;
 
+/** What the store keeps aside of each list, as `keepUnreadableEntriesIn` holds it: each entry and its place. */
+type Kept = Partial<Record<keyof typeof READERS, { at: number; entry: unknown }[]>>;
+
+const keepLists = keepUnreadableEntriesIn<MessagingConfig>("messaging.json", "messages", PROBLEMS);
+/** What the last split of the file kept aside, the same object the store writes back on every save. Stale once a read finds no file: see keptGroupIds. */
+let keptNow: Kept | undefined;
+
 const store = new DataStore<MessagingConfig>("messaging.json", defaults(), "config", {
   normalize: readFile,
   restoreCheck,
   // An entry no reader can use is kept in the file, in its place, not dropped by the next save.
-  keep: keepUnreadableEntriesIn("messaging.json", "messages", PROBLEMS),
+  keep: {
+    ...keepLists,
+    split(parsed) {
+      const split = keepLists.split(parsed);
+      keptNow = split.kept as Kept | undefined;
+      return split;
+    },
+  },
 });
 
 /** What get() answers synchronously. Set when a replace lands, so a failed write never shows. */
@@ -382,6 +397,17 @@ export const messagingStore = {
    */
   readCleanly(): boolean {
     return readClean && !store.keepsAside();
+  },
+
+  /**
+   * The text ids of the groups the file holds that the store keeps aside. A screen
+   * that names one keeps it: the group is still the operator's, read again once
+   * its entry is fixed.
+   */
+  keptGroupIds(): Set<string> {
+    // keepsAside first: a read that found no file, or one moved aside, runs no split.
+    if (!store.keepsAside()) return new Set();
+    return new Set((keptNow?.groups ?? []).flatMap(({ entry }) => (isRecord(entry) && typeof entry.id === "string" ? [entry.id] : [])));
   },
 
   /** Read the file again, discarding what is in memory: after a restore. */
