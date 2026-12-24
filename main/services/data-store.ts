@@ -66,7 +66,8 @@ export function keepUnreadableEntries<E>(filename: string, tag: string, problem:
   return {
     split(parsed) {
       const kept = unreadIn(parsed, problem);
-      const value = parsed.filter((entry) => problem(entry) === null);
+      const places = new Set(kept.map(({ at }) => at));
+      const value = parsed.filter((_, at) => !places.has(at));
       // Said once per set of entries, not per place: a save that moves one (the
       // list around it shortened) and the read after it are the same news.
       const print = JSON.stringify(kept.map(({ entry, why }) => `${JSON.stringify(entry)} ${why}`).sort());

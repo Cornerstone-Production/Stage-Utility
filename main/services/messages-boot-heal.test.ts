@@ -75,6 +75,7 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
     ["a file whose groups is not a list", '{"version":2,"groups":"Green room","quickMessages":[],"quickReplies":[]}', "2 groups on the screens were left alone"],
     ["a file with no groups at all", '{"version":2,"quickMessages":[],"quickReplies":[]}', "2 groups on the screens were left alone"],
     ["a file that lost an entry", config([{ id: GREEN, name: "Green room" }, { id: "not-an-id", name: "Broken" }]), "1 group on the screens was left alone"],
+    ["a file holding a group it keeps aside, with an id a screen holds", config([{ id: GREEN, name: "Green room" }, { id: STAGE, name: "x".repeat(41) }]), "1 group on the screens was left alone"],
     ["no file", null, "2 groups on the screens were left alone"],
   ];
   for (const [what, content, said] of cases) {

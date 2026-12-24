@@ -136,21 +136,15 @@ const COVERED: [string, string | null, Save][] = [
 
 /** Of COVERED, each entry its real save does not write back as it was, and what
  *  happens to it. Sorted, one per line. A rule with an id is listed and kept,
- *  with what it lacks filled in (rule-steps.ts withSteps). messaging.json leaves
- *  out what breaks a rule, names it at read, and its next save drops it, by
- *  design (messaging-store.ts readFile). The context bar's set is the operator's
- *  whole list: a set saved now replaces whatever the file held for it, readable
- *  or not, by design (bar-config-store.ts set). */
+ *  with what it lacks filled in (rule-steps.ts withSteps). The context bar's set
+ *  is the operator's whole list: a set saved now replaces whatever the file held
+ *  for it, readable or not, by design (bar-config-store.ts set). */
 const DOES_NOT_KEEP = [
   "automation-rules.json wrong-shape: rewritten by its save",
   "bar-config.json no-id: dropped by its save",
   "bar-config.json non-object: dropped by its save",
   "bar-config.json object-id: dropped by its save",
   "bar-config.json wrong-shape: dropped by its save",
-  "messaging.json no-id: dropped by its save",
-  "messaging.json non-object: dropped by its save",
-  "messaging.json object-id: dropped by its save",
-  "messaging.json wrong-shape: dropped by its save",
 ];
 
 /** Of COVERED, each restore that is refused, and the words it is refused with.

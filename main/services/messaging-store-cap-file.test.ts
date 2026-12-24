@@ -1,7 +1,7 @@
 // A messaging.json holding more than the app allows (a restore from a build with
-// higher limits): the first entries up to each cap are kept, the rest are left
-// out and the log says which rule they broke. Its own file because the file has
-// to exist before the module loads.
+// higher limits): the first entries up to each cap are read, the rest are left
+// out, the log says which rule they broke, and a save keeps them in the file.
+// Its own file because the file has to exist before the module loads.
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
@@ -13,14 +13,13 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const DATA = tempDataDir("messaging-cap-");
 
 const hex8 = (n: number) => n.toString(16).padStart(8, "0");
-fs.writeFileSync(
-  path.join(DATA, "messaging.json"),
-  JSON.stringify({
-    groups: Array.from({ length: 22 }, (_, i) => ({ id: `g-${hex8(i)}`, name: `Group ${i}` })),
-    quickMessages: Array.from({ length: 26 }, (_, i) => `message ${i}`),
-    quickReplies: Array.from({ length: 14 }, (_, i) => `reply ${i}`),
-  }),
-);
+const FILE = path.join(DATA, "messaging.json");
+const SEED = {
+  groups: Array.from({ length: 22 }, (_, i) => ({ id: `g-${hex8(i)}`, name: `Group ${i}` })),
+  quickMessages: Array.from({ length: 26 }, (_, i) => `message ${i}`),
+  quickReplies: Array.from({ length: 14 }, (_, i) => `reply ${i}`),
+};
+fs.writeFileSync(FILE, JSON.stringify(SEED));
 
 let loaded!: typeof import("./messaging-store.js");
 const warned = await captureConsoleDuringAsync(["warn"], async () => {
@@ -29,16 +28,23 @@ const warned = await captureConsoleDuringAsync(["warn"], async () => {
 });
 const { messagingStore } = loaded;
 
-test("keeps the first 20 groups, 24 quick messages and 12 quick replies, and says why the rest went", () => {
+test("reads the first 20 groups, 24 quick messages and 12 quick replies, and says why the rest are kept aside", () => {
   const config = messagingStore.get();
   assert.deepEqual(config.groups.map((g) => g.name), Array.from({ length: 20 }, (_, i) => `Group ${i}`));
   assert.equal(config.quickMessages.length, 24);
   assert.equal(config.quickMessages.at(-1), "message 23");
   assert.equal(config.quickReplies.length, 12);
   assert.equal(config.quickReplies.at(-1), "reply 11");
-  const line = warned.find((l) => l.startsWith("[messages] messaging.json")) ?? "";
-  assert.match(line, /left out 6 entries/);
-  assert.match(line, /groups can hold at most 20/);
-  assert.match(line, /quick messages can hold at most 24/);
-  assert.match(line, /quick replies can hold at most 12/);
+  const line = (field: string) => warned.find((l) => l.startsWith(`[messages] messaging.json's ${field}:`)) ?? "";
+  assert.match(line("groups"), /skipped 2 entry\(s\) .*entry 21 \(id "g-00000014", "Group 20"\): groups can hold at most 20; entry 22 /);
+  assert.match(line("quickMessages"), /skipped 2 entry\(s\) .*entry 25: quick messages can hold at most 24; entry 26: /);
+  assert.match(line("quickReplies"), /skipped 2 entry\(s\) .*entry 13: quick replies can hold at most 12; entry 14: /);
+});
+
+test("a save keeps the entries past each cap in the file, in their places", async () => {
+  await messagingStore.replace(messagingStore.get());
+  const onDisk = JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED;
+  assert.deepEqual(onDisk.groups, SEED.groups);
+  assert.deepEqual(onDisk.quickMessages, SEED.quickMessages);
+  assert.deepEqual(onDisk.quickReplies, SEED.quickReplies);
 });
