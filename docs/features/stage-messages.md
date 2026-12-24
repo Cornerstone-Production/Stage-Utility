@@ -125,7 +125,10 @@ screen(s)`. Messages already sent to it keep its id.
 What comes off the screens is whatever they hold that the config does not, worked
 out afresh on every save and once at start-up, not just the groups that save
 removed. A group `messaging.json` holds but cannot read (see below) is not taken
-off: its screens keep it, so they still hold it once the entry is fixed. If taking a group off the screens fails (a full disk), the config is
+off by a save of the messaging config or at start-up: its screens keep it, so
+they still hold it once the entry is fixed. Saving a screen's own groups in
+Settings is different: it stores only the groups the server can read, so that
+save takes such a group off that screen. If taking a group off the screens fails (a full disk), the config is
 already saved: the answer is a `500` that says the groups were saved but the
 screens were not cleared, and saving again retries it. The `500` carries no
 version, and the save has already moved it on, so the retry has to be built from
