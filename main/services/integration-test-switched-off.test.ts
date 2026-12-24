@@ -219,6 +219,18 @@ describe("a Test whose service throws", () => {
   });
 });
 
+describe("OBS: a passing Test restarts a stood-down connection only while the integration is on", () => {
+  for (const enabled of [false, true]) {
+    it(`switched ${enabled ? "on" : "off"}: resume() is ${enabled ? "" : "not "}called`, async () => {
+      seed("obs", enabled, { host: "127.0.0.1", port: "9" });
+      mock.method(obsService, "test", () => Promise.resolve({ ok: true, message: "Stubbed ok" }));
+      const resume = mock.method(obsService, "resume", () => undefined);
+      await integrationManager.test("obs");
+      assert.equal(resume.mock.callCount(), enabled ? 1 : 0);
+    });
+  }
+});
+
 describe("every integration whose Test writes the row", () => {
   type Stub = { seed: () => Promise<void>; stub: (ok: boolean) => void };
   const answer = (ok: boolean) => ({ ok, message: ok ? "Stubbed ok" : "Stubbed failure" });
