@@ -176,8 +176,10 @@ export function OscTargetsPanel({ className }: { className?: string }) {
       () => ipc<{ port: number }>("osc:setFeedbackPort", { port }),
       { tag: "osc", fail: "Failed to set port" },
     );
-    // A refused save puts the saved port back: the field must not keep showing a port that was never stored.
-    setPortInput(next?.port ?? portQuery.data?.port ?? 9000);
+    // A refused save puts back the port stored NOW, read from the cache as it is at this moment:
+    // another save may have landed while this one was out, and the port from when this one
+    // started is no longer what is stored.
+    setPortInput(next?.port ?? queryClient.getQueryData<{ port: number }>(["osc:getFeedbackPort"])?.port ?? 9000);
     if (next) toast.success(`OSC feedback port set to ${next.port}`);
   }
 
