@@ -270,8 +270,8 @@ const unrecognised = {
     'Could not tell how this copy was installed (detected "unknown"), so there is no safe way to update it in place. Update from the command line on the server.',
 };
 const brewState = brewPresent
-  ? updatable
-  : { canUpdate: false, updateBlockedReason: `Could not find brew. Looked in: ${BREW_PATHS.join(", ")}.` };
+  ? { ...updatable, canDeferRestart: false }
+  : { canUpdate: false, updateBlockedReason: `Could not find brew. Looked in: ${BREW_PATHS.join(", ")}.`, canDeferRestart: false };
 
 const PACKAGED_STATUS = {
   isGitRepo: false,
@@ -506,6 +506,21 @@ describe("the apply after a check, per install kind and per checkout answer", ()
       said: said("git", "(cwd=<root>): bash <root>/scripts/update.sh", "switching to main", "def5678"),
     });
   });
+
+  // An update that holds its restart for the operator. Homebrew cannot: brew stops the service itself.
+  for (const [kind, checkout, held] of [["git", true, "1"], ["tarball", false, "1"], ["homebrew", false, ""]] as const) {
+    it(`${kind}: an apply that asks to defer its restart ${held ? "hands the script the request" : "is not handed it"}`, async (t: TestContext) => {
+      if (kind === "homebrew" && !brewPresent) return t.skip("needs brew on this machine, like the cells above");
+      captureConsole(t, "log", "warn");
+      declare(kind);
+      const spawned: Spawned[] = [];
+      const u = updaterFor(checkout, { spawned });
+      await u.checkForUpdate();
+      await u.applyUpdate({ deferRestart: true });
+      assert.equal(spawned.length, 1);
+      assert.equal(spawned[0].env.STAGE_UPDATE_DEFER_RESTART, held);
+    });
+  }
 
   it("a track switch whose tags cannot be listed goes unpinned, says so, and passes on no inherited tag", async (t: TestContext) => {
     const saved = process.env.STAGE_UPDATE_TAG;

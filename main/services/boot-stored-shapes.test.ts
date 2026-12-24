@@ -165,6 +165,9 @@ interface Outcome {
   added: string[];
   /** Copies a SECOND boot set beside it on top of the first's. */
   addedAgain: string[];
+  /** Why the second boot (run where the first set a copy aside) did not start
+   *  and serve /api/state, or null when it did or was not run. */
+  againFailed: string | null;
 }
 
 /** The copies of `file` beside it: every name in its folder that starts `<name>.`. */
@@ -196,19 +199,22 @@ async function run(c: Case, into?: string): Promise<Outcome> {
   const booted = await bootServer(dir, 120_000, named);
   const added = copiesOf(dir, c.file);
   let addedAgain: string[] = [];
+  let againFailed: string | null = null;
   // Boot again only where the first boot set a copy aside: a copy made on
   // every start fills the data dir on a box that restarts nightly. Not
   // settled: a store finding its file gone says nothing, so there is no line to
   // wait on, and a second copy set by a store read after the server listens can
   // land after this kill.
   if (booted.ended === "listening" && added.length > 0) {
-    await bootServer(dir, 120_000);
+    const again = await bootServer(dir, 120_000);
+    // A start that set a copy aside must leave a data dir the next start runs on.
+    if (again.ended !== "listening" || again.stateStatus !== 200) againFailed = `the next start ended ${again.ended}, /api/state ${again.stateStatus}:\n${again.output.slice(-1500)}`;
     addedAgain = copiesOf(dir, c.file).filter((f) => !added.includes(f));
   }
   const wrongKind = booted.output.includes(`[data-store] ${base} holds `);
   const corrupt = added.filter((f) => f.includes(".corrupt-"));
   const keptAside = corrupt.length > 0 && corrupt.every((f) => bytesOf(path.join(path.dirname(target), f)) === before && booted.output.includes(`[data-store] ${base} holds `) && booted.output.includes(`Moved aside to ${f}`));
-  return { booted, wrongKind, changed: bytesOf(target) !== before, keptAside, corrupt, added, addedAgain };
+  return { booted, wrongKind, changed: bytesOf(target) !== before, keptAside, corrupt, added, addedAgain, againFailed };
 }
 
 /** Run `fn` over `items`, `width` at a time. */
@@ -268,6 +274,7 @@ describe("a shape inside a file that once stopped every start", { timeout: 300_0
       assert.equal(o.booted.stateStatus, 200);
       assert.equal(o.changed, false, "the file was rewritten or removed");
       assert.ok(o.added.length <= copies, `set aside: ${o.added.join(", ")}`);
+      assert.equal(o.againFailed, null, "the next start did not start");
       assert.deepEqual(o.addedAgain, [], "the next start set aside another copy");
     });
   }
@@ -497,6 +504,7 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
       if (o.corrupt.length > 0 && !o.keptAside) failures.push(`${name}: moved aside to ${o.corrupt.join(", ")} without the line that says it held the wrong kind and names the copy`);
       if (o.changed && !o.wrongKind) rewritten.push(name);
       if (o.added.length > 1) failures.push(`${name}: set aside ${o.added.length} copies: ${o.added.join(", ")}`);
+      if (o.againFailed) failures.push(`${name}: ${o.againFailed.slice(0, 300)}`);
       if (o.addedAgain.length > 0) failures.push(`${name}: the next start set aside another: ${o.addedAgain.join(", ")}`);
     });
     // A listed store a plain boot does read after all moves every wrong-kind
