@@ -27,8 +27,10 @@
 //      very late unpaired reading.
 //    - The host's wall clock is evidence only until the first reading lands.
 //
-// 2. Steps. Forward: any size, at once, on one reading that puts the server
-//    1 s or more past the clock (beta: SERVER_CLOCK_STEP_MS). Backward: never a
+// 2. Steps. Forward: any size, at once, as far as what one reading PROVES:
+//    an unpaired stamp, or a paired reading's `stamp` (its lower bound, not its
+//    midpoint), 1 s or more past the clock (beta: SERVER_CLOCK_STEP_MS, but on
+//    the midpoint, which adds rtt/2 on trust). Backward: never a
 //    step. A backward correction is a PAUSE: the displayed time runs at a rate
 //    of 0 to 1 until it has given back the difference, so `now()` never
 //    decreases after the first reading. That is what keeps an ended stage alert
@@ -41,10 +43,17 @@
 //      2 s on the poll transport. Beta does this.
 //    - From a LEAD (display ahead) with paired evidence: within one paired
 //      reading of the lead being seen, plus the pause it takes to give it back.
+//      On the poll transport that is about 2 s plus the pause; for a 17 s lead
+//      at the recommended half speed (OPEN B), about 36 s in all.
 //    - From a LEAD with only unpaired evidence: the lead cannot be told from
 //      delivery delay (see 1). The clock may not pause on it indefinitely
 //      (case 2 is a stream that really is late) and may not ignore it for
-//      minutes (case 5 is a display that really is ahead).
+//      minutes (case 5 is a display that really is ahead). Under the
+//      recommended OPEN A (b), a sustained disagreement of over 5 s asks for a
+//      paired reading: at one reading a second, about 5 s to decide plus one
+//      round trip plus the pause (17 s lead: about 40 s); on 15 s keepalives
+//      only, two keepalives to decide (30 s) plus the same (about 65 s). Beta
+//      takes 377 s and 435 to 630 s.
 //
 // 4. Never.
 //    - `now()` decreases after the first reading (an ended alert reappears).
@@ -213,12 +222,14 @@ describe("ServerClock cases — late and replayed readings", () => {
   }
 
   test("case 1: two replays 30 s apart DO move it: back 1 s, then forward 1 s", () => {
-    // beta: by the second replay the window has emptied (the last prompt frame
-    // was 31 s earlier), so the stale refusal is suspended, the replay is taken,
-    // and the clock eases back the 1 s clamp. The next keepalive steps it 1 s
-    // forward again. Two log lines for nothing.
+    // What decides it is not the gap but the age of the last prompt reading
+    // when the second replay lands: past 30 s the window is empty. Here the
+    // last prompt frame was 31 s earlier.
+    // beta: the stale refusal is suspended, the replay is taken, and the clock
+    // eases back the 1 s clamp. The next keepalive steps it 1 s forward again.
+    // Two log lines for nothing.
     // invariant: 0 ms. A replay is never evidence for moving back, pool or no
-    // pool. Gap: yes, at the 30 s end of the range only.
+    // pool. Gap: yes.
     const { w, errs } = twoReplays(30_000);
     assert.deepEqual(errs, [0, 0, -1000, 0, 0, 0, 0, 0, 0]);
     assert.deepEqual(w.actions.slice(0, 3), ["stale", "slew", "step"]);
@@ -230,15 +241,52 @@ describe("ServerClock cases — late and replayed readings", () => {
     assert.deepEqual(w.reversals, []);
   });
 
-  test("case 2: a held stream of keepalives, released every 20 s, at least 6 s late", () => {
-    // A browser that buffers the event stream: keepalives stamped every 15 s, the
-    // buffer released every 20 s, each release carrying the frames stamped at
-    // least 6 s before it. Thirty releases, ten minutes.
-    // beta: eases back 1 s at a time, never jumps, never ticks backward, and
-    // settles 6 s slow (the least-late frame it sees) after 10 releases, 200 s.
-    // One "holding the clock back" line per episode: seven.
-    // invariant: unpaired readings are no evidence to move back (OPEN A). Gap:
-    // yes, beta follows a late stream down to its least-late frame.
+  test("case 1: on keepalives only, replays 17 s apart already move it", () => {
+    // After a reconnect the last prompt reading is a keepalive, here 14 s before
+    // the first replay. beta: a 16 s gap moves nothing; at 17 s the last prompt
+    // reading is 31 s old and the case above repeats: back 1 s, forward 1 s.
+    // invariant: 0 ms. Gap: yes, at any gap once the last prompt reading is
+    // over 30 s old.
+    const run = (gapMs: number): { w: World; errs: number[] } => {
+      const w = new World();
+      w.deliver(0);
+      w.advance(1500);
+      w.deliver(0);
+      for (let i = 0; i < 3; i++) {
+        w.advance(15_000);
+        w.deliver(0);
+      }
+      w.mark();
+      w.advance(14_000);
+      w.observe(w.serverMs - 14_000);
+      w.advance(gapMs);
+      w.observe(w.serverMs - 14_000);
+      const errs: number[] = [];
+      w.advance(1100);
+      errs.push(w.errorMs());
+      for (let i = 0; i < 6; i++) {
+        w.advance(13_900);
+        w.deliver(0);
+        w.advance(1100);
+        errs.push(w.errorMs());
+      }
+      return { w, errs };
+    };
+    const quiet = run(16_000);
+    assert.deepEqual(quiet.errs, repeat(0, 7));
+    assert.deepEqual(quiet.w.actions.slice(0, 2), ["stale", "stale"]);
+    const moved = run(17_000);
+    assert.deepEqual(moved.errs, [-1000, ...repeat(0, 6)]);
+    assert.deepEqual(moved.w.actions.slice(0, 3), ["stale", "slew", "step"]);
+    assert.deepEqual(moved.w.reversals, []);
+  });
+
+  // Case 2. A browser that buffers the event stream: keepalives stamped every
+  // 15 s, the buffer released every 20 s, each release carrying the frames
+  // stamped at least 6 s before it. Thirty releases, ten minutes. Two phases of
+  // the release against the keepalive: the reviewer's (releases on the 20 s
+  // grid, least-late frame 10 s) and one where the least-late frame is 6 s.
+  const heldStream = (phaseMs: number): { w: World; perRelease: number[] } => {
     const w = new World();
     w.deliver(0);
     w.advance(1500);
@@ -249,24 +297,48 @@ describe("ServerClock cases — late and replayed readings", () => {
     let nextStamp = t0 + 15_000;
     const perRelease: number[] = [];
     for (let n = 1; n <= 30; n++) {
-      w.advance(t0 + n * 20_000 + 1000 - w.serverMs);
+      w.advance(t0 + n * 20_000 + phaseMs - w.serverMs);
       for (; nextStamp <= w.serverMs; nextStamp += 15_000) buffered.push(nextStamp);
       const released = buffered.filter((s) => s <= w.serverMs - 6000);
       buffered.splice(0, released.length);
       for (const s of released) w.observe(s);
-      w.advance(1100);
+      w.advance(1100); // read once the release's ease has finished
       perRelease.push(w.errorMs());
     }
+    return { w, perRelease };
+  };
+  const held15 =
+    "holding the clock back: the server reads 15.0s slow of where this display had it, easing rather than jumping";
+
+  test("case 2: a held stream, least-late frame 10 s: eases back to 10 s slow and stays", () => {
+    // beta: 1 s at a time, never a jump, never a backward tick; 10 s slow from
+    // the 17th release (340 s) on. The reviewer's nine releases stop at -4 s;
+    // the run does not end there. One clamp line per episode: five.
+    // invariant: unpaired readings are no evidence to move back (OPEN A). Gap:
+    // yes, beta follows a late stream down to its least-late frame.
+    const { w, perRelease } = heldStream(0);
+    assert.deepEqual(perRelease, [
+      0, -1000, -1000, -2000, -2000, -3000, -3000, -4000, -4000, -5000, -6000, -6000, -7000, -8000, -8000, -9000,
+      ...repeat(-10_000, 14),
+    ]);
+    assert.deepEqual(w.reversals, [], "the display ticked backward");
+    assert.deepEqual(w.logs, [
+      "holding the clock back: the server reads 25.0s slow of where this display had it, easing rather than jumping",
+      ...repeat(held15, 4),
+    ]);
+  });
+
+  test("case 2: a held stream, least-late frame 6 s: eases back to 6 s slow and stays", () => {
+    // beta: as above, 6 s slow from the 10th release (200 s) on; seven lines.
+    // invariant and gap: as above.
+    const { w, perRelease } = heldStream(1000);
     assert.deepEqual(perRelease, [
       0, -1000, -1000, -2000, -2000, -3000, -4000, -4000, -5000, -6000, ...repeat(-6000, 20),
     ]);
     assert.deepEqual(w.reversals, [], "the display ticked backward");
     assert.deepEqual(w.logs, [
       "holding the clock back: the server reads 11.0s slow of where this display had it, easing rather than jumping",
-      ...repeat(
-        "holding the clock back: the server reads 15.0s slow of where this display had it, easing rather than jumping",
-        6,
-      ),
+      ...repeat(held15, 6),
     ]);
   });
 });
@@ -447,8 +519,10 @@ describe("ServerClock cases — a display ahead of the server", () => {
   });
 
   test("case 5 (added): keepalives a millisecond over 15 s decay 1 s per 30 s, not per 45", () => {
-    // The same lead, the keepalive 1 ms late each time: the boundary in the
-    // case above, so a change to the window's edge shows here.
+    // The same lead, the keepalive 1 ms late each time, so the window's strict
+    // edge is not what sets the pace (the case above is the one that catches a
+    // change to the edge). Real keepalives jitter, so beta's keepalive-only
+    // answer is the range between the two: 435 to 615 s within 1 s.
     // beta: within 1 s at about 435 s. invariant: as above. Gap: yes.
     const w = ahead17();
     const changes = decay(w, 15_001);
@@ -520,6 +594,36 @@ describe("ServerClock cases — one outlier on a settled clock", () => {
       ...repeat(18_000, 6),
     ]);
     assert.equal(w.errorMs(), 18_000);
+    assert.deepEqual(w.reversals, []);
+  });
+
+  test("case 6: one lopsided paired read on a settled SSE clock puts it 17 s fast", () => {
+    // The realistic early outlier. A display on 1 Hz pushed frames makes one
+    // paired read (the messages read is one) that waited 34 s before it left.
+    // beta: the midpoint is trusted and paired wins outright, so the clock
+    // steps 17 s fast at once; every prompt frame after it is refused as stale,
+    // and the lead then decays as in case 5: still 14 s fast two minutes on.
+    // invariant: move forward no further than the stamp proves (2), so 0 ms
+    // here. Gap: yes; this is the production lead's shape.
+    const w = settled();
+    w.deliverPaired(34_000, 0);
+    const errs = [w.errorMs()];
+    for (let i = 0; i < 120; i++) {
+      w.advance(1000);
+      w.deliver(0);
+      if (i % 10 === 9) errs.push(w.errorMs());
+    }
+    assert.deepEqual(errs, [
+      ...repeat(17_000, 4),
+      ...repeat(16_000, 3),
+      ...repeat(15_000, 3),
+      ...repeat(14_000, 3),
+    ]);
+    assert.deepEqual(w.actions.slice(0, 3), ["step", "stale", "stale"]);
+    assert.deepEqual(w.logs, [
+      "stepped 17.0s fast to follow the server",
+      "holding the clock back: the server reads 17.0s slow of where this display had it, easing rather than jumping",
+    ]);
     assert.deepEqual(w.reversals, []);
   });
 
