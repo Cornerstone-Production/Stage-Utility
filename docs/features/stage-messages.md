@@ -141,10 +141,14 @@ restart, with its own name; the save says so on the log
 (`[messages] messaging.json's groups: entry 1 (id "g-0a1b2c3d", "Old stage"), kept aside until this save, reads now; …`).
 
 **At start-up this only happens when `messaging.json` was read whole.** A file
-that is missing, truncated, not an object, short of a `groups` list, or that lost
-entries reads as an empty config, and taking every group off every screen against
-it would delete memberships that restoring the file afterwards does not bring
-back. Then start-up leaves the screens alone and says so on the log
+that is missing, truncated, not an object or short of a `groups` list reads as an
+empty config, and taking every group off every screen against it would delete
+memberships that restoring the file afterwards does not bring back. An entry the
+file holds but the server cannot read (a group id this app did not issue, a name
+already taken, a list past its cap) is not shown in Settings → Messages or on any
+screen, is named on the log by its place, id and name, and stays in the file as it
+is, written back by every save ([An entry a store cannot use](../ops/reliability.md#an-entry-a-store-cannot-use)).
+A file holding one is not read whole either. Then start-up leaves the screens alone and says so on the log
 (`[messages] taking unknown groups off the screens was skipped at start-up: …`),
 only when a screen actually holds a group. Fix or restore the file and restart, or
 save the groups in Settings → Messages, which is the operator's own decision and
