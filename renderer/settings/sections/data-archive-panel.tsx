@@ -79,6 +79,11 @@ interface ImportOutcome {
   rawFilesFailed?: { file: string; reason: string; stopped?: true; keptHere?: true }[];
   /** Readers not told of rows written when the import let a folder go: the import is done, a page may be stale. */
   readersNotTold?: string[];
+  /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
+  itemTimeEditsDropped?: { runs: string[] }[];
+  ownItemTimeEditsDropped?: { runs: string[] }[];
+  /** Why the check of corrections after the import closed a record could not finish, else null. */
+  itemTimeEditsCheckFailed?: string | null;
   /** Services the stop left unwritten, records included: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
@@ -253,6 +258,23 @@ export function DataArchivePanel() {
       // told: said on every outcome, as the stop is.
       const notToldNote =
         (body.readersNotTold?.length ?? 0) > 0 ? " A page showing an imported service may be out of date until it is reloaded. The server log says which." : "";
+      // Corrections the import did not keep: how many, and whose, and where
+      // their times are. Said on every outcome, as the stop is.
+      const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
+      const notApplied = count(body.itemTimeEditsDropped);
+      const removed = count(body.ownItemTimeEditsDropped);
+      const lost = [
+        notApplied > 0 && `${plural(notApplied, "time correction")} in the archive ${notApplied === 1 ? "was" : "were"} not applied`,
+        removed > 0 && `${plural(removed, "time correction")} on this machine no longer ${removed === 1 ? "fits" : "fit"} the imported record and ${removed === 1 ? "was" : "were"} removed`,
+      ].filter(Boolean);
+      const correctionsNote = lost.length
+        ? ` ${lost.join(", and ")}; ${notApplied + removed === 1 ? "its" : "their"} times are in the server log.`
+        : "";
+      // The import finished, but a correction could not be checked once it had,
+      // so it is stored as it came. Said on every outcome, as the stop is.
+      const checkNote = body.itemTimeEditsCheckFailed
+        ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
+        : "";
       const leftOut = body.leftOut ?? [];
       const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
       if (failed.length > 0) {
@@ -274,7 +296,9 @@ export function DataArchivePanel() {
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +
             splNote +
-            notToldNote,
+            notToldNote +
+            correctionsNote +
+            checkNote,
         );
       } else if (stopped > 0) {
         toast.error(
@@ -283,23 +307,27 @@ export function DataArchivePanel() {
             (body.gapRepairFailed ? ` A length a crash left out could not be filled in either; it is tried again when the server next starts.` : "") +
             leftOutNote +
             splNote +
-            notToldNote,
+            notToldNote +
+            correctionsNote +
+            checkNote,
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
-            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote,
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
       } else if (body.recordsFlagged?.length) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
-            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote,
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
-      } else if (leftOut.length > 0 || notToldNote) {
-        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote);
+      } else if (leftOut.length > 0 || notToldNote || checkNote) {
+        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
+      } else if (correctionsNote) {
+        toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);
       } else {
         toast.success(
           (parts.length === 0

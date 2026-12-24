@@ -377,6 +377,67 @@ export interface UpdateStatus {
   /** Outcome of the most recent apply (read from the updater's result file). */
   /** `unchanged`: the run finished with nothing to install (a checkout already past the newest release). */
   lastResult: { ok: boolean; finishedAt: string; log: string | null; unchanged?: true } | null;
+  /** On a checkout, when the last update this server started failed: the release it
+   *  was for, when it failed (`lastResult` has why), and whether the operator
+   *  dismissed the notice. The schedule does not apply that release again; only the
+   *  operator does. Absent otherwise. */
+  failedUpdate?: {
+    tag: string;
+    failedAt: string;
+    dismissed: boolean;
+    /** The run left no result of its own (the server or the machine stopped before it
+     *  reported): it did not finish. `failedAt` is then when it started. */
+    unfinished?: true;
+    /** The server restarted onto that release's code while its build had not
+     *  finished (build/.built-rev does not name the commit it runs): these pages
+     *  are still the build of `pagesFrom`, the release it updated from (null when
+     *  that is not known). `unsure`: the build record could not be read, so the pages
+     *  only may be. Not dismissible. */
+    halfInstalled?: { pagesFrom: string | null; unsure?: true };
+  };
+  /** The newest tag on the track, newer than what runs, that GitHub lists no
+   *  published release for (looked up by its tag when the list's page does not
+   *  show it). Not offered; the panel names it. Absent otherwise. */
+  unpublishedTag?: string;
+  /** Why the schedule will not apply the release on offer, when it will not
+   *  (Updater.autoApplyRefusal): the one fact the auto-apply gate reads. Absent when
+   *  it may. The operator's Update now and Try again are never held by it. */
+  autoApplyBlocked?: AutoApplyBlocked;
+  /** The last update check could not be completed: a fetch of the tags, a read of
+   *  GitHub's releases (the list, or one release by its tag), or anything else the
+   *  check threw. While it is set nothing the check has not confirmed is offered, and
+   *  the schedule applies nothing: the one fact the auto-apply gate reads.
+   *  `lastCompleteAt` is when a check last completed, null when none has since the
+   *  server started. Absent otherwise. */
+  checkIncomplete?: {
+    since: string;
+    lastCompleteAt: string | null;
+    /** Why, as the panel words it: from GitHub, no answer in time or no connection,
+     *  an error status (`status`, the code alone), a rate limit, or an answer that is
+     *  not what was asked for; the fetch of the tags, or listing them; or the check
+     *  failing otherwise. */
+    cause: "no-answer" | "error" | "rate-limit" | "unreadable" | "fetch" | "tags" | "check";
+    status?: number;
+  };
   /** Non-null when the last check failed (e.g. no network). */
   error: string | null;
+}
+
+/** Why automatic updates wait (UpdateStatus.autoApplyBlocked). `failed`: the release on
+ *  offer failed or did not finish here; `restart`: it installed here and waits for its
+ *  restart; `check`: the last check could not be completed;
+ *  `record`: the record of past updates was found corrupt and set aside; `setaside`: it
+ *  is missing, and only a copy set aside as corrupt is left; `unreadable`
+ *  and `unwritable`: it cannot be read, or written, at all (permissions, the disk; its
+ *  `file` and the OS `error`), which refuses Update now and Try again too; `orphan`:
+ *  the last update's result names no release; `build`: whether the last build finished
+ *  cannot be read. */
+export interface AutoApplyBlocked {
+  why: "failed" | "restart" | "check" | "record" | "setaside" | "unreadable" | "unwritable" | "orphan" | "build";
+  /** The release, for `failed` and `restart`. */
+  tag?: string;
+  /** For `unreadable` and `unwritable`: the file's name in the data folder, and the OS
+   *  error's code and short text (`EACCES: permission denied`). */
+  file?: string;
+  error?: string;
 }

@@ -10,10 +10,11 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, after, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 
 tempDataDir("stage-service-times-", { home: true });
 
-const { stageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
+const { stageController, StageController, UNKNOWN_HOLD_MS } = await import("./stage-controller.js");
 const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
@@ -25,6 +26,7 @@ const { serviceWindow } = await import("./service-window.js");
 const { captureConsole } = await import("./fixtures/capture-console.js");
 const { setAppTimeZone, zonedParts } = await import("./app-timezone.js");
 const { updater } = await import("./updater.js");
+const { Refused } = await import("./refused.js");
 
 type Mutable = {
   state: Record<string, unknown>;
@@ -194,6 +196,133 @@ describe("shouldAutoApply and the cached service windows", () => {
     liveSvc.getLive = async () => ({ mode: "none" });
     await stageController.fetchLive();
     assert.equal(stageController.shouldAutoApply(1, now).apply, true);
+  });
+
+  // update.sh moves the checkout before it builds, so once the offer counts from the
+  // running version, a build that always fails would be rebuilt at every scheduled hour.
+  it("does not apply the release whose update failed, says so once, and applies a newer one", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    const lines = captureConsole(t, "log", "warn", "error");
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    const applied: string[] = [];
+    // A controller of its own: nothing owed or said by an earlier case can stand in
+    // for what this one must show (off its hour the schedule declines for "schedule").
+    const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
+    // Wired as service-activity.ts wires the app's own when it loads.
+    own.setServiceActivitySource(restartLock, () => {});
+    own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+    own.lastLive = { mode: "none" };
+    const failedUpdate = { tag: "v2.0.0", failedAt: new Date(now.getTime() - 3_600_000).toISOString(), dismissed: false };
+    let targetTag = "v2.0.0";
+    // As the updater reports it: held while the release on offer is the one that failed (Updater.autoApplyRefusal).
+    u.checkForUpdate = async () => ({ behind: 3, targetTag, failedUpdate, autoApplyBlocked: targetTag === failedUpdate.tag ? { why: "failed", tag: targetTag } : undefined });
+    u.applyUpdate = async () => { applied.push(targetTag); };
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const tick = own.updateCheckTick.bind(own);
+    // Its scheduled hour today, the hours after it, and the same hour on the next two days.
+    const hour = 3_600_000;
+    for (const at of [0, 0, hour, 2 * hour, 24 * hour, 25 * hour, 48 * hour]) await tick(new Date(now.getTime() + at));
+    assert.deepEqual(applied, [], "the schedule applied the release that failed again");
+    assert.deepEqual(lines.filter((l) => /update check failed/.test(l)), [], "the tick itself failed");
+    assert.deepEqual(
+      lines.filter((l) => l.includes("not retrying")).map((l) => l.replace(/failed at .*;/, "failed at <time>;")),
+      ["[updater] not retrying v2.0.0 automatically, it failed at <time>; Try again in Settings"],
+      "said once per failed release, not at every scheduled hour",
+    );
+    targetTag = "v2.1.0";
+    await tick(now);
+    assert.deepEqual(applied, ["v2.1.0"], "a newer release is a different version, and the schedule applies it");
+  });
+
+  // Every reason the updater holds the schedule for (Updater.autoApplyRefusal), through the
+  // controller's own tick: nothing applied, and its sentence said once on [updater]
+  // however many ticks pass. A Record, so a new reason does not compile until it has a row.
+  it("says why automatic updates wait, once per reason, and applies nothing", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    const SAID: Record<AutoApplyBlocked["why"], [AutoApplyBlocked, string]> = {
+      build: [{ why: "build" }, "Automatic updates wait: whether the last build finished cannot be read. They resume once it can; an update you start here writes that record again when its install and build finish."],
+      check: [{ why: "check" }, "Automatic updates wait until a check completes."],
+      failed: [{ why: "failed", tag: "v2.1.0" }, "Automatic updates will not apply v2.1.0 again: it did not install here. Try again installs it; a newer release is applied as usual."],
+      orphan: [{ why: "orphan" }, "Automatic updates wait: the last update's result names no release. The next update you start here resumes them."],
+      record: [{ why: "record" }, "Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."],
+      restart: [{ why: "restart", tag: "v2.1.0" }, "Automatic updates wait: v2.1.0 is installed and waits for a restart."],
+      // Said by the updater (once per change, as it refuses Update now too), not by the tick.
+      unreadable: [{ why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" }, ""],
+      unwritable: [{ why: "unwritable", file: "update-notices.json", error: "EROFS: read-only file system" }, ""],
+      setaside: [{ why: "setaside" }, ""],
+    };
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    for (const [why, [blocked, sentence]] of Object.entries(SAID)) {
+      const lines: string[] = [];
+      const log = t.mock.method(console, "log", (...a: unknown[]) => { lines.push(a.map(String).join(" ")); });
+      const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
+      own.setServiceActivitySource(restartLock, () => {});
+      own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+      own.lastLive = { mode: "none" };
+      let applied = 0;
+      u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.1.0", autoApplyBlocked: blocked });
+      u.applyUpdate = async () => { applied++; };
+      await own.updateCheckTick(now);
+      await own.updateCheckTick(new Date(now.getTime() + 60_000));
+      log.mock.restore();
+      assert.equal(applied, 0, `the schedule applied while ${why}`);
+      assert.deepEqual(lines.filter((l) => l.startsWith("[updater] auto-update waits:")), sentence ? [`[updater] auto-update waits: ${sentence}`] : [], `${why}: ${JSON.stringify(lines)}`);
+    }
+  });
+
+  // applyUpdate asks the hold again after its awaits and refuses a scheduled run it no
+  // longer allows: the tick says so as that, never as a failed check.
+  it("says a scheduled run refused on its second look as that, not as a failed check", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    const lines = captureConsole(t, "log", "warn", "error");
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const own = new StageController() as unknown as { state: Record<string, unknown>; lastLive: unknown; updateCheckTick(now: Date): Promise<void>; setServiceActivitySource: typeof stageController.setServiceActivitySource };
+    own.setServiceActivitySource(restartLock, () => {});
+    own.state = { ...own.state, autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: zonedParts(now.getTime()).hour } };
+    own.lastLive = { mode: "none" };
+    const asked: unknown[] = [];
+    u.checkForUpdate = async () => ({ behind: 1, targetTag: "v2.1.0" });
+    u.applyUpdate = async (opts: unknown) => { asked.push(opts); throw new Refused("The scheduled update to v2.1.0 was not applied: Automatic updates wait until a check completes."); };
+    await own.updateCheckTick(now);
+    assert.deepEqual(asked, [{ deferRestart: false, scheduled: { tag: "v2.1.0" } }], "the tick did not name the release it decided on");
+    assert.ok(lines.includes("[updater] The scheduled update to v2.1.0 was not applied: Automatic updates wait until a check completes."), JSON.stringify(lines));
+    assert.deepEqual(lines.filter((l) => l.includes("update check failed")), []);
+  });
+
+  it("applies nothing while a check cannot be completed (a fetch of the tags failing included), in its hour or owed, even an update confirmed before", async (t) => {
+    setPcoAccount(pcoHttp, null, null);
+    serviceWindow.setWindows([]);
+    captureConsole(t, "log", "warn", "error");
+    const u = updater as unknown as Record<string, unknown>;
+    const realCheck = u.checkForUpdate;
+    const realApply = u.applyUpdate;
+    let applied = 0;
+    let checkIncomplete: { since: string; lastCompleteAt: string | null; cause: string } | undefined = { since: now.toISOString(), lastCompleteAt: null, cause: "fetch" };
+    u.checkForUpdate = async () => ({ behind: 2, targetTag: "v2.0.0", checkIncomplete, autoApplyBlocked: checkIncomplete ? { why: "check" } : undefined });
+    u.applyUpdate = async () => { applied++; };
+    t.after(() => { u.checkForUpdate = realCheck; u.applyUpdate = realApply; });
+    const tick = (stageController as unknown as { updateCheckTick(now: Date): Promise<void> }).updateCheckTick.bind(stageController);
+    await tick(now);
+    assert.equal(applied, 0, "the schedule applied an update while the check could not be completed");
+    // Owed (an earlier hour held for a service window): still nothing, off its hour.
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = "window";
+    await tick(new Date(now.getTime() + 3_600_000));
+    assert.equal(applied, 0, "the schedule applied an owed update while the check could not be completed");
+    (stageController as unknown as { updateOwed: unknown }).updateOwed = null;
+    checkIncomplete = undefined;
+    await tick(now);
+    assert.equal(applied, 1, "the schedule stayed off once the releases could be read again");
   });
 
   it("THE GUARD: with Planning Center not set up, nothing is unknown and nothing is held, boot included", () => {

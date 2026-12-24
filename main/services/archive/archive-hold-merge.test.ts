@@ -376,7 +376,7 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
     const { A, T, aDir, tDir } = await pair(`nd-${label.split(" ")[1]}`);
     await attendanceStore.upsert({ ...(rec(A, 10) as object), serviceDate: date } as never);
     const outcome = await mergeServiceRecords(A, T);
-    assert.deepEqual(outcome, { merged: ["attendance"], moved: [], archivesMoved: false, readersNotTold: [] });
+    assert.deepEqual(outcome, { merged: ["attendance"], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold: [] });
     assert.equal(await attendanceStore.get(A), null, "the source record was kept");
     const merged = (await attendanceStore.get(T)) as unknown as { samples: unknown[] } | null;
     assert.equal(merged?.samples.length, 4, "the target record does not hold both sides' samples");
