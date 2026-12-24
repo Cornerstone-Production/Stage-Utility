@@ -151,12 +151,12 @@ const QUICK_REPLIES: TextList = { what: "quick reply", whats: "quick replies", m
 function readTexts(list: readonly unknown[], spec: TextList, onFitted?: OnFitted): Verdict<string>[] {
   const kept: string[] = [];
   return list.map((entry): Verdict<string> => {
-    const result = attempt(() => {
-      if (kept.length >= spec.max) throw new MessageRefused(`${spec.whats} can hold at most ${spec.max}`);
-      return checkedText(fitted(entry, spec.multiline, `a ${spec.what}`, onFitted), `a ${spec.what}`, spec.each, { multiline: spec.multiline });
-    });
+    const result = attempt(() => checkedText(fitted(entry, spec.multiline, `a ${spec.what}`, onFitted), `a ${spec.what}`, spec.each, { multiline: spec.multiline }));
     if (!("value" in result)) return result;
+    // A repeat before the cap: it takes no place, so a reply kept past the cap and
+    // typed again since is read once, and saved once, not kept aside a second time.
     if (spec.once && kept.includes(result.value)) return { repeat: result.value };
+    if (kept.length >= spec.max) return { why: `${spec.whats} can hold at most ${spec.max}` };
     kept.push(result.value);
     return result;
   });

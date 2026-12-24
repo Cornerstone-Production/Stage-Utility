@@ -48,3 +48,15 @@ test("a save keeps the entries past each cap in the file, in their places", asyn
   assert.deepEqual(onDisk.quickMessages, SEED.quickMessages);
   assert.deepEqual(onDisk.quickReplies, SEED.quickReplies);
 });
+
+test("a quick reply kept past the cap and then typed again is read once, and saved once", async () => {
+  const config = messagingStore.get();
+  // Room for one: the first reply goes, and the operator types the 13th, which the file still holds past the cap.
+  await messagingStore.replace({ ...config, quickReplies: [...config.quickReplies.slice(1), "reply 12"] });
+  await messagingStore.reload();
+  assert.equal(messagingStore.get().quickReplies.filter((r) => r === "reply 12").length, 1);
+  await messagingStore.replace(messagingStore.get());
+  const onDisk = JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED;
+  assert.equal(onDisk.quickReplies.filter((r) => r === "reply 12").length, 1, JSON.stringify(onDisk.quickReplies));
+  assert.ok(onDisk.quickReplies.includes("reply 13"), "the reply still past the cap was dropped");
+});
