@@ -371,14 +371,53 @@ async function loadNormalised(): Promise<SlotsFile> {
   return file;
 }
 
+/**
+ * What one write changed, asked per pair: the rows a service type and plan
+ * resolve to on a board once the write landed, or null when the write left
+ * them as they were. Worked out on the file in the write's own turn, so it is
+ * true for whichever pair the caller follows by the time it asks.
+ */
+export interface SlotsWritten {
+  rowsFor(boardId: string, serviceTypeId: string | null, planId: string | null): Slot[] | null;
+}
+
+function writtenBetween(before: SlotsFile, after: SlotsFile): SlotsWritten {
+  return {
+    rowsFor(boardId, serviceTypeId, planId) {
+      const now = resolveIn(after, boardId, serviceTypeId, planId);
+      return JSON.stringify(now) === JSON.stringify(resolveIn(before, boardId, serviceTypeId, planId)) ? null : now;
+    },
+  };
+}
+
 /** Read-modify-write against the normalised file, serialised by the store's
- *  queue. Return `null` from `mutate` for "nothing to do" and no write happens. */
-async function mutate(fn: (file: SlotsFile) => SlotsFile | null): Promise<void> {
+ *  queue. Return `null` from `mutate` for "nothing to do" and no write happens.
+ *  `written`, when given, is told what the write changed (SlotsWritten), once
+ *  it is on disk. */
+async function mutate(fn: (file: SlotsFile) => SlotsFile | null, written?: (w: SlotsWritten) => void): Promise<void> {
+  let changed: SlotsWritten | null = null;
   await store.update((current) => {
+    const before = written ? normaliseSlotsFile(current).file : null;
     const { file } = normaliseSlotsFile(current);
     const next = fn(file);
-    return next ? serialiseSlotsFile(next) : current;
+    if (!next) return current;
+    const out = serialiseSlotsFile(next);
+    if (before) changed = writtenBetween(before, normaliseSlotsFile(out).file);
+    return out;
   });
+  if (changed) written?.(changed);
+}
+
+/** The one resolution rule (slotsStore.resolve), on a file in hand. */
+function resolveIn(file: SlotsFile, boardId: string, serviceTypeId: string | null, planId: string | null): Slot[] {
+  if (!serviceTypeId) return [];
+  // Skip unsafe keys on read so one bad key does not break the whole render.
+  if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
+  if (planId && isSafeKey(planId)) {
+    const override = readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
+    if (override && override.serviceTypeId === serviceTypeId) return override.slots;
+  }
+  return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
 }
 
 /** Write one entry into the file — the body shared by the single-board writes
@@ -714,7 +753,7 @@ export const slotsStore = {
    * or not at all. The caller has already decided every entry is valid; this
    * only refuses a key that could not be stored.
    */
-  async saveMany(writes: SlotsWrite[]): Promise<void> {
+  async saveMany(writes: SlotsWrite[], written?: (w: SlotsWritten) => void): Promise<void> {
     for (const w of writes) {
       assertSafeKey(w.boardId, "boardId");
       assertTargetKeys(w.target);
@@ -724,7 +763,7 @@ export const slotsStore = {
     await mutate((file) => {
       for (const w of writes) writeInto(file, w);
       return file;
-    });
+    }, written);
   },
 
   /** Drop one plan's override. Resolves TRUE when there was one to drop, so the
@@ -733,7 +772,7 @@ export const slotsStore = {
    *  Judged in the write's turn, on the file the write is built on: read before
    *  the queue, a revert queued behind a save of that plan found nothing and left
    *  the save standing, and two reverts at once both reported one. */
-  async clearOverride(boardId: string, planId: string): Promise<boolean> {
+  async clearOverride(boardId: string, planId: string, written?: (w: SlotsWritten) => void): Promise<boolean> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     let cleared = false;
@@ -744,7 +783,7 @@ export const slotsStore = {
       if (byPlan.size === 0) file.overrides.delete(boardId);
       cleared = true;
       return file;
-    });
+    }, written);
     return cleared;
   },
 
@@ -758,7 +797,7 @@ export const slotsStore = {
    * promote behind a revert reported promoting what was already gone, and one
    * behind a save answered with the slots the save replaced.
    */
-  async promoteOverride(boardId: string, planId: string): Promise<SlotsOverride | null> {
+  async promoteOverride(boardId: string, planId: string, written?: (w: SlotsWritten) => void): Promise<SlotsOverride | null> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     let promoted = null as SlotsOverride | null;
@@ -779,7 +818,7 @@ export const slotsStore = {
       if (byPlan.size === 0) file.overrides.delete(boardId);
       promoted = read;
       return file;
-    });
+    }, written);
     return promoted;
   },
 
@@ -793,14 +832,7 @@ export const slotsStore = {
    */
   async resolve(boardId: string, serviceTypeId: string | null, planId: string | null): Promise<Slot[]> {
     if (!serviceTypeId) return [];
-    // Skip unsafe keys on read so one bad key does not break the whole render.
-    if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
-    const file = await loadNormalised();
-    if (planId && isSafeKey(planId)) {
-      const override = readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
-      if (override && override.serviceTypeId === serviceTypeId) return override.slots;
-    }
-    return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
+    return resolveIn(await loadNormalised(), boardId, serviceTypeId, planId);
   },
 
   /**

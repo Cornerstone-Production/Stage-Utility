@@ -34,9 +34,11 @@
 //   (c) the last frame sent is it; no frame showed a plan, names or rows under
 //       another service type;
 //   (d) a board is EITHER empty OR holds rows read for that pair, never
-//       another plan's, and never a read made before a saved edit to it; the
-//       roster, when a read for the pair landed since it was last written,
-//       is that pair's, else never another plan's;
+//       another plan's; after a save for that pair it holds a read begun
+//       after the save, or what the save (or a later one) left it with, never
+//       an older read, and never nothing while the pair has been followed
+//       since the save landed; the roster, when a read for the pair landed
+//       since it was last written, is that pair's, else never another plan's;
 //   (e) every pair is written in the same synchronous run as the turn check
 //       that let it through, and never without one;
 //   (f) a save of several boards puts each board that names no plan under the
@@ -120,6 +122,8 @@ const NO_WEEK: Record<string, Plan[]> = { "1": [], "2": [], "3": [] };
 const RECENT: Record<string, Plan[]> = { "1": [HELD], "2": [], "3": [] };
 const TYPES = [{ id: "1", name: "Sunday" }, { id: "2", name: "Youth" }, { id: "3", name: "Empty" }];
 const typeOf = (p: string | null): string | null => (p === null ? null : p.startsWith("3") ? "2" : "1");
+/** The one slot a slot edit and a save of several boards write. */
+const LEAD = { id: "s1", channel: "1", order: 0, link: { kind: "static", label: "Lead", color: "#fff" } };
 let upcoming: Record<string, Plan[]> = WEEK;
 
 /** mulberry32: the one source of randomness here, seeded. */
@@ -154,7 +158,8 @@ let recording = false;
 let writes: Pair[] = [];
 let armed: { turn: number; by: string } | null = null;
 let readSeq = 0;
-let edits: { board: string; pair: string; after: number }[] = [];
+/** Every board saved: for which pair, the reads begun before it (`after`), and how many pairs had been written when it landed (null until it does). */
+let edits: { board: string; pair: string; after: number; landed: number | null }[] = [];
 let r4: { board: string; pair: string }[] = [];
 /** Reads made to fail by label, for the scripted schedules; the seeded ones fail at random. */
 let failing = new Set<string>();
@@ -233,14 +238,34 @@ before(async () => {
   };
   slots.resolve = (b: string, t: string | null, p: string | null) => board(b, t, p);
   slots.adoptDefaultInto = (b: string, t: string | null, p: string | null) => board(b, t, p);
-  slots.saveMany = (ws: { boardId: string; target: { kind: string; serviceTypeId: string; planId?: string } }[]) => {
+  // A save lands on release, and tells the controller what it changed: a
+  // board's rows for the pair it was saved under (the slots written, tagged
+  // `<pair>#w<edit>`). No store is modelled, so a save changes no other pair's.
+  slots.saveMany = (
+    ws: { boardId: string; target: { kind: string; serviceTypeId: string; planId?: string }; slots: unknown[] }[],
+    written?: (w: { rowsFor: (b: string, t: string | null, p: string | null) => unknown[] | null }) => void,
+  ) => {
     const op = opOf.getStore() ?? -1;
-    for (const w of ws) {
+    const mine = ws.map((w) => {
       const pair = `${w.target.serviceTypeId}:${w.target.kind === "plan" ? w.target.planId : null}`;
-      edits.push({ board: w.boardId, pair, after: readSeq });
+      const e = { board: w.boardId, pair, after: readSeq, landed: null as number | null };
+      edits.push(e);
       if (opNames[op] === "save boards") r4.push({ board: w.boardId, pair });
-    }
-    return held("slots save", () => undefined);
+      return { e, i: edits.length - 1, slots: w.slots };
+    });
+    return held("slots save", () => {
+      for (const { e } of mine) e.landed = writes.length;
+      written?.({
+        rowsFor: (b, t, p) => {
+          const hit = mine.filter(({ e }) => e.board === b && e.pair === `${t}:${p}`).at(-1);
+          if (!hit) return null;
+          const rows: unknown[] = structuredClone(hit.slots);
+          readFor.set(rows, `${hit.e.pair}#w${hit.i}`);
+          return rows;
+        },
+      });
+      return undefined;
+    });
   };
   // settings.json, faithful to the store's queue: a write lands when it is
   // called, in call order; its caller hears on release. A pair save may fail.
@@ -323,14 +348,14 @@ const OPS: Record<string, () => Promise<unknown>> = {
     ctl.rolloverRetry = null;
     return stageController.maybeAutoAdvance();
   },
-  "slot edit": () => stageController.setViewSlots(slotsView(), []),
+  "slot edit": () => stageController.setViewSlots(slotsView(), [LEAD] as never),
   "save boards": () => {
     // One board names plan 2003, which is checked with Planning Center first;
     // the rest name no plan, and go under the pair followed when the save arrived.
     const arrived = name({ t: ctl.state.serviceTypeId, p: ctl.state.planId });
     const [named, ...rest] = shownBoards();
     const from = r4.length;
-    const entries = [{ boardId: named!, slots: [], target: { kind: "plan" as const, planId: "2003", serviceTypeId: "1" } }, ...rest.map((boardId) => ({ boardId, slots: [] }))];
+    const entries = [{ boardId: named!, slots: [LEAD], target: { kind: "plan" as const, planId: "2003", serviceTypeId: "1" } }, ...rest.map((boardId) => ({ boardId, slots: [LEAD] }))] as never[];
     return stageController.saveBoards(entries).then((v) => {
       const mine = r4.slice(from).filter((x) => x.board !== named);
       if (mine.some((x) => x.pair !== arrived)) safety.push(`(f) boards naming no plan were saved under ${mine.map((x) => x.pair).join(",")}, the save arrived while ${arrived} was followed`);
@@ -666,18 +691,27 @@ async function runSeed(seed: number): Promise<string[]> {
   const lastWrite = writes.map(name).lastIndexOf(name(pair)) + 1;
   const goodFor = (what: string): boolean => landed.some((l) => l.what === what && l.pair === name(pair) && l.afterWrites >= lastWrite);
   // A board is EITHER empty (its read for the pair failed while it held another
-  // plan's rows, or rows made stale by a save) OR holds rows read for the pair
-  // followed, never another plan's, and never a read made before a saved edit.
+  // plan's rows) OR holds rows read for, or saved under, the pair followed.
   for (const [b, v] of ctl.rawSlotsByBoard) {
     const tag = tagOf(v).split("#")[0]!;
     if (tag !== "empty" && tag !== name(pair)) broke.push(`(d) board ${b} holds rows read for ${tag} while ${name(pair)} is followed`);
   }
   const roster = ctl.teamMembers.map((m) => m.id);
   if (goodFor("roster") ? roster.join() !== `m${name(pair)}` : roster.some((n) => n !== `m${name(pair)}`)) broke.push(`(d) the roster held is [${roster.join(", ")}] while ${name(pair)} is followed`);
-  for (const e of edits) {
-    if (e.pair !== name(pair)) continue;
+  // After a save for the pair: a read begun after it, or what it or a later
+  // save left; nothing only when it landed while another pair was followed,
+  // or another pair was followed after it (that pair's rows in between, then
+  // a failed read for this one).
+  const followedAt = (n: number): string => (n === 0 ? `1:${HELD.id}` : name(writes[n - 1]!));
+  for (const [i, e] of edits.entries()) {
+    if (e.pair !== name(pair) || e.landed === null) continue;
     const tag = tagOf(ctl.rawSlotsByBoard.get(e.board));
-    if (tag !== "empty" && Number(tag.split("#")[1] ?? 0) <= e.after) broke.push(`(d) board ${e.board} holds a read made before its edit was saved`);
+    const at = tag.split("#")[1] ?? "";
+    if (tag === "empty") {
+      if (followedAt(e.landed) === e.pair && !writes.slice(e.landed).some((w) => name(w) !== e.pair)) broke.push(`(d) board ${e.board} shows nothing, though its save for ${e.pair} landed while that pair was followed`);
+    } else if (at.startsWith("w") ? Number(at.slice(1)) < i : Number(at) <= e.after) {
+      broke.push(`(d) board ${e.board} holds ${tag}, from before its save for ${e.pair} (edit ${i}, after read ${e.after})`);
+    }
   }
   return [...new Set(broke)];
 }
@@ -727,10 +761,18 @@ function scripted(mode: "auto" | "manual"): void {
   ctl.state = { ...ctl.state, serviceTypeId: "1", serviceTypeName: "Sunday", planId: HELD.id, planTitle: HELD.title, planSeriesTitle: null, planDates: HELD.dates, planMode: mode, allowedServiceTypeIds: [] };
   ctl.teamMembers = [{ id: `m1:${HELD.id}` }];
   (ctl as unknown as { teamMembersKey: string | null }).teamMembersKey = `1:${HELD.id}`;
-  // What each key's value was read for, as the loads keep it: plan 2001's.
+  // Its own state, whatever the test before left: every board showing plan
+  // 2001's rows (`1:2001#0`), read for 2001 as the loads keep it, and reads
+  // numbered from 1, so a test can name the rows it expects.
+  readSeq = 0;
   const loadedFor = (ctl as unknown as { loadedFor?: Map<string, string> }).loadedFor;
   loadedFor?.clear();
-  for (const b of [...ctl.rawSlotsByBoard.keys()]) loadedFor?.set(`board:${b}`, `1:${HELD.id}`);
+  for (const b of [...ctl.rawSlotsByBoard.keys()]) {
+    loadedFor?.set(`board:${b}`, `1:${HELD.id}`);
+    const rows: unknown[] = [];
+    readFor.set(rows, `1:${HELD.id}#0`);
+    ctl.rawSlotsByBoard.set(b, rows);
+  }
   disk = { t: "1", p: HELD.id };
   ctl.lastBroadcastSig = null;
 }
@@ -841,6 +883,9 @@ it("on paper (R6): a newer roster read that fails does not keep an older good on
 
 const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
+/** Each board's rows, by name, as `<pair>#<read>` (or `#w<edit>` for rows a save wrote). */
+const rowsByName = (): Record<string, string> => Object.fromEntries([...ctl.rawSlotsByBoard].map(([b, v]) => [stageController.describeBoard(b), tagOf(v)]));
+const boardNamed = (n: string): string => [...ctl.boards.keys()].find((b) => stageController.describeBoard(b) === n)!;
 const boardTags = (): Record<string, string> => Object.fromEntries([...ctl.rawSlotsByBoard].map(([b, v]) => [ctl.boards.has(b) ? stageController.describeBoard(b) : b, tagOf(v).split("#")[0]!]));
 
 it("on paper (R7-2a): a pick in Manual whose every board read fails shows those boards empty, never plan 2001's rows, and answers that it applied", async () => {
@@ -874,12 +919,12 @@ it("on paper (R7-2a): a pick in Manual whose every board read fails shows those 
   assert.ok(said.some((l) => l.includes('"Stage left"') && l.includes("1:2002")), said[0]);
 });
 
-let pickReads = 0;
-it("on paper (seed 463530561): an edit saved for 1:2002 is never replaced by plan 2001's rows when a later read of its board fails", async () => {
+it("on paper (seed 463530561): an edit saved for 1:2002 still shows when plan 2002 is followed again and its board cannot be read", async () => {
   scripted("manual");
-  const left = [...ctl.rawSlotsByBoard.keys()].find((b) => ctl.boards.has(b) && stageController.describeBoard(b) === "Stage left")!;
+  const left = boardNamed("Stage left");
   const ops: Promise<unknown>[] = [];
-  pickReads = 0;
+  let pickReads = 0;
+  let failed = false;
   await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
     ops.push(start("Next plan").catch(() => null));
     await settle();
@@ -889,29 +934,30 @@ it("on paper (seed 463530561): an edit saved for 1:2002 is never replaced by pla
     ops.push(start("pick 2003").catch(() => null));
     await settle();
     await releaseIf("boards 1:2002", "Next plan");
-    ops.push(start("slot edit").catch(() => null));
+    ops.push(start("slot edit").catch(() => null)); // saved under 1:2002, followed now
     await settle();
     await releaseIf("boards 1:2002", "Next plan");
     await releaseIf("slots save", "slot edit");
-    await releaseIf("upcoming 1", "pick 2003");
+    await releaseIf("upcoming 1", "pick 2003"); // 1:2003 is followed
     await releaseIf("boards 1:2002", "slot edit");
     ops.push(start("pick 2002").catch(() => null));
     await settle();
     await releaseIf("boards 1:2002", "Next plan");
-    await releaseIf("upcoming 1", "pick 2002");
+    await releaseIf("upcoming 1", "pick 2002"); // 1:2002 again
     // From here the pick of 2002's read of the edited board fails.
     for (let i = 0; i < 300 && pool.length > 0; i++) {
       const next = pool.shift()!;
-      if (opNames[next.op] === "pick 2002" && next.label === "boards 1:2002" && ++pickReads === 2) next.fails = true;
+      if (opNames[next.op] === "pick 2002" && next.label === "boards 1:2002" && ++pickReads === 2) failed = next.fails = true;
       next.go();
       await settle();
     }
     await Promise.all(ops);
   });
   assert.equal(followedNow(), "1:2002");
-  const tag = tagOf(ctl.rawSlotsByBoard.get(left)).split("#")[0];
-  assert.notEqual(tag, `1:${HELD.id}`, "the edited board shows plan 2001's rows, from before the edit, under plan 2002");
-  assert.ok(tag === "empty" || tag === "1:2002", `the edited board holds ${tag}`);
+  assert.ok(failed, "the schedule did not reach the failed read");
+  // The edit, as saved: not plan 2001's rows from before it, and not nothing.
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0");
+  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
 });
 it("a service type picked in Manual reads no plans, and lands while Planning Center does not answer them", async () => {
   scripted("manual");
@@ -933,4 +979,159 @@ it("a service type picked in Manual reads no plans, and lands while Planning Cen
   }
   assert.deepEqual(reads, [], "a Manual type change read the type's plans");
   assert.equal(followedNow(), "2:null");
+});
+
+// ── A save whose board cannot be read back (review 8) ────────────────────
+//
+// The rows a save wrote are known good and the followed plan's, so a board
+// whose read after the save fails shows them; only rows of another plan give
+// way to an empty board. The save is made, so its reply is the state, naming
+// the board, and it is sent to the displays before the reply.
+
+const { viewRoutes } = await import("./routes/view-routes.js");
+const { boardRoutes } = await import("./routes/board-routes.js");
+type Reply = { status: number | null; json: unknown };
+const answered = (p: Promise<Reply>): Promise<Reply> => p.catch((err: unknown) => ({ status: 500, json: String(err) }));
+
+const START: Record<string, string> = { "display-1": "1:2002#1", "Stage left": "1:2002#2", "Stage right": "1:2002#3" };
+/** What the last frame sent must show, board by board in the order it sends them. */
+const framed = (byName: Record<string, string>): string[] => [...ctl.rawSlotsByBoard.keys()].map((b) => byName[stageController.describeBoard(b)]!);
+/** Manual, plan 2002 picked and every board read for it, each board holding the read named in START. */
+async function follow2002(): Promise<void> {
+  scripted("manual");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const p = start("pick 2002");
+    await settle();
+    await drain();
+    await p;
+  });
+  assert.deepEqual(rowsByName(), START, "the starting rows moved; renumber the rows below");
+}
+/** A request, run as an operation of the harness so its reads are held. */
+function request(opName: string, route: Parameters<typeof callRoute>[0], path: string, body: unknown, method = "POST"): Promise<Reply> {
+  const op = opNames.push(opName) - 1;
+  events.push({ kind: "start", op });
+  return answered(opOf.run(op, () => callRoute(route, path, { method, body })));
+}
+
+it("R8-1: a slot edit whose read back fails shows the rows it saved, sends them, and answers 200 naming the board", async () => {
+  await follow2002();
+  const left = boardNamed("Stage left");
+  failing.add("boards 1:2002");
+  frames = [];
+  recording = true;
+  let reply: Reply = { status: null, json: null };
+  const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const r = request("slot edit", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD] });
+    await settle();
+    await drain();
+    reply = await within(r, "the slot edit's reply");
+  });
+  recording = false;
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0");
+  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+  assert.deepEqual(frames.at(-1)?.rows, framed({ ...START, "Stage left": "1:2002#w0" }), "the displays were not sent the rows saved");
+  assert.equal(reply.status, 200, `the edit was saved and answered as a failure: ${JSON.stringify(reply.json)}`);
+  assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [{ name: "Stage left", why: "Planning Center answered 503", shows: "saved" }]);
+  assert.deepEqual(
+    lines.filter((l) => l.startsWith("[slots] a board")).map((l) => l.slice(0, l.indexOf(" 503") + 4)), // the stack after it is the harness's
+    [`[slots] a board could not be read back after a save, so it shows the layout the save left it with: "Stage left" (${left}) 1:2002 Error: Planning Center answered 503`],
+  );
+});
+
+it("R8-1b: a read begun before the save, landing after its read back failed, does not put the old rows back", async () => {
+  await follow2002();
+  const left = boardNamed("Stage left");
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    // 2002 picked again: its board reads are out, begun before the save.
+    const again = start("pick 2002");
+    await settle();
+    await release("upcoming 1", "pick 2002");
+    await release("save", "pick 2002");
+    await release("roster 1:2002", "pick 2002");
+    const older = pool.filter((p) => p.label === "boards 1:2002");
+    assert.equal(older.length, 1, "the pick's read of Stage left is not out");
+    pool.splice(pool.indexOf(older[0]!), 1);
+    const edit = start("slot edit").then(() => null, (err: unknown) => err);
+    await settle();
+    await release("slots save", "slot edit");
+    const back = pool.find((p) => p.label === "boards 1:2002" && opNames[p.op] === "slot edit")!;
+    back.fails = true;
+    pool.splice(pool.indexOf(back), 1)[0]!.go();
+    await settle();
+    await edit;
+    older[0]!.go(); // the older read of Stage left lands last
+    await settle();
+    await drain();
+    await again.catch(() => null);
+  });
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0", "a read begun before the save put the rows from before it back");
+  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+});
+
+it("R8-2: a save of two boards, the first read back failing, shows what it saved on that one and answers 200 naming it", async () => {
+  await follow2002();
+  const [left, right] = [boardNamed("Stage left"), boardNamed("Stage right")];
+  let boardReads = 0;
+  let reply: Reply = { status: null, json: null };
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const r = request("save boards", boardRoutes, "/api/boards/slots", { boards: [{ boardId: left, slots: [LEAD] }, { boardId: right, slots: [LEAD] }] });
+    await settle();
+    for (let i = 0; i < 300 && pool.length > 0; i++) {
+      const next = pool.shift()!;
+      if (next.label.startsWith("boards") && ++boardReads === 1) next.fails = true;
+      next.go();
+      await settle();
+    }
+    reply = await within(r, "the save's reply");
+  });
+  assert.equal(boardReads, 2);
+  assert.deepEqual(rowsByName(), { ...START, "Stage left": "1:2002#w0", "Stage right": "1:2002#5" });
+  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+  assert.equal(reply.status, 200, `the boards were saved and answered as a failure: ${JSON.stringify(reply.json)}`);
+  assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [{ name: "Stage left", why: "Planning Center answered 503", shows: "saved" }]);
+});
+
+it("R8-3: an edit of another plan's layout leaves the board shown as it was, reads nothing, and answers 200", async () => {
+  await follow2002();
+  failing.add("boards 1:2002");
+  let boardReads = 0;
+  let reply: Reply = { status: null, json: null };
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const r = request("edit 2003", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD], target: { kind: "plan", planId: "2003", serviceTypeId: "1" } });
+    await settle();
+    for (let i = 0; i < 300 && pool.length > 0; i++) {
+      const next = pool.shift()!;
+      if (next.label.startsWith("boards")) boardReads++;
+      next.go();
+      await settle();
+    }
+    reply = await within(r, "the edit's reply");
+  });
+  assert.equal(followedNow(), "1:2002");
+  assert.equal(boardReads, 0, "a save to plan 2003 read the board plan 2002 shows");
+  assert.deepEqual(rowsByName(), START);
+  assert.equal(reply.status, 200, `the edit was saved and answered as a failure: ${JSON.stringify(reply.json)}`);
+  assert.equal((reply.json as { unreadBoards?: unknown }).unreadBoards, undefined);
+  assert.equal((reply.json as { planId?: string }).planId, "2002");
+});
+
+it("Refresh now in Auto that moves the plan but cannot read a board answers 200 naming it", async () => {
+  scripted("auto");
+  ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
+  failing.add("boards 1:2002");
+  let reply: Reply = { status: null, json: null };
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const r = request("Refresh now", serviceCueRoutes, "/api/refresh", undefined);
+    await settle();
+    await drain();
+    reply = await within(r, "the refresh's reply");
+  });
+  assert.equal(followedNow(), "1:2002");
+  assert.equal(reply.status, 200, `the scan applied and was answered as a failure: ${JSON.stringify(reply.json)}`);
+  assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [
+    { name: "display-1", why: "Planning Center answered 503", shows: "nothing" },
+    { name: "Stage left", why: "Planning Center answered 503", shows: "nothing" },
+    { name: "Stage right", why: "Planning Center answered 503", shows: "nothing" },
+  ]);
 });

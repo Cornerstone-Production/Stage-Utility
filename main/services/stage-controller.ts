@@ -94,7 +94,7 @@ import type {
 } from "../types/calendar.js";
 
 import type { PlanSwitcherMode, UpcomingPlan, UpcomingPlansDTO } from "../types/pco.js";
-import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, LiveReadFor, PcoLiveDTO, PlanDTO, PlanLive, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
+import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutObject, Output, PcoAttachmentDTO, LiveReadFor, PcoLiveDTO, PlanDTO, PlanLive, PlanItemDTO, PlanItemsDTO, ReconnectSchedule, ResolvedOutput, ServiceCueConfig, ServiceCueLayout, ServiceCueRundownDTO, ServiceTypeDTO, Slot, SlotBoardDTO, SlotDevice, SlotBoardMeta, SlotBoardShownOn, BoardCheckDTO, SlotPreset, SlotsLayout, SlotsPreviewDTO, SlotsPreviewTarget, SlotsScope, SlotTargetsDTO, ViewSlotsLayout, StageState, UnreadBoard, RolloverHeld, BaptismAutoStart, TaperWindow, TeamMemberDTO, TeamPositionDTO, TypedTeamPositionDTO, AllTeamPositionsDTO, View, ViewKind } from "../types/stage.js";
 import { isReadFor } from "../types/live.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
@@ -110,7 +110,7 @@ import { iconBackgrounds, iconToSettings, type AppIconInput } from "./app-icon.j
 import { DEFAULT_ICON_BACKGROUND, NO_TAB_BACKGROUND } from "./install-metadata.js";
 import { externalizeBrandingImages, migrateInlineBrandingImages } from "./branding-image-store.js";
 import { settingsStore, DEFAULT_TAPER_WINDOW, type SettingsData } from "./settings-store.js";
-import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, type SlotsWrite } from "./slots-store.js";
+import { slotsStore, describeSlotsTarget, type SlotsOverride, type SlotsTarget, type SlotsWrite, type SlotsWritten } from "./slots-store.js";
 import { viewsStore } from "./views-store.js";
 import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
@@ -546,15 +546,31 @@ function readCaptionColors(stored: unknown): Record<string, string> {
   return Object.fromEntries(good);
 }
 
+/** A change's reply: the state it left, and the boards it could not read. */
+export type StateReply = StageState & { unreadBoards?: UnreadBoard[] };
+
 /**
- * A plan change that applied, and is followed and saved, but some of whose
- * boards could not be read: each of those shows nothing until it is read again
- * (StageController.whileFollowed). The routes answer it as the change it is,
- * with the boards named (`unreadBoards`), not as a failure.
+ * A change that was made, but some of whose boards could not be read. The
+ * routes answer it as the change it is, with the boards named
+ * (`unreadBoards`), not as a failure (withUnreadBoards).
  */
 export class BoardsNotRead extends Error {
-  constructor(readonly boards: { name: string; why: string }[]) {
+  constructor(readonly boards: UnreadBoard[]) {
     super(`${boards.length === 1 ? "A board" : `${boards.length} boards`} could not be read: ${boards.map((b) => b.name).join(", ")}`);
+  }
+}
+
+/**
+ * A change (a plan or service type change, a refresh) as its reply: the state
+ * it left, and, when it was made but some boards could not be read, those
+ * boards (`unreadBoards`). Any other failure is thrown.
+ */
+export async function withUnreadBoards(change: () => Promise<StageState>): Promise<StateReply> {
+  try {
+    return await change();
+  } catch (err) {
+    if (err instanceof BoardsNotRead) return { ...stageController.getState(), unreadBoards: err.boards };
+    throw err;
   }
 }
 
@@ -3078,7 +3094,7 @@ export class StageController {
 
   /** Legacy alias — `target` is an output id (or empty for primary); routes to
    *  that output's View. Kept for the /api/slots endpoint + phone control page. */
-  async setSlots(target: string, slots: Slot[]): Promise<StageState> {
+  async setSlots(target: string, slots: Slot[]): Promise<StateReply> {
     return this.setViewSlots(this.viewIdForTarget(target), slots);
   }
 
@@ -3201,7 +3217,7 @@ export class StageController {
     key: string,
     slots: Slot[],
     target: SlotsTarget | null,
-  ): Promise<StageState> {
+  ): Promise<StateReply> {
     const boardId = this.boardFor(scope, key);
     if (target) await this.assertTargetPlanBelongs(target);
     if (!target) {
@@ -3236,12 +3252,11 @@ export class StageController {
           `[stage-controller] setBoardSlots (${scrub(slots.length)} slots) for board=${scrub(boardId)} target=${scrub(describeSlotsTarget(target))}`,
         );
       }
-      await slotsStore.saveMany([{ boardId, target: this.datedTarget(target), slots }]);
-      await this.loadBoard(boardId, { saved: true });
+      let written: SlotsWritten | null = null;
+      await slotsStore.saveMany([{ boardId, target: this.datedTarget(target), slots }], (w) => (written = w));
+      return this.showSaved(written, [boardId]);
     }
-    this.recomputeResolved();
-    this.broadcast();
-    return this.state;
+    return this.showSaved(null, []);
   }
 
   /**
@@ -3270,22 +3285,23 @@ export class StageController {
   /** Persist + apply the slots of the board a slots-kind View shows, then
    *  re-resolve and broadcast. `target` defaults to the current plan, else the
    *  type's default. */
-  async setViewSlots(viewId: string, slots: Slot[], target?: SlotsTarget): Promise<StageState> {
+  async setViewSlots(viewId: string, slots: Slot[], target?: SlotsTarget): Promise<StateReply> {
     return this.persistSlots("view", viewId, slots, target ?? this.defaultSlotsTarget());
   }
 
   /** The same for the board a slots widget (a custom layout `slots-grid`) shows,
    *  named by the layout object's id. */
-  async setLayoutObjectSlots(objectId: string, slots: Slot[], target?: SlotsTarget): Promise<StageState> {
+  async setLayoutObjectSlots(objectId: string, slots: Slot[], target?: SlotsTarget): Promise<StateReply> {
     return this.persistSlots("object", objectId, slots, target ?? this.defaultSlotsTarget());
   }
 
   /** Drop one plan's override, so the board falls back to the type's default
    *  ("Revert to default"). Rejects when there was nothing to revert, rather than
    *  reporting a revert that changed nothing. */
-  async clearSlotsOverride(scope: SlotsScope, key: string, planId: string): Promise<StageState> {
+  async clearSlotsOverride(scope: SlotsScope, key: string, planId: string): Promise<StateReply> {
     const boardId = this.boardFor(scope, key);
-    const cleared = await slotsStore.clearOverride(boardId, planId);
+    let written: SlotsWritten | null = null;
+    const cleared = await slotsStore.clearOverride(boardId, planId, (w) => (written = w));
     if (!cleared) {
       throw new SlotsNotFoundError(
         `No slots are saved for that plan on ${scope} ${key}, so there is nothing to revert.`,
@@ -3294,14 +3310,15 @@ export class StageController {
     console.log(
       `[stage-controller] clearSlotsOverride for board=${scrub(boardId)} (${scrub(scope)} ${scrub(key)}) target=${scrub(`plan:${planId}`)}`,
     );
-    return this.refreshRawSlotsFor(boardId);
+    return this.showSaved(written, [boardId]);
   }
 
   /** Make a plan's override the service type's default and drop the override
    *  ("Set as default"). */
-  async promoteSlotsOverride(scope: SlotsScope, key: string, planId: string): Promise<StageState> {
+  async promoteSlotsOverride(scope: SlotsScope, key: string, planId: string): Promise<StateReply> {
     const boardId = this.boardFor(scope, key);
-    const promoted = await slotsStore.promoteOverride(boardId, planId);
+    let written: SlotsWritten | null = null;
+    const promoted = await slotsStore.promoteOverride(boardId, planId, (w) => (written = w));
     if (!promoted) {
       // Saved but not promoted: the store skips a slot list it cannot read.
       const saved = (await slotsStore.getOverride(boardId, planId)) !== null;
@@ -3315,15 +3332,31 @@ export class StageController {
     console.log(
       `[stage-controller] promoteSlotsOverride (${scrub(promoted.slots.length)} slots) for board=${scrub(boardId)} (${scrub(scope)} ${scrub(key)}) target=${scrub(`default:${promoted.serviceTypeId}`)}`,
     );
-    return this.refreshRawSlotsFor(boardId);
+    return this.showSaved(written, [boardId]);
   }
 
-  /** Re-read one board's rows from the store and broadcast. */
-  private async refreshRawSlotsFor(boardId: string): Promise<StageState> {
-    await this.loadBoard(boardId, { saved: true });
+  /**
+   * The tail of every slot save, revert and promote: re-read the boards the
+   * write changed for the pair followed (loadBoards), re-resolve and broadcast,
+   * then answer. The write is made, so a board that could not be read back is
+   * named in the reply (`unreadBoards`), never a failure, and shows the
+   * layout the write left it with. `then` is more loading in the same tail.
+   */
+  private async showSaved(
+    written: SlotsWritten | null,
+    boardIds: string[],
+    then?: () => Promise<unknown>,
+  ): Promise<StateReply> {
+    const unread: UnreadBoard[] = [];
+    const note = (err: unknown): void => {
+      if (!(err instanceof BoardsNotRead)) throw err;
+      unread.push(...err.boards);
+    };
+    if (written) await this.loadBoards(boardIds, { written }).catch(note);
+    if (then) await then().catch(note);
     this.recomputeResolved();
     this.broadcast();
-    return this.state;
+    return unread.length > 0 ? { ...this.state, unreadBoards: unread } : this.state;
   }
 
   /**
@@ -3604,7 +3637,7 @@ export class StageController {
    * and then every entry lands in ONE write of slots.json. A refusal names the
    * board it is about, so the page can point at it.
    */
-  saveBoards(entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[]): Promise<StageState> {
+  saveBoards(entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[]): Promise<StateReply> {
     // Read as the request arrives, before it waits behind another write.
     const arrived = this.defaultSlotsTarget();
     return this.boardWrites.enqueue(() => this.saveBoardsNow(entries, arrived));
@@ -3613,7 +3646,7 @@ export class StageController {
   private async saveBoardsNow(
     entries: { boardId: string; slots: Slot[]; target?: SlotsTarget; rev?: string }[],
     arrived: SlotsTarget | null,
-  ): Promise<StageState> {
+  ): Promise<StateReply> {
     const writes: SlotsWrite[] = [];
     const seen = new Set<string>();
     const refuse = (boardId: string, err: unknown): never => {
@@ -3684,25 +3717,13 @@ export class StageController {
     }
     // Dated only once every entry has passed: datedTarget logs an undated
     // override, and a save that is then refused wrote none.
-    await slotsStore.saveMany(writes.map((w) => ({ ...w, target: this.datedTarget(w.target) })));
-    // Each board saved is read again, as a slot edit's is: a load already out
-    // read it before this save, and began earlier, so this read wins over it.
-    // Every board saved is read again in one load, all of them made stale by
-    // the save before any is read; one that cannot be read shows nothing.
-    const unread = await this.loadBoards(writes.map((w) => w.boardId), { saved: true }).then(
-      () => null,
-      (err: unknown) => {
-        if (err instanceof BoardsNotRead) return err;
-        throw err;
-      },
-    );
-    await this.loadShownBoards();
+    let written: SlotsWritten | null = null;
+    await slotsStore.saveMany(writes.map((w) => ({ ...w, target: this.datedTarget(w.target) })), (w) => (written = w));
     const saved = writes.map((w) => [this.describeBoard(w.boardId), describeSlotsTarget(w.target)].join(" ")).join(", ");
     console.log(`[boards] saved ${scrub(writes.length)} board layout(s): ${scrub(saved)}`);
-    this.recomputeResolved();
-    this.broadcast();
-    if (unread) throw unread;
-    return this.state;
+    // Every board the save changed for the plan followed is read again, in one
+    // load, as a slot edit's is (showSaved).
+    return this.showSaved(written, [...new Set(writes.map((w) => w.boardId))], () => this.loadShownBoards());
   }
 
   /**
@@ -4516,7 +4537,7 @@ export class StageController {
     target: string,
     id: string,
     slotsTarget?: SlotsTarget,
-  ): Promise<{ state: StageState; viewId: string }> {
+  ): Promise<{ state: StateReply; viewId: string }> {
     const viewId = this.viewIdForTarget(target);
     const preset = this.savedLayout(await presetsStore.load(), id);
 
@@ -5236,7 +5257,7 @@ export class StageController {
    * destination's standing board to get there is not something the operator
    * asked for.
    */
-  async copyViewSlots(targetViewId: string, fromViewId: string, target?: SlotsTarget): Promise<StageState> {
+  async copyViewSlots(targetViewId: string, fromViewId: string, target?: SlotsTarget): Promise<StateReply> {
     this.boardFor("view", targetViewId);
     const src = this.boardFor("view", fromViewId);
     return this.copyBetweenBoards(src, {}, target, "view", targetViewId);
@@ -5256,7 +5277,7 @@ export class StageController {
     boardId: string,
     from: { fromBoardId?: string; fromServiceTypeId?: string; fromPlanId?: string },
     target?: SlotsTarget,
-  ): Promise<StageState> {
+  ): Promise<StateReply> {
     this.boardFor("board", boardId);
     const src = from.fromBoardId ? this.boardFor("board", from.fromBoardId) : boardId;
     return this.copyBetweenBoards(src, from, target, "board", boardId);
@@ -5270,7 +5291,7 @@ export class StageController {
     target: SlotsTarget | undefined,
     scope: SlotsScope,
     key: string,
-  ): Promise<StageState> {
+  ): Promise<StateReply> {
     const effective = target ?? this.defaultSlotsTarget();
     const fresh = (rows: Slot[]) => rows.map((s) => ({ ...s, id: randomUUID() }));
     // No service type means nothing is persisted anywhere, so there is only the
@@ -6975,14 +6996,19 @@ export class StageController {
    * nothing and wins nothing, so an older good read still lands after it.
    *
    * A failure no newer success covers goes to `failed` when given (the
-   * roster's). A board's is decided here: it keeps rows read for the pair
-   * followed (a failed re-read never blanks good rows), else, holding rows of
-   * another plan or rows made stale by a save (`saved`), it shows nothing until
-   * it is read again. Each is said on [slots] and thrown, once the rest are
-   * applied, as BoardsNotRead. Resolves to whether the pair held.
+   * roster's). A board's is decided here, and never blanks rows known to be
+   * the pair's: one just saved (`saved`) shows the rows the save left it with;
+   * one holding rows read for the pair followed keeps them; only one holding
+   * another plan's rows shows nothing until it is read again. Each is said on
+   * [slots] and thrown, once the rest are applied, as BoardsNotRead. Resolves
+   * to whether the pair held.
    *
-   * `saved` names keys just written to disk: every load begun before this one
-   * read them as they were, so none of those may apply them after this.
+   * `saved` holds keys a write just changed for `pair`, which is followed as
+   * this is called, with the rows the write left them resolving to. Those rows
+   * are known good, so each key shows them at once, read for `pair` and
+   * stamped as this load's: every load begun before this one read the key as
+   * it was, and none of those may put it back. This read then confirms them,
+   * or, failing, leaves them.
    */
   private async whileFollowed<T>(
     pair: FollowedPair,
@@ -6993,21 +7019,22 @@ export class StageController {
       failed?: (key: string, err: unknown) => void;
       dropped?: (reads: Map<string, KeyRead<T>>) => void;
       empty?: T;
-      saved?: string[];
+      saved?: Map<string, T>;
     } = {},
   ): Promise<boolean> {
     const began = ++this.loadsBegun;
-    for (const key of opts.saved ?? []) {
+    const followed = `${pair.serviceTypeId}:${pair.planId}`;
+    for (const [key, rows] of opts.saved ?? []) {
       this.loadedBy.set(`${domain}:${key}`, began);
-      this.loadedFor.delete(`${domain}:${key}`);
+      this.loadedFor.set(`${domain}:${key}`, followed);
+      apply(key, rows);
     }
     const reads = await load();
     if (!isReadFor(pair, this.state)) {
       opts.dropped?.(reads);
       return false;
     }
-    const followed = `${pair.serviceTypeId}:${pair.planId}`;
-    const unread: { name: string; why: string }[] = [];
+    const unread: UnreadBoard[] = [];
     for (const [key, read] of reads) {
       const stamp = `${domain}:${key}`;
       const newer = (this.loadedBy.get(stamp) ?? 0) > began;
@@ -7017,15 +7044,21 @@ export class StageController {
           opts.failed(key, read.err);
           continue;
         }
-        const keeps = this.loadedFor.get(stamp) === followed;
-        if (!keeps && opts.empty !== undefined) {
+        // Saved rows are already shown (above), and stay.
+        const shows: UnreadBoard["shows"] = opts.saved?.has(key)
+          ? "saved"
+          : this.loadedFor.get(stamp) === followed
+            ? "kept"
+            : "nothing";
+        if (shows === "nothing" && opts.empty !== undefined) {
           apply(key, opts.empty);
           this.loadedFor.set(stamp, followed);
         }
         const which = `"${this.describeBoard(key)}" (${key}) ${followed}`;
-        if (keeps) console.warn("[slots] a board could not be read again for the plan followed, so it keeps the rows it had:", scrub(which), scrubError(read.err));
+        if (shows === "saved") console.warn("[slots] a board could not be read back after a save, so it shows the layout the save left it with:", scrub(which), scrubError(read.err));
+        else if (shows === "kept") console.warn("[slots] a board could not be read again for the plan followed, so it keeps the rows it had:", scrub(which), scrubError(read.err));
         else console.warn("[slots] a board could not be read for the plan followed, so it shows nothing until it is read again:", scrub(which), scrubError(read.err));
-        unread.push({ name: this.describeBoard(key), why: replyMessage(read.err) });
+        unread.push({ name: this.describeBoard(key), why: replyMessage(read.err), shows });
         continue;
       }
       if (newer) continue;
@@ -7042,25 +7075,39 @@ export class StageController {
   private readonly loadedFor = new Map<string, string>();
 
   /** One board's rows for the pair followed now, kept only while it still is. */
-  private loadBoard(boardId: string, opts: { saved?: boolean } = {}): Promise<boolean> {
-    return this.loadBoards([boardId], opts);
+  private loadBoard(boardId: string): Promise<boolean> {
+    return this.loadBoards([boardId]);
   }
 
-  /** These boards' rows for the pair followed now, in one load. `saved`: they
-   *  were just written to disk, so no read begun before this one may put their
-   *  old rows back. */
-  private loadBoards(boardIds: string[], opts: { saved?: boolean } = {}): Promise<boolean> {
+  /**
+   * These boards' rows for the pair followed now, in one load.
+   *
+   * `written`: they were just written to disk. Only the boards the write
+   * changed for the pair followed are read; a write to another plan's layout
+   * touches nothing on screen. Each of those is marked so no read begun before
+   * this one puts its old rows back, and if this read fails it shows the rows
+   * the write left it with (whileFollowed `saved`). Asked for the pair followed
+   * NOW, not when the write began: the pair can move while it is written.
+   */
+  private loadBoards(boardIds: string[], opts: { written?: SlotsWritten } = {}): Promise<boolean> {
     const pair = this.followed();
+    const saved = new Map<string, Slot[]>();
+    for (const id of opts.written ? boardIds : []) {
+      const rows = opts.written!.rowsFor(id, pair.serviceTypeId, pair.planId);
+      if (rows) saved.set(id, rows);
+    }
+    const ids = opts.written ? [...saved.keys()] : boardIds;
+    if (ids.length === 0) return Promise.resolve(true);
     return this.whileFollowed(
       pair,
       "board",
       async () => {
         const reads = new Map<string, KeyRead<Slot[]>>();
-        for (const id of boardIds) reads.set(id, await keyRead(slotsStore.resolve(id, pair.serviceTypeId, pair.planId)));
+        for (const id of ids) reads.set(id, await keyRead(slotsStore.resolve(id, pair.serviceTypeId, pair.planId)));
         return reads;
       },
       (id, rows) => this.rawSlotsByBoard.set(id, rows),
-      { empty: [], saved: opts.saved ? boardIds : [] },
+      { empty: [], saved },
     );
   }
 

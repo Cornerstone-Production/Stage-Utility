@@ -3,8 +3,8 @@
 // ServiceCue: the rundown pages and their layouts, which every service type shares.
 
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, requiredField } from "./context.js";
-import type { PatchFile, ServiceCueLayout, Slot, StageState } from "../../types/stage.js";
-import { BoardsNotRead, stageController } from "../stage-controller.js";
+import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
+import { stageController, withUnreadBoards } from "../stage-controller.js";
 import { PatchLinksNotUpdated, PatchNameTaken, PatchStale, patchStore } from "../patch-store.js";
 import { patchShapeProblem } from "../patch-shape.js";
 import { parseXlsx } from "../patch-xlsx.js";
@@ -22,21 +22,6 @@ import { slotsBodyProblem } from "../slots-target-body.js";
 
 /** Whether a patch save without a base has been said, so it is said once a run. */
 let saidNoBase = false;
-
-/**
- * A plan or service type change, as its reply: the state it left, and, when it
- * applied but some boards could not be read, those boards (`unreadBoards`, each
- * `{ name, why }`): the change is made, followed and saved, and those boards
- * show nothing until they are read again. Any other failure is thrown.
- */
-async function planChange(change: () => Promise<StageState>): Promise<StageState & { unreadBoards?: { name: string; why: string }[] }> {
-  try {
-    return await change();
-  } catch (err) {
-    if (err instanceof BoardsNotRead) return { ...stageController.getState(), unreadBoards: err.boards };
-    throw err;
-  }
-}
 
 export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
   const { req, res, pathname, url, method } = c;
@@ -270,19 +255,19 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/service-type") {
       const body = await readJsonObject(req);
       const id = requiredField(body, "id", "string");
-      json(res, await planChange(() => stageController.setServiceType(id)));
+      json(res, await withUnreadBoards(() => stageController.setServiceType(id)));
       return;
     }
 
     if (method === "POST" && pathname === "/api/plan") {
       const body = await readJsonObject(req);
       const id = requiredField(body, "id", "string");
-      json(res, await planChange(() => stageController.setPlan(id)));
+      json(res, await withUnreadBoards(() => stageController.setPlan(id)));
       return;
     }
 
     if (method === "POST" && pathname === "/api/plan/next") {
-      json(res, await planChange(() => stageController.selectNextPlan()));
+      json(res, await withUnreadBoards(() => stageController.selectNextPlan()));
       return;
     }
 
@@ -298,8 +283,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/refresh") {
-      const state = await stageController.refresh();
-      json(res, state);
+      json(res, await withUnreadBoards(() => stageController.refresh()));
       return;
     }
 
