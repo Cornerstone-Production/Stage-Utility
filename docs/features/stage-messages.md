@@ -135,6 +135,11 @@ holds that the config does not have, whether from that failure or a hand-edited
 `settings.json`, is taken off at the next save or start, and the log names it:
 `[messages] group g-0a1b2c3d is not in the config; taken off 2 screens`.
 
+A second group with the id of an earlier one is the operator's too, so the file
+keeps it. Delete the first, and the second is read in its place from the next
+restart, with its own name; the save says so on the log
+(`[messages] messaging.json's groups: entry 1 (id "g-0a1b2c3d", "Old stage"), kept aside until this save, reads now; …`).
+
 **At start-up this only happens when `messaging.json` was read whole.** A file
 that is missing, truncated, not an object, short of a `groups` list, or that lost
 entries reads as an empty config, and taking every group off every screen against

@@ -351,6 +351,32 @@ function adopt(config: MessagingConfig): void {
   readClean = true;
 }
 
+/**
+ * Say each entry kept aside that the save just written makes readable: a second
+ * group with an id whose first this save deleted, a group or text past a cap a
+ * deletion made room for, a name freed by a rename. It stays kept until the file
+ * is next read (a restart or a restore), and then is in the config: never in
+ * silence. Placed as the store's join places it, at its place or the end.
+ */
+function sayPromoted(saved: MessagingConfig): void {
+  if (!keptNow) return;
+  for (const field of Object.keys(READERS) as (keyof typeof READERS)[]) {
+    const held = keptNow[field];
+    if (!held) continue;
+    const list: unknown[] = [...saved[field]];
+    const places = held.map(({ at, entry }) => {
+      const place = Math.min(at, list.length);
+      list.splice(place, 0, entry);
+      return place;
+    });
+    const verdicts = READERS[field](list);
+    const now = places.flatMap((place) => ("value" in verdicts[place]! ? [whichEntry("", place, list[place])] : []));
+    if (now.length > 0) {
+      console.log(`[messages] messaging.json's ${scrub(field)}: ${scrub(now.join(", "), 600)}, kept aside until this save, reads now; it is in the config from the next read of the file (a restart or a restore)`);
+    }
+  }
+}
+
 function newGroupId(taken: ReadonlySet<string>): string {
   for (;;) {
     const id = `g-${randomBytes(4).toString("hex")}`;
@@ -473,6 +499,7 @@ export const messagingStore = {
       return next;
     });
     adopt(stored);
+    sayPromoted(stored);
     return { config: copyOf(stored), removed, stateChanged };
   },
 };

@@ -194,3 +194,21 @@ describe("a backup and a restore", () => {
     assert.deepEqual(messagingStore.get().groups.map((g) => g.name), ["Green room", "Stage"]);
   });
 });
+
+describe("a second group with the same id", () => {
+  test("is kept, and when a save deletes the first, the log says it is read in its place from the next read", async (t) => {
+    const same = "g-1a1a1a1a";
+    fs.writeFileSync(FILE, JSON.stringify({ version: 1, groups: [{ id: same, name: "Stage" }, { id: same, name: "Old stage" }], quickMessages: [], quickReplies: [] }));
+    await messagingStore.reload();
+    assert.deepEqual(messagingStore.get().groups, [{ id: same, name: "Stage" }]);
+    const lines = captureConsole(t, "log", "warn");
+    await messagingStore.replace({ ...messagingStore.get(), groups: [] });
+    assert.deepEqual(onDisk().groups, [{ id: same, name: "Old stage" }], "the save dropped the second group");
+    assert.ok(
+      lines.some((l) => l.startsWith("[messages] messaging.json's groups:") && l.includes(`entry 1 (id "${same}", "Old stage")`) && l.includes("reads now")),
+      `deleting the first promoted the second without a word: ${JSON.stringify(lines)}`,
+    );
+    await messagingStore.reload();
+    assert.deepEqual(messagingStore.get().groups, [{ id: same, name: "Old stage" }]);
+  });
+});
