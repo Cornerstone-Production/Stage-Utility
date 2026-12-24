@@ -10,6 +10,8 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../main/services/exit-bound.ts";
+
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "stage-upgrade");
 
 let dir: string;
@@ -39,9 +41,11 @@ interface World {
   upgradeFails?: boolean;
   /** `uname` says Darwin, so the launchd steps run. */
   darwin?: boolean;
+  /** `brew services restart` fails, as launchd refusing a stale label makes it. */
+  restartRefused?: boolean;
 }
 
-function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], args = [], services = "listed", answers, upgradeStops, upgradeFails, darwin }: World) {
+function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], args = [], services = "listed", answers, upgradeStops, upgradeFails, darwin, restartRefused }: World) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir);
   const bin = path.join(dir, "bin");
@@ -62,7 +66,7 @@ function run({ keg = "1.2.3", from = "1.2.2", installed = ["stage-utility"], arg
   // `brew upgrade` relinks the formula to the keg the world says it lands on.
   fs.writeFileSync(
     path.join(bin, "brew"),
-    `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ${upgrade} ;;\n  "services restart") rm -f "${stopped}" ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
+    `#!/bin/bash\necho "$*" >> "${calls}"\ncase "$1 $2" in\n  "services list") ${list} ;;\n  "upgrade "*) ${upgrade} ;;\n  "services restart") rm -f "${stopped}"${restartRefused ? "; exit 1" : ""} ;;\n  --prefix*) echo "${prefix}" ;;\n  *) exit 0 ;;\nesac\n`,
     { mode: 0o755 },
   );
   // A brew that stopped the service leaves nothing answering until the service is restarted.
@@ -134,6 +138,15 @@ describe("stage-upgrade", () => {
     const r = run({ args: ["stage-utility-beta"], installed: ["stage-utility", "stage-utility-beta"], answers: '{"version":"1.2.3"}' });
     assert.ok(r.brewCalls.includes("upgrade stage-utility-beta"), r.brewCalls.join("\n"));
     assert.ok(!r.brewCalls.includes("upgrade stage-utility"), r.brewCalls.join("\n"));
+  });
+
+  // The server leaves through its way out (shutdown.ts) before launchd lets the
+  // label go, so the wait for it is the one every waiter on the way out uses.
+  it("waits EXIT_WAIT_SEC for a stale label to go when launchd refuses the restart", () => {
+    const r = run({ darwin: true, restartRefused: true, answers: '{"version":"1.2.3"}' });
+    const polls = r.launchctl.filter((c) => c.startsWith("print ")).length;
+    assert.ok(polls * 0.2 * 1000 > EXIT_BOUND_MS, `the wait gives up after ${polls * 0.2} s, inside the way out (${EXIT_BOUND_MS} ms)`);
+    assert.equal(polls * 0.2, EXIT_WAIT_SEC);
   });
 
   it("refuses a formula it does not know, before brew runs at all", () => {
