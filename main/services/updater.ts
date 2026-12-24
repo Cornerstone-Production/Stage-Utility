@@ -413,7 +413,7 @@ export class Updater {
       // Still running, or about to: not failed yet.
       if (this.launching || this.status.phase === "updating" || this.monitor.running()) return undefined;
       // Installed and running, built in full: only its result was lost.
-      if (releaseTagOf(this.version()) === attempt.tag && this.builtForHead === true) return undefined;
+      if (releaseTagOf(this.version()) === attempt.tag && this.runsInstalled()) return undefined;
       // Whether it installed cannot be read yet: nothing is claimed either way (the
       // schedule is held all the same, autoApplyRefusal).
       if (releaseTagOf(this.version()) === attempt.tag && this.builtForHead === null && this.builtRecordUnread === null) return undefined;
@@ -424,7 +424,7 @@ export class Updater {
     // last finished build is not of it: the pages are still the release it left.
     // An unreadable build record cannot tell: the pages only may be the earlier ones.
     const runsIt = releaseTagOf(this.version()) === attempt.tag;
-    const unsure = runsIt && this.builtForHead === null && this.builtRecordUnread !== null;
+    const unsure = runsIt && this.knownCheckout === true && this.builtForHead === null && this.builtRecordUnread !== null;
     const halfInstalled = runsIt && (this.builtForHead === false || unsure);
     return {
       tag: attempt.tag,
@@ -477,11 +477,11 @@ export class Updater {
     // A status read before any check (the card on a fresh start, a scheduled apply's
     // second look) does.
     if (this.knownCheckout === null || notices === null) return { why: "check" };
-    if (this.builtForHead === null) return { why: "build" };
+    if (this.knownCheckout && this.builtForHead === null) return { why: "build" };
     const target = status.targetTag;
     // Tried here, and not running built in full: a restart onto a half-built tree runs the
     // release's code without its finished build, and is no install of it.
-    const installed = releaseTagOf(this.version()) === target && this.builtForHead === true;
+    const installed = releaseTagOf(this.version()) === target && this.runsInstalled();
     if (target && (notices.attempted.includes(target) || status.failedUpdate?.tag === target) && !installed) {
       const own = notices.lastAttempt?.tag === target ? this.ownResult(notices.lastAttempt, notices.lastRunAt, result) : null;
       // A run that failed before trying the release (untried) is no failure of it: tried again.
@@ -636,10 +636,10 @@ export class Updater {
 
   /**
    * A packaged install's answer to readBuiltForHead: the release its install folder holds
-   * (VERSION, or package.json's version) is the one this process runs. The swap that
-   * installs one is whole or not at all (a new folder, then a link; a new keg), so a
+   * (VERSION, or package.json's version) is the one this process runs. The release lands
+   * in a folder of its own (a release folder the install points at, a new keg), so a
    * running release that its folder names finished installing. A file that cannot be read
-   * says nothing either way: said once per cause, and the schedule waits for it.
+   * says nothing either way: said once per cause, and updates go ahead (runsInstalled).
    */
   private readInstalledForRunning(): boolean | null {
     try {
@@ -652,10 +652,20 @@ export class Updater {
     } catch (err) {
       this.installedAt = null;
       const why = (err as NodeJS.ErrnoException).code ?? errorMessage(err);
-      if (this.builtRecordUnread !== why) logUpdateEvent(`could not read which release this install folder holds (VERSION): ${scrubCause(errorMessage(err))}; whether its install finished is not known`);
+      if (this.builtRecordUnread !== why) logUpdateEvent(`could not read which release this install folder holds (VERSION): ${scrubCause(errorMessage(err))}; updates go ahead as if it holds the release running`);
       this.builtRecordUnread = why;
       return null;
     }
+  }
+
+  /**
+   * Whether the code this process runs finished installing here, as the hold reads it. A
+   * packaged install whose version file cannot be read fails open: that is no evidence
+   * against the install, and the updates go ahead as on any packaged install (said once,
+   * readInstalledForRunning). A checkout's unreadable build record holds the schedule.
+   */
+  private runsInstalled(): boolean {
+    return this.builtForHead === true || (this.knownCheckout === false && this.builtForHead === null);
   }
 
   /** When a packaged install's version file was written into its folder (epoch ms); null
