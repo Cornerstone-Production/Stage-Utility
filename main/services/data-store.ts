@@ -138,7 +138,6 @@ export function onAnyStoreSaved(listener: () => void): void {
   anySavedListeners.push(listener);
 }
 
-/** The top-level kind of a JSON value, as a store's shape check sees it. */
 /** What a copy of a store's file set aside as corrupt is named after: `<file>.corrupt-<time>`. */
 const SET_ASIDE = ".corrupt-";
 
@@ -159,6 +158,7 @@ export async function setAsideCopies(filename: string): Promise<string[]> {
   return names.filter((f) => f.startsWith(`${filename}${SET_ASIDE}`)).sort();
 }
 
+/** The top-level kind of a JSON value, as a store's shape check sees it. */
 const KIND_WORDS: Record<JsonKind, string> = { list: "a list", object: "an object", other: "a value" };
 
 function jsonKind(v: unknown): JsonKind {
