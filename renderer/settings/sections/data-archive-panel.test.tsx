@@ -491,3 +491,35 @@ for (const keptHere of [true, false]) {
     else assert.doesNotMatch(text, /keeps its own copy|holds this machine's rows/);
   });
 }
+
+/** Import with these corrections left out, and optionally a reader not told, as Merge does. */
+async function mergeLeavingOut(body: { itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[]; readersNotTold?: string[] }) {
+  fetchStub.restore();
+  fetchStub = stubFetchWithLog((url) => {
+    if (url === "/api/archive/inspect") return ok(PLAN);
+    if (url === "/api/archive/import") {
+      return ok({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed: [], ...body });
+    }
+    return ok({});
+  });
+  await mergeAll();
+  return document.body.textContent ?? "";
+}
+
+test("the done message says a correction in the archive was not applied, and where its times are", async () => {
+  const text = await mergeLeavingOut({ itemTimeEditsDropped: [{ runs: ["song#0"] }] });
+  assert.match(text, /Import done: merged 2\. 1 time correction in the archive was not applied; its times are in the server log\./);
+});
+
+test("and this machine's own it removed, joined as History joins them", async () => {
+  const text = await mergeLeavingOut({ itemTimeEditsDropped: [{ runs: ["a#0", "b#1"] }], ownItemTimeEditsDropped: [{ runs: ["c#2"] }] });
+  assert.match(
+    text,
+    /2 time corrections in the archive were not applied, and 1 time correction on this machine no longer fits the imported record and was removed; their times are in the server log\./,
+  );
+});
+
+test("after a reader not told, as the last sentence", async () => {
+  const text = await mergeLeavingOut({ itemTimeEditsDropped: [{ runs: ["a#0"] }], readersNotTold: ["x (baptism)"] });
+  assert.match(text, /may be out of date until it is reloaded\. The server log says which\. 1 time correction in the archive was not applied; its times are in the server log\./);
+});
