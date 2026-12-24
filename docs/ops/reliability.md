@@ -593,8 +593,10 @@ The reason is on `/log`, naming the fields and the errno:
 space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
 ```
 
-A plan change is the exception: the screens follow the new plan even when
-`settings.json` could not record it, and auto mode chooses again on its next refresh.
+A plan change is the exception: the screens follow the new service type and plan
+even when `settings.json` could not record them, the request that made the change
+fails with the reason, and a restart follows the whole pair the file still holds;
+auto mode chooses again on its next refresh.
 
 ### When a target or rule will not save
 

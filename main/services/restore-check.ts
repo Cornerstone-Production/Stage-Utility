@@ -34,6 +34,13 @@ import { describeKept, unreadIn, whichEntry, type EntryProblem } from "./kept-en
  *  can interleave with it. */
 let checkingOnDisk = false;
 
+/** Whether a check is running as the boot check of a file already on disk,
+ *  not a restore: for a check whose store's reader already says a bad entry
+ *  once, in the store's own words, so the boot says it with that one line. */
+export function checkingOnDiskNow(): boolean {
+  return checkingOnDisk;
+}
+
 /** Run `fn` as the boot check of a file already on disk (checkOnDisk). */
 export async function checkingStoredFile<R>(fn: () => Promise<R>): Promise<R> {
   checkingOnDisk = true;

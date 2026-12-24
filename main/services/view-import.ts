@@ -18,7 +18,7 @@ import { stageController } from "./stage-controller.js";
 import { settingsStore } from "./settings-store.js";
 import { slotsStore, type NewBoard } from "./slots-store.js";
 import { stripResolvedFields } from "./slot-resolver.js";
-import { fitColumnWidth, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
+import { fitColumnWidth, isSavedLayout, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, slotListProblem } from "./slot-shape.js";
 import { PatchLinksNotUpdated, patchStore } from "./patch-store.js";
 import { presetsStore } from "./presets-store.js";
 import { scrub, scrubCause } from "./scrub.js";
@@ -779,7 +779,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   if (incomingPresets.length) {
     const mergePresets = (current: typeof incomingPresets) => {
       presets.added = presets.kept = presets.replaced = 0;
-      const byId = new Map(current.map((p) => [p.id, p]));
+      // An entry here that is not a saved layout is kept where it is.
+      const notLayouts = current.flatMap((p, i, all) => (isSavedLayout(p, i, all) ? [] : [{ at: i, p }]));
+      const byId = new Map(current.filter(isSavedLayout).map((p) => [p.id, p]));
       for (const incoming of incomingPresets) {
         // A bundle from an older build can carry resolved names and readings.
         // The board it is recalled into is the source's id, which names nothing
@@ -802,7 +804,9 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
           presets.kept++;
         }
       }
-      return [...byId.values()];
+      const merged = [...byId.values()];
+      for (const { at, p } of notLayouts) merged.splice(at, 0, p);
+      return merged;
     };
     try {
       await presetsStore.update(mergePresets);
