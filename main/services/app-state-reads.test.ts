@@ -91,7 +91,7 @@ const layer = (name: string, patch: Partial<PvpStatus["layers"][number]> = {}): 
   hidden: false,
   muted: false,
   opacity: 1,
-  playbackRate: 0,
+  playbackRate: 0, held: false,
   anchorElapsedSec: null,
   durationSec: null,
   ...patch,

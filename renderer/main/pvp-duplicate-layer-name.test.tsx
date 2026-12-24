@@ -29,7 +29,7 @@ const layer = (over: Partial<PvpLayerDTO>): PvpLayerDTO => ({
   uuid: "l1", name: "Lyrics", index: 0, state: "video",
   mediaName: "verse_one.mp4", mediaUuid: "m1", lastCueName: null, lastCueUuid: null, nextCueName: null,
   mediaSinceAt: null,
-  hidden: false, muted: false, opacity: 1, playbackRate: 1,
+  hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
   anchorElapsedSec: 10, durationSec: 20,
   ...over,
 });

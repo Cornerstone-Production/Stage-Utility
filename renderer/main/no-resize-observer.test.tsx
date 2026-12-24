@@ -179,7 +179,7 @@ describe("with no ResizeObserver", () => {
     const layer = (n: number): PvpLayerDTO => ({
       uuid: `l${n}`, name: `Layer ${n}`, index: n, state: "video",
       mediaName: `clip_${n}.mp4`, mediaUuid: `m${n}`, lastCueName: null, lastCueUuid: null, nextCueName: null,
-      mediaSinceAt: null, hidden: false, muted: false, opacity: 1, playbackRate: 1,
+      mediaSinceAt: null, hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
       anchorElapsedSec: 1, durationSec: 20,
     });
     const status: PvpStatusDTO = {

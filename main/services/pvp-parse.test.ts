@@ -5,9 +5,9 @@ import { describe, test } from "node:test";
 import {
   parseWorkspace, layerSignature, anchorDriftSec, driftedLayers,
   cueSuccessors, hasUnknownCue, isPlaylistsResponse, isWorkspaceResponse, withNextCues,
-  updateMediaSince, withMediaSinceAt,
+  updateFrozen, updateMediaSince, withHeld, withMediaSinceAt,
 } from "./pvp-parse.js";
-import type { MediaSinceEntry } from "./pvp-parse.js";
+import type { FrozenEntry, MediaSinceEntry } from "./pvp-parse.js";
 import type { PvpLayerDTO, PvpStatusDTO } from "../types/pvp.js";
 
 const FIXTURE: unknown = JSON.parse(
@@ -326,6 +326,52 @@ describe("anchorDriftSec", () => {
 
   test("time running backwards is no drift, not a frame every poll", () => {
     assert.equal(anchorDriftSec(10, 5000, 0.2, 0, 1), 0);
+  });
+});
+
+describe("updateFrozen and withHeld", () => {
+  const rolling = parseWorkspace(FIXTURE).filter((l) => l.name === "Graphics");
+  const HOLD = 5000;
+  /** Reads every 1.04 s for `seconds`, elapsed from `elapsedAt`; the held flag each read. */
+  const run = (seconds: number, elapsedAt: (sec: number) => number, layers = rolling): boolean[] => {
+    let frozen = new Map<string, FrozenEntry>();
+    const out: boolean[] = [];
+    for (let ms = 0; ms <= seconds * 1000; ms += 1040) {
+      const read = layers.map((l) => ({ ...l, anchorElapsedSec: elapsedAt(ms / 1000) }));
+      frozen = updateFrozen(read, frozen, ms);
+      out.push(withHeld(read, frozen, ms, HOLD)[0].held);
+    }
+    return out;
+  };
+
+  test("a clock that stops is held once its elapsed has read the same for the hold time, and stays held", () => {
+    const held = run(60, () => 179.96);
+    // 1.04 s reads: the first one at or past 5 s after the first read is the sixth (5.2 s).
+    assert.equal(held.indexOf(true), 5);
+    assert.ok(held.slice(5).every(Boolean), "a held clip let go while its time stood still");
+  });
+
+  test("ANTI-FLAP: an elapsed PVP moves every 2 s, or every 3 s, is never held", () => {
+    for (const step of [2, 3]) {
+      const held = run(60, (sec) => 100 + Math.floor(sec / step) * step);
+      assert.deepEqual(held.filter(Boolean), [], `an elapsed stepping every ${step} s was held`);
+    }
+  });
+
+  test("a new clip on the layer starts the span again", () => {
+    let frozen = updateFrozen(rolling, new Map(), 0);
+    frozen = updateFrozen(rolling, frozen, 6000);
+    assert.equal(withHeld(rolling, frozen, 6000, HOLD)[0].held, true);
+    const other = rolling.map((l) => ({ ...l, mediaUuid: "media-other" }));
+    frozen = updateFrozen(other, frozen, 7000);
+    assert.equal(withHeld(other, frozen, 7000, HOLD)[0].held, false);
+  });
+
+  test("a clip PVP reports at rate 0, and a still, are never held", () => {
+    const paused = rolling.map((l) => ({ ...l, playbackRate: 0 }));
+    assert.deepEqual(run(30, () => 10, paused).filter(Boolean), []);
+    const still = parseWorkspace(FIXTURE).filter((l) => l.state === "still");
+    assert.deepEqual(run(30, () => 0, still).filter(Boolean), []);
   });
 });
 

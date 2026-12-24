@@ -51,8 +51,12 @@ export function computePvpProgress(
   const sinceAnchorSec = Math.max(0, (serverNow - anchorMs) / 1000);
 
   // playbackRate is the multiplier PVP is actually running at, so a paused clip
-  // (rate 0) holds where it was rather than creeping forward.
-  const raw = layer.anchorElapsedSec + layer.playbackRate * sinceAnchorSec;
+  // (rate 0) holds where it was rather than creeping forward. A held clip
+  // (`held`: PVP reports it running, its time has stopped) holds too: the server
+  // still re-anchors it on every poll, as it always has, and counting down
+  // between those frames is what flipped its countdown between two values.
+  const rate = layer.held ? 0 : layer.playbackRate;
+  const raw = layer.anchorElapsedSec + rate * sinceAnchorSec;
   // Clamped, because the anchor can be arbitrarily stale: a display that was
   // asleep through a keepalive must not draw a bar at 400% or a negative one.
   const elapsedSec = Math.min(duration, Math.max(0, raw));

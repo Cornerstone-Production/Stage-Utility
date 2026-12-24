@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, test, type TestContext } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 
 import { addBroadcastListener } from "./broadcaster.js";
@@ -725,6 +725,75 @@ describe("a stale read cannot broadcast backwards over a newer one", () => {
     );
     assert.equal(frames.length, 2);
     assert.equal(frames[1].layers[0].mediaUuid, "m-2");
+  });
+});
+
+describe("a clip whose time stops while PVP reports it playing", () => {
+  // Raw PVP output for a clip held 0.04 s from its end: isPlaying true, rate 1,
+  // elapsed frozen. Folded in through the real emitFresh, one read every 1.04 s
+  // (POLL_MS after the previous read returned), for 60 s.
+  const workspace = (elapsed: number, remaining: number): string => JSON.stringify({
+    data: [{
+      transportState: {
+        isPlaying: true, isScrubbing: false, playbackRate: 1, timeElapsed: elapsed, timeRemaining: remaining,
+        playingItem: { name: "VIDEO CUE", uuid: "cue-1" },
+        playingMedia: { name: "video.mp4", uuid: "m-1" },
+        layer: { name: "Graphics", uuid: "L1", isHidden: false, isMuted: false, opacity: 1 },
+      },
+    }],
+  });
+
+  /** Fold `body(i)` in through the real fetchWorkspace and emitFresh once per
+   *  read for 60 s; the read indexes that broadcast. A stubbed fetch stands in for PVP. */
+  const drive = async (t: TestContext, body: (i: number) => string): Promise<number[]> => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T15:30:00.000Z") });
+    frames = [];
+    const svc = new PvpService();
+    started.push(svc);
+    const read = svc as unknown as {
+      emitFresh(l: PvpLayerDTO[], at: number): void;
+      fetchWorkspace(target: object): Promise<PvpLayerDTO[]>;
+    };
+    const t0 = Date.now();
+    const sentAt: number[] = [];
+    for (let i = 0; i * 1040 <= 60_000; i++) {
+      t.mock.timers.setTime(t0 + i * 1040);
+      globalThis.fetch = (async () =>
+        new Response(body(i), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+      const layers = await read.fetchWorkspace({ host: "pvp.invalid", port: 1, https: false, token: null });
+      const before = frames.length;
+      read.emitFresh(layers, Date.now());
+      if (frames.length > before) sentAt.push(i);
+    }
+    return sentAt;
+  };
+
+  test("THE GUARD: what the server sends is beta's frames plus `held`, and the hold is said once, raw", async (t) => {
+    const lines = captureConsole(t, "log");
+    const sentAt = await drive(t, () => workspace(179.96, 0.04));
+    // A frame on every read, re-anchored each time, as beta sends for a clip
+    // whose clock has stopped: Companion and every reader see what they saw.
+    assert.deepEqual(sentAt, Array.from({ length: 58 }, (_, i) => i));
+    for (const f of frames) {
+      assert.equal(f.layers[0].playbackRate, 1, "the published rate is PVP's own");
+      assert.equal(f.layers[0].anchorElapsedSec, 179.96);
+    }
+    assert.deepEqual(frames.map((f) => f.layers[0].held).indexOf(true), 5, "held from the first read 5 s after the first");
+    assert.ok(frames.slice(5).every((f) => f.layers[0].held));
+    assert.deepEqual(lines.filter((l) => l.startsWith("[pvp]")), [
+      '[pvp] layer "Graphics": video.mp4 held, its elapsed time the same over 6 reads — PVP reports isPlaying true, ' +
+        "playbackRate 1, timeElapsed 179.96, timeRemaining 0.04, duration 180; its countdown holds there",
+    ]);
+  });
+
+  test("a held clip that moves again is let go, and says so once", async (t) => {
+    const lines = captureConsole(t, "log");
+    await drive(t, (i) => (i < 20 ? workspace(100, 80) : workspace(100 + (i - 20) * 1.04, 80 - (i - 20) * 1.04)));
+    assert.equal(frames[frames.length - 1].layers[0].held, false);
+    const said = lines.filter((l) => l.startsWith("[pvp]"));
+    assert.equal(said.length, 2, JSON.stringify(said));
+    assert.match(said[0], /^\[pvp\] layer "Graphics": video\.mp4 held, .* timeElapsed 100, timeRemaining 80, /);
+    assert.equal(said[1], '[pvp] layer "Graphics" is no longer held');
   });
 });
 

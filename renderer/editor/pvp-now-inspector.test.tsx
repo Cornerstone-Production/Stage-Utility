@@ -154,7 +154,7 @@ describe("the Layer picker with two PVP layers of one name", () => {
   const live = (uuid: string, name: string) => ({
     uuid, name, index: 0, state: "video" as const, mediaName: "clip.mp4", mediaUuid: `m-${uuid}`,
     lastCueName: null, lastCueUuid: null, nextCueName: null, mediaSinceAt: null,
-    hidden: false, muted: false, opacity: 1, playbackRate: 1, anchorElapsedSec: 1, durationSec: 20,
+    hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false, anchorElapsedSec: 1, durationSec: 20,
   });
 
   test("offers the shared name once, labelled duplicate", async () => {

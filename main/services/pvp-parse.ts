@@ -63,11 +63,34 @@ export function parseWorkspace(json: unknown): PvpLayerDTO[] {
       // Absent means fully opaque; defaulting to 0 would hide the layer.
       opacity: clamp01(num(layer.opacity, 1)),
       playbackRate,
+      // Filled by the service from readings kept across polls: one sample cannot know the clock stopped.
+      held: false,
       anchorElapsedSec: state === "empty" ? null : elapsed,
       // A still reports timeRemaining 0; keyed on that, not rate, so a paused clip keeps its bar.
       durationSec: timed ? elapsed + remaining : null,
     });
   });
+  return out;
+}
+
+/** A layer's transport fields exactly as PVP sent them, for the line that says a clip is held. */
+export interface RawTransport {
+  isPlaying: unknown;
+  playbackRate: unknown;
+  timeElapsed: unknown;
+  timeRemaining: unknown;
+}
+
+/** Each layer's raw transport fields, by layer uuid. Never read for state: parseWorkspace decides that. */
+export function rawTransports(json: unknown): Map<string, RawTransport> {
+  const out = new Map<string, RawTransport>();
+  const data = rec(json).data;
+  if (!Array.isArray(data)) return out;
+  for (const entry of data) {
+    const t = rec(rec(entry).transportState);
+    const uuid = str(rec(t.layer).uuid);
+    if (uuid) out.set(uuid, { isPlaying: t.isPlaying, playbackRate: t.playbackRate, timeElapsed: t.timeElapsed, timeRemaining: t.timeRemaining });
+  }
   return out;
 }
 
@@ -159,6 +182,61 @@ export function withMediaSinceAt(
     const entry = since.get(l.uuid);
     const iso = entry ? new Date(entry.sinceMs).toISOString() : null;
     return l.mediaSinceAt === iso ? l : { ...l, mediaSinceAt: iso };
+  });
+}
+
+/** A running clip's elapsed reading, and since when it has read the same. */
+export interface FrozenEntry {
+  mediaKey: string;
+  elapsedSec: number;
+  /** When this elapsed value was first read, in service-clock ms. */
+  sinceMs: number;
+  /** How many reads in a row have returned it. */
+  reads: number;
+}
+
+/**
+ * Every running clip's elapsed reading carried across reads: the same media
+ * reading the same elapsed keeps its entry and counts the read, anything else
+ * starts a new one. Only a clip PVP reports at a rate above 0 has one.
+ */
+export function updateFrozen(
+  layers: readonly PvpLayerDTO[],
+  prev: ReadonlyMap<string, FrozenEntry>,
+  nowMs: number,
+): Map<string, FrozenEntry> {
+  const out = new Map<string, FrozenEntry>();
+  for (const l of layers) {
+    const key = mediaKeyFor(l);
+    if (key === null || l.state !== "video" || !(l.playbackRate > 0) || l.anchorElapsedSec == null) continue;
+    const e = prev.get(l.uuid);
+    out.set(
+      l.uuid,
+      e && e.mediaKey === key && e.elapsedSec === l.anchorElapsedSec
+        ? { ...e, reads: e.reads + 1 }
+        : { mediaKey: key, elapsedSec: l.anchorElapsedSec, sinceMs: nowMs, reads: 1 },
+    );
+  }
+  return out;
+}
+
+/**
+ * The layers with `held` set on each running clip whose elapsed time has read
+ * the same for `holdAfterMs`. Measured from the first read of that value rather
+ * than read to read, so a PVP whose clock moves in steps of a few seconds (an
+ * elapsed that changes every 2 or 3 s, polled every second) never holds: each
+ * step starts the span again.
+ */
+export function withHeld(
+  layers: readonly PvpLayerDTO[],
+  frozen: ReadonlyMap<string, FrozenEntry>,
+  nowMs: number,
+  holdAfterMs: number,
+): PvpLayerDTO[] {
+  return layers.map((l) => {
+    const e = frozen.get(l.uuid);
+    const held = e !== undefined && nowMs - e.sinceMs >= holdAfterMs;
+    return l.held === held ? l : { ...l, held };
   });
 }
 

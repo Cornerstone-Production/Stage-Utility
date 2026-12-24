@@ -32,7 +32,7 @@ const clip = (remaining: number, over: Partial<PvpLayerDTO> = {}): PvpLayerDTO =
   mediaName: "Mark Vance - Lead Pastor.mov", mediaUuid: "m1",
   lastCueName: "Mark Vance", lastCueUuid: "cue-0001", nextCueName: "CLEAR GRAPHIC",
   mediaSinceAt: null,
-  hidden: false, muted: false, opacity: 1, playbackRate: 1,
+  hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
   anchorElapsedSec: 100, durationSec: remaining + 100,
   ...over,
 });

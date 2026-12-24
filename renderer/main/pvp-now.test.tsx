@@ -40,7 +40,7 @@ const layer = (over: Partial<PvpLayerDTO> = {}): PvpLayerDTO => ({
   mediaName: "loop_a.mp4", mediaUuid: "m1",
   lastCueName: "MAIN GRAPHIC", lastCueUuid: "cue-0001", nextCueName: "CLEAR GRAPHIC",
   mediaSinceAt: null,
-  hidden: false, muted: false, opacity: 1, playbackRate: 1,
+  hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
   anchorElapsedSec: 10, durationSec: 20,
   ...over,
 });
@@ -94,6 +94,10 @@ describe("the badge", () => {
     // all. Rebuild the widget on it and every graphic reads `playing`.
     const l = layer();
     assert.equal(nowBadge(l), "playing");
+  });
+
+  test("a held clip reads as beta did: PVP's rate decides the word, `held` only steadies the countdown", () => {
+    assert.equal(nowBadge(layer({ held: true })), "playing");
   });
 
   test("a still is `still`: it is up, and it is not counting", () => {

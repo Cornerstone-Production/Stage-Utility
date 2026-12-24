@@ -389,6 +389,10 @@ PVP is not currently reporting reads **not found**, with its own sentence — ne
 "empty", which is a different problem (the layer exists and has nothing on it).
 A named layer two PVP layers share reads **duplicate** and shows neither of them.
 
+A clip PVP reports as playing whose time has not moved for five seconds holds
+its countdown and bar where it stopped; its word is still the one PVP's rate
+gives.
+
 **Progress bar** draws a hairline rule under the countdown. It advances smoothly
 rather than a step a second, and snaps instead of sliding whenever the change is
 not a tick — a command change, a scrub, or a display waking up. A paused clip holds

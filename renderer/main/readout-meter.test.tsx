@@ -237,7 +237,7 @@ describe("both ProVideoPlayer progress rules are the same rule", () => {
     mediaName: "loop_a.mp4", mediaUuid: "m1",
     lastCueName: null, lastCueUuid: null, nextCueName: null,
     mediaSinceAt: null,
-    hidden: false, muted: false, opacity: 1, playbackRate: 1,
+    hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
     anchorElapsedSec: 10, durationSec: 20,
   };
   const status: PvpStatusDTO = { connected: true, layers: [layer], sampledAt: T, imageDurationSec: 20 };

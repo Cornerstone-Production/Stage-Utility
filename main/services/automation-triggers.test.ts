@@ -698,7 +698,7 @@ describe("ProVideoPlayer triggers", () => {
     uuid: "l1", name: "Graphics", index: 0, state: "video",
     mediaName: "loop_a.mp4", mediaUuid: "m1", lastCueName: "MAIN GRAPHIC", lastCueUuid: "c1", nextCueName: null,
     mediaSinceAt: null,
-    hidden: false, muted: false, opacity: 1, playbackRate: 1,
+    hidden: false, muted: false, opacity: 1, playbackRate: 1, held: false,
     anchorElapsedSec: 1, durationSec: 20,
     ...over,
   });
@@ -786,6 +786,14 @@ describe("ProVideoPlayer triggers", () => {
       fire("pvp.playback-stopped", snap(layer()), snap(layer({ state: "still", playbackRate: 0 }))),
       true,
     );
+  });
+
+  test("a clip becoming HELD does not fire stops-rolling; the rate PVP reports is what it reads", () => {
+    // `held` is a display fact. PVP still reports the clip at rate 1, so for
+    // the automations it has not stopped rolling, exactly as on beta.
+    assert.equal(fire("pvp.playback-stopped", snap(layer()), snap(layer({ held: true }))), false);
+    assert.equal(fire("pvp.playback-stopped", snap(layer({ held: true })), snap(layer({ held: true, playbackRate: 0 }))), true);
+    assert.equal(fire("pvp.playback-stopped", snap(layer()), snap(layer({ playbackRate: 0 }))), true);
   });
 
   test("NOTHING fires because PVP went offline", () => {

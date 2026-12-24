@@ -8,9 +8,10 @@ import { pinToOrigin } from "./pinned-origin.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
   cueSuccessors, driftedLayers, hasUnknownCue, isPlaylistsResponse, isWorkspaceResponse,
-  layerSignature, parseWorkspace, updateMediaSince, withMediaSinceAt, withNextCues,
+  layerSignature, parseWorkspace, rawTransports, updateFrozen, updateMediaSince, withHeld, withMediaSinceAt,
+  withNextCues,
 } from "./pvp-parse.js";
-import type { MediaSinceEntry } from "./pvp-parse.js";
+import type { FrozenEntry, MediaSinceEntry, RawTransport } from "./pvp-parse.js";
 import {
   PVP_OFFLINE,
   duplicatedPvpLayerNames,
@@ -32,6 +33,14 @@ const KEEPALIVE_MS = 15_000;
 
 /** Bound the progress clock's drift from its last anchor. */
 const DRIFT_TOLERANCE_SEC = 1;
+
+/**
+ * How long a running clip's elapsed time must read the same before it is held.
+ * Longer than any step PVP's clock was seen or suspected to move in (a value
+ * that changes every 2 or 3 s, read every second, must never hold), and short
+ * enough that a clip stuck on its last frame steadies within a few seconds.
+ */
+const HOLD_AFTER_MS = 5000;
 
 /** Re-read because PVP applies writes asynchronously. */
 const VERIFY_ATTEMPTS = 4;
@@ -123,6 +132,12 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private imageDurationSec: number = DEFAULT_IMAGE_DURATION_SEC;
   private lastBroadcastAtMs = 0;
   private mediaSince = new Map<string, MediaSinceEntry>();
+  /** Each running clip's elapsed reading across reads, for `held`. */
+  private frozen = new Map<string, FrozenEntry>();
+  /** Layers last published held, so the line is said on the change, not every poll. */
+  private heldLayers = new Set<string>();
+  /** Each read's raw transport fields, by the array parseWorkspace returned for it. */
+  private readonly rawOf = new WeakMap<readonly PvpLayerDTO[], Map<string, RawTransport>>();
   /** Discard a late poll or verify response when a newer read has already landed. */
   private freshestReadAtMs = 0;
 
@@ -153,6 +168,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   /** A (re)configure is a fresh start: the hold times and the playlist tree may belong to a machine the operator switched away from. */
   protected override forgetTarget(): void {
     this.mediaSince = new Map();
+    this.frozen = new Map();
+    this.heldLayers = new Set();
     this.successors = null;
     this.playlistsReadAtMs = 0;
     this.playlistErrorLogged = false;
@@ -203,7 +220,9 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
         "answered, but the response was not a ProVideoPlayer workspace. Check the port is the Network API port from Preferences -> Network -> Network API, not the port PVP serves its API documentation on.",
       );
     }
-    return parseWorkspace(body);
+    const layers = parseWorkspace(body);
+    this.rawOf.set(layers, rawTransports(body));
+    return layers;
   }
 
   private async loadSuccessors(
@@ -307,7 +326,11 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       // Host switched mid-read: configure() restarts (running clears and resets), so `running` alone misses it.
       if (!this.current(run)) return;
       // A fresh connect (first or recovery): a still already up counts its hold from now.
-      if (!this.last.connected) this.mediaSince = new Map();
+      if (!this.last.connected) {
+        this.mediaSince = new Map();
+        // And nothing is held on the strength of a reading from before the outage.
+        this.frozen = new Map();
+      }
       this.reachable(`Connected to ProVideoPlayer at ${t.host}:${t.port}`);
       this.emitFresh(layers, startedAtMs);
       // inDemand, not hasSubscribers: a rule reading this channel is a watcher.
@@ -375,7 +398,10 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.mediaSince = updateMediaSince(layers, this.mediaSince, readAtMs);
     // Decorated here, not per call site: verify reads fold layers in too and must not blank the next-cue line.
     this.noteDuplicateNames(layers);
-    const withCues = this.successors ? withNextCues(layers, this.successors) : layers;
+    this.frozen = updateFrozen(layers, this.frozen, readAtMs);
+    const held = withHeld(layers, this.frozen, readAtMs, HOLD_AFTER_MS);
+    this.noteHeld(held, this.rawOf.get(layers));
+    const withCues = this.successors ? withNextCues(held, this.successors) : held;
     const decorated = withMediaSinceAt(withCues, this.mediaSince);
     this.emitIfChanged({
       connected: true,
@@ -383,6 +409,32 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       sampledAt: new Date().toISOString(),
       imageDurationSec: this.imageDurationSec,
     });
+  }
+
+  /**
+   * Say when a clip is first held, with what PVP reported for it, and when it
+   * stops. The values are PVP's own, unread: what a clip looks like when this
+   * happens is not established, and this line is how it gets established.
+   */
+  private noteHeld(layers: readonly PvpLayerDTO[], raw: ReadonlyMap<string, RawTransport> | undefined): void {
+    const now = new Set(layers.filter((l) => l.held).map((l) => l.uuid));
+    for (const l of layers) {
+      if (!l.held || this.heldLayers.has(l.uuid)) continue;
+      const r = raw?.get(l.uuid);
+      const f = this.frozen.get(l.uuid);
+      const v = (x: unknown): string => scrub(JSON.stringify(x) ?? "absent", 40);
+      console.log(
+        `[pvp] layer "${scrub(l.name)}": ${scrub(l.mediaName ?? "its clip")} held, its elapsed time the same over ${f?.reads ?? 0} reads — ` +
+          `PVP reports isPlaying ${v(r?.isPlaying)}, playbackRate ${v(r?.playbackRate)}, timeElapsed ${v(r?.timeElapsed)}, ` +
+          `timeRemaining ${v(r?.timeRemaining)}, duration ${v(l.durationSec)}; its countdown holds there`,
+      );
+    }
+    for (const uuid of this.heldLayers) {
+      if (now.has(uuid)) continue;
+      const l = layers.find((x) => x.uuid === uuid);
+      console.log(`[pvp] layer "${scrub(l?.name ?? uuid)}" is no longer held`);
+    }
+    this.heldLayers = now;
   }
 
   /** Say when two or more layers share a name, and again when it changes: lookups by name pick none of them, so rules go silent without this line. */

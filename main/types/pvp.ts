@@ -23,6 +23,13 @@ export interface PvpLayerDTO {
   muted: boolean;
   opacity: number;
   playbackRate: number;
+  /**
+   * A clip PVP reports as running whose elapsed time has not moved for
+   * five seconds (one held on its last frame, for one). A display fact
+   * only: playbackRate stays exactly what PVP reported, so automations and every
+   * reader of the rate see what PVP says. A countdown holds on it.
+   */
+  held: boolean;
   /** anchorElapsedSec is excluded from the change signature. */
   anchorElapsedSec: number | null;
   durationSec: number | null;
