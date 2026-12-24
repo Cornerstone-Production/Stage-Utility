@@ -461,7 +461,7 @@ export class Updater {
    * here (which writes the record whole), or a newer release than any tried here.
    */
   private autoApplyRefusal(status: UpdateStatus, result: UpdateStatus["lastResult"]): UpdateStatus["autoApplyBlocked"] {
-    // Every clause below is asked again by applyUpdate for a scheduled run, after its awaits.
+    // Every clause below is asked again for a scheduled run by recordAttempt, after its awaits.
     // The same on every install kind: a packaged install records its attempts and reads its
     // install record (VERSION) as a checkout reads build/.built-rev (readLocal).
     const notices = updateNoticesStore.peek();
