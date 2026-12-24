@@ -249,8 +249,8 @@ attendance counts, item timings, baptism timings), and removes each kind's
 files from the merged-away service's folder as soon as the merged file holding
 them is written and synced; the records merge after all four. A merge that
 stops part-way says, in its reply and on a `[history]` line, which kinds had
-moved and which had not. Pressing **Merge** again moves the rest and merges
-the records.
+moved and which had not; the History page keeps that notice up until it is
+dismissed. Pressing **Merge** again moves the rest and merges the records.
 
 Two stops leave a kind in both folders: its merged file was written but could
 not be confirmed on disk (or could not be read back to tell), or its files could

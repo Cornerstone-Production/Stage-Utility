@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import type { RebuildOutcome } from "@main/services/history-edit";
+import type { MERGE_STOPPED_PART_WAY as MergeStoppedPartWayCode, RebuildOutcome } from "@main/services/history-edit";
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type HistoryRecordRemoved } from "@main/types/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
@@ -51,6 +51,9 @@ import {
 import { plural } from "@main/services/plural";
 import { QUIET_LINK } from "../../lib/link-classes";
 import { formatDate } from "../../lib/clock-format";
+
+/** The `code` of a merge that stopped part-way (history-edit.ts); typed from it, so a rename there breaks this. */
+const MERGE_STOPPED_PART_WAY: typeof MergeStoppedPartWayCode = "merge-stopped-part-way";
 
 /** An instant's date, on the app's calendar: it sits beside fmtTime's reading of the same instant. */
 function fmtDate(iso: string): string {
@@ -1482,7 +1485,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         } else if (corrections) toast.info(`Merged. ${corrections}`);
         else toast.success("Merged");
       } catch (e) {
-        reportEditFailure("history", "merge services", e, "Merge failed");
+        // A merge stopped part-way says what had moved and what Merge again
+        // does: kept up until dismissed, as it is read before acting.
+        if ((e as ApiError).code === MERGE_STOPPED_PART_WAY) {
+          toast.error(`Merge failed: ${errorMessage(e)}`, { sticky: true });
+          logFailure("history", "merge services", e);
+        } else reportEditFailure("history", "merge services", e, "Merge failed");
       }
     }
     /** An item stamp as its field shows it: seconds, unlike the service window
