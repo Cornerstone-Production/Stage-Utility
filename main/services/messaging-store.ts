@@ -308,8 +308,39 @@ const store = new DataStore<MessagingConfig>("messaging.json", defaults(), "conf
       keptNow = split.kept as Kept | undefined;
       return split;
     },
+    join(value, kept) {
+      return keepLists.join(value, withoutRetyped(value, kept as Kept));
+    },
   },
 });
+
+/**
+ * `kept`, less each quick message or reply kept aside that is a text the save
+ * already holds: one kept only for the cap that the operator has since typed
+ * again. Written back as well, the file would hold it twice, and a later save
+ * that removes the one typed would bring the kept copy back. Taken out of `kept`
+ * itself, the set the store writes back, so it stays out. Groups are not: a
+ * kept group has its own id, which screens may hold.
+ */
+function withoutRetyped(value: MessagingConfig, kept: Kept): Kept {
+  for (const [field, spec] of [["quickMessages", QUICK_MESSAGES], ["quickReplies", QUICK_REPLIES]] as const) {
+    const held = kept[field];
+    if (!held) continue;
+    const dropped: string[] = [];
+    for (let i = held.length - 1; i >= 0; i--) {
+      const { at, entry } = held[i]!;
+      const read = attempt(() => checkedText(fitted(entry, spec.multiline, ""), "", spec.each, { multiline: spec.multiline }));
+      if (!("value" in read) || !value[field].includes(read.value)) continue;
+      held.splice(i, 1);
+      dropped.unshift(whichEntry("", at, entry));
+    }
+    if (held.length === 0) delete kept[field];
+    if (dropped.length > 0) {
+      console.log(`[messages] messaging.json's ${scrub(field)}: ${scrub(dropped.join(", "))}, kept aside past the cap, is a text this save holds, so it is written once`);
+    }
+  }
+  return kept;
+}
 
 /** What get() answers synchronously. Set when a replace lands, so a failed write never shows. */
 let mirror: MessagingConfig | null = null;

@@ -53,10 +53,23 @@ test("a quick reply kept past the cap and then typed again is read once, and sav
   const config = messagingStore.get();
   // Room for one: the first reply goes, and the operator types the 13th, which the file still holds past the cap.
   await messagingStore.replace({ ...config, quickReplies: [...config.quickReplies.slice(1), "reply 12"] });
+  const saved = JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED;
+  assert.equal(saved.quickReplies.filter((r) => r === "reply 12").length, 1, `the save wrote it twice: ${JSON.stringify(saved.quickReplies)}`);
   await messagingStore.reload();
   assert.equal(messagingStore.get().quickReplies.filter((r) => r === "reply 12").length, 1);
   await messagingStore.replace(messagingStore.get());
   const onDisk = JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED;
   assert.equal(onDisk.quickReplies.filter((r) => r === "reply 12").length, 1, JSON.stringify(onDisk.quickReplies));
   assert.ok(onDisk.quickReplies.includes("reply 13"), "the reply still past the cap was dropped");
+});
+
+test("a quick message kept past the cap and then typed again is written once, and stays gone once removed", async () => {
+  const config = messagingStore.get();
+  const count = () => (JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED).quickMessages.filter((m) => m === "message 24").length;
+  await messagingStore.replace({ ...config, quickMessages: [...config.quickMessages.slice(1), "message 24"] });
+  assert.equal(count(), 1, "the save wrote the kept copy beside the one typed");
+  const now = messagingStore.get();
+  await messagingStore.replace({ ...now, quickMessages: now.quickMessages.filter((m) => m !== "message 24") });
+  assert.equal(count(), 0, "a message the operator removed came back from the kept copy");
+  assert.ok((JSON.parse(fs.readFileSync(FILE, "utf8")) as typeof SEED).quickMessages.includes("message 25"), "the message still past the cap was dropped");
 });
