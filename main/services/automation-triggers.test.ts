@@ -792,6 +792,8 @@ describe("ProVideoPlayer triggers", () => {
     // `held` is a display fact. PVP still reports the clip at rate 1, so for
     // the automations it has not stopped rolling, exactly as on beta.
     assert.equal(fire("pvp.playback-stopped", snap(layer()), snap(layer({ held: true }))), false);
+    // Nor on the frame that lets it go: the rate on both sides is still PVP's 1.
+    assert.equal(fire("pvp.playback-stopped", snap(layer({ held: true })), snap(layer())), false);
     assert.equal(fire("pvp.playback-stopped", snap(layer({ held: true })), snap(layer({ held: true, playbackRate: 0 }))), true);
     assert.equal(fire("pvp.playback-stopped", snap(layer()), snap(layer({ playbackRate: 0 }))), true);
   });

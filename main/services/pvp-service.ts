@@ -168,8 +168,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   /** A (re)configure is a fresh start: the hold times and the playlist tree may belong to a machine the operator switched away from. */
   protected override forgetTarget(): void {
     this.mediaSince = new Map();
-    this.frozen = new Map();
-    this.heldLayers = new Set();
+    this.forgetHolds();
     this.successors = null;
     this.playlistsReadAtMs = 0;
     this.playlistErrorLogged = false;
@@ -329,7 +328,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       if (!this.last.connected) {
         this.mediaSince = new Map();
         // And nothing is held on the strength of a reading from before the outage.
-        this.frozen = new Map();
+        this.forgetHolds();
       }
       this.reachable(`Connected to ProVideoPlayer at ${t.host}:${t.port}`);
       this.emitFresh(layers, startedAtMs);
@@ -411,6 +410,13 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     });
   }
 
+  /** Forget every clip's elapsed reading and which were held: both or neither,
+   *  or a clip still held after an outage says it was let go and held again. */
+  private forgetHolds(): void {
+    this.frozen = new Map();
+    this.heldLayers = new Set();
+  }
+
   /**
    * Say when a clip is first held, with what PVP reported for it, and when it
    * stops. The values are PVP's own, unread: what a clip looks like when this
@@ -426,7 +432,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
       console.log(
         `[pvp] layer "${scrub(l.name)}": ${scrub(l.mediaName ?? "its clip")} held, its elapsed time the same over ${f?.reads ?? 0} reads — ` +
           `PVP reports isPlaying ${v(r?.isPlaying)}, playbackRate ${v(r?.playbackRate)}, timeElapsed ${v(r?.timeElapsed)}, ` +
-          `timeRemaining ${v(r?.timeRemaining)}, duration ${v(l.durationSec)}; its countdown holds there`,
+          `timeRemaining ${v(r?.timeRemaining)} (duration ${v(l.durationSec)}, their sum); displays hold its countdown there`,
       );
     }
     for (const uuid of this.heldLayers) {

@@ -26,7 +26,7 @@ addBroadcastListener((channel, payload) => {
   if (channel === "pvp:status") frames.push(payload as PvpStatusDTO);
 });
 
-const workspace = (elapsed: number, remaining: number): string => JSON.stringify({
+const workspace = (elapsed: number, remaining = 180 - elapsed): string => JSON.stringify({
   data: [{
     transportState: {
       isPlaying: true, isScrubbing: false, playbackRate: 1, timeElapsed: elapsed, timeRemaining: remaining,
@@ -37,8 +37,11 @@ const workspace = (elapsed: number, remaining: number): string => JSON.stringify
   }],
 });
 
-/** 65 s of reads every 1.04 s and ticks every whole second; what the tile read at each, in order. */
-async function tile(t: TestContext, elapsed: number, remaining: number): Promise<{ atSec: number; text: string }[]> {
+/**
+ * `body(ms)` is what PVP answers at `ms`, read every 1.04 s for `endMs`, with a
+ * tick every whole second; what the tile read at each, in order.
+ */
+async function tile(t: TestContext, body: (ms: number) => string, endMs = 65_000): Promise<{ atSec: number; text: string }[]> {
   const T0 = Date.parse("2026-12-20T15:30:00.000Z");
   t.mock.timers.enable({ apis: ["Date"], now: T0 });
   t.mock.method(console, "log", () => {});
@@ -49,12 +52,12 @@ async function tile(t: TestContext, elapsed: number, remaining: number): Promise
     fetchWorkspace: (target: object) => Promise<PvpLayerDTO[]>;
   };
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(workspace(elapsed, remaining), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
   const events: { at: number; frame?: PvpStatusDTO }[] = [];
   try {
-    for (let ms = 0; ms <= 65_000; ms += 1040) {
+    for (let ms = 0; ms <= endMs; ms += 1040) {
       t.mock.timers.setTime(T0 + ms);
+      globalThis.fetch = (async () =>
+        new Response(body(ms), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
       const before = frames.length;
       read.emitFresh(await read.fetchWorkspace({ host: "pvp.invalid", port: 1, https: false, token: null }), Date.now());
       for (const f of frames.slice(before)) events.push({ at: ms + 20, frame: f });
@@ -63,7 +66,7 @@ async function tile(t: TestContext, elapsed: number, remaining: number): Promise
     globalThis.fetch = realFetch;
     svc.stop();
   }
-  for (let ms = 1003; ms <= 65_000; ms += 1000) events.push({ at: ms });
+  for (let ms = 1003; ms <= endMs; ms += 1000) events.push({ at: ms });
   events.sort((a, b) => a.at - b.at);
   let status: PvpStatusDTO | null = null;
   let now = T0;
@@ -80,7 +83,7 @@ async function tile(t: TestContext, elapsed: number, remaining: number): Promise
 
 describe("a held PVP clip's countdown, with a frame on every poll", () => {
   test("THE GUARD: 1.2 s left and frozen, the tile reads one value once the hold is recognised", async (t) => {
-    const reads = await tile(t, 178.8, 1.2);
+    const reads = await tile(t, () => workspace(178.8));
     const after = reads.filter((r) => r.atSec >= 6);
     assert.deepEqual([...new Set(after.map((r) => r.text))], ["0:01"], `the tile flipped: ${JSON.stringify(after.slice(0, 8))}`);
     // Before the hold is recognised (the first ~5 s) it still flips: the cost of the anti-flap span.
@@ -89,7 +92,30 @@ describe("a held PVP clip's countdown, with a frame on every poll", () => {
   });
 
   test("0.04 s left and frozen (a last frame held), the tile reads 0:00 throughout", async (t) => {
-    const reads = await tile(t, 179.96, 0.04);
+    const reads = await tile(t, () => workspace(179.96));
     assert.deepEqual([...new Set(reads.map((r) => r.text))], ["0:00"]);
+  });
+
+  /** The first tick at or after `fromSec` from which every tick counts down a second at a time. */
+  const countingFrom = (reads: { atSec: number; text: string }[], fromSec: number): number => {
+    const ticks = reads.filter((r) => r.atSec >= fromSec && Number.isInteger(Math.round(r.atSec * 1000) / 1000 - 0.003));
+    const secs = ticks.map((r) => Number(r.text.split(":")[0]) * 60 + Number(r.text.split(":")[1]));
+    for (let i = 0; i < secs.length - 3; i++) {
+      if (secs.slice(i, i + 4).every((v, k, a) => k === 0 || a[k - 1] - v === 1)) return ticks[i].atSec;
+    }
+    return Number.POSITIVE_INFINITY;
+  };
+
+  test("THE GUARD: a clip that stalls at 20 s and then plays again counts down again within a tick of the resume", async (t) => {
+    // Stalled from 10 s to 20 s of the read clock, playing again from 20 s.
+    const reads = await tile(t, (ms) => workspace(ms < 10_000 ? 10 + ms / 1000 : ms < 20_000 ? 20 : 20 + (ms - 19_700) / 1000), 40_000);
+    const at = countingFrom(reads, 20);
+    assert.ok(at <= 22.1, `the tile was still frozen ${(at - 20).toFixed(1)} s after the clip resumed: ${JSON.stringify(reads.filter((r) => r.atSec >= 19 && r.atSec <= 36).map((r) => r.text))}`);
+  });
+
+  test("THE GUARD: a clip that sits at 0 while it loads and then plays counts down within a tick of it starting", async (t) => {
+    const reads = await tile(t, (ms) => workspace(ms < 8000 ? 0 : (ms - 7500) / 1000), 40_000);
+    const at = countingFrom(reads, 8);
+    assert.ok(at <= 10.1, `the tile was still frozen ${(at - 8).toFixed(1)} s after the clip started: ${JSON.stringify(reads.filter((r) => r.atSec >= 7 && r.atSec <= 24).map((r) => r.text))}`);
   });
 });

@@ -227,7 +227,7 @@ describe("layerSignature", () => {
   });
 
   test("EVERY field in the signature is actually in it", () => {
-    // The whole list, one patch each. Five of the twelve were unpinned, and a
+    // The whole list, one patch each. Five of the first twelve were unpinned, and a
     // signature shortened to uuid/mediaUuid/nextCueName left the file green —
     // which is a still going to video, and a cue change under the same media,
     // never reaching a display at all.
@@ -249,7 +249,25 @@ describe("layerSignature", () => {
       { muted: true },
       { opacity: 0.5 },
       { playbackRate: 3 },
+      { held: true },
     ];
+    // The fields themselves, sorted, one per line: a field added to the
+    // signature without a patch above, or a patch with no field, fails here.
+    assert.deepEqual(patches.map((p) => Object.keys(p)[0]).sort(), [
+      "held",
+      "hidden",
+      "index",
+      "lastCueName",
+      "lastCueUuid",
+      "mediaUuid",
+      "muted",
+      "name",
+      "nextCueName",
+      "opacity",
+      "playbackRate",
+      "state",
+      "uuid",
+    ]);
     for (const patch of patches) {
       const next = base.map((l, i) => (i === 0 ? { ...l, ...patch } : l));
       assert.notEqual(layerSignature(next), layerSignature(base), `${JSON.stringify(patch)} was not noticed`);

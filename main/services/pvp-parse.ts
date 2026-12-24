@@ -141,6 +141,10 @@ export function layerSignature(layers: readonly PvpLayerDTO[]): string {
     layers.map((l) => [
       l.uuid, l.name, l.index, l.state, l.mediaUuid, l.lastCueName, l.lastCueUuid, l.nextCueName,
       l.hidden, l.muted, l.opacity, l.playbackRate,
+      // So a hold and its release each reach displays at once: a clip resuming
+      // from where it held drifts under a second a read, and would otherwise
+      // wait for the keepalive with its countdown frozen.
+      l.held,
     ]),
   );
 }

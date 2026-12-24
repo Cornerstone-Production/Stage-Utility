@@ -35,13 +35,16 @@ its **Network API** over HTTP:
   not a tick — a cue change, a scrub, a restart, or a display that has been
   asleep — and holds still while a clip is paused.
 - A clip PVP reports as playing whose elapsed time has read the same for five
-  seconds (one held on its last frame, for one) is marked `held` on its layer.
-  It is a display fact: countdowns and bars hold where PVP says the clip is,
-  instead of counting down between frames. The rate, the automations, the
-  state words and what Companion receives stay exactly what PVP reports. An
-  elapsed time that moves in steps of a few seconds is not held. `/log` says
-  when a clip is first held, with the values PVP reported for it, and again
-  when it is let go.
+  seconds (one held on its last frame, for one) is marked `held` on its layer,
+  and the server sends a frame when a clip becomes held and when it is let go.
+  It is a display fact: countdowns and bars hold where PVP says the clip is
+  instead of counting down between frames, and count again as soon as its time
+  moves. Until the hold is recognised, up to about 6 seconds, a clip with
+  about a second left can still alternate between two readings. The rate, the
+  automations, the state words and the frames Companion receives are otherwise
+  what PVP reports. An elapsed time that moves in steps of a few seconds is not
+  held. `/log` says when a clip is first held, with the values PVP reported for
+  it, and again when it is let go.
 - The API token, if you use one, is stored encrypted with the other secrets and
   never appears in a log line. **Test connection** and the poll send it the same
   way, trimmed of spaces and line breaks either side.

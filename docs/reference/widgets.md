@@ -390,8 +390,10 @@ PVP is not currently reporting reads **not found**, with its own sentence — ne
 A named layer two PVP layers share reads **duplicate** and shows neither of them.
 
 A clip PVP reports as playing whose time has not moved for five seconds holds
-its countdown and bar where it stopped; its word is still the one PVP's rate
-gives.
+its countdown and bar where it stopped, and counts again as soon as its time
+moves; its word is still the one PVP's rate gives. Until the hold is
+recognised, up to about 6 seconds, a clip with about a second left can still
+alternate between two readings.
 
 **Progress bar** draws a hairline rule under the countdown. It advances smoothly
 rather than a step a second, and snaps instead of sliding whenever the change is
