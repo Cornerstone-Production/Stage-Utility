@@ -1229,20 +1229,22 @@ class IntegrationManager {
   }
 
   /**
-   * A Test is a one-shot question: its answer always goes back to the caller, and
-   * goes on the row only while the integration is switched on. Switched off,
-   * nothing is running, so a row that read "Connected" (and counted toward the
-   * connected total) would describe a link nobody holds. Read at the moment of the
-   * answer, not at the start of the Test: the switch may move while it is out.
+   * A Test is a one-shot question: its answer always goes back to the caller. On
+   * the row, a failure is written whether or not the integration is switched on (an
+   * operator fills in, saves and Tests before switching on, and the card is where the
+   * reason stays), and a pass is written only while it is on. A pass while it is off
+   * writes the plain off state, what switching it off writes, so the row never reads
+   * "Connected" (nor counts toward the connected total) over a link nobody holds, and
+   * an earlier failure is cleared. Read at the moment of the answer, not at the start
+   * of the Test: the switch may move while it is out.
    */
   private recordTest(id: string, connection: IntegrationState["connection"], message: string | null): void {
-    if (!this.states.get(id)?.enabled) {
-      console.log(
-        `[integration-manager] test ${scrub(id)} ${scrub(connection === "connected" ? "passed" : "failed")}; the row is left as it was because the integration is switched off`,
-      );
-      return;
+    if (connection === "connected" && !this.states.get(id)?.enabled) {
+      console.log(`[integration-manager] test ${scrub(id)} passed; the integration is switched off, so its row is not marked connected`);
+      this.setConnectionState(id, "disconnected", null);
+    } else {
+      this.setConnectionState(id, connection, message);
     }
-    this.setConnectionState(id, connection, message);
     this.broadcastStates();
   }
 

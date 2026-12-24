@@ -55,11 +55,13 @@ drawn against settings it was not about. OSC targets, RossTalk targets and
 wireless connections say "Couldn’t load …" with **Retry** when their list cannot
 be read, never an empty list.
 
-The answer always comes back to the dialog, but it goes on the integration's card
-(its connection and message) only while the integration is switched on. A
-switched-off card is left as it was, for a passing Test and a failing one, so a
-Test cannot make a card read Connected over a link nothing holds; `/log` says so
-on a `[integration-manager]` line.
+The answer always comes back to the dialog. A failure is also written to the
+integration's card (its connection and message), switched on or not, so the reason
+stays on the card and its badge after the dialog closes. A pass is written as
+Connected only while the integration is switched on; switched off, nothing is
+running, so a pass puts the card in the same plain state as switching it off
+(disconnected, no message), clearing an earlier failure, and `/log` says so on a
+`[integration-manager]` line.
 
 ## Credentials
 

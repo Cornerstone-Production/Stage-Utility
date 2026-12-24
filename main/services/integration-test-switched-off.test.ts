@@ -1,9 +1,10 @@
-// A Test is a one-shot question. Its answer always goes back to the caller, and it
-// goes on the integration's ROW (connection and message) only while the
-// integration is switched on. Switched off, the row is left exactly as it was, for a
-// passing Test and a failing one: before, a switched-off integration whose device
-// answered read "Connected" on its card and in the health count with nothing
-// running.
+// A Test is a one-shot question. Its answer always goes back to the caller. On the
+// integration's ROW (connection and message): a failure is written whether or not the
+// integration is switched on (fill in, Save, Test, then switch on is the usual order,
+// and the card is where the reason stays); a pass is written only while it is on.
+// A pass while it is off writes the plain off state (disconnected, no message), what
+// switching it off writes, so the row never reads "Connected" with nothing running and
+// an earlier failure is cleared.
 //
 // Driven through the real IntegrationManager. Host/port integrations dial a stand-in
 // on 127.0.0.1 (an ephemeral port); the cloud one has its fetch stubbed. Nothing
@@ -48,6 +49,8 @@ addBroadcastListener((channel, payload) => {
 });
 
 const SENTINEL = { connection: "connecting", message: "SENTINEL: the row before the Test" };
+/** What switching an integration off writes, and what a passing Test while off writes. */
+const PLAIN_OFF = { connection: "disconnected", message: null };
 
 function seed(id: string, enabled: boolean, config: Record<string, unknown>): void {
   states.set(id, { id, enabled, ...SENTINEL, config });
@@ -107,13 +110,13 @@ const DEVICES: { id: string; ok: RegExp; config: (port: number) => Record<string
 
 describe("a Test on a switched-off integration whose device answers", () => {
   for (const d of DEVICES) {
-    it(`${d.id}: answers ok to the caller and leaves the row, the stream and the service alone`, async () => {
+    it(`${d.id}: answers ok to the caller, writes the plain off state, and starts nothing`, async () => {
       seed(d.id, false, d.config(standPort));
       if (d.secret) await secretsStore.setSecrets(d.id, d.secret);
       const answer = await integrationManager.test(d.id);
       assert.equal(answer.ok, true, JSON.stringify(answer));
       assert.match(answer.message ?? "", d.ok);
-      assert.deepEqual(rowOf(d.id), { enabled: false, ...SENTINEL }, "the Test changed a switched-off row");
+      assert.deepEqual(rowOf(d.id), { enabled: false, ...PLAIN_OFF }, "a passing Test left a switched-off row anything but plain off");
       assert.equal(connectedFrames(d.id), 0, "a connected row was broadcast for a switched-off integration");
       await quiet();
       assert.deepEqual(asked, [d.path], "something besides the Test's one question reached the device");
@@ -131,13 +134,13 @@ describe("a Test on a switched-off integration whose device answers", () => {
 
 describe("a Test on a switched-off integration whose device refuses", () => {
   for (const d of DEVICES) {
-    it(`${d.id}: answers the failure to the caller and leaves the row alone`, async () => {
+    it(`${d.id}: answers the failure to the caller and the row reads the error, as when it is on`, async () => {
       seed(d.id, false, d.config(closedPort));
       const answer = await integrationManager.test(d.id);
       assert.equal(answer.ok, false, JSON.stringify(answer));
       assert.ok(answer.message, "the failure carries its reason");
-      assert.deepEqual(rowOf(d.id), { enabled: false, ...SENTINEL });
-      assert.equal(told.filter((t) => t.id === d.id && t.connection === "error").length, 0, "an error row was broadcast for a switched-off integration");
+      assert.deepEqual(rowOf(d.id), { enabled: false, connection: "error", message: answer.message });
+      assert.ok(told.some((t) => t.id === d.id && t.connection === "error"), "the error row was not broadcast");
     });
 
     it(`${d.id}: switched ON, the row says the failure`, async () => {
@@ -178,7 +181,7 @@ describe("Resi, a cloud integration with its fetch stubbed", () => {
     await secretsStore.setSecrets("resi", { password: "FAKE-key-0001" });
     const answer = await integrationManager.test("resi");
     assert.equal(answer.ok, true, JSON.stringify(answer));
-    assert.deepEqual(rowOf("resi"), { enabled: false, ...SENTINEL });
+    assert.deepEqual(rowOf("resi"), { enabled: false, ...PLAIN_OFF });
     assert.equal(connectedFrames("resi"), 0);
     const during = urls.length;
     await quiet();
@@ -186,12 +189,13 @@ describe("Resi, a cloud integration with its fetch stubbed", () => {
     assert.equal(during, 3, `the Test asked ${JSON.stringify(urls)}`);
   });
 
-  it("switched off, a refusal is answered and the row is left alone", async () => {
+  it("switched off, a refusal is answered and the row reads the error with its full message", async () => {
     refuse = true;
     seed("resi", false, { username: "fake@example.test" });
     const answer = await integrationManager.test("resi");
     assert.equal(answer.ok, false);
-    assert.deepEqual(rowOf("resi"), { enabled: false, ...SENTINEL });
+    assert.match(answer.message ?? "", /Resi rejected the username or password/);
+    assert.deepEqual(rowOf("resi"), { enabled: false, connection: "error", message: answer.message });
   });
 
   it("switched on, the row says connected", async () => {
@@ -203,12 +207,12 @@ describe("Resi, a cloud integration with its fetch stubbed", () => {
 });
 
 describe("a Test whose service throws", () => {
-  it("leaves a switched-off row alone and answers the failure", async () => {
+  it("puts the failure on a switched-off row too", async () => {
     seed("reaper", false, { host: "127.0.0.1", port: "9" });
     mock.method(reaperService, "test", () => Promise.reject(new Error("socket hang up")));
     const answer = await integrationManager.test("reaper");
     assert.deepEqual(answer, { ok: false, message: "socket hang up" });
-    assert.deepEqual(rowOf("reaper"), { enabled: false, ...SENTINEL });
+    assert.deepEqual(rowOf("reaper"), { enabled: false, connection: "error", message: "socket hang up" });
   });
 
   it("puts it on a switched-on row", async () => {
@@ -216,6 +220,120 @@ describe("a Test whose service throws", () => {
     mock.method(reaperService, "test", () => Promise.reject(new Error("socket hang up")));
     await integrationManager.test("reaper");
     assert.deepEqual(rowOf("reaper"), { enabled: true, connection: "error", message: "socket hang up" });
+  });
+});
+
+describe("where a failing Test while off shows, as when it is on", () => {
+  it("PVP: its long self-signed-certificate advice arrives on the row whole", async () => {
+    const advice =
+      "self-signed certificate. PVP's HTTPS mode normally uses a self-signed certificate, which this app will not accept. " +
+      'Turn "Use HTTPS Connection" off in PVP unless you have installed a certificate this machine trusts.';
+    assert.ok(advice.length > 200);
+    seed("pvp", false, { host: "127.0.0.1", port: "9", https: true });
+    mock.method(pvpService, "test", () => Promise.resolve({ ok: false, message: advice }));
+    await integrationManager.test("pvp");
+    assert.deepEqual(rowOf("pvp"), { enabled: false, connection: "error", message: advice });
+  });
+
+  it("ProPresenter: the primary's instances payload carries the same error, and plain off after a pass", async () => {
+    const { propresenterManager } = await import("./propresenter-service.js");
+    seed("propresenter", false, { name: "Main", host: "127.0.0.1", port: String(closedPort) });
+    const answer = await integrationManager.test("propresenter");
+    assert.deepEqual(propresenterManager.getInstancesDto().conn.default, { state: "error", message: answer.message });
+    states.set("propresenter", { ...states.get("propresenter")!, config: { name: "Main", host: "127.0.0.1", port: String(standPort) } });
+    await integrationManager.test("propresenter");
+    assert.deepEqual(propresenterManager.getInstancesDto().conn.default, { state: "disconnected", message: null });
+  });
+
+  for (const id of ["youtube", "scores"]) {
+    it(`${id}: unconfigured and off, a failing Test leaves the row in error, which is what puts the tile in use`, async () => {
+      seed(id, false, {});
+      mock.method(id === "youtube" ? youtubeService : scoresService, "test", () => Promise.resolve({ ok: false, message: "Stubbed failure" }));
+      await integrationManager.test(id);
+      const row = integrationManager.getStates().find((r) => r.id === id)!;
+      // integrations-panel.tsx isInUse() reads exactly these three: see integration-move-signature.test.ts.
+      assert.deepEqual({ enabled: row.enabled, configured: row.configured, connection: row.connection }, { enabled: false, configured: false, connection: "error" });
+    });
+  }
+});
+
+describe("sequences on a switched-off integration", () => {
+  const logs: string[] = [];
+  const offLines = () => logs.filter((l) => l.includes("is switched off, so its row is not marked connected"));
+  const answers = (ok: boolean) => mock.method(reaperService, "test", () => Promise.resolve({ ok, message: ok ? "Stubbed ok" : "Stubbed failure" }));
+  const seedReaper = (enabled: boolean) => seed("reaper", enabled, { host: "127.0.0.1", port: "9" });
+  afterEach(() => {
+    logs.length = 0;
+  });
+  const capture = () => mock.method(console, "log", (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+
+  it("a failing Test, then a passing one: error, then plain off with no stale error", async () => {
+    seedReaper(false);
+    answers(false);
+    await integrationManager.test("reaper");
+    assert.deepEqual(rowOf("reaper"), { enabled: false, connection: "error", message: "Stubbed failure" });
+    mock.restoreAll();
+    answers(true);
+    await integrationManager.test("reaper");
+    assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
+  });
+
+  it("a row already in error from something else, then a passing Test: plain off", async () => {
+    seedReaper(false);
+    states.set("reaper", { ...states.get("reaper")!, connection: "error", message: "written by something else" });
+    answers(true);
+    await integrationManager.test("reaper");
+    assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
+  });
+
+  it("a passing Test on a clean row stays plain off and says so once, id scrubbed", async () => {
+    seedReaper(false);
+    states.set("reaper", { ...states.get("reaper")!, ...PLAIN_OFF });
+    answers(true);
+    capture();
+    await integrationManager.test("reaper");
+    assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
+    assert.deepEqual(offLines(), ["[integration-manager] test reaper passed; the integration is switched off, so its row is not marked connected"]);
+  });
+
+  it("a failing Test while off adds no line of its own", async () => {
+    seedReaper(false);
+    answers(false);
+    capture();
+    await integrationManager.test("reaper");
+    assert.deepEqual(offLines(), []);
+  });
+
+  it("switched on, a passing Test says nothing about the switch", async () => {
+    seedReaper(true);
+    answers(true);
+    capture();
+    await integrationManager.test("reaper");
+    assert.deepEqual(rowOf("reaper"), { enabled: true, connection: "connected", message: "Stubbed ok" });
+    assert.deepEqual(offLines(), []);
+  });
+
+  it("a failing Test, then a Save of the settings: plain off", async () => {
+    answers(false);
+    seedReaper(false);
+    await integrationManager.setConfig("reaper", { host: "127.0.0.1", port: 9 });
+    await integrationManager.test("reaper");
+    assert.equal(rowOf("reaper").connection, "error");
+    await integrationManager.setConfig("reaper", { host: "127.0.0.1", port: 10 });
+    assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
+  });
+
+  it("a failing Test, then switching on: connecting, as on beta", async () => {
+    answers(false);
+    await integrationManager.setConfig("reaper", { host: "127.0.0.1", port: closedPort });
+    await integrationManager.test("reaper");
+    assert.equal(rowOf("reaper").connection, "error");
+    try {
+      await integrationManager.setEnabled("reaper", true);
+      assert.equal(rowOf("reaper").connection, "connecting");
+    } finally {
+      await integrationManager.setEnabled("reaper", false);
+    }
   });
 });
 
@@ -298,14 +416,15 @@ describe("every integration whose Test writes the row", () => {
 
   for (const id of Object.keys(TABLE).sort()) {
     for (const ok of [true, false]) {
-      it(`${id}: switched off, a ${ok ? "passing" : "failing"} Test leaves the row as it was`, async () => {
+      it(`${id}: switched off, a ${ok ? "passing Test writes the plain off state, never connected" : "failing Test writes the error and its message"}`, async () => {
         const row = TABLE[id]!(id);
         await row.seed();
         row.stub(ok);
         const result = await integrationManager.test(id);
         assert.equal(result.ok, ok, JSON.stringify(result));
         assert.ok(result.message, "the caller got no message");
-        assert.deepEqual(rowOf(id), { enabled: false, ...SENTINEL });
+        assert.deepEqual(rowOf(id), { enabled: false, ...(ok ? PLAIN_OFF : { connection: "error", message: result.message }) });
+        assert.equal(connectedFrames(id), 0, "a connected row was broadcast for a switched-off integration");
       });
     }
     it(`${id}: switched on, a passing Test puts its answer on the row`, async () => {
