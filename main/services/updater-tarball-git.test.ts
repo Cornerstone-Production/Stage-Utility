@@ -34,6 +34,7 @@ const { Updater } = await import("./updater.js");
 const { parseReleases } = await import("./update/release-check.js");
 const { autoApplyDecision } = await import("./auto-apply-gate.js");
 const { platformAsset } = await import("./update/package-availability.js");
+const { updateNoticesStore } = await import("./update-notices-store.js");
 
 const NEW = "v1.10.0-beta.31";
 const asset = (tag: string) => {
@@ -75,10 +76,14 @@ beforeEach(() => {
   savedPath = process.env.PATH;
   process.env.PATH = `${BIN}${path.delimiter}${process.env.PATH ?? ""}`;
 });
-afterEach(() => {
+afterEach(async () => {
   process.env.PATH = savedPath;
   fs.rmSync(path.join(ROOT, ".git"), { recursive: true, force: true });
-  for (const f of ["update-result.json", "update-result.json.prev", "update-progress.json", "update-script.json"]) fs.rmSync(path.join(TMP, f), { force: true });
+  // Each case is a fresh install: the record of the attempt the last one's Update now made
+  // (its stub spawn never reports, so it reads as unfinished) is not this one's.
+  await updateNoticesStore.update((c) => c);
+  for (const f of ["update-result.json", "update-result.json.prev", "update-progress.json", "update-script.json", "update-notices.json"]) fs.rmSync(path.join(TMP, f), { force: true });
+  await updateNoticesStore.reload();
 });
 
 describe("a tarball install whose git is broken", { skip: !POSIX && "the git stubs are POSIX shell scripts" }, () => {
@@ -97,6 +102,33 @@ describe("a tarball install whose git is broken", { skip: !POSIX && "the git stu
       assert.equal(decision.apply, true, JSON.stringify(decision));
       await u.applyUpdate();
       assert.equal(spawned.length, 1, "Update now did not start a run");
+    });
+  }
+
+  // Unpacked inside someone's own repository, or on a machine with no git at all: the
+  // install folder has no `.git`, so git is never asked and neither can matter.
+  for (const where of ["inside a parent git repository", "with no git on PATH"] as const) {
+    it(`checks, offers the release, updates and is not held, ${where}`, { timeout: 20_000 }, async (t: TestContext) => {
+      captureConsole(t, "log", "warn", "error");
+      const calls = path.join(TMP, "git-calls");
+      fs.writeFileSync(path.join(BIN, "git"), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 128\n`, { mode: 0o755 });
+      if (where === "inside a parent git repository") {
+        fs.mkdirSync(path.join(TMP, ".git"), { recursive: true });
+        t.after(() => fs.rmSync(path.join(TMP, ".git"), { recursive: true, force: true }));
+      } else {
+        const empty = path.join(TMP, "empty-path");
+        fs.mkdirSync(empty, { recursive: true });
+        process.env.PATH = empty;
+      }
+      const spawned: string[] = [];
+      const u = boot(spawned);
+      const s = await u.checkForUpdate();
+      assert.equal(s.checkIncomplete, undefined, `the check was not completed: ${JSON.stringify(s.checkIncomplete)} ${s.error}`);
+      assert.equal(s.targetTag, NEW, "no update offered");
+      assert.equal(s.autoApplyBlocked, undefined, `the schedule is held: ${JSON.stringify(s.autoApplyBlocked)}`);
+      await u.applyUpdate();
+      assert.equal(spawned.length, 1, "Update now did not start a run");
+      assert.ok(!fs.existsSync(calls), `git was asked: ${fs.existsSync(calls) ? fs.readFileSync(calls, "utf8") : ""}`);
     });
   }
 
