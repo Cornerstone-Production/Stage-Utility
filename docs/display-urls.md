@@ -179,10 +179,14 @@ backs off and asks again, rather than waiting on a dropped connection for ever.
 
 Clocks and countdowns stay right on this transport, and they settle faster than
 on the stream. Each poll response carries the server's clock stamped as it is
-sent, and the page places the server against its own monotonic clock using half
-the round trip it just measured — so a frame that waited two seconds in the
-buffer costs nothing, the first poll is enough, and the page never reads the
-host's wall clock again.
+sent, and with the round trip the page just measured that places the server's
+clock between the stamp and the stamp plus the round trip — so a frame that
+waited two seconds in the buffer costs nothing, the first poll is enough, and the
+page never reads the host's wall clock again. One answer moves the page's clock
+no further than that range: a clock already inside it stays put, one behind it
+moves forward to the stamp at once, and one ahead of it eases back. A page with
+no reading yet keeps the machine's own clock when it lies inside the first
+range, and otherwise takes the middle of it.
 
 A page on the **stream** has no round trip to measure, so it takes its reading
 from two Planning Center frames rather than one: a single frame cannot be told

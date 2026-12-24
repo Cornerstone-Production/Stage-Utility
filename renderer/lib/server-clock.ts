@@ -26,6 +26,18 @@
 //    least-delayed and therefore the truest, and that is the one kept — not the
 //    newest.
 //
+// ONE REPLY MOVES THE CLOCK NO FURTHER THAN ITS RANGE. A paired reply proves
+// only that the server's clock, when the reply arrived, read somewhere between
+// its stamp and its stamp plus the round trip; the midpoint is a guess that
+// holds for symmetric legs. So if the clock's current estimate already lies in
+// that range the reply moves nothing. If the clock is behind the range it moves
+// forward to the stamp, at once when that is a step; if it is ahead it moves
+// back toward stamp plus round trip, through the same 1 s ease as any backward
+// correction. A clock that has never been set takes the host's clock as its
+// estimate under the same rule, and the midpoint only when the host's clock
+// lies outside the range. A request that waited 34 s in the browser before it
+// left, answered at once, otherwise put a display that was right 17 s fast.
+//
 // The two live in separate pools for exactly that reason. One filter over both
 // picked the most positively biased paired sample and latched it: a single
 // stalled poll set the clock two seconds fast and held it there for the whole
@@ -150,8 +162,9 @@ export const SERVER_CLOCK_MIN_SPREAD_MS = 1_000;
 /** What the clock reads its two times and writes its log through. Injected so a
  *  test drives the real class with a clock it controls rather than sleeping. */
 export interface ServerClockSources {
-  /** The host's wall clock. Used ONLY before the first sample lands — once the
-   *  clock is synced it is never read again, which is the whole point. */
+  /** The host's wall clock. Used ONLY before the first sample lands (and by
+   *  that sample, when it is paired, as the estimate it is checked against) —
+   *  once the clock is synced it is never read again, which is the whole point. */
   wall: () => number;
   /** Monotonic elapsed milliseconds. Must not move when the host clock does. */
   mono: () => number;
@@ -166,6 +179,11 @@ interface Sample {
   atMs: number;
   /** The round trip it was measured over. Paired pool only. */
   rttMs: number;
+  /** The offsets the server's clock is proven to lie between: the stamp, and
+   *  for a paired sample the stamp plus the round trip (unbounded above for an
+   *  unpaired one, which can only be late). */
+  loMs: number;
+  hiMs: number;
 }
 
 /** What `observe` did with a reading. Returned so a caller — and a test — can
@@ -192,10 +210,10 @@ export type ServerClockAction =
  * error it produced. With a steady round trip every sample ties and the newest
  * wins, which is what a delay-corrected reading should do.
  */
-function bestPaired(pool: readonly Sample[]): number {
+function bestPaired(pool: readonly Sample[]): Sample {
   let best = pool[0];
   for (const s of pool) if (s.rttMs <= best.rttMs) best = s;
-  return best.offsetMs;
+  return best;
 }
 
 /** The largest unpaired offset in the window: delivery delay only ever biases an
@@ -302,15 +320,16 @@ export class ServerClock {
       if (behind > SERVER_CLOCK_STALE_MS && havePooled) return "stale";
     }
 
-    if (isPaired) this.paired.push({ offsetMs: serverMs + rttMs / 2 - at, atMs: at, rttMs });
-    else this.unpaired.push({ offsetMs: serverMs - at, atMs: at, rttMs: Number.POSITIVE_INFINITY });
+    const loMs = serverMs - at;
+    if (isPaired) this.paired.push({ offsetMs: loMs + rttMs / 2, atMs: at, rttMs, loMs, hiMs: loMs + rttMs });
+    else this.unpaired.push({ offsetMs: loMs, atMs: at, rttMs: Number.POSITIVE_INFINITY, loMs, hiMs: Number.POSITIVE_INFINITY });
 
     // A clock that has never been set will not take a lone unpaired reading: see
     // SERVER_CLOCK_MIN_SPREAD_MS. Pooled first, so the sample that arrives next
     // is corroborated by this one rather than starting over.
     if (this.targetOffsetMs === null && this.paired.length === 0 && !this.corroborated()) return "waiting";
 
-    const best = this.paired.length > 0 ? bestPaired(this.paired) : bestUnpaired(this.unpaired);
+    const best = this.paired.length > 0 ? this.inRange(bestPaired(this.paired), at) : bestUnpaired(this.unpaired);
     return this.retarget(best, at);
   }
 
@@ -348,6 +367,21 @@ export class ServerClock {
     this.clamping = false;
     this.slewFromMs = 0;
     this.slewStartedAtMs = 0;
+  }
+
+  /**
+   * Where one paired sample may put the clock: the current estimate where it
+   * lies inside the sample's range, else the nearest edge of it. A clock never
+   * set is estimated by the host's clock, and takes the midpoint when that lies
+   * outside the range: a host clock the reading has just contradicted is no
+   * estimate worth keeping an edge for. See the note at the top of this file.
+   */
+  private inRange(sample: Sample, at: number): number {
+    const synced = this.offsetAt(at);
+    const current = synced ?? this.src.wall() - at;
+    if (current >= sample.loMs && current <= sample.hiMs) return current;
+    if (synced === null) return sample.offsetMs;
+    return current < sample.loMs ? sample.loMs : sample.hiMs;
   }
 
   /** Samples are pushed in monotonic order, so the out-of-window ones are a

@@ -953,10 +953,12 @@ stream would have sent on that channel. `seq` is what to send as the next
 `since`.
 
 `now` is the server's clock in epoch milliseconds, stamped as the answer is sent.
-A client that measured its own round trip places the server's clock at `now +
-rtt/2`, which is the correction that keeps a polling display's countdowns on
+A client that measured its own round trip knows the server's clock read between
+`now` and `now + rtt` when the answer arrived (`now + rtt/2` when the two legs
+are equal). That is the correction that keeps a polling display's countdowns on
 time: a frame can sit in the buffer for the whole interval, so a timestamp
-*inside* a frame says when it was broadcast, not when it was sent.
+*inside* a frame says when it was broadcast, not when it was sent. The app's own
+pages move their clock no further than that range on one answer.
 
 With no `since`, the response is the connect-time snapshot — the same channels
 the stream hydrates, `server:hello` first — and `resync` is `false`, because

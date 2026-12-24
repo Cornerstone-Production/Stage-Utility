@@ -29,8 +29,8 @@
 //
 // 2. Steps. Forward: any size, at once, as far as what one reading PROVES:
 //    an unpaired stamp, or a paired reading's `stamp` (its lower bound, not its
-//    midpoint), 1 s or more past the clock (beta: SERVER_CLOCK_STEP_MS, but on
-//    the midpoint, which adds rtt/2 on trust). Backward: never a
+//    midpoint), 1 s or more past the clock (SERVER_CLOCK_STEP_MS; decided C
+//    below). Backward: never a
 //    step. A backward correction is a PAUSE: the displayed time runs at a rate
 //    of 0 to 1 until it has given back the difference, so `now()` never
 //    decreases after the first reading. That is what keeps an ended stage alert
@@ -75,11 +75,11 @@
 //      lead is given back (17 s frozen for a 17 s lead), or half speed (34 s at
 //      half rate). Recommendation: half speed, capped; a frozen countdown for
 //      17 s reads as a fault on a stage.
-//   C. A paired reading's weight. Beta trusts the midpoint of any round trip,
-//      so one reply that waited 34 s to be sent sets a cold clock 17 s fast.
-//      Options: cap the round trip trusted as paired (the pulled branch: 2 s),
-//      or keep the midpoint but use the interval [stamp, stamp + rtt] as the
-//      bound for moving back. Recommendation: the interval.
+//   C. DECIDED: one reply moves the clock no further than its range
+//      [stamp, stamp + rtt] allows, a never-set clock included (its estimate is
+//      the host's clock). The rule is at the top of server-clock.ts; the rows it
+//      changed are 3 (added), 4 (added) and the lopsided read in 6, and the
+//      cost it carries is pinned beside case 4.
 //
 // HOW THESE RUN. ServerClock arms no timers of its own: it reads two injected
 // clocks. The `mono` source below IS the fake timer, advanced in 100 ms steps so
@@ -360,14 +360,15 @@ describe("ServerClock cases — paired readings with a long round trip", () => {
     assert.deepEqual(w.reversals, []);
   });
 
-  test("case 3 (added): one LOPSIDED read on a cold clock sets it 17 s fast, and reads a minute apart take 17 min", () => {
+  test("case 3 (added): one LOPSIDED read on a cold clock keeps the host's clock, which lies in its range", () => {
     // A request that waited 34 s before it left the browser, answered at once.
-    // beta: the midpoint is trusted, so the clock steps to 17 s fast. On the
-    // public page's cadence (one honest read a minute) each read is the only
-    // paired sample in its window and moves it back one 1 s clamp: 1 s a minute.
-    // invariant: a paired reading moves the clock no further than its interval
-    // allows (OPEN C); the next honest read bounds the server within 1.25 s and
-    // should end the lead. Gap: yes.
+    // The host's clock is right, and lies inside the reply's range.
+    // beta (v1.31.1 and beta before this fix): the midpoint was trusted, so the
+    // clock stepped to 17 s fast; at the public page's cadence (one honest read
+    // a minute) it came back 1 s a minute: 17, 16, 15, 14, 13 s.
+    // now: one reply moves the clock no further than its range allows, so the
+    // host's clock is kept and the honest reads after it move nothing.
+    // invariant: the same. Gap: closed (OPEN C).
     const w = new World();
     w.deliverPaired(34_000, 0);
     const errs = [w.errorMs()];
@@ -378,8 +379,9 @@ describe("ServerClock cases — paired readings with a long round trip", () => {
       w.advance(1100);
       errs.push(w.errorMs());
     }
-    assert.deepEqual(errs, [17_000, 17_000, 16_000, 16_000, 15_000, 15_000, 14_000, 14_000, 13_000]);
+    assert.deepEqual(errs, repeat(0, 9));
     assert.deepEqual(w.actions, ["step", "slew", "slew", "slew", "slew"]);
+    assert.deepEqual(w.logs, []);
     assert.deepEqual(w.reversals, []);
   });
 
@@ -402,18 +404,112 @@ describe("ServerClock cases — paired readings with a long round trip", () => {
     });
   }
 
-  test("case 4 (added): a poll transport whose every round trip is lopsided sits half of it out", () => {
-    // 3 s to the server, 0 back, on every poll.
-    // beta: 1.5 s fast, for as long as it lasts.
-    // invariant: within +/- rtt/2, which this is. Gap: no; it is the limit of a
-    // paired reading.
+  test("case 4 (added): a poll transport whose every round trip is lopsided keeps a clock that is right", () => {
+    // 3 s to the server, 0 back, on every poll; the host's clock is right.
+    // beta (before this fix): 1.5 s fast, for as long as it lasted, because each
+    // poll set the midpoint.
+    // now: the host's clock lies in the first poll's range and is kept, and
+    // every later poll finds the clock inside its own range and moves nothing,
+    // so a clock that is right is no longer dragged out by lopsided polls: 0 ms.
+    // invariant: within the range, which this is. Gap: no.
     const w = new World();
     for (let i = 0; i < 45; i++) {
       w.deliverPaired(3000, 0);
       w.advance(2000);
     }
-    assert.equal(w.errorMs(), 1500);
+    assert.equal(w.errorMs(), 0);
     assert.deepEqual(w.reversals, []);
+  });
+
+  // The cost of keeping the host's clock on a cold page: a host that is wrong
+  // but still inside a wide first range keeps its error until a prompt reading
+  // says otherwise. A first reply that took 34 s, legs symmetric.
+  // beta (before this fix): the midpoint, so 0 ms on that first reply in both
+  // directions, with "this browser's clock is 10.0s fast/slow" on /log.
+  const coldWideRange = (hostErrorMs: number): World => {
+    const w = new World();
+    w.hostErrorMs = hostErrorMs;
+    w.deliverPaired(17_000);
+    return w;
+  };
+
+  test("the cost: a host 10 s fast inside a 34 s first range stays 10 s fast until a prompt reading", () => {
+    // now: 10 s fast after the first reply, and nothing on /log. A prompt paired
+    // reading a second (100 ms round trip) takes it back through the 1 s ease:
+    // within 1 s after 10 readings, settling at the range's upper edge (+50 ms).
+    // On 15 s keepalives alone it is case 5's decay: the 34 s reply holds the
+    // pool for 30 s, then 1 s per 45 s, within 1 s at 285 s, exact at 300 s.
+    const w = coldWideRange(10_000);
+    const errs = [w.errorMs()];
+    for (let i = 0; i < 15; i++) {
+      w.advance(900);
+      w.deliverPaired(50);
+      errs.push(w.errorMs());
+    }
+    w.advance(90_000);
+    errs.push(w.errorMs());
+    assert.deepEqual(errs, [10_000, 10_000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, ...repeat(50, 6)]);
+    assert.deepEqual(w.logs, [
+      "holding the clock back: the server reads 9.9s slow of where this display had it, easing rather than jumping",
+    ]);
+    assert.deepEqual(w.reversals, []);
+
+    const k = coldWideRange(10_000);
+    const changes: Array<[number, number]> = [];
+    let last = k.errorMs();
+    // A keepalive every 15 s, the error read 1.1 s after each, once its ease
+    // has finished.
+    for (let t = 15_000; t <= 390_000; t += 15_000) {
+      k.advance(t === 15_000 ? 15_000 : 13_900);
+      k.deliver(0);
+      k.advance(1100);
+      const e = k.errorMs();
+      if (e !== last) changes.push([t, e]);
+      last = e;
+    }
+    assert.deepEqual(changes, [
+      [45_000, 9000],
+      [90_000, 8000],
+      [135_000, 7000],
+      [180_000, 6000],
+      [225_000, 5000],
+      [240_000, 4000],
+      [255_000, 3000],
+      [270_000, 2000],
+      [285_000, 1000],
+      [300_000, 0],
+    ]);
+    assert.deepEqual(k.reversals, []);
+  });
+
+  test("the cost: a host 10 s slow inside a 34 s first range stays 10 s slow until a prompt reading", () => {
+    // now: 10 s slow after the first reply. A prompt paired reading steps it
+    // forward at once to the range's lower edge (-50 ms). On 15 s keepalives
+    // alone the forward step waits for the 34 s reply to leave the pool: the
+    // paired pool wins outright while it holds anything, so the keepalives at
+    // 15 and 30 s move nothing and the one at 45 s steps it to 0.
+    const w = coldWideRange(-10_000);
+    const errs = [w.errorMs()];
+    for (let i = 0; i < 15; i++) {
+      w.advance(900);
+      w.deliverPaired(50);
+      errs.push(w.errorMs());
+    }
+    w.advance(90_000);
+    errs.push(w.errorMs());
+    assert.deepEqual(errs, [-10_000, ...repeat(-50, 16)]);
+    assert.deepEqual(w.logs, ["stepped 9.9s fast to follow the server"]);
+    assert.deepEqual(w.reversals, []);
+
+    const k = coldWideRange(-10_000);
+    const errsK: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      k.advance(15_000);
+      k.deliver(0);
+      errsK.push(k.errorMs());
+    }
+    assert.deepEqual(errsK, [-10_000, -10_000, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(k.reversals, []);
   });
 });
 
@@ -597,14 +693,15 @@ describe("ServerClock cases — one outlier on a settled clock", () => {
     assert.deepEqual(w.reversals, []);
   });
 
-  test("case 6: one lopsided paired read on a settled SSE clock puts it 17 s fast", () => {
+  test("case 6: one lopsided paired read on a settled SSE clock does not move it", () => {
     // The realistic early outlier. A display on 1 Hz pushed frames makes one
     // paired read (the messages read is one) that waited 34 s before it left.
-    // beta: the midpoint is trusted and paired wins outright, so the clock
-    // steps 17 s fast at once; every prompt frame after it is refused as stale,
-    // and the lead then decays as in case 5: still 14 s fast two minutes on.
-    // invariant: move forward no further than the stamp proves (2), so 0 ms
-    // here. Gap: yes; this is the production lead's shape.
+    // beta (before this fix): the midpoint was trusted and paired wins
+    // outright, so the clock stepped 17 s fast at once; every prompt frame after
+    // it was refused as stale, and it was still 14 s fast two minutes on: the
+    // production lead's shape.
+    // now: the clock already lies inside the reply's range, so it moves
+    // nothing. invariant: the same. Gap: closed.
     const w = settled();
     w.deliverPaired(34_000, 0);
     const errs = [w.errorMs()];
@@ -613,17 +710,9 @@ describe("ServerClock cases — one outlier on a settled clock", () => {
       w.deliver(0);
       if (i % 10 === 9) errs.push(w.errorMs());
     }
-    assert.deepEqual(errs, [
-      ...repeat(17_000, 4),
-      ...repeat(16_000, 3),
-      ...repeat(15_000, 3),
-      ...repeat(14_000, 3),
-    ]);
-    assert.deepEqual(w.actions.slice(0, 3), ["step", "stale", "stale"]);
-    assert.deepEqual(w.logs, [
-      "stepped 17.0s fast to follow the server",
-      "holding the clock back: the server reads 17.0s slow of where this display had it, easing rather than jumping",
-    ]);
+    assert.deepEqual(errs, repeat(0, 13));
+    assert.deepEqual(w.actions.slice(0, 3), ["slew", "slew", "slew"]);
+    assert.deepEqual(w.logs, []);
     assert.deepEqual(w.reversals, []);
   });
 
