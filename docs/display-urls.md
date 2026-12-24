@@ -195,8 +195,9 @@ On either transport, once set, the page's clock follows the server's and never
 runs backwards for one reading: a small correction is eased in, and a frame that
 arrives more than five seconds late is set aside. If the readings keep putting
 the server more than five seconds behind the page for five seconds, with none on
-time between them, the page believes them and steps back once, so a page that
-got ahead is right again within one keepalive. `/log` says both, once each:
+time between them, the page believes them and steps back once: about five
+seconds after the first such reading during a service, or at the next keepalive
+when frames come only every 15 seconds. `/log` says both, once each:
 `[clock] a reading puts the server 17.0s slow of this display; set aside …` and
 `[clock] stepped back to follow the server: …`. A reply whose round trip took
 more than two seconds is not trusted to set the clock forward.

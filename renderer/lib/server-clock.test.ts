@@ -478,7 +478,7 @@ describe("ServerClock — a display that is ahead of the server", () => {
     assert.equal(w.logs.filter((l) => /stepped back to follow the server: 6 readings over 5\.0s put it 17\.0s slow of this display/.test(l)).length, 1, JSON.stringify(w.logs));
   });
 
-  test("outside a service, one keepalive is enough", () => {
+  test("outside a service, the second keepalive after the lead is enough", () => {
     const w = ahead17();
     for (let i = 0; i < 2; i++) {
       w.advance(15_000);

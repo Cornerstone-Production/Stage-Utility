@@ -14,9 +14,11 @@
 //  3. Readings that keep putting the server more than SERVER_CLOCK_STALE_MS
 //     behind the display, arriving over at least SERVER_CLOCK_CONFIRM_MS with
 //     none on time between them, are believed. The display steps back to the
-//     best of them at once. That is the one reversal it makes, and it lands
-//     SERVER_CLOCK_CONFIRM_MS after the first of them (one keepalive, outside a
-//     service), whatever the size of the lead.
+//     best of them at once. That is the one reversal it makes. It lands on the
+//     first contradicting reading at least SERVER_CLOCK_CONFIRM_MS after the
+//     first one, whatever the size of the lead: about five seconds at one
+//     reading a second, and the next keepalive when readings come only every
+//     15 s.
 //  4. A reading SERVER_CLOCK_STEP_MS or more ahead of the display lands at once.
 //
 // The rest of this header is why each of those holds.
@@ -69,8 +71,10 @@
 // nothing visibly jumps; a large FORWARD one is applied immediately, because
 // easing a genuine clock step at a rate that never reverses would leave the
 // display visibly wrong for as long as the error itself. A BACKWARD correction
-// is never applied at once and never moves the clock more than a second: the
-// displayed time on a stage is allowed to pause and is not allowed to reverse.
+// from one reading is never applied at once and never moves the clock more than
+// a second: the displayed time on a stage pauses rather than reverses. The one
+// exception is a lead that readings keep confirming (item 3 above), which is
+// stepped back once.
 
 import { useEffect, useRef, useState } from "react";
 
@@ -123,9 +127,11 @@ export const SERVER_CLOCK_SLEW_MS = 1_000;
  * one-second frames: a stage clock that counts up for a minute and then jumps
  * back a minute, which is the failure that matters on a wall.
  *
- * So a backward correction is never stepped. It is eased like any other, and the
- * movement is clamped to this, which equals SERVER_CLOCK_SLEW_MS — so the
- * displayed rate stays at or above 0 and the clock pauses rather than reverses.
+ * So a backward correction from one reading is never stepped. It is eased like
+ * any other, and the movement is clamped to this, which equals
+ * SERVER_CLOCK_SLEW_MS — so the displayed rate stays at or above 0 and the clock
+ * pauses rather than reverses. Readings that keep confirming a lead are stepped
+ * back to instead: see SERVER_CLOCK_CONFIRM_MS.
  * A genuine backward change to the server's clock is followed at this much per
  * sample: on the polling transport that is 1 s every 2 s, and the clamp says so
  * on `/log` the first time it engages, so a large one is visible rather than
@@ -503,9 +509,10 @@ export class ServerClock {
       return "step";
     }
 
-    // BACKWARD, at any size, is never stepped and never moves further than
+    // BACKWARD, at any size, is never stepped here and never moves further than
     // SERVER_CLOCK_MAX_BACKWARD_MS at once: the displayed clock pauses instead of
-    // ticking backwards. See that constant for the panel this is about.
+    // ticking backwards. See that constant for the panel this is about; a
+    // confirmed lead is stepped back in doubt(), not here.
     let move = diff;
     if (diff < -SERVER_CLOCK_MAX_BACKWARD_MS) {
       move = -SERVER_CLOCK_MAX_BACKWARD_MS;
