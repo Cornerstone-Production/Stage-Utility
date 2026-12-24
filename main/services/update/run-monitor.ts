@@ -14,10 +14,14 @@ import { getUserDataPath } from "../app-paths.js";
 import { parseJson } from "../parse-json.js";
 import { plural } from "../plural.js";
 import { replyText } from "../reply-error.js";
-import { scrubError } from "../scrub.js";
+import { scrubError, withoutSeveredFirstLine } from "../scrub.js";
 import { armTimeout, clearedInterval } from "../timers.js";
 import { logUpdateEvent } from "../update-log.js";
 import { updateNoticesStore, type JustUpdated } from "../update-notices-store.js";
+
+/** How much of a run's log the update scripts keep in its result (update.sh and
+ *  update.ps1 cut it to the last 4000 characters). */
+export const RESULT_LOG_TAIL = 4000;
 
 /** No progress file change, no log growth, no result, for this long → marked
  *  stalled: the UI leaves "updating" and the log says so. Nothing is killed. */
@@ -154,9 +158,36 @@ export class RunMonitor {
    *  switch, which records none, must not take back). 0 for an adopted script,
    *  whose notice an earlier run of the server recorded. */
   private noticeSince = 0;
+  /** The script being watched was adopted at boot, not spawned by this process. */
+  private adoptedRun = false;
+  /** The release this run installs, for its log lines; null when it pins none, or for an adopted script. */
+  private target: string | null = null;
 
   private resultFile(): string {
     return path.join(getUserDataPath(), "update-result.json");
+  }
+
+  private previousResultFile(): string {
+    return `${this.resultFile()}.prev`;
+  }
+
+  /** A launch that threw after prepare() and before its spawn: the last result goes
+   *  back where it was, so the last failure keeps its reason. Returns what failed. */
+  abandon(): string | null {
+    this.watchdog.end();
+    if (fs.existsSync(this.resultFile())) return null;
+    try {
+      fs.renameSync(this.previousResultFile(), this.resultFile());
+      return null;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      return `the last update's result could not be put back: ${scrubError(err)}`;
+    }
+  }
+
+  /** Whether the script the last apply spawned (or one adopted at boot) still runs. */
+  running(): boolean {
+    return this.applyChildAlive();
   }
 
   private progressFile(): string {
@@ -179,13 +210,24 @@ export class RunMonitor {
    *  Every client gets it in the status, so each field is taken only as its own type, and
    *  the log (git's and npm's output, which name files on the server) as a reply may carry it. */
   readResult(): UpdateStatus["lastResult"] {
+    return this.readResultFile(this.resultFile());
+  }
+
+  /** The result the latest run moved aside before it started (prepare). */
+  readPreviousResult(): UpdateStatus["lastResult"] {
+    return this.readResultFile(this.previousResultFile());
+  }
+
+  private readResultFile(file: string): UpdateStatus["lastResult"] {
     try {
-      const r: unknown = JSON.parse(readPowerShellText(this.resultFile()));
+      const r: unknown = JSON.parse(readPowerShellText(file));
       if (!isRecord(r) || typeof r.ok !== "boolean") return null;
       return {
         ok: r.ok,
         finishedAt: typeof r.finishedAt === "string" ? r.finishedAt : "",
-        log: typeof r.log === "string" ? replyText(r.log) : null,
+        // A tail the script cut (it keeps the last RESULT_LOG_TAIL characters) can begin
+        // inside a URL's userinfo: its first partial line is not served.
+        log: typeof r.log === "string" ? replyText(withoutSeveredFirstLine(r.log, r.log.length >= RESULT_LOG_TAIL)) : null,
         ...(r.ok && r.unchanged === true ? { unchanged: true } : {}),
       };
     } catch {
@@ -204,10 +246,23 @@ export class RunMonitor {
     }
   }
 
-  /** Before a spawn: the files the script reports through, and the env keys
-   *  that name them. Stale progress, result and live log are cleared, so the
-   *  poller only reacts to this run. */
-  prepare(): Record<string, string> {
+  /**
+   * Before a spawn: the files the script reports through, and the env keys that
+   * name them. Stale progress and live log are cleared, so the poller only reacts
+   * to this run.
+   *
+   * The last result is moved aside (update-result.json.prev), never deleted, and
+   * before the spawn, so that any result there afterwards is this run's: a script
+   * that reports before the server follows it keeps its verdict. A move that fails
+   * throws, and nothing is started: an older result left in place could be read as
+   * this run's. A launch that throws after this puts it back (abandon). Whether the
+   * release is held does not hang on this file: it is derived from the attempt
+   * record (Updater.failedUpdate), so a result that is lost cannot read as "nothing
+   * failed".
+   */
+  prepare(target: string | null): Record<string, string> {
+    this.target = target;
+    this.adoptedRun = false;
     this.applyStartedAt = Date.now();
     this.watchdog.touch(this.applyStartedAt);
     this.stallMark = null;
@@ -217,12 +272,14 @@ export class RunMonitor {
     this.heldNotice = null;
     this.noticeSince = this.applyStartedAt;
     try {
-      fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
-    } catch {
-      /* best-effort */
+      fs.renameSync(this.resultFile(), this.previousResultFile());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new Error(`Could not move the last update's result aside, so this update was not started: ${scrubError(err)}`, { cause: err });
+      }
     }
     try {
-      fs.rmSync(this.resultFile(), { force: true });
+      fs.writeFileSync(this.progressFile(), JSON.stringify({ step: "pull", at: new Date().toISOString() }));
     } catch {
       /* best-effort */
     }
@@ -288,7 +345,10 @@ export class RunMonitor {
         return;
       }
       const result = this.readResult();
-      if (result && isThisRunsResult(result.finishedAt, this.applyStartedAt) && result.finishedAt !== this.stallMark) {
+      // A run this process spawned moved the last result aside first (prepare), so any
+      // result there is its own whatever the clock says; one adopted at boot is judged by time.
+      const mine = result && (this.adoptedRun ? isThisRunsResult(result.finishedAt, this.applyStartedAt) : true);
+      if (result && mine && result.finishedAt !== this.stallMark) {
         this.drainLiveLog();
         if (markedStalled) logUpdateEvent(`the update marked stalled finished after all (${result.ok ? "ok" : "failed"})`);
         if (result.ok && result.unchanged) {
@@ -313,7 +373,7 @@ export class RunMonitor {
           }
         } else {
           // Failed apply — server lives on. Drop back to idle and show why.
-          logUpdateEvent(`update FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
+          logUpdateEvent(`update${this.target ? ` to ${this.target}` : ""} FAILED — server left running on the current version${result.log ? ` (see update.log)` : ""}`);
           this.withdrawNotice("a failed update", false);
           this.host.set("idle", null);
           this.stopProgressPolling();
@@ -496,6 +556,8 @@ export class RunMonitor {
     const now = Date.now();
     this.applyStartedAt = now;
     this.noticeSince = 0;
+    this.target = null;
+    this.adoptedRun = true;
     this.stallMark = null;
     this.stopSent = false;
     this.lastStep = this.readProgressStep();

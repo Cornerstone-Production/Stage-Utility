@@ -166,17 +166,59 @@ signed release with its own update script, unchecked, as it always has.
 
 The release workflow pushes a tag first and publishes its GitHub release (the notes
 and the signed helper and kiosk assets) last, so a tag can exist for a while without
-one. A checkout waits: it takes a tag only once its release is published, and the
-tagged commits show as waiting to be released until then. The wait applies to a tag
-newer than the newest published release on the track, so a fork that has never
-published a release, or a tag older than the first page of the releases list, is never
-held. When the releases cannot be read (offline, rate limited) nothing is held, so a
-checkout can then take a tag whose release is still being built. Nor is a tag held
-when no published release is among the checkout's tags, since nothing older would be
-left to update to. The
-`[updater]` log says `v1.28.0 is tagged but its release is not published yet; waiting
-for it` once per tag, and `could not read the published releases; choosing among all
-tags` once per outage. Every GitHub API read refuses a redirect and stops reading an
+one, and a release run that cannot sign publishes nothing. A checkout offers a tag
+only once the releases list (its first page, and the latest stable release) names it
+as published, and the tagged commits show as waiting to be released until then; a
+track the list names no release for offers nothing. The list's one page holds the 30
+newest releases, which on a side track can all be another track's, so the newest tag
+on the track, when it is newer than what runs and the page does not name it, is looked
+up by its tag (`releases/tags/<tag>`): one request per check, for that tag alone,
+under the same timeout and with no redirect followed. A release found there is
+offered. With none, Settings → Advanced → Updates says `Nothing to install yet` and
+`v1.28.0 is tagged but GitHub lists no published release for it yet; nothing to
+install.`, never `Up to date`, and the `[updater]` log says `v1.28.0 is tagged but its
+release is not published yet; waiting for it` once per tag.
+
+**When a check cannot be completed** (the fetch of the tags or their listing fails, GitHub's releases
+list or the lookup of one release by its tag cannot be read, or the check fails
+otherwise), Settings → Advanced → Updates says `Can't check for updates` and `Updates
+can't be checked right now:` with why, then `The last complete check was <time>.` (`No
+check has completed since the server started.` when none has):
+
+| What happened | The panel says |
+|---|---|
+| GitHub: no answer within 15 seconds, or no connection | `GitHub did not answer.` |
+| GitHub: an error status | `GitHub answered with an error (503).`, the status code alone |
+| GitHub: a rate limit (a 403 saying the hourly quota is used up, a 403 with `Retry-After`, GitHub's secondary rate limit, or a 429) | `GitHub is limiting requests from this network; it will be tried again.` |
+| GitHub: an answer that is not what was asked for (does not parse, is over 4 MB, redirects) | `GitHub's answer could not be read.` |
+| The `git fetch` of the track's tags | `the release tags could not be fetched.` |
+| Listing the track's tags in the checkout | `the release tags could not be read.` |
+| Anything else the check threw | `the update check failed.` |
+
+Whether updates could be checked is decided once per check, after every read in it,
+so a list that reads while the lookup of one release keeps failing is one state, not
+two. Nothing new is offered, and the schedule applies nothing, not even a release
+confirmed before: it reads that one fact (`checkIncomplete`) and nothing else. What was
+confirmed stays offered, and **Update now** installs it, its signed manifest checked
+as always. What was confirmed is kept in memory, so after a restart during an outage
+nothing is offered until a check completes, except the release a failed update left
+the checkout on, which **Try again** still offers ([After an update
+fails](#after-an-update-fails)). `[updater]` says `cannot check for updates: <what> — <why>`
+when checks stop completing, `<what>` being one of `GitHub's releases could not be
+read; nothing new is offered until they can`, `the release tags could not be fetched;
+nothing new is offered until they can`, `the release tags could not be read; nothing
+new is offered until they can` and `the update check failed; nothing new is offered
+until one completes`, and `updates can be checked
+again; checking for updates as usual` when one does, once each, whatever the number of
+checks between. A packaged install reads the same list and follows the same rule: it
+keeps the release it last confirmed on offer, and its schedule waits.
+
+**Switch track** is the operator's choice and is not held: while the list cannot be
+read it pins the newest tag on the chosen track, as it always has, says `could not read
+the published releases; choosing among all tags` once per outage, and still checks
+that release's signed manifest before anything moves.
+
+Every GitHub API read refuses a redirect and stops reading an
 answer over 4 MB; either fails that read with why (`GitHub answered <url> with a
 redirect, which is refused`, `GitHub's answer for <url> is over 4 MB; not read`) on the
 `[updater]` line of whatever asked.
@@ -265,6 +307,139 @@ memory, so nothing breaks until it restarts. Before restarting it, finish the up
 by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
 npm run build`, then restart from Settings → Advanced → Updates.
 
+### After an update fails
+
+The update script moves the checkout to the release before it installs and builds, so
+a run that fails at `npm ci` or the build leaves the checkout on the new release under
+a server still running the old one. On a git checkout, Settings → Advanced → Updates
+reports what the server runs, the version it started with, rather than what the
+checkout now names: `Running v1.31.0`, the release that failed still offered, and
+`The update to v1.32.0 failed (<time>); still running v1.31.0.` with the last line of
+the run's output. The notice stays until an update succeeds or the operator dismisses
+it, and survives a restart: the release is recorded in `update-notices.json` in the
+data dir as the update starts, and the verdict is in `update-result.json`. A server
+restarted onto the half-installed release runs that release's code from source while
+the pages are still the last finished build's (`build/.built-rev`, which the update
+script writes only once the install and build both succeed, does not name the commit
+it runs). The panel then says `v1.32.0 did not finish installing` and `The server
+restarted on v1.32.0 but its build did not finish, so these pages are still
+v1.31.0's. Try again to finish the update.`, which Dismiss does not hide, and offers
+**Try again**. A Try again that fails again, after a restart or not, keeps naming the
+release the first attempt started from, until one succeeds. A `build/.built-rev` that
+cannot be read (permissions, a directory in its place) cannot tell whether the build
+finished: the check stands, and when the server runs a release whose update failed the
+panel says `The server restarted on v1.32.0 but its build record could not be read, so
+these pages may still be v1.31.0's. Try again to rebuild.` `[updater]` says `could not
+read the record of the last finished build (build/.built-rev): <why>; no half-finished
+update is reported` once.
+
+**Try again**, which **Update now** becomes for the release that failed, runs that
+release again (`[updater] trying v1.32.0 again by hand; it failed at <time>`). It is
+checked as the first attempt was: the tag is fetched and its signed manifest verified
+before anything is installed, and the install and build run in full, since a failed
+run leaves no `build/.built-rev` ([When the reinstall and rebuild are
+skipped](#when-the-reinstall-and-rebuild-are-skipped)). A second failure is reported
+the same way and the release stays offered.
+
+Whether a release is held does not depend on the run's result file: it is derived from
+the record of the attempt, written before anything starts. An attempt with no result
+of its own, no update script running and no finished install of its release (the
+server or the machine stopped before the script reported: a power cut, a kill, a
+stall mark that could not be written) is an update that did not finish: the panel
+says `The update to v1.32.0 did not finish (started <time>); still running v1.31.0.`,
+the schedule does not apply it, and **Try again** is offered. A release that did
+install and lost only its result (running it, built in full) is not shown as failed.
+Before a run starts, the last result is moved aside to `update-result.json.prev`, not
+deleted, so any result there afterwards is that run's; a launch that fails before its
+script starts puts it back. A result that cannot be moved aside stops the run before
+anything starts (`Could not move the last update's result aside, so this update was not
+started: <why>`). One that cannot be put back is said on `[updater] the last update's
+result could not be put back: <why>`, and a record of the attempt that cannot be put
+back either is added to the reply (`<why the launch failed> The record of the last
+update could not be put back either: <why>`); the release stays held either way. A
+script that started and then could not be followed is still running against its
+record, so nothing is put back: `The update started but could not be followed: <why>`.
+A run that names no release (a track switch whose tags could not be read) leaves the
+record of the last attempt alone, so the failure before it keeps its name and its
+hold.
+
+Which release an update installs is recorded in `update-notices.json` before it
+starts. While that file cannot be read, or written (a read-only or full data folder),
+**Update now** and **Try again** are refused, and the schedule applies nothing: a run
+that went ahead unrecorded is one whose failure nothing would hold once the file reads
+again. The refusal's reply, the Updates card (in every mode) and `[updater]` all give
+the same sentence, naming the file and the OS error:
+
+- `Updates cannot start: update-notices.json in the data folder cannot be read (EACCES: permission denied). Fix that, then restart the server, and updates start again.`
+- `Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be.`
+
+The error is the OS's code and short text (`EACCES: permission denied`, `ENOSPC: no
+space left on device`, `EROFS: read-only file system`), never a path. `[updater]` says
+it once per change, however often it is pressed, and `update-notices.json can be read
+and written again; updates start as usual` once it can. A file that could not be read
+needs a restart once fixed: the server refuses every save to it until then, so nothing
+is written over it from what it served in its place. Whether the folder takes a write
+is checked at every update check and every press; a write that fails for a reason that
+check cannot see (a full disk) is tried again at the next press.
+
+The automatic update does not apply a release whose update failed, so a build that
+fails every time is not rebuilt at every scheduled hour. The first scheduled hour that
+would have applied it says `[updater] not retrying v1.32.0 automatically, it failed at
+<time>; Try again in Settings`, once per failure. A newer release is a different
+version and follows the schedule as usual. Dismissing the notice changes neither. A
+release whose update failed before the move (the fetch offline, a signature refused)
+is held the same way, until someone tries it again or a newer one is out. Homebrew and
+one-line installs record no release this way, and their schedule retries a failed
+update as before.
+
+#### When automatic updates wait
+
+On a git checkout the schedule applies a release only when it can read that the
+release has not failed or been left unfinished here. Whatever it cannot read holds it:
+nothing is applied, **Update now** and **Try again** still work, and under the
+schedule the Updates card says why in one sentence. `[updater]` says the same sentence
+once per change, as `auto-update waits: <sentence>` (a release that failed has its own
+line, above).
+
+| What it cannot read | The sentence | What clears it |
+|---|---|---|
+| The release on offer was tried here and did not install | `Automatic updates will not apply v1.32.0 again: it did not install here. Try again installs it; a newer release is applied as usual.` | Try again succeeding, or a newer release |
+| The release installed here and waits for its restart | `Automatic updates wait: v1.32.0 is installed and waits for a restart.` | The restart |
+| The last check could not be completed | `Automatic updates wait until a check completes.` | A check that completes |
+| `update-notices.json` was found corrupt and set aside | `Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them.` | The next update started here that names a release; a restart does not |
+| `update-notices.json` is missing, and a copy of it set aside as corrupt (`update-notices.json.corrupt-*`) is beside it | `Automatic updates wait: update-notices.json is missing and only a copy set aside as corrupt is left beside it, so past updates here are not known. The next update you start here resumes them.` | The next update started here that names a release |
+| `update-notices.json` cannot be read, or written | `Updates cannot start: update-notices.json in the data folder cannot be read (<error>). …` (above) | Fixing it (and, for a read, restarting); Update now and Try again are refused until then |
+| A failed result names no release (its record was deleted) | `Automatic updates wait: the last update's result names no release. The next update you start here resumes them.` | The next update started here |
+| Whether the last build finished (`git rev-parse HEAD`, or `build/.built-rev` unreadable) | `Automatic updates wait: whether the last build finished cannot be read. They resume once it can; an update you start here writes that record again when its install and build finish.` | A check that can read it |
+
+The schedule decides on the status its hourly check read, then announces the release
+and looks at the checkout before it starts. A scheduled run asks the hold again after
+the last of those steps, and is not applied if anything now holds it or the release on
+offer changed: `[updater] The scheduled update to v1.32.0 was not applied: <sentence>`.
+A record of past updates that is missing while a copy of it set aside as corrupt lies
+beside it is no fresh install (the copy was set aside and its "lost" mark could not be
+written, a full disk say): the schedule waits until an update started here records a
+release, and `[updater]` says so once. The mark is written into the record at the first
+write that lands, so a record written again meanwhile (the announcement of a release,
+What's new) keeps it, through a restart too. A record on disk beside an old corrupt copy
+is not held. An install folder with no `.git` is never asked
+git whether it is a checkout, so a packaged install updates whatever its git does.
+
+A restart onto a release whose build did not finish runs its code, but has not
+installed it: the release stays held until a build of it finishes. A HEAD that git
+cannot name is said once, `[updater] could not read which commit the checkout is on
+(git rev-parse HEAD): <why>; whether its build finished is not known`. The build record
+is read before anything on the network, so a server started offline still knows
+whether the release it runs finished building, and an installed release is never shown
+as failed for want of a check, and knows the track it follows, so **Update now** and
+**Try again** still start and the update says why it could not reach the remote. A
+checkout git cannot answer for at all (`git rev-parse --show-toplevel` failing for any
+reason but "not a git repository") is not read as a packaged install: the check is not
+completed, and an update is refused with `Could not tell whether this install is a git
+checkout (git rev-parse --show-toplevel): <why>`. An install with no record and no
+result at all has nothing that failed here, and the schedule applies as usual; a record
+and a result both deleted by hand read the same way, as a fresh install.
+
 ### Automatic updates
 
 Settings → Advanced → Updates can install a new release on its own: **Install**
@@ -279,7 +454,9 @@ reports nothing live. A scheduled hour that falls in a window, or that a service
 is still under way at, leaves the update owed: it applies at the first hourly check
 with neither, rather than waiting a week for a schedule that may fall in a window
 every time (*Sunday 03:00* with a Thursday rehearsal) or losing the slot a service
-ran over. The log says when it becomes owed, again if what holds it changes, and
+ran over. A release whose update failed is never applied on its own ([After an update
+fails](#after-an-update-fails)), and nothing is applied while a check cannot be completed
+([A release must be signed](#a-release-must-be-signed)). The log says when it becomes owed, again if what holds it changes, and
 when it applies late, and the Updates card says, under the schedule, when
 the first scheduled time in the coming seven days (civil days in the app time zone) falls inside a window and when that window closes. An owed
 update is dropped when updates go manual, when the day or hour changes (the new
@@ -463,7 +640,15 @@ state — it can't get stuck on the last-seen step. Two independent signals then
 reload the page onto the new assets (guarded so only one fires):
 
 - `server:hello` carrying a new code version, and
-- `update:status` returning to a non-`updating` phase with no error.
+- `update:status` returning to a non-`updating` phase with no error and a
+  result that did not fail. A failed run clears the wait instead, and the panel
+  shows the failure.
+
+A page that started no update, or whose run was marked stalled and finished after
+all, is not reloaded under the operator. When the server's version differs from
+the one the page was served by, it shows `This page is from an earlier version of
+the server. Reload to use the version now running.` with a **Reload** button, once,
+until it is reloaded. Displays reload themselves.
 
 ## The /log page
 
@@ -690,7 +875,7 @@ a path or a credential. If you see one, report it.
 | `[tsl]` | Connection state to a Ross multiviewer over TSL UMD, and an unreachable one once per outage ([Connection outages](#connection-outages)): [Ross MultiViewer](../integrations/ross-tsl.md); browser-side, TSL feeds that could not be saved |
 | `[ui]` | Browser-side: a page or screen crashing while it drew, with the error and the names of the components it was in, never their props or state. Not sent from the public ServiceCue page, which has no log |
 | `[update-log]` | `update.log` not taking a write: the cause, once per outage, and a recovery line. The line is on `/log` already and is not kept for a retry, so the last update's activity may be missing after the restart: [Diagnosing a failed (or slow) update](#diagnosing-a-failed-or-slow-update) |
-| `[updater]` | The update flow described above, including a one-line install's installer download that failed or came back empty (`could not download the installer from <url>: <error>`), a stalled update marked, then stopped at the 60-minute hard ceiling, a stop that did not take (`could not stop the update script …`), and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch, restart or config restore refused while a service is under way (`<action> refused while a service is under way (<reasons>): the update lock holds it; answered 409 with the reasons`), and one let through by override, in one line naming the reasons and any recorders with a record open (`… let through while a service is under way (…): the update lock was overridden, as asked; record open: SPL`); an update, restart, restore, update script's restart or scheduled auto-update that the lock lets through while a recorder still holds a record open, once for that action, naming the recorders (`<action> let through with a record still open (SPL, attendance, service history): the update lock does not hold it: …`), where "let through" is only the lock's answer, so a request the route then refuses for its own input, such as a bad config bundle, still has the line; a tag held back until its release is published, and the releases being unreadable so none is; an after-update notice that named a different version from the one running (an update that did not finish, or one a later update replaced), dropped so the dialog is not shown (`a notice for v<x> was discarded because the server is running v<y>`; a notice with no version is never discarded); a checkout newer than the latest release (`this install is newer than v<version>, the latest release on <track>; it will update at the next one`, once per release) and a run that finished with nothing to install ([A release must be signed](#a-release-must-be-signed)), with the "just updated" notice of such a run that could not be taken back (`could not take back the update notice of a run that installed nothing: <why>`); the newest release on a track that could not be worked out, which a git checkout's update script then refuses (`could not resolve the newest release on <track>, so none is pinned — <why>`); What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
+| `[updater]` | The update flow described above, including a failed update naming its release (`update to v<version> FAILED — server left running on the current version`), an operator's Try again (`trying v<version> again by hand; it failed at <time>`), an update record that cannot be read or written (`Updates cannot start: update-notices.json in the data folder cannot be read (<error>). …`, once per change, and `update-notices.json can be read and written again; updates start as usual`) and the schedule declining to retry it (`not retrying v<version> automatically, it failed at <time>; Try again in Settings`, once per failure: [After an update fails](#after-an-update-fails)), anything else holding the schedule (`auto-update waits: <sentence>`, once per change: [When automatic updates wait](#when-automatic-updates-wait); a record lost with only its corrupt copy left is said by the updater itself, once, as `Automatic updates wait: update-notices.json is missing and only a copy set aside as corrupt is left beside it, …`), a scheduled run that its second look refused (`The scheduled update to v<version> was not applied: <sentence>`), the update and build records unreadable at start (`could not read this install's update and build records at start: <why>`), a HEAD git cannot name (`could not read which commit the checkout is on (git rev-parse HEAD): <why>; whether its build finished is not known`), a last result that could not be put back after a launch failed (`the last update's result could not be put back: <why>`), a one-line install's installer download that failed or came back empty (`could not download the installer from <url>: <error>`), a stalled update marked, then stopped at the 60-minute hard ceiling, a stop that did not take (`could not stop the update script …`), and a new one refused until it exits; on a Homebrew install, the tap's formula version unreadable (`could not read the Homebrew tap's formula version (<why>)`: no release is held back as still building), once per stretch of failures with a reminder if it goes on, and `reads the Homebrew tap's formula version again`; an update, track switch, restart or config restore refused while a service is under way (`<action> refused while a service is under way (<reasons>): the update lock holds it; answered 409 with the reasons`), and one let through by override, in one line naming the reasons and any recorders with a record open (`… let through while a service is under way (…): the update lock was overridden, as asked; record open: SPL`); an update, restart, restore, update script's restart or scheduled auto-update that the lock lets through while a recorder still holds a record open, once for that action, naming the recorders (`<action> let through with a record still open (SPL, attendance, service history): the update lock does not hold it: …`), where "let through" is only the lock's answer, so a request the route then refuses for its own input, such as a bad config bundle, still has the line; a tag held back until its release is published, checks that cannot be completed (`cannot check for updates: <what> — <why>`) and that complete again (`updates can be checked again; checking for updates as usual`), once per change, and a track switch choosing among all tags while it cannot be read; an after-update notice that named a different version from the one running (an update that did not finish, or one a later update replaced), dropped so the dialog is not shown (`a notice for v<x> was discarded because the server is running v<y>`; a notice with no version is never discarded); a checkout newer than the latest release (`this install is newer than v<version>, the latest release on <track>; it will update at the next one`, once per release) and a run that finished with nothing to install ([A release must be signed](#a-release-must-be-signed)), with the "just updated" notice of such a run that could not be taken back (`could not take back the update notice of a run that installed nothing: <why>`); the newest release on a track that could not be worked out, which a git checkout's update script then refuses (`could not resolve the newest release on <track>, so none is pinned — <why>`); What's new failing to read the running release's notes (`could not load the release notes for v<version>: <why>`), or reading them and failing to keep them (`fetched the release notes for v<version> but could not keep them: <why>`); a file `.gitattributes` pins (`-text`) checked out again because, with every CRLF made LF, it was byte for byte the committed file, before the dirty-tree check, and each such file it could not check (`could not check <file> for line ends .gitattributes pins`, with why); and (browser side) the update lock failing to read, and What's new's request for the notes failing (`could not read the release notes for What's new: <why>`); browser-side, the release notice that could not be read or dismissed |
 | `[video-export]` | Exporting video feeds: the count, and whether passwords or relay ports were included: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video-import]` | Importing video feeds: how many were added, replaced, kept, already the same or skipped (with the reason), and whether passwords or relay ports were applied; a failed import whose undo of the passwords cleared for moved feeds failed too: [Moving feeds between servers](../integrations/video-feeds.md#moving-feeds-between-servers) |
 | `[video]` | A `video-feeds.json` feed with no id or source, or an embed or external feed the page cannot build, named with its place and left out of the feeds, kept in the file by every save ([An entry a store cannot use](reliability.md#an-entry-a-store-cannot-use)); relay starts (once per process), exits and restarts, downloads and checksums, port conflicts, a relay left over from the last run, the relay not answering, reconcile and proxy failures, feeds going live, delayed or offline, a pull feed's device not answering the relay's dial or the page's camera check, B-frames detected, a push feed's password rotating, a pull feed's stored password cleared because its address moved to another camera or off an encrypted scheme, or because a new feed landed on the slot of an earlier one, a feed add or edit whose save failed and whose undo failed too (the feed left stored without its password), the MediaMTX archive that cannot be looked for and can be again, a screen struggling with a feed or playing it smoothly again, and a screen lagging on a feed (holding the delay in its own browser) or no longer; browser-side, a Video widget's feed failing on a screen (once per failing streak: the first failure, a reminder at most every 5 minutes, the recovery), a feed falling back to HLS on a screen and back to WebRTC, a feed refused by a screen's own HLS switch and allowed again, a screen's playback stats failing to read and reading again, a browser refusing a Listen tap's sound or its level meter (once per cause), and a widget crashing: [Video feeds](../integrations/video-feeds.md#logging) |

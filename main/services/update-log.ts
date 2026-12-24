@@ -18,7 +18,7 @@ import { getUserDataPath } from "./app-paths.js";
 import { errorMessage } from "./errors.js";
 import { addLogLine } from "./log-buffer.js";
 import { RepeatLog } from "./repeat-log.js";
-import { scrubCause } from "./scrub.js";
+import { scrubCause, withoutSeveredFirstLine } from "./scrub.js";
 import { trimFileToLastBytes } from "./trim-file.js";
 
 const MAX_BYTES = 128 * 1024; // hard cap on the on-disk update log (~128 KB)
@@ -82,7 +82,15 @@ export function initUpdateLog(): void {
   if (!tail.length) return;
   addLogLine("info", "[last-update] ---- recent update activity (persisted across restart) ----");
   let lastT: string | undefined;
-  for (const raw of tail) {
+  // Each run's log follows its header as `tail -c` cut it, so the first line after a
+  // header can begin inside a URL's userinfo: dropped when it does not start whole. The
+  // window's own first line is read the same way, header or not: the header of the run
+  // it belongs to may be just outside the window, and the file is trimmed by bytes.
+  let afterHeader = true;
+  for (const line of tail) {
+    const raw = afterHeader ? withoutSeveredFirstLine(line, true) : line;
+    afterHeader = /\[update\.(?:sh|ps1)\] ==== /.test(line);
+    if (!raw) continue;
     // Lines are "<ISO> <message>" — split the leading timestamp back out so the
     // replayed line keeps its original time rather than "now". A line with none
     // (the update script appends its output's tail as it is) is all message, and
