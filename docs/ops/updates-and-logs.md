@@ -230,6 +230,15 @@ scripts that restart a server this way all ask, and read the answer the same way
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.
 
+To restart it, the script asks the server to stop (`POST /api/update/exit-for-update`,
+on the loopback address, with a token made for this update), so the server leaves
+the way a stop does ([Stopping and restarting](reliability.md#stopping-and-restarting))
+and writes what it holds. The server says `[updater] the update script asked the
+server to stop for its restart; leaving through the way out`, or, for a request it
+refuses, `[updater] refused a request to stop the server for an update: <why>`, where
+why is `it did not come from this machine`, `no update is running`, `its token is
+missing, not this update's, or already used`, or `a restart is held (…)`.
+
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
 is marked **stalled**: the page leaves "updating", the result says the update stopped
 responding, and `[updater]` says `update STALLED at step <step> … still watching it`.
