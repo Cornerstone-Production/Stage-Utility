@@ -12,14 +12,19 @@ import { sampleArchive, type ExitWrite } from "./archive/sample-archive.js";
 import { armTimeout, settles } from "./timers.js";
 import { scrub, scrubError } from "./scrub.js";
 import { setWayOut } from "./update/relaunch.js";
+import { EXIT_BOUND_MS } from "./exit-bound.js";
+
+export { EXIT_BOUND_MS };
 
 /**
- * The longest the way out takes, from its start to the exit. Anything that
- * stops this server and then force-kills it (a supervisor's stop timeout, an
- * update script) waits at least this long first, plus exitForRestart's delay
- * when it goes that way (1.2 s at most). Kept under 20 s, the figure usually
- * given for launchd's default ExitTimeOut (launchd.plist(5) says only that it
- * is system-defined); systemd's default stop timeout is 90 s.
+ * The way out's steps and their bounds. EXIT_BOUND_MS (exit-bound.ts, 15.5 s)
+ * is the longest the whole way out takes, from its start to the exit. Anything
+ * that stops this server and then force-kills it (a supervisor's stop timeout,
+ * an update script) waits at least that long first, plus exitForRestart's
+ * delay when it goes that way (1.2 s at most): the waiters in this repo wait
+ * EXIT_WAIT_SEC (22 s). Kept under 20 s, the figure usually given for launchd's
+ * default ExitTimeOut (launchd.plist(5) says only that it is system-defined);
+ * systemd's default stop timeout is 90 s.
  *
  * Every step has its own bound inside it, so a step that does not finish is
  * named on a log line and the next one runs:
@@ -35,10 +40,8 @@ import { setWayOut } from "./update/relaunch.js";
  *    a disk that hangs rather than refusing it hangs as the archive's own
  *    writes did, which a process cannot exit past anyway.
  *
- * shutdown.test.ts holds the steps' bounds inside this.
+ * shutdown.test.ts holds the steps' bounds inside EXIT_BOUND_MS.
  */
-export const EXIT_BOUND_MS = 15_500;
-
 export const wayLimits = { stopByMs: 14_000, baptismSaveMs: 1_500 };
 
 /** What the way out did, for its caller to exit on. */

@@ -5,6 +5,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { spawnSync } from "node:child_process";
+
 import {
   CRASH_LOOP_UPTIME_SEC,
   CRASH_STREAK_GAP_MS,
@@ -20,6 +22,9 @@ import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
 import { FORMULA } from "./homebrew-strategy.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { launchctlStub } from "../fixtures/launchctl-stub.js";
+import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../exit-bound.js";
+import { killIfStillOurs, ownProcess, pidOrThrow } from "../fixtures/own-process.js";
 
 // exitForRestart's way out reaches the baptism timer's store.
 tempDataDir("relaunch-");
@@ -50,7 +55,7 @@ describe("the plan prepareRelaunch makes", () => {
     // Every kick target, extracted — not substring absence, which "-beta"
     // containing "stage-utility" would satisfy under any quoting change.
     const targets = [...p.args.join(" ").matchAll(/-p "[^"]*\/([^"]+)"/g)].map((m) => m[1]);
-    assert.equal(targets.length, 2, "exactly the gui and system domains");
+    assert.equal(targets.length, 4, "exactly the gui and system domains, once the process has exited and once past the bound");
     for (const t of targets) assert.equal(t, `homebrew.mxcl.${FORMULA.beta}`);
   });
 
@@ -63,7 +68,7 @@ describe("the plan prepareRelaunch makes", () => {
     for (const label of KNOWN_DAEMON_LABELS) {
       const p = planFor("tarball", "/usr/local/stage-utility/current", "darwin", label);
       const targets = [...p!.args.join(" ").matchAll(/-p "[^"]*\/([^"]+)"/g)].map((m) => m[1]);
-      assert.equal(targets.length, 2, "exactly the gui and system domains");
+      assert.equal(targets.length, 4, "exactly the gui and system domains, in each branch");
       for (const t of targets) assert.equal(t, label);
     }
   });
@@ -72,20 +77,18 @@ describe("the plan prepareRelaunch makes", () => {
     assert.equal(planFor("tarball", "/usr/local/stage-utility/current", "darwin", null), null);
   });
 
-  it("demands the spawn WITHOUT killing: -p only, both domains, never fatal", () => {
+  it("kicks WITHOUT killing once the process has gone, and with -k only past the bound: both domains, never fatal", () => {
     // -p is "start if not running": if KeepAlive already relaunched the server
     // (a box where launchd did not park it), the healthy successor is left
-    // alone. -k here would kill it mid-boot and start a third instance.
+    // alone. -k there would kill it mid-boot and start a third instance. Past
+    // the bound the process has not exited, and -k is what ends it.
     const s = planFor("homebrew", BETA_KEG, "darwin", null)!.args.join(" ");
-    assert.match(s, /kickstart -p "gui\/\$\(id -u\)\//, "gui domain for brew services as a user");
-    assert.match(s, /kickstart -p "system\//, "system domain for a root daemon");
-    assert.ok(!s.includes("-k"), "must not kill a successor KeepAlive already started");
-    assert.ok(s.trimEnd().endsWith("|| true"), "a failed kickstart must not become a crash");
-  });
-
-  it("sleeps past our own exit before kicking", () => {
-    const script = planFor("tarball", "/usr/local/stage-utility/current", "darwin", DAEMON_LABEL)!.args.at(-1)!;
-    assert.match(script, /^sleep [0-9]/);
+    const [waited, forced] = [s.slice(s.indexOf("else waited=")), s.slice(0, s.indexOf("else waited="))];
+    assert.match(waited, /kickstart -p "gui\/\$\(id -u\)\//, "gui domain for brew services as a user");
+    assert.match(waited, /kickstart -p "system\//, "system domain for a root daemon");
+    assert.ok(!waited.includes("-k"), "must not kill a successor KeepAlive already started");
+    assert.match(forced, /kickstart -k -p "gui\/\$\(id -u\)\/[^"]+" 2>\/dev\/null \|\| launchctl kickstart -k -p "system\/[^"]+" 2>\/dev\/null \|\| true/);
+    assert.ok(waited.trimEnd().endsWith("|| true; fi"), "a failed kickstart must not become a crash");
   });
 
   it("plans nothing where the service manager already relaunches reliably", () => {
@@ -198,7 +201,6 @@ describe("scheduleRelaunch: the real exit path, with launchd and the spawn faked
     assert.equal(r.spawned.length, 1, "must spawn exactly one helper");
     assert.equal(r.spawned[0].command, "bash");
     const script = r.spawned[0].args.at(-1)!;
-    assert.match(script, /^sleep [0-9]/);
     assert.ok(script.includes(`/${LEGACY_DAEMON_LABELS[0]}"`), script);
     assert.ok(!script.includes(DAEMON_LABEL), "must not also kick the new label");
     assert.equal(r.unrefs, 1, "the helper must be detached from our exit");
@@ -342,9 +344,9 @@ describe("a crash loop at boot backs off", () => {
     const first = crash(1, T0);
     const second = crash(1, T0 + 10_000);
     const ordinary = crash(0, T0 + 20_000);
-    assert.match(first.spawned[0] ?? "", /^sleep 2; /);
-    assert.match(second.spawned[0] ?? "", /^sleep 4; /, "the second crash in a row waits 4 s");
-    assert.match(ordinary.spawned[0] ?? "", /^sleep 2; /, "a deliberate restart keeps the ordinary pause");
+    assert.equal(pauseOf(first.spawned[0]), 2);
+    assert.equal(pauseOf(second.spawned[0]), 4, "the second crash in a row waits 4 s");
+    assert.equal(pauseOf(ordinary.spawned[0]), 2, "a deliberate restart keeps the ordinary pause");
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual([...first.exited, ...second.exited, ...ordinary.exited], [1, 1, 0], "each exits with its code");
   });
@@ -428,7 +430,7 @@ describe("a crash loop at boot backs off", () => {
     assert.deepEqual(order, ["settle", "settled", "exit 0"]);
   });
 
-  it("the kick's sleep is the step's delay", () => {
+  it("the kick's pause after the exit is the step's delay", () => {
     const spawned: string[] = [];
     scheduleRelaunch({
       kind: "homebrew",
@@ -443,6 +445,98 @@ describe("a crash loop at boot backs off", () => {
       log: { log: () => {}, error: () => {} },
       kickStep: 3,
     });
-    assert.match(spawned[0] ?? "", /^sleep 16; /);
+    assert.equal(pauseOf(spawned[0]), 16);
+  });
+});
+
+/** The pause a kick script takes between the exit and the kick. */
+function pauseOf(script: string | undefined): number | null {
+  const m = /waited=\$SECONDS; sleep (\d+);/.exec(script ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+// The kick was timed by a clock: `sleep 2; kickstart -p`. A way out that takes
+// longer than that (shutdown.ts allows 15.5 s) was still running when the kick
+// came, `-p` left a running job alone, and the respawn fell to KeepAlive, which
+// launchd can park. These run the real helper (bash, `kill -0`) against a fake
+// server process and a stand-in launchctl: the kick has to come after the
+// process is gone, and a process that never goes is ended, said and bounded.
+describe("the kick waits for the process to exit, not for a clock", { concurrency: true, timeout: 60_000 }, () => {
+  /** A stand-in server: a `sleep` this test started, reparented away so it is reaped when it ends. */
+  const fakeServer = (seconds: number) => {
+    const pid = pidOrThrow(Number(spawnSync("sh", ["-c", `sleep ${seconds} >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim()));
+    return ownProcess(pid);
+  };
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  /** When `pid` was first seen gone, polling every 50 ms. */
+  const goneAt = async (pid: number, ms: number) => {
+    const until = Date.now() + ms;
+    while (alive(pid)) {
+      if (Date.now() > until) throw new Error(`pid ${pid} still running after ${ms} ms`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return Date.now();
+  };
+  const kick = (dir: string, pid: number, waitSec?: number) => {
+    const stub = launchctlStub(dir);
+    const log = path.join(dir, "server.log");
+    scheduleRelaunch({
+      kind: "tarball",
+      appRoot: "/usr/local/stage-utility/current",
+      platform: "darwin",
+      env: stub.env({ ...process.env, XPC_SERVICE_NAME: DAEMON_LABEL }, pid),
+      probe: () => "not-loaded",
+      log: { log: () => {}, error: () => {} },
+      pid,
+      ...(waitSec === undefined ? {} : { waitSec }),
+      logFile: () => log,
+    });
+    return { stub, serverLog: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "") };
+  };
+
+  it("waits past the longest way out a restart takes", () => {
+    assert.ok(EXIT_WAIT_SEC * 1000 > EXIT_BOUND_MS + 1_200, `${EXIT_WAIT_SEC} s is not past the way out (${EXIT_BOUND_MS} ms) plus exitForRestart's longest delay`);
+  });
+
+  it("kicks once, with -p, after a server that takes 5 s to exit is gone", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-waits-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const server = fakeServer(5);
+    t.after(() => void killIfStillOurs(server));
+    const started = Date.now();
+    const { stub, serverLog } = kick(dir, server.pid);
+    const gone = await goneAt(server.pid, 15_000);
+    const [call] = await stub.waitForCalls(1, 15_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const calls = stub.calls();
+    assert.equal(calls.length, 1, `kicked more than once: ${JSON.stringify(calls)}`);
+    assert.equal(call.alive, false, `kicked ${call.at - started} ms after the helper started, while the server was still running`);
+    assert.ok(call.at >= gone + (KICK_DELAYS_SEC[0] - 0.3) * 1000, `kicked ${call.at - gone} ms after the server was gone, not after the ${KICK_DELAYS_SEC[0]} s pause`);
+    assert.equal(call.args, `kickstart -p gui/${process.getuid!()}/${DAEMON_LABEL}`);
+    assert.match(serverLog(), new RegExp(`^\\S+\\tinfo:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) exited within \\d+ s; kickstarting job ${DAEMON_LABEL.replace(/\./g, "\\.")} 2 s later$`, "m"));
+  });
+
+  it("ends a server that never exits, after the bound, and says so in server.log", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-forces-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const server = fakeServer(60);
+    t.after(() => void killIfStillOurs(server));
+    const started = Date.now();
+    const { stub, serverLog } = kick(dir, server.pid, 2);
+    const [call] = await stub.waitForCalls(1, 10_000);
+    assert.equal(call.alive, true);
+    assert.equal(call.args, `kickstart -k -p gui/${process.getuid!()}/${DAEMON_LABEL}`, "a server past the bound is ended with -k");
+    assert.ok(call.at - started >= 1_000 && call.at - started < 4_000, `forced ${call.at - started} ms after the helper started, with a 2 s bound`);
+    assert.match(
+      serverLog(),
+      new RegExp(`^\\S+\\terror:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) was still running 2 s after it began to exit; kickstarting job ${DAEMON_LABEL.replace(/\./g, "\\.")} with -k, which ends it$`, "m"),
+    );
   });
 });

@@ -2,7 +2,8 @@
 //
 // Every restart in this app exits with the code it asks for (0 for a restart,
 // 1 for a crash; shutdown.ts exitAfterWayOut) and relies on a service manager
-// to start it again. On an install we did not set up there is no service
+// to start it again: on launchd, kickstarted by a helper once the process has
+// exited (relaunch.ts). On an install we did not set up there is no service
 // manager, so a config restore applied every file, answered `{ ok: true, restarting: true }`, exited zero, and stopped. The
 // log ended mid-sentence with no error, so it read as a crash. It was not a
 // crash — nothing was watching.
