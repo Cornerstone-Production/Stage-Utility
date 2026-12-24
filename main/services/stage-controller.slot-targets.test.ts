@@ -834,3 +834,151 @@ describe("a write reads back what a screen shows", () => {
   }
 });
 
+
+// Review 10: a board saved while no screen shows it, and a read back that
+// fails after a newer read of the same board has landed.
+describe("a board saved while no screen shows it", () => {
+  const warns: string[] = [];
+  let realWarn: typeof console.warn;
+  beforeEach(() => {
+    warns.length = 0;
+    realWarn = console.warn;
+    console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
+  });
+  afterEach(() => {
+    console.warn = realWarn;
+  });
+  const BX = "rx-board";
+  const VX = "rx-view";
+  const ids = (b: string): string => (ctl.rawSlotsByBoard.get(b) ?? []).map((s) => s.id).join(",") || "empty";
+  /** BX on screen VX, showing plan A's "standing". */
+  async function showBx(): Promise<void> {
+    (ctl as unknown as { boards: Map<string, unknown> }).boards.set(BX, { id: BX, name: "BX", columnWidthIn: null, createdAt: "" });
+    ctl.state = {
+      ...ctl.state,
+      views: [...(ctl.state.views as { id: string }[]).filter((v) => v.id !== VX), { id: VX, name: "X", kind: "slots", ndiSource: null, createdAt: "", surface: "display", boardId: BX }],
+    };
+    await slotsStore.setDefault(BX, TYPE, [slot("standing", "01")]);
+    for (const planId of Object.keys((await slotsStore.allOverrides())[BX] ?? {})) await slotsStore.clearOverride(BX, planId);
+    await ctl.loadAllViewRawSlots(TYPE, PLAN_A);
+    assert.equal(ids(BX), "standing");
+  }
+  function gate(): { p: Promise<void>; go: () => void } {
+    let go!: () => void;
+    const p = new Promise<void>((r) => (go = r));
+    return { p, go };
+  }
+  const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 15));
+
+  // A plan load (R1) reads BX and is held; the screen is pointed away from BX;
+  // BX is saved as "week" while no screen shows it; the screen is pointed back.
+  // R1 read the file before the save, so "standing" may never show again.
+  // reshow-held: R1 lands while the repoint writes views.json, before its
+  // reload looks for BX. repoint-read-held: the repoint's own read of BX is
+  // out when R1 lands, and lands after it.
+  for (const v of ["reshow-ok", "reshow-fails", "reshow-held", "repoint-read-held"] as const) {
+    it(`never shows rows from before the save once shown again (${v})`, async () => {
+      await showBx();
+      const frames: string[] = [];
+      const quiet = ctl.broadcast;
+      ctl.broadcast = () => void frames.push(ids(BX));
+      const real = slotsStore.resolve;
+      const r1Gate = gate();
+      const r3Gate = gate();
+      let phase: "R1" | "none" | "R3" = "R1";
+      (slotsStore as unknown as { resolve: typeof real }).resolve = async (board, type, plan) => {
+        const at = phase; // the phase this read began in
+        const rows = await real.call(slotsStore, board, type, plan);
+        if (at === "R1" && board === BX) await r1Gate.p; // read now, lands later
+        if (at === "R3" && board === BX) {
+          if (v === "reshow-fails") throw new Error("slots.json could not be read");
+          if (v === "repoint-read-held") await r3Gate.p;
+        }
+        return rows;
+      };
+      let afterR1: string | undefined;
+      try {
+        const r1 = ctl.loadAllViewRawSlots(TYPE, PLAN_A).catch(() => {});
+        await tick();
+        phase = "none";
+        await stageController.setViewBoard(VX, null);
+        await stageController.saveBoards([{ boardId: BX, slots: [slot("week", "02")] }]);
+        phase = "R3";
+        const back = stageController.setViewBoard(VX, BX).catch(() => null);
+        if (v === "reshow-ok" || v === "reshow-fails") await back;
+        if (v === "repoint-read-held") await tick(); // its read of BX is out
+        r1Gate.go();
+        await r1;
+        afterR1 = ids(BX);
+        r3Gate.go();
+        await back;
+      } finally {
+        (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+        ctl.broadcast = quiet;
+        (ctl as unknown as { boards: Map<string, unknown> }).boards.delete(BX);
+      }
+      assert.deepEqual((await slotsStore.resolve(BX, TYPE, PLAN_A)).map((s) => s.id), ["week"]);
+      assert.deepEqual({ afterR1, end: ids(BX), frames }, UNSHOWN_SAVE[v]);
+    });
+  }
+
+  it("a board shown again whose read fails says it shows nothing, not that it keeps rows", async () => {
+    await showBx();
+    await stageController.setViewBoard(VX, null);
+    const real = slotsStore.resolve;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = () => Promise.reject(new Error("slots.json could not be read"));
+    let err: unknown = null;
+    try {
+      await stageController.setViewBoard(VX, BX).catch((e: unknown) => (err = e));
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+      (ctl as unknown as { boards: Map<string, unknown> }).boards.delete(BX);
+    }
+    assert.deepEqual((err as { boards?: unknown }).boards, [{ name: "BX", why: "slots.json could not be read", shows: "nothing" }]);
+    assert.deepEqual(
+      warns.filter((l) => l.startsWith("[slots] a board")).map((l) => l.slice(0, l.indexOf(" Error:"))),
+      [`[slots] a board could not be read for the plan followed, so it shows nothing until it is read again: "BX" (${BX}) ${TYPE}:${PLAN_A}`],
+    );
+  });
+
+  // Saves run side by side (only Save all is queued), so a later save's read
+  // back can begin and land while an earlier save's is still out.
+  it("a save's read back that fails after a newer read of the board has landed leaves the newer rows", async () => {
+    const real = slotsStore.resolve;
+    const first = gate();
+    let n = 0;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = async (board, type, plan) => {
+      if (board !== VIEW) return real.call(slotsStore, board, type, plan);
+      if (++n === 1) {
+        await first.p;
+        throw new Error("slots.json could not be read");
+      }
+      return real.call(slotsStore, board, type, plan);
+    };
+    let one: unknown;
+    let two: unknown;
+    try {
+      const s1 = stageController.setViewSlots(VIEW, [slot("first", "01")]);
+      await tick();
+      two = await stageController.setViewSlots(VIEW, [slot("second", "02")]); // its read back lands
+      first.go();
+      one = await s1; // the first save's read back fails now
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+    }
+    assert.equal(n, 2);
+    assert.deepEqual((await slotsStore.resolve(VIEW, TYPE, PLAN_A)).map((s) => s.id), ["second"]);
+    assert.deepEqual((ctl.rawSlotsByBoard.get(VIEW) ?? []).map((s) => s.id), ["second"]);
+    assert.equal((one as { unreadBoards?: unknown }).unreadBoards, undefined, "the newer read covers it: nothing went unread");
+    assert.equal((two as { unreadBoards?: unknown }).unreadBoards, undefined);
+  });
+});
+// BX in memory after R1 lands, at the end, and in every frame sent (the
+// repoint away, the save, the repoint back): "empty" where nothing is held.
+// "standing", read by R1 before the save, is in none of them.
+const UNSHOWN_SAVE: Record<string, { afterR1: string; end: string; frames: string[] }> = {
+  "reshow-ok": { afterR1: "week", end: "week", frames: ["empty", "empty", "week"] },
+  "reshow-fails": { afterR1: "empty", end: "empty", frames: ["empty", "empty"] },
+  "reshow-held": { afterR1: "empty", end: "week", frames: ["empty", "empty", "week"] },
+  "repoint-read-held": { afterR1: "empty", end: "week", frames: ["empty", "empty", "week"] },
+};

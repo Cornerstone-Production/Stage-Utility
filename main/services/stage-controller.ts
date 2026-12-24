@@ -7124,16 +7124,22 @@ export class StageController {
    *
    * `written`: they were just written to disk. Every one a screen shows is
    * read again, whether or not the write changed it, and none other: a board
-   * nothing shows is read when something does (loadShownBoards). Each is
-   * stamped so no read begun before this one puts its old rows back, and if
-   * this read fails it shows the rows the write left for the pair followed
-   * (whileFollowed `saved`). Asked for the pair followed NOW, not when the
-   * write began: the pair can move while it is written.
+   * nothing shows is read when something does (loadShownBoards). Every one,
+   * shown or not, is stamped so no read begun before this one puts its old
+   * rows back (an unshown board can be shown again while such a read is out);
+   * a shown one that cannot be read shows the rows the write left for the
+   * pair followed (whileFollowed `saved`). Asked for the pair followed NOW,
+   * not when the write began: the pair can move while it is written.
    */
   private loadBoards(boardIds: string[], opts: { written?: SlotsWritten } = {}): Promise<boolean> {
     const pair = this.followed();
     const written = opts.written;
     const shown = written ? this.shownBoardIds() : null;
+    for (const id of written ? boardIds : []) {
+      if (shown!.has(id)) continue;
+      this.loadedBy.set(`board:${id}`, ++this.loadsBegun);
+      this.loadedFor.delete(`board:${id}`);
+    }
     const ids = shown ? [...new Set(boardIds)].filter((id) => shown.has(id)) : boardIds;
     if (ids.length === 0) return Promise.resolve(true);
     const saved = written ? new Map(ids.map((id) => [id, written.rowsFor(id, pair.serviceTypeId, pair.planId)])) : undefined;
@@ -7252,7 +7258,7 @@ export class StageController {
     // A board nothing shows any more is not kept.
     if (held) {
       const shown = this.shownBoardIds();
-      for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.rawSlotsByBoard.delete(id);
+      for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.dropBoardRows(id);
     }
     return held;
   }
@@ -7302,7 +7308,15 @@ export class StageController {
     for (const id of shown) {
       if (!this.rawSlotsByBoard.has(id)) await this.loadBoard(id);
     }
-    for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.rawSlotsByBoard.delete(id);
+    for (const id of [...this.rawSlotsByBoard.keys()]) if (!shown.has(id)) this.dropBoardRows(id);
+  }
+
+  /** A board no screen shows any more: its rows leave memory, and with them
+   *  the pair they were read for, so a failed read when it is shown again says
+   *  it shows nothing, not that it keeps rows it no longer holds. */
+  private dropBoardRows(id: string): void {
+    this.rawSlotsByBoard.delete(id);
+    this.loadedFor.delete(`board:${id}`);
   }
 
   /** One board's rows for the pair followed when it is called, the plan's
