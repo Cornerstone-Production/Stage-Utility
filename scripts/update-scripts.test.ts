@@ -1591,7 +1591,7 @@ describe("the scripts ask the server to stop, wait, and only then force it", () 
    * shell becomes `sleep 61` under the same pid, as a number handed to another
    * process would look to the script.
    */
-  function askedServer(dir: string, mode: Mode, token: string): { pid: number; url: string; heard: () => string; end: () => void } {
+  function askedServer(dir: string, mode: Mode, token: string): { pid: number; url: string; heard: () => string; askedAt: () => number; end: () => void } {
     const script = path.join(dir, "server.cjs");
     const heard = path.join(dir, "heard");
     const portFile = path.join(dir, "port");
@@ -1604,6 +1604,7 @@ http.createServer((q, r) => {
   if (q.method !== "POST" || q.url !== "/api/update/exit-for-update") { r.statusCode = 404; return r.end(); }
   const onCommandLine = execFileSync("ps", ["-A", "-o", "command="], { encoding: "utf8" }).includes(token);
   fs.writeFileSync(${JSON.stringify(heard)}, (q.headers["x-stage-update-token"] === token ? "token" : "no token") + (onCommandLine ? ", on a command line" : ""));
+  fs.writeFileSync(${JSON.stringify(heard + ".at")}, String(Date.now()));
   r.setHeader("content-type", "application/json");
   if (mode === "too old") { r.statusCode = 404; return r.end(); }
   if (mode === "holds") { r.statusCode = 409; return r.end('{"error":"Not stopping for an update: a restart is held (x).","reason":"restart-held"}'); }
@@ -1624,6 +1625,9 @@ http.createServer((q, r) => {
       pid,
       url: `http://127.0.0.1:${port}`,
       heard: () => (fs.existsSync(heard) ? fs.readFileSync(heard, "utf8") : "not asked"),
+      // When the request reached it: the script's own start-up (pwsh takes seconds on a
+      // loaded runner) is not part of any wait.
+      askedAt: () => Number(fs.existsSync(`${heard}.at`) ? fs.readFileSync(`${heard}.at`, "utf8") : NaN),
       // Only this pid, and only while it is the sleep it became.
       end: () => {
         const now = ownProcess(pid);
@@ -1686,9 +1690,9 @@ http.createServer((q, r) => {
           const token = newToken();
           const server = askedServer(dir, mode, token);
           const notes = path.join(dir, "notes");
-          const started = Date.now();
           const out = await run(envFor(server, dir, token), notes);
-          const ms = Date.now() - started;
+          // From the ask to the script's end.
+          const ms = Date.now() - server.askedAt();
           const alivePid = alive(server.pid);
           server.end();
           return { mode, server, out, ms, alivePid, notes: fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim() : "", pending: fs.existsSync(path.join(dir, "pending")) };
@@ -1758,22 +1762,26 @@ http.createServer((q, r) => {
   ] as const) {
     test(`${name}: after the old server has gone, starts the task only when no new server answers`, { skip: unavailable === true ? false : String(unavailable) }, async () => {
       const BOUND = 3;
-      /** A server answering /api/version with its own pid on `port`, `after` seconds from now. */
-      const respawn = (dir: string, port: number, after: number) => {
+      /** A server answering /api/version with its own pid on `port`, `after` seconds from when the
+       *  script starts waiting (it touches `start`), not from now: pwsh's start-up is not the wait. */
+      const respawn = (dir: string, port: number, after: number, start: string) => {
         const script = path.join(dir, "version.cjs");
         fs.writeFileSync(
           script,
           `setTimeout(() => process.exit(0), 30000);
 require("http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ version: "x", pid: process.pid })); }).listen(${port}, "127.0.0.1");`,
         );
-        const pid = Number(spawnSync("sh", ["-c", `sh -c 'sleep ${after}; exec "$0" "$1"' "${process.execPath}" "${script}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim());
+        const pid = Number(
+          spawnSync("sh", ["-c", `sh -c 'i=0; while [ ! -e "$2" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; sleep ${after}; exec "$0" "$1"' "${process.execPath}" "${script}" "${start}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
+        );
         standIns.push(ownProcess(pid));
       };
       const scenario = async (respawnAfter: number | null, taskFails = false) => {
         const dir = fs.mkdtempSync(path.join(SCRATCH, "back-"));
         const url = await nobody();
         const port = Number(url.split(":").pop());
-        if (respawnAfter !== null) respawn(dir, port, respawnAfter);
+        const start = path.join(dir, "waiting");
+        if (respawnAfter !== null) respawn(dir, port, respawnAfter, start);
         const calls = path.join(dir, "task-calls");
         const out = await runAsync(
           "pwsh",
@@ -1782,7 +1790,7 @@ require("http").createServer((q, r) => { r.setHeader("content-type", "applicatio
             "-Command",
             `${fn(file, /^function Confirm-ServerBack\(\[string\]\$TaskName\) \{$/)}\n` +
               `function Start-ScheduledTask { param($TaskName, $ErrorAction) Add-Content -Path '${calls}' -Value $TaskName; if ($env:TASK_FAILS) { throw "The system cannot find the file specified." } }\n` +
-              `$b = Confirm-ServerBack "StageUtility"; "$(if ($b[0]) { 'ok' } else { 'failed' })|$($b[1])"`,
+              `New-Item -ItemType File -Path '${start}' | Out-Null\n$b = Confirm-ServerBack "StageUtility"; "$(if ($b[0]) { 'ok' } else { 'failed' })|$($b[1])"`,
           ],
           { ...process.env, STAGE_UPDATE_SERVER_PID: String(gonePid()), STAGE_UPDATE_SERVER_URL: url, STAGE_UPDATE_COMEBACK_WAIT_SEC: String(BOUND), TASK_FAILS: taskFails ? "1" : "" },
         );
