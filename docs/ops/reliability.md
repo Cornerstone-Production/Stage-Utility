@@ -96,7 +96,7 @@ bound, so a step that does not finish is named on `/log` and the next one runs:
 5. Rows the archive still has not written are kept for the next start (below).
 
 So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
-`main/services/shutdown.ts`), plus the 0.6 to 1.2 seconds a restart waits first
+`main/services/exit-bound.ts`), plus the 0.6 to 1.2 seconds a restart waits first
 for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
 naming any step that did not finish. A step that throws is said and the rest
 still run; rows not confirmed written are kept whatever threw. When recorded
@@ -124,15 +124,16 @@ What brings the server back, by how it was installed:
 | Install | A stop | The Restart button, a config import or recall, a crash | An update |
 |---|---|---|---|
 | Linux, one-line install (systemd, `Restart=always`) | `SIGTERM`; systemd waits up to 90 s | the server exits after its way out (up to 16.7 s); systemd starts it again | the installer sends `SIGTERM`; the way out runs, then systemd starts it again |
-| macOS, one-line install (launchd, `KeepAlive`) | `SIGTERM`; launchd waits its `ExitTimeOut` | the server exits after its way out; a helper it starts beforehand waits for the process to be gone, then 2 s (longer after repeated crashes, see [`[relaunch]`](updates-and-logs.md)), then runs `launchctl kickstart -p` | the installer sends `SIGTERM`; the way out runs, and launchd's own `KeepAlive` respawn starts it again, with no kick |
+| macOS, one-line install (launchd, `KeepAlive`) | `SIGTERM`; launchd waits its `ExitTimeOut` | the server exits after its way out; a helper it starts beforehand waits for the process to be gone, then 2 s (longer after repeated crashes, see [`[relaunch]`](updates-and-logs.md)), then runs `launchctl kickstart -p` | the installer sends `SIGTERM`; the way out runs, and coming back relies on launchd's own `KeepAlive` respawn alone, with no kick |
 | Homebrew (launchd) | `brew services stop`: `SIGTERM`, as above | as the one-line macOS install | the update script boots the service out, waits up to 22 s for it to be gone, then `brew services restart` and `launchctl kickstart -k -p` |
 | Windows (a scheduled task) | ending the task, or `Stop-Process`: no way out runs | the server exits after its way out; the task is expected to start it again (`RestartCount 999`, every minute), which has not been confirmed for a task whose program exits by itself | the update script ends the server with `Stop-Process -Force`: no way out runs, and what has not reached the disk is lost |
 
 The macOS helper waits at most 22 seconds for the process to go. One still
 running after that is past every bound its way out has: the helper writes
 `[relaunch] the server (pid N) was still running 22 s after it began to exit; …`
-to `server.log`, where the next start shows it on `/log`, and kickstarts the job
-with `-k`, which ends it and starts it again.
+to `server.log` and kickstarts the job with `-k`, which ends it and starts it
+again. The way out hung somewhere, so the rows it would have kept for the next
+start may not have been kept.
 
 ## Where your data lives
 
