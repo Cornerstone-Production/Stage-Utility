@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { BREW_PATHS, FORMULA, HomebrewStrategy } from "./homebrew-strategy.js";
+import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../exit-bound.js";
+import { BREW_PATHS, FORMULA, HomebrewStrategy, bootout } from "./homebrew-strategy.js";
 
 const noBrew = () => false;
 const brewAt = (want: string) => (p: string) => p === want;
@@ -93,14 +98,15 @@ describe("HomebrewStrategy", () => {
       .plan({ ...base, track: "beta", checkout: true })
       .args.join(" ");
     // The property that matters is that the group cannot fail the chain, not the
-    // exact text: bootout now ends with a wait loop rather than `|| true`, and a
-    // for-loop exits 0 regardless of what happened inside it. The chain's own
+    // exact text: bootout now ends with a wait loop and an `if` with no else,
+    // which exit 0 whatever happened inside them (run for real in "the bootout
+    // waits out the server's way out", below). The chain's own
     // trailing `|| { …failure report… }` is not part of any group — strip it
     // before asserting.
     for (const frag of line.split(" && ").filter((s) => /kickstart|bootout/.test(s))) {
       const t = frag.replace(/ \|\| \{ .*$/, "").trimEnd();
       assert.ok(
-        t.endsWith("|| true)") || t.endsWith("done)"),
+        t.endsWith("|| true)") || t.endsWith("fi)"),
         `must not be able to fail the update: ${frag}`,
       );
       assert.ok(t.includes("|| true"), `must swallow its own failure: ${frag}`);
@@ -138,7 +144,7 @@ describe("HomebrewStrategy — the stale-registration failures", () => {
     // normal case, so it costs nothing and removes a variable from a failure that
     // is otherwise miserable to diagnose.
     for (const l of [line(), line({ track: "beta", checkout: true })]) {
-      assert.match(l, /launchctl print .*>\/dev\/null 2>&1 \|\| break/, "must poll until it clears");
+      assert.match(l, /launchctl print .*>\/dev\/null 2>&1; \} \|\| break/, "must poll until it clears");
       assert.match(l, /sleep 0\.25/, "must back off between polls");
     }
   });
@@ -227,5 +233,49 @@ describe("HomebrewStrategy — no-op upgrades and failure reporting", () => {
     for (const l of [line(), line({ track: "beta", checkout: true })]) {
       assert.match(l, /exec >> "\$STAGE_UPDATE_LOG" 2>&1/, "all output must land in update.log");
     }
+  });
+});
+
+// A Homebrew update boots the service out and waits for its label to go
+// before `brew services restart`. The server leaves through its way out
+// (shutdown.ts, up to EXIT_BOUND_MS), and the wait once gave up after 10 s,
+// so the restart and its `kickstart -k` could land while the old process was
+// still writing. Run for real with a stand-in launchctl whose job never goes
+// and a stand-in sleep that only records: the waits add up to the bound.
+describe("HomebrewStrategy: the bootout waits out the server's way out", () => {
+  function run(stillLoaded: boolean | "system"): { slept: number[]; out: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bootout-"));
+    try {
+      const slept = path.join(dir, "slept");
+      // "system": a root service, which the gui domain does not have.
+      const print = stillLoaded === "system" ? `case "$2" in system/*) exit 0 ;; *) exit 113 ;; esac` : `exit ${stillLoaded ? 0 : 1}`;
+      fs.writeFileSync(path.join(dir, "launchctl"), `#!/bin/sh\nif [ "$1" = print ]; then ${print}; fi\nexit 0\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, "sleep"), `#!/bin/sh\necho "$1" >> "${slept}"\n`, { mode: 0o755 });
+      const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+      // Never the real launchctl: it would boot out a service on this machine.
+      assert.equal(spawnSync("sh", ["-c", "command -v launchctl"], { env, encoding: "utf8" }).stdout.trim(), path.join(dir, "launchctl"));
+      const r = spawnSync("bash", ["-c", bootout(FORMULA.beta)], { env, encoding: "utf8" });
+      assert.equal(r.status, 0, `it sits in && chains, so it must succeed either way: ${r.stderr}`);
+      return { slept: fs.existsSync(slept) ? fs.readFileSync(slept, "utf8").split("\n").filter(Boolean).map(Number) : [], out: r.stdout };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("waits longer than the way out for a service that is still leaving", () => {
+    const r = run(true);
+    const waited = r.slept.reduce((a, b) => a + b, 0);
+    assert.ok(waited * 1000 > EXIT_BOUND_MS, `the bootout wait gives up after ${waited} s, inside the way out (${EXIT_BOUND_MS} ms)`);
+    assert.equal(waited, EXIT_WAIT_SEC);
+    assert.equal(r.out, `[brew] homebrew.mxcl.${FORMULA.beta} was still loaded ${EXIT_WAIT_SEC} s after bootout; going on\n`, "giving up is said in update.log");
+  });
+
+  it("waits for a service in the system domain too", () => {
+    const waited = run("system").slept.reduce((a, b) => a + b, 0);
+    assert.equal(waited, EXIT_WAIT_SEC, `a root service still leaving was waited for ${waited} s`);
+  });
+
+  it("does not wait for a service already gone, and says nothing", () => {
+    assert.deepEqual(run(false), { slept: [], out: "" });
   });
 });
