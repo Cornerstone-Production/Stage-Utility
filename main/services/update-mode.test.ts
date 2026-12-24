@@ -62,6 +62,12 @@ describe("migration off the pre-mode boolean", () => {
     assert.equal(m.hour, 2);
   });
 
+  test("where the restart cannot be held, auto-install reads as auto-full and every other value is as saved", () => {
+    assert.deepEqual(migrateAutoUpdate({ mode: "auto-install", dayOfWeek: 6, hour: 1 }, false), { mode: "auto-full", dayOfWeek: 6, hour: 1 });
+    assert.equal(migrateAutoUpdate({ mode: "auto-install" }, true).mode, "auto-install");
+    for (const mode of ["manual", "auto-full"] as const) assert.equal(migrateAutoUpdate({ mode }, false).mode, mode);
+  });
+
   test("an explicit mode wins over a stale boolean", () => {
     // Once migrated, the boolean may linger in the file; it must not override.
     assert.equal(migrate({ mode: "manual", enabled: true }).mode, "manual");

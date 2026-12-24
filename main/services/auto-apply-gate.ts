@@ -76,8 +76,10 @@ export function scheduledTimesThisWeek(cfg: AutoUpdateSettings, nowMs: number, t
  * Read the persisted auto-update settings, migrating the pre-mode boolean.
  * `enabled: true` meant "apply and restart in the window", which is auto-full;
  * `false`/absent meant nothing automatic at all, which is manual.
+ * Where the restart cannot be held, auto-install reads as auto-full: the install
+ * restarts the server there, so that is what it does.
  */
-export function migrateAutoUpdate(saved: unknown): AutoUpdateSettings {
+export function migrateAutoUpdate(saved: unknown, canDeferRestart = true): AutoUpdateSettings {
   const o = (saved ?? {}) as Partial<AutoUpdateSettings> & { enabled?: boolean };
   const mode: AutoUpdateSettings["mode"] =
     isUpdateMode(o.mode)
@@ -86,7 +88,7 @@ export function migrateAutoUpdate(saved: unknown): AutoUpdateSettings {
         ? "auto-full"
         : "manual";
   return {
-    mode,
+    mode: mode === "auto-install" && !canDeferRestart ? "auto-full" : mode,
     dayOfWeek: typeof o.dayOfWeek === "number" ? o.dayOfWeek : null,
     hour: typeof o.hour === "number" ? o.hour : 3,
   };

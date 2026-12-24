@@ -757,7 +757,7 @@ included (above).
 | `/api/hour-cycle` | `{hourCycle: "12h" \| "24h"}` |
 | `/api/reconnect-schedule` | any of `{enabled, leadMin, tailMin, dormantMin}`, the numbers rounded and clamped (lead and tail 0–1440, dormant 1–1440 minutes) |
 | `/api/taper-window` | any of `{preMin, postMin}`, whole minutes clamped to 0–240 |
-| `/api/update/auto` | any of `{mode: "manual" \| "auto-install" \| "auto-full", dayOfWeek: 0–6 \| null, hour: 0–23}`; out-of-range numbers are clamped, and `null` is any day |
+| `/api/update/auto` | any of `{mode: "manual" \| "auto-install" \| "auto-full", dayOfWeek: 0–6 \| null, hour: 0–23}`; out-of-range numbers are clamped, and `null` is any day. On a Homebrew install, whose update restarts the server when it installs, `mode: "auto-install"` is `400` and changes nothing, and a stored `auto-install` is read as `auto-full` (logged once on `[updater]`); `GET /api/update/status` then carries `canDeferRestart: false` |
 | `/api/baptism-auto-start` | `{enabled?: boolean, testimonyKeyword?: string}`, at least one; the keyword is cut at 80 characters. A stored rule with no keyword or no switch reads as the default, off |
 | `/api/saved-colors` | `{color: string, keep: boolean}` — save (`true`) or forget (`false`) one color. A color kept is one the picker reads (`#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()` or `rgba()`) of at most 64 characters, else `400`; a color already stored can be forgotten whatever it holds. A restore drops a saved color that is not one on one `[config-snapshot]` line |
 | `/api/icon-color` | `{key, color}` — `color` is `#rrggbb`, or `""` to clear. `key` names a screen or page |
