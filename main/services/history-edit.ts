@@ -1575,7 +1575,9 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
       logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
       logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
-      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && (standsFor.get(r) ?? r).counted !== r.counted));
+      // A setting the source made that the merged run reads otherwise. Unset is
+      // the default, counted, so a source's "counted" over an unset run is no difference.
+      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && ((standsFor.get(r) ?? r).counted ?? true) !== r.counted));
       if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
       if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);

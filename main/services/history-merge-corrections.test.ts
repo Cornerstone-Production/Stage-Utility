@@ -449,6 +449,18 @@ describe("a History merge and the counted setting it does not keep", () => {
     ]);
   });
 
+  it("says nothing when the source counted an item the target left at its default (counted)", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("song", 0, 600, 900)]),
+      timeline(SRC, [{ ...run("song", 0, 605, 900), counted: true, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.deepEqual(countedLines(lines), []);
+  });
+
   it("says nothing when the two agree", async (t) => {
     const lines = captureConsole(t, "log", "warn");
     await seed(
