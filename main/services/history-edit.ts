@@ -13,7 +13,7 @@ import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeStoppedPartWayError, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -43,6 +43,7 @@ import {
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { mergeStoppedSentence } from "./merge-stopped-words.js";
 import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
@@ -1526,10 +1527,15 @@ async function mergeLeg(
   }
 }
 
+/** What became of the raw archive in a merge: moved; nothing left to move (a
+ *  stopped merge run again after every row had moved), the source's folder
+ *  removed; or left alone, a date missing on one side. */
+type ArchiveMove = "moved" | "nothing left to move" | "left in place";
+
 /** Move the source's raw rows into the target's archive, and say what moved.
  *  Logged rather than silent: this rewrites the source of truth and deletes a
  *  directory, and the operator's only other evidence is the merged record. */
-async function mergeArchives(sourceKey: string, targetKey: string): Promise<boolean> {
+async function mergeArchives(sourceKey: string, targetKey: string): Promise<ArchiveMove> {
   const [sourceDate, targetDate] = await Promise.all([
     serviceDateOf(sourceKey),
     serviceDateOf(targetKey),
@@ -1539,12 +1545,20 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
       `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: no service date on one side, ` +
         "leaving the raw archive alone. The merged record will not survive a rebuild.",
     );
-    return false;
+    return "left in place";
   }
-  const moved = await sampleArchive.mergeInto(
-    { serviceKey: sourceKey, serviceDate: sourceDate },
-    { serviceKey: targetKey, serviceDate: targetDate },
-  );
+  const moved = await sampleArchive
+    .mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate })
+    .catch((err: unknown) => {
+      if (!(err instanceof MergeStoppedPartWayError)) throw err;
+      const stop = new MergeStoppedPartWay(sourceKey, targetKey, err);
+      const list = (kinds: string[]) => kinds.join(", ") || "none";
+      console.error(
+        `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
+          `moved [${scrub(list(stop.moved))}], in both folders [${scrub(list(stop.inBoth))}], not moved [${scrub(list(stop.notMoved))}]: ${scrubCause(errorMessage(err))}`,
+      );
+      throw stop;
+    });
   const summary = Object.entries(moved)
     .map(([base, n]) => `${n} ${base}`)
     .join(", ");
@@ -1552,7 +1566,34 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(summary || "no rows")} ` +
       `into ${scrub(targetDate)}; removed the source archive.`,
   );
-  return true;
+  return summary !== "" ? "moved" : "nothing left to move";
+}
+
+/** The `code` the merge route answers a MergeStoppedPartWay with. */
+export const MERGE_STOPPED_PART_WAY = "merge-stopped-part-way";
+
+/**
+ * A merge that stopped after some of the source's raw rows had moved (500,
+ * MERGE_STOPPED_PART_WAY): the kinds moved, in both folders and not moved,
+ * the cause as a reply may say it, and its message: mergeStoppedSentence
+ * with the two keys, then the cause. A stop before anything moved is not one
+ * of these: it answers as the cause does.
+ */
+export class MergeStoppedPartWay extends Error {
+  readonly moved: string[];
+  readonly inBoth: string[];
+  readonly notMoved: string[];
+  /** The failure itself, as replyMessage tells it: the page shows it after its own sentence. */
+  readonly causeText: string;
+  constructor(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError) {
+    const kinds = { moved: stop.moved, inBoth: stop.inBoth ? [stop.inBoth] : [], notMoved: stop.notMoved };
+    const causeText = replyMessage(stop.cause);
+    // mergeInto names only the sources it moves, so the sentence is never null here.
+    const said = mergeStoppedSentence(scrub(sourceKey), scrub(targetKey), kinds) ?? "The merge stopped part-way.";
+    super(`${said} ${causeText}`, { cause: stop });
+    this.name = "MergeStoppedPartWay";
+    [this.moved, this.inBoth, this.notMoved, this.causeText] = [kinds.moved, kinds.inBoth, kinds.notMoved, causeText];
+  }
 }
 
 /**
@@ -1628,7 +1669,8 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
-  outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
+  const archive = await mergeArchives(sourceKey, targetKey);
+  outcome.archivesMoved = archive === "moved";
   // The raw files are done with, moved or left alone: rows recorded from here
   // on are written at once. Throws if a recording stopped the merge before it
   // got here, so no record is touched.
@@ -1805,7 +1847,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ` +
       `merged [${scrub(outcome.merged.join(", ") || "none")}], ` +
       `re-keyed [${scrub(outcome.moved.join(", ") || "none")}], ` +
-      `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
+      `archive ${scrub(archive)}.`,
   );
   return outcome;
 }

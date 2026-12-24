@@ -315,6 +315,8 @@ export interface UpdateStatus {
    * deliver. See main/services/update/relaunch.ts.
    */
   selfRecovers?: boolean;
+  /** Present, and false, where an update restarts the server itself (Homebrew), so the restart cannot be held. */
+  canDeferRestart?: false;
   /**
    * Present only on the reply to a restart request, and only when this server
    * could not arrange its own relaunch (macOS launchd: no known job to

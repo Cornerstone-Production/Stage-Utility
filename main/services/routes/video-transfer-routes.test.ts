@@ -321,7 +321,7 @@ test("a replaced feed with no password in the file keeps this server's, unless i
 
   const toEmbed = bundleOf([{ id: box, name: "BOX", source: EMBED.source }]);
   await apply({ bundle: toEmbed });
-  assert.equal(await pwOf(box), undefined, "an embed feed keeps no secret (updateFeedSecret's rule)");
+  assert.equal(await pwOf(box), undefined, "an embed feed keeps no secret (feed-secrets.ts's rule)");
 
   const toPush = bundleOf([{ id: box, name: "BOX", source: PUSH.source }]);
   const r = (await apply({ bundle: toPush })).json as Json;

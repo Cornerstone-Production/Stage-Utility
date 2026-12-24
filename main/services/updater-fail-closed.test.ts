@@ -602,13 +602,25 @@ async function powerCut(): Promise<Box> {
   return bootPackaged();
 }
 
-/** NEW installed by a run, the server restarted onto it. */
-async function installedNew(): Promise<void> {
-  const u = bootPackaged();
-  await u.checkForUpdate();
+/** A run from `u` that installs, asked to hold its restart, and the server restarted
+ *  onto NEW. A tarball holds it: the run ends idle with the restart pending. Homebrew
+ *  cannot (brew restarts the service itself): the request is not passed on and the run
+ *  ends restarting, where the process is stopped as brew would stop it. */
+async function installedPackaged(u: Box): Promise<void> {
   pw.outcome = "ok";
   await u.applyUpdate({ deferRestart: true });
-  await settlePackaged(u);
+  await Promise.all(pw.children.map((c) => c.exited));
+  const seen = () => `phase=${u.getStatus().phase} step=${u.getStatus().step} restartPending=${u.getStatus().restartPending}`;
+  if (pw.kind === "homebrew") {
+    await until(() => u.getStatus().step === "restarting", () => `the run to restart the server: ${seen()}`, 5000);
+    assert.equal(u.getStatus().restartPending, false, `a Homebrew install held its restart: ${seen()}`);
+    // The process brew restarts is gone: its poller must not read the next run's result as its own.
+    (u as unknown as { monitor: { stopProgressPolling(): void } }).monitor.stopProgressPolling();
+    await updateNoticesStore.update((c) => c);
+  } else {
+    await settle(u);
+    assert.equal(u.getStatus().restartPending, true, `the restart was not held: ${seen()}`);
+  }
   fs.writeFileSync(VERSION_FILE, `${NEW.slice(1)}\n`);
   fs.rmSync(path.join(TMP, "update-restart-pending"), { force: true });
   pw.outcome = "fail";
@@ -641,10 +653,10 @@ const PACKAGED_ROWS: PackagedRow[] = [
   { name: "installer download fails (nothing tried): not held, the panel says why", kinds: ["tarball"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /could not download the installer from .*Could not resolve host/); } },
   { name: "newer release appears after a failure", arrange: async () => { const u = await failedPackaged(); pw.tags = [NEWER, NEW, OLD]; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "failed", log: null, works: true, check: (s) => assert.equal(s.targetTag, NEWER) },
   { name: "operator presses Try again and it fails again: still held", arrange: async () => { const u = await failedPackaged(); await u.applyUpdate(); await settlePackaged(u); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: /^\[updater\] trying v1\.10\.0-beta\.31 again by hand; it failed at /, works: true },
-  { name: "operator presses Try again and it installs: the hold clears", arrange: async () => { const u = await failedPackaged(); pw.outcome = "ok"; await u.applyUpdate({ deferRestart: true }); await settlePackaged(u); fs.writeFileSync(VERSION_FILE, `${NEW.slice(1)}\n`); fs.rmSync(path.join(TMP, "update-restart-pending"), { force: true }); pw.outcome = "fail"; await restart(); pw.tags = [NEWER, NEW, OLD]; const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
+  { name: "operator presses Try again and it installs: the hold clears", arrange: async () => { const u = await failedPackaged(); await installedPackaged(u); pw.tags = [NEWER, NEW, OLD]; const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "record set aside as corrupt, its lost mark not written (disk full): the check completes, held until a write lands", arrange: async (t) => { fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const full = t.mock.method(updateNoticesStore, "update", async () => { throw Object.assign(new Error("ENOSPC: no space left on device, open 'update-notices.json'"), { code: "ENOSPC" }); }); const u = bootPackaged(); const s = await u.checkForUpdate(); full.mock.restore(); return { u, s }; }, applies: false, blocked: { why: "unwritable", file: "update-notices.json", error: "ENOSPC: no space left on device" }, panel: "none", log: /^\[updater\] Updates cannot start: update-notices\.json in the data folder cannot be written \(ENOSPC: no space left on device\)\. They start again once it can be\.$/, works: true, check: (s) => assert.equal(s.targetTag, NEW, "nothing offered") },
-  { name: "result missing, the release installed and running", arrange: async () => { await installedNew(); fs.rmSync(RESULT, { force: true }); const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: undefined, panel: "none", log: null, works: true },
-  { name: "run reported installed, but an older release than the one asked installed (Homebrew's tap behind)", arrange: async () => { pw.tags = [NEWER, NEW, OLD]; const u = bootPackaged(); assert.equal((await u.checkForUpdate()).targetTag, NEWER); pw.outcome = "ok"; await u.applyUpdate({ deferRestart: true }); await settlePackaged(u); fs.writeFileSync(VERSION_FILE, `${NEW.slice(1)}\n`); fs.rmSync(path.join(TMP, "update-restart-pending"), { force: true }); pw.outcome = "fail"; await restart(); const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => assert.equal(s.targetTag, NEWER) },
+  { name: "result missing, the release installed and running", arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); await installedPackaged(u); fs.rmSync(RESULT, { force: true }); const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: undefined, panel: "none", log: null, works: true },
+  { name: "run reported installed, but an older release than the one asked installed (Homebrew's tap behind)", arrange: async () => { pw.tags = [NEWER, NEW, OLD]; const u = bootPackaged(); assert.equal((await u.checkForUpdate()).targetTag, NEWER); await installedPackaged(u); const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => assert.equal(s.targetTag, NEWER) },
   { name: "update failed", arrange: async () => { const u = await failedPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: /^\[updater\] update to v1\.10\.0-beta\.31 FAILED — server left running on the current version/, works: true, check: shownReason },
   { name: "update left unfinished (power cut), then a restart", arrange: async () => { const b = await powerCut(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "unfinished", log: null, works: true },
 ];

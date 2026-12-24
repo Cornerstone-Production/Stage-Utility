@@ -20,7 +20,8 @@
 // address: the cost of that is a password typed again, and a restore over a broken
 // file is how it gets fixed. A parse failure is said on [config-snapshot], naming
 // the file and where it broke. One it does not name is left in its slot, and a feed
-// created later under that id clears it (videoService.addFeed). A file that is
+// created or imported later under that id clears it (videoService.addFeed,
+// videoService.importFeeds). A file that is
 // there and cannot be read is no such decision: the read throws, and the restore
 // fails with nothing changed (landAll), naming the file and why.
 //

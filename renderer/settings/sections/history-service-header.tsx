@@ -34,6 +34,11 @@ import { observeResize } from "../../lib/use-element-size";
 /** Mean per-item over/under (seconds) + how many ran over, for items with both
  *  planned and actual times. Lives here because the "Avg overrun" KPI is its
  *  only reason to exist; the text report imports it back. */
+/** What the History page calls a recording: its header, the merge picker and a merge's notice. */
+export function recordingName(tl: Pick<ServiceTimeline, "planTitle" | "serviceKey">): string {
+  return tl.planTitle ?? tl.serviceKey;
+}
+
 export function overrunStats(tl: ServiceTimeline) {
   const deltas = tl.items
     .filter((it) => isCountedItem(it, tl) && it.plannedLengthSec != null && it.actualDurationSec != null)
@@ -646,7 +651,7 @@ export function ServiceHeader({
       <div className="flex flex-col gap-3 @min-[44rem]:flex-row @min-[44rem]:items-start @min-[44rem]:justify-between">
         <div className="flex min-w-0 flex-col">
           <span className="truncate text-title3 font-semibold text-fg">
-            {timeline.planTitle ?? timeline.serviceKey}
+            {recordingName(timeline)}
           </span>
           <span className="flex items-center gap-2 text-caption1 text-fg-muted">
             <span className="truncate">{meta}</span>
