@@ -1,5 +1,20 @@
 [
   {
+    "commit": "8231617ee",
+    "omit": true,
+    "reason": "Its change is reverted in this release (53d12c18b): carrying one service's counted setting through a merge waits on a product decision."
+  },
+  {
+    "commit": "a3f0860ff",
+    "omit": true,
+    "reason": "Its change is reverted in this release (53d12c18b), with the commit it extended."
+  },
+  {
+    "commit": "4ec4e9d93",
+    "betaOnly": true,
+    "reason": "Rewords not-applied lines new in this cycle: the import's from #1461 and History merge's from this branch. The line on main is unchanged."
+  },
+  {
     "commit": "f394192cb",
     "betaOnly": true,
     "reason": "Says the leave-outs 4c209b4aa introduced in this cycle."
