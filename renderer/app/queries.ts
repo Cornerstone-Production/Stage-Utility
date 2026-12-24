@@ -84,10 +84,11 @@ export function useAllTeamPositions(enabled: boolean) {
   });
 }
 
-export function useWirelessChannels() {
+export function useWirelessChannels(enabled = true) {
   return useQuery({
     queryKey: QUERY_KEYS.wirelessChannels,
     queryFn: () => ipc<WirelessChannel[]>("wireless:listChannels"),
+    enabled,
   });
 }
 
