@@ -63,5 +63,10 @@
     "commit": "6ebe8b61c",
     "omit": true,
     "reason": "6a761eac1 on the same branch replaced the credential drop its subject names with leaving such an entry out of a restore, and says what ships."
+  },
+  {
+    "commit": "d9ef964fe",
+    "betaOnly": false,
+    "reason": "On v1.31.1 a slot save, revert or Set as default whose read of the board afterwards failed also answered 500 after the write had landed, and sent nothing to the screens; the commit carries the trailer by mistake. The blank board it also fixes was this cycle's."
   }
 ]

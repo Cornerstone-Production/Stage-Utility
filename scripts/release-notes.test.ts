@@ -766,6 +766,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(server): a backup of a server holding entries it keeps aside restores, with them as they are",
       "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
       "fix(slots): a save of several boards stays on screen when a plan's boards were being read",
+      "fix(slots): a save whose board cannot be read back shows the rows it saved, and answers that it saved",
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
     assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
