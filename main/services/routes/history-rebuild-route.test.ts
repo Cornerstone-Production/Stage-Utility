@@ -194,6 +194,7 @@ describe("POST /api/history/rebuild", () => {
       baptism: { rebuilt: false, items: 0, missing: true },
       failed: [],
       gapRepair: "none",
+      itemTimeEditsRemoved: [],
     });
 
     // On disk, not just in the answer.
@@ -385,6 +386,7 @@ describe("POST /api/history/rebuild", () => {
       baptism: { rebuilt: false, items: 0, missing: true },
       failed: [],
       gapRepair: "none",
+      itemTimeEditsRemoved: [],
     });
     // `items: 1` is the corrupted record, unchanged — and `rebuilt: false` is
     // what stops that number reading as a repair.

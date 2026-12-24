@@ -1,5 +1,20 @@
 [
   {
+    "commit": "8231617ee",
+    "omit": true,
+    "reason": "Its change is reverted in this release (53d12c18b): carrying one service's counted setting through a merge waits on a product decision."
+  },
+  {
+    "commit": "a3f0860ff",
+    "omit": true,
+    "reason": "Its change is reverted in this release (53d12c18b), with the commit it extended."
+  },
+  {
+    "commit": "4ec4e9d93",
+    "betaOnly": true,
+    "reason": "Rewords not-applied lines new in this cycle: the import's from #1461 and History merge's from this branch. The line on main is unchanged."
+  },
+  {
     "commit": "f394192cb",
     "betaOnly": true,
     "reason": "Says the leave-outs 4c209b4aa introduced in this cycle."
@@ -10,9 +25,24 @@
     "reason": "The failed-write message after a Merge promised that importing again repairs the file on v1.31.1 too; the commit carries the trailer by mistake. A later commit on the same branch shows its sentence only for a failed write over a file that was here (keptHere)."
   },
   {
+    "commit": "f120bf4ac",
+    "betaOnly": false,
+    "reason": "The half-built restart is reachable from v1.31.x; only its notice is new."
+  },
+  {
     "commit": "f44b38d5e",
     "betaOnly": true,
     "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
+  },
+  {
+    "commit": "03162f9fd",
+    "betaOnly": false,
+    "reason": "Its isCheckout part fixes v1.31.x too: a git failure other than \"not a git repository\" read the checkout as a packaged install. The rest of the commit is to this cycle's fail-closed schedule; the commit carries the trailer by mistake."
+  },
+  {
+    "commit": "e9f96ec3d",
+    "betaOnly": true,
+    "reason": "Fixes what 03162f9fd did in this cycle (a git failure on a packaged install refusing its updates); main answered such an install as not a checkout all along. The commit lacks the trailer by mistake."
   },
   {
     "commit": "aa3f02eb9",

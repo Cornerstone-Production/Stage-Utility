@@ -73,7 +73,7 @@ function deps(over: {
 }
 
 async function seed(state: Partial<UpdateNotices>): Promise<void> {
-  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null, ...state });
+  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false, ...state });
 }
 
 beforeEach(async () => {
@@ -443,11 +443,11 @@ describe("a file that is not an object at all", () => {
     await fs.rm(FILE, { recursive: true, force: true });
     await fs.writeFile(FILE, JSON.stringify(["not", "a", "store"]));
     await updateNoticesStore.reload();
-    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null });
+    assert.deepEqual(await updateNoticesStore.load(), { announcedTag: null, justUpdated: null, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     assert.equal(updateNoticesStore.refusingSaves(), null, "saves are refused");
     const aside = (await fs.readdir(path.dirname(FILE))).filter((f) => f.startsWith(`${path.basename(FILE)}.corrupt-`));
     assert.equal(aside.length, 1);
-    await updateNoticesStore.save({ announcedTag: "v1.0.0", justUpdated: null, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: "v1.0.0", justUpdated: null, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     assert.equal(JSON.parse(await fs.readFile(FILE, "utf8")).announcedTag, "v1.0.0");
   });
 });

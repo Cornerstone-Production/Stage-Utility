@@ -10,8 +10,8 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, mergeRunsInTimeOrder } from "./archive/merge-records.js";
-import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
+import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
+import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
@@ -29,16 +29,22 @@ import { splHistoryStore } from "./spl-history-store.js";
 import { broadcast } from "./broadcaster.js";
 import { deleteAnnounced, type HistoryRemovedChannel } from "./history-removed.js";
 import {
-  bindItemTimeEdits,
   broadcastTimeline,
   clampItemTimeEdits,
+  logCountedNotKept,
+  logNotAppliedByMerge,
+  logOwnRemovedByMerge,
+  logRemovedByRebuild,
+  removedCorrections,
+  type RemovedCorrection,
   logOrphanedItemTimeEdits,
   overlaidTimeline,
-  rekeyItemTimeEdits,
 } from "./history-item-times.js";
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { isRecord } from "../types/is-record.js";
+import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { clampItemsToWindow, closeTimelineItem, laterEnd, SERVICE_GAP_MS, whileMerging } from "./service-recorder.js";
@@ -585,23 +591,17 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   const effStart = startedAt ?? item.startedAt;
   const effEnd = endedAt ?? item.endedAt;
   // Strictly after. Clear the override to say the item did not happen.
-  if (effEnd != null && Date.parse(effEnd) <= Date.parse(effStart)) {
+  if (!correctionFits(item, { startedAt, endedAt })) {
     refuseItemTimes(serviceKey, run, "The end has to come after the start.");
   }
   // Inside the recording's window. Fix the window first.
-  const winStart = Date.parse(tl.startedAt);
-  const winEnd = tl.endedAt ? Date.parse(tl.endedAt) : Infinity;
-  for (const t of [effStart, effEnd]) {
-    if (t == null) continue;
-    const ms = Date.parse(t);
-    if (ms < winStart || ms > winEnd) {
-      refuseItemTimes(
-        serviceKey,
-        run,
-        `That is outside the recording's own window (${span(tl.startedAt, tl.endedAt)}). ` +
-          "Fix the service start and end first, then the item.",
-      );
-    }
+  if (!correctionInWindow(tl, item, { startedAt, endedAt })) {
+    refuseItemTimes(
+      serviceKey,
+      run,
+      `That is outside the recording's own window (${span(tl.startedAt, tl.endedAt)}). ` +
+        "Fix the service start and end first, then the item.",
+    );
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
@@ -692,6 +692,9 @@ export interface RebuildOutcome {
   failed: string[];
   /** Result of repairBootCloseGaps, or "none" when there was no gap. */
   gapRepair?: GapRepairOutcome;
+  /** Item time corrections the rebuilt timeline no longer takes (correctionsTheRecordTakes),
+   *  left out of it: each with its item and the times it set, so it can be entered again. */
+  itemTimeEditsRemoved: RemovedCorrection[];
 }
 
 /** See RebuildOutcome.gapRepair. */
@@ -738,6 +741,7 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     attendance: { ...NO_RECORD },
     baptism: { ...NO_RECORD },
     failed: [],
+    itemTimeEditsRemoved: [],
   };
 
   // Derive every leg before writing any, so a bad row costs nothing.
@@ -755,12 +759,29 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     if (tl) {
       const rows = await readArchiveRows(dir, "events");
       if (rows && rows.length > 0) {
-        const next = rebuildTimelineRecord(tl, rows);
+        // A record an import stored as it came can hold an item or an edit that
+        // is not an object: it is no run and no correction, so the rebuild does
+        // not read it, and an edit like that is named by its position.
+        const stored = (tl.itemTimeEdits ?? []) as unknown[];
+        const notCorrections = stored.flatMap((e, position) => (isRecord(e) ? [] : [notACorrection(position)]));
+        const readable = { ...tl, items: (tl.items as unknown[]).filter(isRecord) as unknown as ServiceTimeline["items"], itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] };
+        // A correction whose run the rows no longer produce is named with the rest, on one line.
+        const { record: next, orphaned } = rebuildTimeline(readable, rows);
+        // The rebuilt runs can start later than the stored ones (a raw row is
+        // stamped when the sound-level recorder saw the change), so a carried
+        // correction is judged again on the record as it will be written.
+        const { taken, refused } = correctionsTheRecordTakes(next, next.itemTimeEdits ?? []);
+        if (taken.length) next.itemTimeEdits = taken;
+        else delete next.itemTimeEdits;
+        // Titles from the stored runs too: an orphan's run is not in the rebuilt record.
+        const removed = removedCorrections([...notCorrections, ...orphaned, ...refused], [...next.items, ...readable.items]);
         outcome.timeline = { rebuilt: true, items: next.items.length, missing: false };
         pending.push({
           name: "timeline",
           write: async () => {
             await serviceTimelineStore.upsert(next);
+            outcome.itemTimeEditsRemoved = removed;
+            logRemovedByRebuild(serviceKey, removed, next.serviceDate);
             broadcastTimeline(next);
           },
         });
@@ -1361,6 +1382,14 @@ export interface MergeOutcome {
   moved: string[];
   /** True when the raw sample archive was moved (false = no date on one side). */
   archivesMoved: boolean;
+  /** The source's item time corrections the merge did not apply, under the
+   *  target's key: each run as `itemId#sequence`, and each correction with its
+   *  item's title and the times it set (the import's field and shape). Empty when none. */
+  itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
+  /** The target's own corrections the merged record could not keep: one that
+   *  names no run in it, or one that no longer fits it (the merge closed or
+   *  moved its window). Same shape. */
+  ownItemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
   /** Readers that could not be told of rows written once the merge let them
    *  through, as `<folder> (<source>)`, each on an [archive] line. The merge
    *  itself is done; a page showing the service may be out of date until reloaded. */
@@ -1504,7 +1533,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
 
 async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: OccurrenceIdentity, readersNotTold: string[]): Promise<MergeOutcome> {
   // Filled by the hold as it lets rows through (withHold's notTold).
-  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, readersNotTold };
+  const outcome: MergeOutcome = { merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold };
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
@@ -1540,15 +1569,27 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       serviceTimelineStore.get(targetKey),
     ]);
     if (srcTl && tgtTl) {
-      // Edits are keyed by (itemId, sequence), so bind them to item objects before renumbering.
-      const boundEdits = bindItemTimeEdits(tgtTl, srcTl);
-      tgtTl.items = mergeRunsInTimeOrder(tgtTl.items, srcTl.items);
-      const rekeyed = rekeyItemTimeEdits(boundEdits, tgtTl.items);
-      if (rekeyed.edits.length) tgtTl.itemTimeEdits = rekeyed.edits;
+      // Which target run stands for each source run, before the merge renumbers them.
+      const standsFor = pairRuns(tgtTl.items, srcTl.items);
+      const bothRuns = [...tgtTl.items, ...srcTl.items]; // each item's title, for what the merge reports
+      const endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      // The merged record's window: the target's start, the later end.
+      const merged = mergeRunsKeepingCorrections(tgtTl, srcTl, { startedAt: tgtTl.startedAt, endedAt });
+      tgtTl.items = merged.items;
+      if (merged.edits.length) tgtTl.itemTimeEdits = merged.edits;
       else delete tgtTl.itemTimeEdits;
-      tgtTl.endedAt = laterEnd(tgtTl.endedAt, srcTl.endedAt);
+      tgtTl.endedAt = endedAt;
       await serviceTimelineStore.upsert(tgtTl);
-      logOrphanedItemTimeEdits(targetKey, "a merge", rekeyed.orphaned);
+      // What it did not keep, with the item and the times, so each can be entered again.
+      const notApplied = removedCorrections(merged.notApplied, bothRuns);
+      const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
+      logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
+      logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
+      // A setting the source made that the merged run reads otherwise, by the
+      // page's own rule (an unset buffer or pre-service item is not counted).
+      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && isCountedItem(standsFor.get(r) ?? r, tgtTl) !== r.counted));
+      if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
+      if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);
       broadcastTimeline(tgtTl);
       outcome.merged.push("timeline");

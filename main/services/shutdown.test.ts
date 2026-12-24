@@ -189,9 +189,30 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
   // `kickstart -p` leaves a running job alone: the respawn fell to KeepAlive,
   // which launchd can park. A one-line macOS install, with a stand-in launchctl.
   test("a restart on launchd is kicked once, after its slow way out has ended", { skip: process.platform === "darwin" ? false : "launchd is macOS's" }, async (t) => {
-    const stub = launchctlStub(fs.mkdtempSync(path.join(os.tmpdir(), "kick-after-exit-")));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-after-exit-"));
+    const stub = launchctlStub(dir);
+    const helperPid = path.join(dir, "helper-pid");
+    // Registered first, so it runs first: it waits for the kick before it removes the stand-in.
+    t.after(() => {
+      if (fs.existsSync(helperPid)) stub.helper(Number(fs.readFileSync(helperPid, "utf8")));
+      return stub.dispose();
+    });
     const env = stub.env({ ...process.env, STAGE_UTILITY_INSTALL_KIND: "tarball", XPC_SERVICE_NAME: DAEMON_LABEL });
-    const r = await sigterm(t, { CHILD_HOLD: "open", CHILD_APPEND_MS: "2500", CHILD_EXIT: "restart", CHILD_HOLD_WAIT_MS: "200", PATH: env.PATH!, STAGE_UTILITY_INSTALL_KIND: "tarball", XPC_SERVICE_NAME: DAEMON_LABEL }, "SIGUSR2");
+    const r = await sigterm(
+      t,
+      {
+        CHILD_HOLD: "open",
+        CHILD_APPEND_MS: "2500",
+        CHILD_EXIT: "restart",
+        CHILD_HOLD_WAIT_MS: "200",
+        PATH: env.PATH!,
+        STAGE_UTILITY_INSTALL_KIND: "tarball",
+        XPC_SERVICE_NAME: DAEMON_LABEL,
+        CHILD_LAUNCHCTL: stub.launchctl,
+        CHILD_HELPER_PID_FILE: helperPid,
+      },
+      "SIGUSR2",
+    );
     const exitedAt = Date.now();
     assert.equal(r.code, 0, r.out);
     assert.ok(r.ms > 5_000, `the way out took ${r.ms} ms, too short to tell a kick on a clock from one after the exit:\n${r.out}`);

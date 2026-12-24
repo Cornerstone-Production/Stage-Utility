@@ -18,6 +18,7 @@ const outcome = (gapRepair?: "none" | "repaired" | "left" | "waiting" | "failed"
   baptism: { rebuilt: false, items: 0, missing: true },
   failed: [],
   gapRepair,
+  itemTimeEditsRemoved: [] as { run: string; item: string; startedAt?: string; endedAt?: string }[],
 });
 
 test("a rebuild names what became of a length a crash left out", () => {
@@ -27,4 +28,10 @@ test("a rebuild names what became of a length a crash left out", () => {
   assert.match(describeRebuild(outcome("left")), /stays unknown/);
   assert.match(describeRebuild(outcome("waiting")), /at the next start/);
   assert.match(describeRebuild(outcome("failed")), /could not fill in/);
+});
+
+test("a rebuild says how many corrections it removed, and where their times are", () => {
+  const one = { ...outcome("none"), itemTimeEditsRemoved: [{ run: "912345670#0", item: "Great Are You Lord", endedAt: "2026-11-08T09:13:03.000Z" }] };
+  assert.match(describeRebuild(one), / · 1 time correction no longer fits the rebuilt recording and was removed; its times are in the server log$/);
+  assert.doesNotMatch(describeRebuild(outcome("none")), /time correction/);
 });

@@ -8,8 +8,8 @@
 // stay: two boxes on one service overlap, so combining them would count the same
 // sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
-import { isDeepStrictEqual } from "node:util";
 import { cellsUnder } from "../csv.js";
+import { isRecord } from "../../types/is-record.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
@@ -23,14 +23,34 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
   return [...mine, ...extra];
 }
 
-/** Each item's run key: its itemId and which appearance of that itemId it is. */
-function runKeysOf<T extends { itemId: string }>(items: T[]): string[] {
-  const seenPerId = new Map<string, number>();
-  return items.map((i) => {
-    const n = seenPerId.get(i.itemId) ?? 0;
-    seenPerId.set(i.itemId, n + 1);
-    return `${i.itemId}#${n}`;
-  });
+/**
+ * Which of `theirs`' runs is the same run as one of `mine`'s: an item's nth run
+ * in each, counted in the order each record lists them. Not by `sequence`: each
+ * box numbers its own items. The one pairing for two recordings' runs: a merge
+ * (which run it keeps), a History merge or import carrying a correction onto the
+ * run it keeps, and a rebuild carrying what the stored record knew onto the
+ * runs it derives.
+ */
+export function pairRuns<M extends { itemId: string }, T extends { itemId: string }>(mine: readonly M[], theirs: readonly T[]): Map<T, M> {
+  // A value that is not an object (a record an import stored as it came) is no
+  // run: never paired, so the union keeps it where it was.
+  const mineRuns = new Map<string, M[]>();
+  for (const m of mine) {
+    if (!isRecord(m)) continue;
+    const list = mineRuns.get(m.itemId);
+    if (list) list.push(m);
+    else mineRuns.set(m.itemId, [m]);
+  }
+  const seen = new Map<string, number>();
+  const pairs = new Map<T, M>();
+  for (const t of theirs) {
+    if (!isRecord(t)) continue;
+    const n = seen.get(t.itemId) ?? 0;
+    seen.set(t.itemId, n + 1);
+    const m = mineRuns.get(t.itemId)?.[n];
+    if (m) pairs.set(t, m);
+  }
+  return pairs;
 }
 
 /**
@@ -42,9 +62,8 @@ function runKeysOf<T extends { itemId: string }>(items: T[]): string[] {
  * run count can only lose a run of that item, never duplicate one.
  */
 export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T[]): T[] {
-  const mineKeys = new Set(runKeysOf(mine));
-  const theirKeys = runKeysOf(theirs);
-  return [...mine, ...theirs.filter((_, i) => !mineKeys.has(theirKeys[i]!))];
+  const paired = pairRuns(mine, theirs);
+  return [...mine, ...theirs.filter((t) => !paired.has(t))];
 }
 
 /**
@@ -57,23 +76,270 @@ export function mergeItemRuns<T extends { itemId: string }>(mine: T[], theirs: T
  * after every run whose start can, in the order given, so the order is total.
  *
  * Renumbers the run objects in place: a timeline merge finds each item time
- * correction by the object it was bound to before (bindItemTimeEdits, and the
- * import's own binding), so they must be the same objects.
+ * correction by the object it was bound to before (mergeRunsKeepingCorrections),
+ * so they must be the same objects.
  */
 export function mergeRunsInTimeOrder<T extends { itemId: string; startedAt?: unknown; sequence?: number }>(
   mine: T[],
   theirs: T[],
 ): T[] {
   const keyed = mergeItemRuns(mine, theirs).map((run) => {
-    const t = typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
+    // One that is not an object has no start, so it sorts last, and keeps no number.
+    const t = isRecord(run) && typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
     return { run, t: Number.isFinite(t) ? t : Infinity };
   });
   // Compared, not subtracted: two unreadable starts are both Infinity.
   keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
   return keyed.map(({ run }, i) => {
-    run.sequence = i;
+    if (isRecord(run)) run.sequence = i;
     return run;
   });
+}
+
+/** A run as a merge reads it. An import's records are unvalidated, so a stamp
+ *  may be anything; every reader below checks it. */
+interface RunStamps {
+  startedAt?: unknown;
+  endedAt?: unknown;
+}
+/** An item time correction as a merge reads it: which run, and the times it sets. */
+interface RunCorrection extends RunStamps {
+  itemId: string;
+  sequence: number;
+}
+
+/** A stamp Date can read, in ms, or NaN. */
+function stampMs(v: unknown): number {
+  return typeof v === "string" ? Date.parse(v) : Number.NaN;
+}
+
+/**
+ * Whether a correction leaves its run a span: an end, where there is one,
+ * strictly after the start. The one rule the edit route refuses by, a window
+ * edit drops a clamped correction by, and a merge carries a correction by. A run
+ * with no end (still live) and no end set has nothing to check.
+ */
+export function correctionFits(run: RunStamps, edit: RunStamps): boolean {
+  const start = stampMs(edit.startedAt ?? run.startedAt);
+  const end = stampMs(edit.endedAt ?? run.endedAt);
+  const hasEnd = edit.endedAt != null || Number.isFinite(end);
+  return !hasEnd || (Number.isFinite(start) && Number.isFinite(end) && end > start);
+}
+
+/**
+ * Whether a correction keeps its run inside the record's window: its start and
+ * end, set or recorded, at or between the record's start and end. A record with
+ * no end has no upper bound, and a window stamp that cannot be read bounds
+ * nothing. The edit route refuses by it; a merge carries by it.
+ */
+export function correctionInWindow(window: RunStamps, run: RunStamps, edit: RunStamps): boolean {
+  const lo = stampMs(window.startedAt);
+  const hi = window.endedAt ? stampMs(window.endedAt) : Number.POSITIVE_INFINITY;
+  for (const v of [edit.startedAt ?? run.startedAt, edit.endedAt ?? run.endedAt]) {
+    if (v == null) continue;
+    const ms = stampMs(v);
+    if (ms < lo || ms > hi) return false;
+  }
+  return true;
+}
+
+/** Where a run ended: its own end, or for a run left open, its record's end
+ *  (it was live at most until the record closed), or never for a record still open. */
+function runEndMs(run: RunStamps, recordEnd: unknown): number {
+  if (run.endedAt != null) return stampMs(run.endedAt);
+  const closed = stampMs(recordEnd);
+  return Number.isFinite(closed) ? closed : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Whether two recordings' runs of an item are the same moment: their recorded
+ * spans overlap. Two recordings of one service take a run's start from the same
+ * Planning Center go-live, so the same run starts within a poll of itself on
+ * each and the spans overlap; a reprise only one of them caught starts after
+ * the other's run ended. No tolerance is added: runs that only touch (one ends
+ * as the other starts, a song and its reprise back to back) are two runs. A run
+ * with no end ends where its record does (runEndMs). A start that cannot be
+ * read says nothing, so it is not the same moment as anything.
+ */
+function sameMoment(a: RunStamps, aRecordEnd: unknown, b: RunStamps, bRecordEnd: unknown): boolean {
+  const aStart = stampMs(a.startedAt);
+  const bStart = stampMs(b.startedAt);
+  const aEnd = runEndMs(a, aRecordEnd);
+  const bEnd = runEndMs(b, bRecordEnd);
+  if (![aStart, bStart, aEnd, bEnd].every((t) => !Number.isNaN(t))) return false;
+  return aStart === bStart || (aStart < bEnd && bStart < aEnd);
+}
+
+/** One instant, however it is spelled ("…:00Z" and "…:00.000Z"); a stamp that
+ *  cannot be read matches only itself. */
+function sameStamp(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const ms = stampMs(a);
+  return Number.isFinite(ms) && ms === stampMs(b);
+}
+
+/** Two corrections that set the same times. When each was made is not part of it. */
+export function sameCorrection(a: RunStamps, b: RunStamps): boolean {
+  return sameStamp(a.startedAt, b.startedAt) && sameStamp(a.endedAt, b.endedAt);
+}
+
+/**
+ * Of the corrections on a record, the ones the edit route (setItemTimes) would
+ * take on it: its run is in the record, it leaves the run a span
+ * (correctionFits), and it lies inside the record's window
+ * (correctionInWindow); the rest are refused. `record` is the record as it
+ * will be written: its runs in their final numbering and its final window.
+ *
+ * The rule it holds: no writer of a History record stores a correction the
+ * edit route would refuse. The edit route refuses it; History's merge
+ * (mergeRunsKeepingCorrections), an archive import in any mode (its one write,
+ * and again once it has closed a record that arrived open), and Rebuild from
+ * raw each pass what they write through this and name what it left out. The
+ * one write that does not is a merge's source-only MOVE (adoptIdentity, in
+ * history-edit.ts): it copies the target's identity onto the source's record
+ * and changes neither its runs nor its window, so its corrections, valid for
+ * that record, still are. Two writes at start-up do not check either: closing
+ * a record a crash left open, at the last moment its own stamps or a people
+ * count show (closeOpenRecords), and the once-per-install repair of a record an
+ * older version closed (repairBootCloseGaps). Either can end a run or the
+ * record before a correction made on it, which then stays stored.
+ */
+export function correctionsTheRecordTakes<E extends RunCorrection>(
+  record: RunStamps & { items?: unknown[] },
+  edits: readonly E[],
+): { taken: E[]; refused: E[] } {
+  const taken: E[] = [];
+  const refused: E[] = [];
+  // A record stored as it came (an import flags it) can hold an item or an edit
+  // that is not an object: an item like that is no run, and an edit like that
+  // is refused and named by its position, never read.
+  const runs = (record.items ?? []).filter(isRecord) as unknown as ({ itemId: string; sequence?: number } & RunStamps)[];
+  edits.forEach((value, position) => {
+    if (!isRecord(value as unknown)) {
+      refused.push(notACorrection(position) as E);
+      return;
+    }
+    const edit = value;
+    const run = runs.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
+    if (run && correctionFits(run, edit) && correctionInWindow(record, run, edit)) taken.push(edit);
+    else refused.push(edit);
+  });
+  return { taken, refused };
+}
+
+/** What a merge or an import says of a value where a correction should be that
+ *  is not one: its position in the record's list, never its content. */
+export const NOT_A_CORRECTION = "(not a correction)";
+export function notACorrection(position: number): RunCorrection {
+  return { itemId: NOT_A_CORRECTION, sequence: position };
+}
+
+/** Two recordings' runs, unioned in time order, and the corrections that came through. */
+export interface MergedRuns<I, E> {
+  items: I[];
+  /** Corrections on the merged runs, keyed by their new numbering: every one
+   *  the edit route would take on the merged record (correctionsTheRecordTakes). */
+  edits: E[];
+  /** The incoming record's corrections that should have applied and did not,
+   *  in the order it held them: the run was not in its own record, the
+   *  correction did not fit the run it would land on (not the same moment, no
+   *  span left, or outside the merged window), or the kept run has its own,
+   *  different correction. One a later correction for the same run superseded,
+   *  or the same one the kept run already carries, is not. */
+  notApplied: E[];
+  /** The kept record's own corrections that name no run in it, left out of
+   *  the merged record as they always were. */
+  orphaned: E[];
+  /** The kept record's own corrections that no longer fit the merged record
+   *  (its window closed or moved), in the order it held them. */
+  ownRemoved: E[];
+}
+
+/** A record as the merge of corrections reads it. */
+interface RunsRecord<I, E> {
+  items?: I[];
+  itemTimeEdits?: E[];
+  startedAt?: unknown;
+  endedAt?: unknown;
+}
+
+/**
+ * Union two recordings' runs (mergeRunsInTimeOrder) and carry both sides'
+ * item time corrections. `mine` keeps its runs and its corrections; a run both
+ * recorded is `mine`'s (pairRuns), so a correction `theirs` made of it lands on
+ * `mine`'s run when that run has none and the two runs are the same moment.
+ *
+ * Once the runs are merged, EVERY correction on them, either side's, goes
+ * through correctionsTheRecordTakes (see the rule there) against the merged
+ * runs and `window`, the merged record's final window (an import: this box's, a
+ * gap filled from the archive's; History: the target's start to the later end).
+ * Only what it takes is returned to be written.
+ *
+ * The one merge of corrections: History's merge and an archive import's.
+ * Renumbers the run objects in place, as mergeRunsInTimeOrder does.
+ */
+export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence?: number } & RunStamps, E extends RunCorrection>(
+  mine: RunsRecord<I, E>,
+  theirs: RunsRecord<I, E>,
+  window: RunStamps = mine,
+): MergedRuns<I, E> {
+  const notApplied = new Set<E>();
+  const orphaned = new Set<E>();
+  // In each record's order, what was not applied of it: a value that is not
+  // a correction (an import stores one as it came) named by its position.
+  const inOrder = (rec: RunsRecord<I, E>, set: Set<E>) =>
+    (rec.itemTimeEdits ?? []).flatMap((e, position) => (isRecord(e) ? (set.has(e) ? [e] : []) : [notACorrection(position) as E]));
+  // Each record's corrections bound to the run objects they describe, before
+  // anything renumbers them. Of two for one run the last wins, as overlaidTimeline applies it.
+  const own = (rec: RunsRecord<I, E>, unbound: Set<E>) => {
+    const byRun = new Map<I, E>();
+    (rec.itemTimeEdits ?? []).forEach((edit) => {
+      if (!isRecord(edit)) return; // named by inOrder
+      const run = (rec.items ?? []).find((x) => isRecord(x) && x.itemId === edit.itemId && x.sequence === edit.sequence);
+      if (run) byRun.set(run, edit);
+      else unbound.add(edit);
+    });
+    return byRun;
+  };
+  const bound = own(mine, orphaned);
+  const standsFor = pairRuns(mine.items ?? [], theirs.items ?? []);
+  for (const [run, edit] of own(theirs, notApplied)) {
+    const local = standsFor.get(run);
+    if (!local) {
+      bound.set(run, edit); // a run only theirs has: the union keeps it, and its correction with it
+      continue;
+    }
+    const there = bound.get(local);
+    if (there) {
+      if (!sameCorrection(there, edit)) notApplied.add(edit);
+    } else if (sameMoment(local, mine.endedAt, run, theirs.endedAt)) {
+      bound.set(local, edit);
+    } else {
+      notApplied.add(edit);
+    }
+  }
+
+  const items = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
+  // Re-keyed onto the merged numbering, each remembering the correction it came from.
+  const from = new Map<E, E>();
+  for (const run of items) {
+    const edit = bound.get(run);
+    if (edit) from.set({ ...edit, itemId: run.itemId, sequence: run.sequence ?? edit.sequence }, edit);
+  }
+  const { taken, refused } = correctionsTheRecordTakes({ ...window, items }, [...from.keys()]);
+  const ownRemoved = new Set<E>();
+  for (const r of refused) {
+    const original = from.get(r)!;
+    if ((theirs.itemTimeEdits ?? []).includes(original)) notApplied.add(original);
+    else ownRemoved.add(original);
+  }
+  return {
+    items,
+    edits: taken,
+    notApplied: inOrder(theirs, notApplied),
+    orphaned: inOrder(mine, orphaned),
+    ownRemoved: (mine.itemTimeEdits ?? []).filter((e) => ownRemoved.has(e)),
+  };
 }
 
 /** Fill fields that are null/undefined locally from the incoming record. Never
@@ -412,6 +678,7 @@ interface TimelineItem {
   itemId: string;
   sequence?: number;
   startedAt?: unknown;
+  endedAt?: unknown;
 }
 interface TimelineItemTimeEdit {
   itemId: string;
@@ -427,84 +694,36 @@ interface TimelineRecord {
 /** What a timeline merge produced, and what it could not keep. */
 export interface MergedTimelineRecord {
   record: TimelineRecord;
-  /** Corrections that should have applied and did not: their run did not
-   *  survive the merge, or they lost to a different correction for the run.
-   *  Returned rather than dropped in silence — they are the operator's work, and
-   *  the import reports them. A correction that was superseded on its own side,
-   *  or is the same one the local run already carries, is not in it. */
+  /** The archive's corrections that should have applied and did not
+   *  (MergedRuns.notApplied). Returned rather than dropped in silence — they are
+   *  the operator's work, and the import reports them. */
   droppedItemTimeEdits: TimelineItemTimeEdit[];
+  /** This box's own corrections the merged record does not take: one naming no
+   *  run in it, or one that no longer fits it. Reported apart from the archive's. */
+  ownItemTimeEditsDropped: TimelineItemTimeEdit[];
 }
 
 /**
- * Union two timelines, and carry BOTH sides' item time corrections.
- *
- * Corrections are bound to item objects before the run union and re-keyed after
- * it; a correction whose run lost the clash is returned, not dropped.
+ * Union two timelines, and carry BOTH sides' item time corrections, by the
+ * same rules as History's merge (mergeRunsKeepingCorrections): this box keeps
+ * its runs and its corrections, and the archive's correction of a run both
+ * recorded comes across when this box has none, the runs are the same moment,
+ * and it fits this box's run.
  */
 export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: TimelineRecord): MergedTimelineRecord {
   // Copies, as mergeSplRecord: the runs are renumbered in place.
   const mine = structuredClone(theMine);
   const theirs = structuredClone(theTheirs);
-  const bound = new Map<TimelineItem, TimelineItemTimeEdit>();
-  const itemOf = new Map<TimelineItemTimeEdit, TimelineItem>();
-  const bind = (rec: TimelineRecord) => {
-    for (const edit of rec.itemTimeEdits ?? []) {
-      const item = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      // Two corrections for one run cannot both apply; the last wins, as
-      // overlaidTimeline does, rather than the first silently shadowing it.
-      if (item) {
-        bound.set(item, edit);
-        itemOf.set(edit, item);
-      }
-    }
-  };
-  bind(mine);
-  bind(theirs);
-
-  // Their run that lost the union, and the local run that stands for it.
-  const standsFor = new Map<TimelineItem, TimelineItem>();
-  const mineByKey = new Map(runKeysOf(mine.items ?? []).map((k, i) => [k, mine.items![i]!]));
-  runKeysOf(theirs.items ?? []).forEach((k, i) => {
-    const local = mineByKey.get(k);
-    if (local) standsFor.set(theirs.items![i]!, local);
-  });
-
-  const merged = mergeRunsInTimeOrder(mine.items ?? [], theirs.items ?? []);
-
-  const kept: TimelineItemTimeEdit[] = [];
-  const carried = new Set<TimelineItemTimeEdit>();
-  for (const item of merged) {
-    const edit = bound.get(item);
-    if (!edit) continue;
-    carried.add(edit);
-    kept.push({ ...edit, itemId: item.itemId, sequence: item.sequence ?? edit.sequence });
-  }
-  // Dropped is a correction that should have applied and did not: its run is
-  // gone, or it lost to a different correction for the run. Not dropped: one a
-  // later correction for the same run on its own side superseded, or one the
-  // local side already carries, the same correction, for the run that stands for
-  // theirs (re-importing this box's own archive).
-  const sameCorrection = (a: TimelineItemTimeEdit, b: TimelineItemTimeEdit) =>
-    isDeepStrictEqual({ ...a, itemId: "", sequence: 0 }, { ...b, itemId: "", sequence: 0 });
-  const dropped = [...(mine.itemTimeEdits ?? []), ...(theirs.itemTimeEdits ?? [])].filter((e) => {
-    if (carried.has(e)) return false;
-    const item = itemOf.get(e);
-    if (!item) return true; // no run on its own side
-    if (bound.get(item) !== e) return false; // superseded
-    const local = standsFor.get(item);
-    const localEdit = local && bound.get(local);
-    return !(localEdit && carried.has(localEdit) && sameCorrection(e, localEdit));
-  });
-
-  const record: TimelineRecord = {
-    // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
-    // incoming array wholesale and by value.
-    ...fillMissingFields(mine, theirs, ["items", "itemTimeEdits"]),
-    items: merged,
-  };
-  if (kept.length) record.itemTimeEdits = kept;
+  // itemTimeEdits is set below, not filled: fillMissingFields would adopt the
+  // incoming array wholesale and by value.
+  const filled = fillMissingFields(mine, theirs, ["items", "itemTimeEdits"]);
+  // The merged record's window: this box's, with a gap (an open record's end)
+  // filled from the archive's, as every other field is.
+  const merged = mergeRunsKeepingCorrections(mine, theirs, { startedAt: filled.startedAt, endedAt: filled.endedAt });
+  const record: TimelineRecord = { ...filled, items: merged.items };
+  if (merged.edits.length) record.itemTimeEdits = merged.edits;
   else delete record.itemTimeEdits;
-  return { record, droppedItemTimeEdits: dropped };
+  return { record, droppedItemTimeEdits: merged.notApplied, ownItemTimeEditsDropped: [...merged.orphaned, ...merged.ownRemoved] };
 }
 
 /**

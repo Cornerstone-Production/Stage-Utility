@@ -5,7 +5,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
 
 import {
   CRASH_LOOP_UPTIME_SEC,
@@ -22,9 +24,9 @@ import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
 import { FORMULA } from "./homebrew-strategy.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { launchctlStub } from "../fixtures/launchctl-stub.js";
+import { launchctlStub, readCalls, recordingLaunchctl } from "../fixtures/launchctl-stub.js";
 import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../exit-bound.js";
-import { killIfStillOurs, ownProcess, pidOrThrow } from "../fixtures/own-process.js";
+import { ownProcess, pidOrThrow } from "../fixtures/own-process.js";
 
 // exitForRestart's way out reaches the baptism timer's store.
 tempDataDir("relaunch-");
@@ -68,7 +70,7 @@ describe("the plan prepareRelaunch makes", () => {
     for (const label of KNOWN_DAEMON_LABELS) {
       const p = planFor("tarball", "/usr/local/stage-utility/current", "darwin", label);
       const targets = [...p!.args.join(" ").matchAll(/-p "[^"]*\/([^"]+)"/g)].map((m) => m[1]);
-      assert.equal(targets.length, 4, "exactly the gui and system domains, in each branch");
+      assert.equal(targets.length, 6, "exactly the gui and system domains, in each of the three ways it kicks");
       for (const t of targets) assert.equal(t, label);
     }
   });
@@ -77,18 +79,21 @@ describe("the plan prepareRelaunch makes", () => {
     assert.equal(planFor("tarball", "/usr/local/stage-utility/current", "darwin", null), null);
   });
 
-  it("kicks WITHOUT killing once the process has gone, and with -k only past the bound: both domains, never fatal", () => {
+  it("kicks WITHOUT killing once the process has gone, and with -k only past the bound and only as this job: both domains, never fatal", () => {
     // -p is "start if not running": if KeepAlive already relaunched the server
     // (a box where launchd did not park it), the healthy successor is left
     // alone. -k there would kill it mid-boot and start a third instance. Past
-    // the bound the process has not exited, and -k is what ends it.
-    const s = planFor("homebrew", BETA_KEG, "darwin", null)!.args.join(" ");
-    const [waited, forced] = [s.slice(s.indexOf("else waited=")), s.slice(0, s.indexOf("else waited="))];
-    assert.match(waited, /kickstart -p "gui\/\$\(id -u\)\//, "gui domain for brew services as a user");
-    assert.match(waited, /kickstart -p "system\//, "system domain for a root daemon");
+    // the bound the process has not exited, and -k is what ends it, only when
+    // launchd runs this process as the job (XPC_SERVICE_NAME), never a probed one.
+    const asJob = planFor("tarball", "/usr/local/stage-utility/current", "darwin", DAEMON_LABEL)!.args.join(" ");
+    const [past, waited] = [asJob.slice(0, asJob.indexOf("else waited=")), asJob.slice(asJob.indexOf("else waited="))];
+    assert.match(waited, /"\$lc" kickstart -p "gui\/\$\(id -u\)\//, "gui domain for brew services as a user");
+    assert.match(waited, /"\$lc" kickstart -p "system\//, "system domain for a root daemon");
     assert.ok(!waited.includes("-k"), "must not kill a successor KeepAlive already started");
-    assert.match(forced, /kickstart -k -p "gui\/\$\(id -u\)\/[^"]+" 2>\/dev\/null \|\| launchctl kickstart -k -p "system\/[^"]+" 2>\/dev\/null \|\| true/);
+    assert.match(past, /"\$lc" kickstart -k -p "gui\/\$\(id -u\)\/[^"]+" 2>\/dev\/null \|\| "\$lc" kickstart -k -p "system\/[^"]+" 2>\/dev\/null \|\| true/);
     assert.ok(waited.trimEnd().endsWith("|| true; fi"), "a failed kickstart must not become a crash");
+    const notJob = planFor("homebrew", BETA_KEG, "darwin", null)!.args.join(" ");
+    assert.ok(!notJob.includes("-k"), "a server launchd does not run as the job is never ended");
   });
 
   it("plans nothing where the service manager already relaunches reliably", () => {
@@ -461,12 +466,9 @@ function pauseOf(script: string | undefined): number | null {
 // launchd can park. These run the real helper (bash, `kill -0`) against a fake
 // server process and a stand-in launchctl: the kick has to come after the
 // process is gone, and a process that never goes is ended, said and bounded.
-describe("the kick waits for the process to exit, not for a clock", { concurrency: true, timeout: 60_000 }, () => {
+describe("the kick waits for the process to exit, not for a clock", { concurrency: true, timeout: 90_000 }, () => {
   /** A stand-in server: a `sleep` this test started, reparented away so it is reaped when it ends. */
-  const fakeServer = (seconds: number) => {
-    const pid = pidOrThrow(Number(spawnSync("sh", ["-c", `sleep ${seconds} >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim()));
-    return ownProcess(pid);
-  };
+  const fakeServer = (seconds: number) => ownProcess(pidOrThrow(Number(spawnSync("sh", ["-c", `sleep ${seconds} >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim())));
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0);
@@ -484,21 +486,42 @@ describe("the kick waits for the process to exit, not for a clock", { concurrenc
     }
     return Date.now();
   };
-  const kick = (dir: string, pid: number, waitSec?: number) => {
+  const label = DAEMON_LABEL.replace(/\./g, "\\.");
+
+  /**
+   * A kick for a fake server living `seconds`, through the stand-in launchctl. One
+   * t.after ends the server, waits for the helper, and only then removes the
+   * stand-in (launchctl-stub.ts). `env` is the server's own environment: launchd
+   * names the job it runs as in XPC_SERVICE_NAME; "0" is a login shell.
+   */
+  const kick = (t: TestContext, seconds: number, opts: { waitSec?: number; xpc?: string; jobPid?: (server: number) => number; extraEnv?: NodeJS.ProcessEnv } = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-"));
     const stub = launchctlStub(dir);
+    t.after(() => stub.dispose());
+    const server = fakeServer(seconds);
+    stub.adopt(server);
     const log = path.join(dir, "server.log");
+    const started = Date.now();
     scheduleRelaunch({
       kind: "tarball",
       appRoot: "/usr/local/stage-utility/current",
       platform: "darwin",
-      env: stub.env({ ...process.env, XPC_SERVICE_NAME: DAEMON_LABEL }, pid),
-      probe: () => "not-loaded",
+      env: stub.env({ ...process.env, XPC_SERVICE_NAME: opts.xpc ?? DAEMON_LABEL, ...opts.extraEnv }, server.pid, { jobPid: opts.jobPid?.(server.pid) }),
+      // Probed: launchd says the installed job is loaded, as it is on a Mac where
+      // this server was started by hand.
+      probe: () => "loaded",
       log: { log: () => {}, error: () => {} },
-      pid,
-      ...(waitSec === undefined ? {} : { waitSec }),
+      pid: server.pid,
+      ...(opts.waitSec === undefined ? {} : { waitSec: opts.waitSec }),
       logFile: () => log,
+      launchctl: stub.launchctl,
+      spawn: (command, args, options) => {
+        const child = spawn(command, args, options);
+        stub.helper(child.pid);
+        return child;
+      },
     });
-    return { stub, serverLog: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "") };
+    return { stub, server, started, serverLog: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "") };
   };
 
   it("waits past the longest way out a restart takes", () => {
@@ -506,12 +529,7 @@ describe("the kick waits for the process to exit, not for a clock", { concurrenc
   });
 
   it("kicks once, with -p, after a server that takes 5 s to exit is gone", async (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-waits-"));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const server = fakeServer(5);
-    t.after(() => void killIfStillOurs(server));
-    const started = Date.now();
-    const { stub, serverLog } = kick(dir, server.pid);
+    const { stub, server, started, serverLog } = kick(t, 5);
     const gone = await goneAt(server.pid, 15_000);
     const [call] = await stub.waitForCalls(1, 15_000);
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -520,23 +538,73 @@ describe("the kick waits for the process to exit, not for a clock", { concurrenc
     assert.equal(call.alive, false, `kicked ${call.at - started} ms after the helper started, while the server was still running`);
     assert.ok(call.at >= gone + (KICK_DELAYS_SEC[0] - 0.3) * 1000, `kicked ${call.at - gone} ms after the server was gone, not after the ${KICK_DELAYS_SEC[0]} s pause`);
     assert.equal(call.args, `kickstart -p gui/${process.getuid!()}/${DAEMON_LABEL}`);
-    assert.match(serverLog(), new RegExp(`^\\S+\\tinfo:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) exited within \\d+ s; kickstarting job ${DAEMON_LABEL.replace(/\./g, "\\.")} 2 s later$`, "m"));
+    assert.match(serverLog(), new RegExp(`^\\S+\\tinfo:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) exited within \\d+ s; kickstarting job ${label} 2 s later$`, "m"));
   });
 
-  it("ends a server that never exits, after the bound, and says so in server.log", async (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-forces-"));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const server = fakeServer(60);
-    t.after(() => void killIfStillOurs(server));
-    const started = Date.now();
-    const { stub, serverLog } = kick(dir, server.pid, 2);
+  // bash takes SECONDS from its environment: inherited at 100, the wait was over before it began.
+  it("waits even when SECONDS comes in from the environment", async (t) => {
+    const { stub, server } = kick(t, 3, { extraEnv: { SECONDS: "100" } });
+    const gone = await goneAt(server.pid, 10_000);
     const [call] = await stub.waitForCalls(1, 10_000);
-    assert.equal(call.alive, true);
-    assert.equal(call.args, `kickstart -k -p gui/${process.getuid!()}/${DAEMON_LABEL}`, "a server past the bound is ended with -k");
-    assert.ok(call.at - started >= 1_000 && call.at - started < 4_000, `forced ${call.at - started} ms after the helper started, with a 2 s bound`);
+    assert.equal(call.alive, false, "kicked while the server was still running");
+    assert.ok(call.at >= gone, "kicked before the server was gone");
+  });
+
+  it("ends a server past the bound that IS launchd's job, by its pid, and says so in server.log", async (t) => {
+    const { stub, server, started, serverLog } = kick(t, 60, { waitSec: 2, jobPid: (pid) => pid });
+    await stub.waitForCalls(1, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const kickCall = stub.calls().find((c) => c.args.startsWith("kickstart"))!;
+    assert.deepEqual(stub.calls().map((c) => c.args.split(" ")[0]), ["print", "kickstart"], "it reads the job's pid, then kicks once");
+    assert.equal(kickCall.alive, true);
+    assert.equal(kickCall.args, `kickstart -k -p gui/${process.getuid!()}/${DAEMON_LABEL}`, "a server past the bound is ended with -k");
+    assert.ok(kickCall.at - started >= 1_000 && kickCall.at - started < 4_000, `forced ${kickCall.at - started} ms after the helper started, with a 2 s bound`);
     assert.match(
       serverLog(),
-      new RegExp(`^\\S+\\terror:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) was still running 2 s after it began to exit; kickstarting job ${DAEMON_LABEL.replace(/\./g, "\\.")} with -k, which ends it$`, "m"),
+      new RegExp(`^\\S+\\terror:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) was still running 2 s after it began to exit; kickstarting job ${label} with -k, which ends it$`, "m"),
     );
+  });
+
+  // -k ends whatever launchd runs as the job. A server that is not that job, or a
+  // job that launchd runs as another pid, must not be ended in its place.
+  for (const [what, opts, why] of [
+    ["a server launchd found only by probing (run by hand)", { xpc: "0" }, `it is not launchd's job ${label}`],
+    ["a server whose job launchd runs as another pid", { jobPid: (pid: number) => pid + 100_000 }, `launchd's job ${label} is not that process`],
+  ] as const) {
+    it(`does not end ${what} past the bound: it says so, and only kicks with -p`, async (t) => {
+      const { stub, server, serverLog } = kick(t, 60, { waitSec: 2, ...opts });
+      await stub.waitForCalls(1, 10_000);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const kicks = stub.calls().filter((c) => c.args.startsWith("kickstart"));
+      assert.deepEqual(kicks.map((c) => c.args), [`kickstart -p gui/${process.getuid!()}/${DAEMON_LABEL}`], "the installed job was ended in this server's place");
+      assert.match(
+        serverLog(),
+        new RegExp(`^\\S+\\terror:e\\t\\[relaunch\\] the server \\(pid ${server.pid}\\) was still running 2 s after it began to exit, and ${why}; not ending it, and kickstarting job ${label} only if it is not running$`, "m"),
+      );
+    });
+  }
+
+  // A test that fails part-way must not leave a helper that later finds the real
+  // launchctl. The failing test runs as its own process (fixtures/kick-canary-child.ts)
+  // with a canary launchctl on PATH right behind the stand-in: no call may reach it.
+  it("a test that fails part-way never lets the kick fall through to another launchctl", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-canary-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const canaryLog = path.join(dir, "canary-calls");
+    const canary = path.join(dir, "canary-bin");
+    recordingLaunchctl(canary, canaryLog);
+    const loader = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "tsx", "dist", "loader.mjs");
+    const child = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "kick-canary-child.ts");
+    const r = spawnSync(process.execPath, ["--import", loader, "--test", child], {
+      // Its own run, not a subtest reporting to this one's runner.
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_TEST_CONTEXT")), CANARY_DIR: canary },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.notEqual(r.status, 0, `the child test was to fail:\n${r.stdout}${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /failing part-way, on purpose/);
+    // Its teardown waited for the helper; give a helper that escaped it time to reach a launchctl.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    assert.deepEqual(readCalls(canaryLog), [], "the kick reached the launchctl behind the stand-in");
   });
 });

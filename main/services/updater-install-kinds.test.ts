@@ -62,6 +62,9 @@ const { platformAsset } = await import("./update/package-availability.js");
 const { BREW_PATHS } = await import("./update/homebrew-strategy.js");
 const { TarballStrategy } = await import("./update/tarball-strategy.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
+const { retryHeld } = await import("./update/availability.js");
+const { setAppTimeZone } = await import("./app-timezone.js");
+const { autoApplyDecision } = await import("./auto-apply-gate.js");
 const { setWayOut } = await import("./update/relaunch.js");
 
 const asset = (tag: string) => {
@@ -76,7 +79,7 @@ const RELEASES = parseReleases([
 
 /** git as a clean checkout on beta, one release behind; `dirty` makes status
  *  answer, `noTags` makes the tag listing fail, `offline` the fetch. */
-function checkoutGit(dirty: boolean, noTags = false, offline = false) {
+function checkoutGit(dirty: boolean, noTags = false, offline = false, head = () => "v1.10.0-beta.30", tags = () => ["v1.10.0-beta.31", "v1.10.0-beta.30"]) {
   return async (args: string[]): Promise<string> => {
     const a = args.join(" ");
     if (noTags && a.startsWith("tag --list")) throw new Error("fatal: malformed object name origin/beta");
@@ -84,9 +87,10 @@ function checkoutGit(dirty: boolean, noTags = false, offline = false) {
     if (a === "rev-parse --show-toplevel") return APP_ROOT;
     if (a === "rev-parse --abbrev-ref HEAD") return "beta";
     if (a.startsWith("fetch")) return "";
-    if (a.startsWith("tag --list")) return "v1.10.0-beta.31\nv1.10.0-beta.30";
-    if (a.startsWith("describe")) return "v1.10.0-beta.30";
+    if (a.startsWith("tag --list")) return tags().join("\n");
+    if (a.startsWith("describe")) return head();
     if (a === "rev-parse --short HEAD") return "abc1234";
+    if (a === "rev-parse HEAD") return "f".repeat(40);
     if (a.startsWith("rev-parse --short")) return "def5678";
     if (a === "show -s --format=%cI HEAD") return "2026-08-12T00:00:00Z";
     if (a.startsWith("show -s")) return "2026-08-13T00:00:00Z";
@@ -140,18 +144,22 @@ const PROTOCOL_KEYS = [
 
 const norm = (s: string) => s.split(APP_ROOT).join("<root>").split(TMP).join("<data>").replace(process.platform, "<platform>");
 
-function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[] } = {}) {
+function updaterFor(
+  checkout: boolean,
+  opts: { dirty?: boolean; noTags?: boolean; offline?: boolean; spawned?: Spawned[]; head?: () => string; tags?: () => string[]; version?: string; onSpawn?: (env: Record<string, string>) => void; releases?: () => Promise<typeof RELEASES> } = {},
+) {
   const spawned = opts.spawned ?? [];
   return new Updater({
-    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true) : noRepoGit,
-    fetchReleases: async () => RELEASES,
+    git: checkout ? checkoutGit(opts.dirty === true, opts.noTags === true, opts.offline === true, opts.head, opts.tags) : noRepoGit,
+    fetchReleases: opts.releases ?? (async () => RELEASES),
     fetchTagCommit: async () => "a".repeat(40),
     fetchTap: async () => new Response('class StageUtilityBeta < Formula\n  version "1.10.0-beta.31"\nend\n'),
-    version: () => "1.10.0-beta.30",
+    version: () => opts.version ?? "1.10.0-beta.30",
     pinned: { git: async () => Buffer.alloc(0), readFile: async () => Buffer.alloc(0) },
     stallMs: 60_000,
     spawn: ((command: string, args: string[], o: { cwd: string; env: Record<string, string> }) => {
       spawned.push({ command, args, cwd: o.cwd, env: o.env });
+      opts.onSpawn?.(o.env);
       return { unref() {}, on() {}, once() {} };
     }) as never,
   });
@@ -161,7 +169,9 @@ function updaterFor(checkout: boolean, opts: { dirty?: boolean; noTags?: boolean
 function statusOf(u: InstanceType<typeof Updater>): Record<string, unknown> {
   const { lastCheckedAt: _at, selfRecovers, ...rest } = u.getStatus() as unknown as Record<string, unknown>;
   assert.equal(typeof selfRecovers, "boolean");
-  return rest;
+  // When the check that could not be completed began is the clock's, not the cell's.
+  const incomplete = rest.checkIncomplete as Record<string, unknown> | undefined;
+  return incomplete ? { ...rest, checkIncomplete: { ...incomplete, since: "<since>" } } : rest;
 }
 
 /** What an apply did: its refusal, or what it spawned and said. */
@@ -189,14 +199,17 @@ function declare(kind: Kind): void {
 }
 
 function clearRunFiles(): void {
-  for (const f of ["update-track", "update-result.json", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
+  for (const f of ["update-track", "update-result.json", "update-result.json.prev", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
     fs.rmSync(path.join(TMP, f), { force: true });
   }
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   savedKind = process.env.STAGE_UTILITY_INSTALL_KIND;
   clearRunFiles();
+  // An earlier cell's attempt with its run files cleared is an unfinished update of
+  // its release (Updater.failedUpdate); each cell starts with none on file.
+  await updateNoticesStore.update((cur) => ({ ...cur, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false }));
 });
 afterEach(() => {
   if (savedKind === undefined) delete process.env.STAGE_UTILITY_INSTALL_KIND;
@@ -250,6 +263,9 @@ const PACKAGED_UNKNOWN_TRACK = {
   restartPending: false,
   lastResult: null,
   error: "Could not tell which update track this install follows, so there is nothing to compare against. Reinstall with the documented installer.",
+  // With no track there is nothing to check against: a check that cannot be completed.
+  checkIncomplete: { cause: "check", lastCompleteAt: null, since: "<since>" },
+  autoApplyBlocked: { why: "check" },
   trackSource: "unknown",
 };
 
@@ -320,16 +336,26 @@ describe("the check, per install kind and per checkout answer", () => {
 });
 
 describe("the check where the cells above do not reach", () => {
-  it("a checkout whose tag listing fails follows its branch tip, without an error", async (t: TestContext) => {
+  // A tag listing that fails is a check that cannot be completed, like a failed fetch
+  // of the tags: it does not read as "no tags", which followed the branch tip and
+  // counted as complete. Nothing new is offered, and the schedule applies nothing.
+  it("a checkout whose tag listing fails cannot be checked: nothing new offered, no tip followed", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     declare("git");
-    const u = updaterFor(true, { noTags: true });
-    await u.checkForUpdate();
-    const s = u.getStatus();
-    assert.deepEqual(
-      [s.error, s.tagBased, s.targetTag, s.currentTag, s.releasesBehind, s.behind],
-      [null, false, null, null, 0, 1],
-    );
+    const cold = await updaterFor(true, { noTags: true }).checkForUpdate();
+    assert.equal(cold.checkIncomplete?.cause, "tags", "a failed tag listing counted as a complete check");
+    assert.deepEqual([cold.tagBased, cold.targetTag, cold.releasesBehind, cold.behind], [undefined, undefined, undefined, 0], "a failed tag listing offered the branch tip");
+    let listing = true;
+    const u = updaterFor(true, { tags: () => {
+      if (!listing) throw new Error("fatal: malformed object name origin/beta");
+      return ["v1.10.0-beta.31", "v1.10.0-beta.30"];
+    } });
+    assert.equal((await u.checkForUpdate()).targetTag, "v1.10.0-beta.31");
+    listing = false;
+    const s = await u.checkForUpdate();
+    assert.equal(s.checkIncomplete?.cause, "tags");
+    assert.equal(s.targetTag, "v1.10.0-beta.31", "what was confirmed before is still offered");
+    assert.equal(s.tagBased, true);
   });
 
   // What the status tells the UI before an action that exits: whether a service
@@ -608,6 +634,477 @@ describe("the restart decision, once the script reports", () => {
     assert.equal(s.step, null);
     assert.equal(s.lastResult?.ok, false);
     assert.equal(s.lastResult?.log, "npm ci failed");
-    assert.ok(lines.includes("[updater] update FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+    assert.ok(lines.includes("[updater] update to v1.10.0-beta.31 FAILED — server left running on the current version (see update.log)"), JSON.stringify(lines));
+  });
+});
+
+// ---- a packaged install while GitHub's releases cannot be read --------------
+
+// A packaged install reads its releases from the same list, through the same read:
+// the same rule applies. Its check already keeps the last numbers on a failure, so
+// the release it had confirmed stays offered; nothing new can appear without a read.
+describe("a packaged install while GitHub's releases cannot be read", () => {
+  it("keeps the release it confirmed on offer, says the list cannot be read, and clears that once it can", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("tarball");
+    let up = true;
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => {
+        if (!up) throw new Error("Release check failed: GitHub answered 503");
+        return RELEASES;
+      },
+      version: () => "1.10.0-beta.30",
+    });
+    assert.equal((await u.checkForUpdate()).targetTag, "v1.10.0-beta.31");
+    up = false;
+    const during = await u.checkForUpdate();
+    assert.equal(during.targetTag, "v1.10.0-beta.31");
+    assert.equal(during.releasesBehind, 1, "the release confirmed before the outage was taken back");
+    assert.ok(during.checkIncomplete);
+    up = true;
+    assert.equal((await u.checkForUpdate()).checkIncomplete, undefined);
+  });
+
+  it("says a failed release check once per stretch, not once per check", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn");
+    declare("tarball");
+    const u = new Updater({
+      git: noRepoGit,
+      fetchReleases: async () => {
+        throw new Error("Release check failed: GitHub answered 503");
+      },
+      version: () => "1.10.0-beta.30",
+    });
+    for (let i = 0; i < 3; i++) await u.checkForUpdate();
+    assert.deepEqual(lines.filter((l) => /the release check failed/.test(l)), [], "each failed check said so again");
+    assert.equal(lines.filter((l) => /^\[updater\] cannot check for updates/.test(l)).length, 1);
+  });
+});
+
+// ---- a checkout after an update that failed ---------------------------------
+
+// update.sh moves the checkout to the release before it installs and builds, so a
+// build that fails leaves HEAD on the new release under a server still running the
+// old one. The panel must say what runs, that the update failed and why, and offer
+// it again; only the operator retries it (the schedule's side is in
+// stage-controller.service-times-known.test.ts).
+describe("a checkout after an update that failed", () => {
+  const OLD = "v1.10.0-beta.30";
+  const NEW = "v1.10.0-beta.31";
+  let head = OLD;
+  /** "dies": the script stops before it writes anything (killed, a power cut). */
+  let outcome: "fail" | "ok" | "dies" = "fail";
+  // The script's verdict lands a moment after it starts, never inside spawn() itself:
+  // a real one fetches and checks the release first.
+  /** When the next run says it finished, once; a run's own clock otherwise. */
+  let finishAt: string | null = null;
+  const script = (env: Record<string, string>) => {
+    if (outcome === "dies") return;
+    const ok = outcome === "ok";
+    const finishedAt = finishAt ?? new Date().toISOString();
+    finishAt = null;
+    setTimeout(() => {
+      if (!ok) head = env.STAGE_UPDATE_TAG || NEW; // the move happens before the build that fails
+      fs.writeFileSync(
+        env.STAGE_UPDATE_RESULT,
+        JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build\n[update] npm run build failed" }),
+      );
+    }, 20);
+  };
+  const make = (spawned: Spawned[] = [], version?: string) => updaterFor(true, { head: () => head, spawned, version, onSpawn: script });
+
+  beforeEach(async () => {
+    head = OLD;
+    outcome = "fail";
+    finishAt = null;
+    declare("git");
+    await updateNoticesStore.save({ ...(await updateNoticesStore.load()), justUpdated: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
+  });
+
+  /** An updater whose apply of NEW has just failed. */
+  async function failedOnce(t: TestContext, spawned: Spawned[] = []) {
+    const lines = captureConsole(t, "log", "warn");
+    const u = make(spawned);
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    return { u, lines };
+  }
+
+  it("shows the version still running, the failure and its reason, and still offers the release", async (t: TestContext) => {
+    const { u, lines } = await failedOnce(t);
+    const s = await u.checkForUpdate();
+    assert.equal(s.currentTag, OLD, "the moved HEAD was reported as running");
+    assert.equal(s.targetTag, NEW);
+    assert.equal(s.releasesBehind, 1, "the release that failed read as installed, so nothing was offered");
+    assert.deepEqual(s.failedUpdate, { tag: NEW, failedAt: s.lastResult?.finishedAt, dismissed: false });
+    assert.match(s.lastResult?.log ?? "", /npm run build failed$/);
+    assert.equal(retryHeld(s), true);
+    assert.ok(lines.includes(`[updater] update to ${NEW} FAILED — server left running on the current version (see update.log)`), JSON.stringify(lines));
+  });
+
+  it("Try again runs the same release, says so, and a second failure keeps it offered", async (t: TestContext) => {
+    const spawned: Spawned[] = [];
+    // The app's zone, not the host's (this machine's is not Auckland's), and a failure
+    // at a time whose clock in that zone is known: 03:04 UTC is 16:04 in Auckland.
+    setAppTimeZone("Pacific/Auckland");
+    t.after(() => setAppTimeZone(null));
+    finishAt = "2099-01-02T03:04:05.000Z";
+    const { u, lines } = await failedOnce(t, spawned);
+    const first = u.getStatus().failedUpdate?.failedAt;
+    await new Promise((r) => setTimeout(r, 5));
+    await u.applyUpdate();
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[1].env.STAGE_UPDATE_TAG, NEW, "Try again ran another release");
+    assert.equal(first, "2099-01-02T03:04:05.000Z");
+    // In the app's zone, as the schedule's hold line says it, never a UTC instant.
+    assert.ok(lines.includes(`[updater] trying ${NEW} again by hand; it failed at 16:04 Friday 2 Jan`), JSON.stringify(lines));
+    await until(() => u.getStatus().phase === "idle", "the poller to read the second failure", 5000);
+    const s = await u.checkForUpdate();
+    assert.equal(s.failedUpdate?.tag, NEW);
+    assert.notEqual(s.failedUpdate?.failedAt, first, "the notice still names the first failure");
+    assert.equal(s.releasesBehind, 1);
+    assert.equal(retryHeld(s), true);
+  });
+
+  it("names the failed release after a restart, whether the restart came up on the old version or the moved tree", async (t: TestContext) => {
+    await failedOnce(t);
+    await updateNoticesStore.reload(); // what a new process reads
+    for (const version of [OLD, NEW].map((v) => v.slice(1))) {
+      const s = await make([], version).checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW, `a restart on ${version} forgot which release failed`);
+      assert.equal(s.currentTag, `v${version}`);
+      assert.equal(retryHeld(s), true, `a restart on ${version} let the schedule retry the release that failed`);
+      // What the schedule reads: held on the release that failed, the moved tree included.
+      assert.deepEqual(s.autoApplyBlocked, { why: "failed", tag: NEW }, `a restart on ${version} left the schedule free to retry it`);
+    }
+  });
+
+  // The failed run moved HEAD onto the release, which it reached only through that
+  // release's verified signed manifest, so the release stays offered even with
+  // nothing confirmed in memory (a restart during the outage).
+  it("keeps Try again on offer while GitHub's releases cannot be read, a restart included", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let readable = true;
+    const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => {
+      if (!readable) throw new Error("Release check failed: GitHub answered 503");
+      return RELEASES;
+    } });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    readable = false;
+    const outage = async () => {
+      throw new Error("Release check failed: GitHub answered 503");
+    };
+    for (const box of [u, updaterFor(true, { head: () => head, releases: outage })]) {
+      const s = await box.checkForUpdate();
+      assert.ok(s.checkIncomplete);
+      assert.equal(s.targetTag, NEW);
+      assert.equal(retryHeld(s), true, "the failed release lost its Try again in the outage");
+      assert.deepEqual(s.autoApplyBlocked, { why: "check" }, "the schedule was free while the check could not be completed");
+    }
+  });
+
+  // A run that went ahead without its record would leave the previous release
+  // recorded: its failure named as that release, the hold on the wrong one.
+  it("an update whose release cannot be recorded does not start, says why, and the last failure keeps its name", async (t: TestContext) => {
+    const spawned: Spawned[] = [];
+    const { u, lines } = await failedOnce(t, spawned);
+    const real = updateNoticesStore.update.bind(updateNoticesStore);
+    let refusals = 0;
+    t.mock.method(updateNoticesStore, "update", (async (...args: Parameters<typeof real>) => {
+      if (refusals++ === 0) throw new Error("ENOSPC: no space left on device");
+      return real(...args);
+    }) as typeof real);
+    await assert.rejects(() => u.applyUpdate(), { message: "Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be." });
+    assert.equal(spawned.length, 1, "an update started with the previous release still recorded");
+    assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+    assert.ok(lines.includes("[updater] Updates cannot start: update-notices.json in the data folder cannot be written (ENOSPC: no space left on device). They start again once it can be."), JSON.stringify(lines));
+  });
+
+  it("an update recorded and then refused at launch puts the last failure's record back", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    const before = (await updateNoticesStore.load()).lastAttempt;
+    (u as unknown as { launch: () => never }).launch = () => {
+      throw new Error("An earlier update is still running; wait for it to finish, then try again.");
+    };
+    await assert.rejects(() => u.applyUpdate(), /still running/);
+    assert.deepEqual((await updateNoticesStore.load()).lastAttempt, before, "a run that never started replaced the record of the last failure");
+    assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+  });
+
+  // HEAD is on the release the failed run moved it to, and GitHub answers without
+  // naming it (pulled, or never published): Try again is the operator's, and the
+  // schedule must not aim at it.
+  it("HEAD on an unconfirmed release after a failed update: Try again offered, the schedule does nothing", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let listed = RELEASES;
+    const u = updaterFor(true, { head: () => head, onSpawn: script, releases: async () => listed });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    listed = RELEASES.filter((r) => r.tag !== NEW);
+    const s = await u.checkForUpdate();
+    assert.equal(s.checkIncomplete, undefined);
+    assert.equal(s.targetTag, NEW, "Try again lost its release");
+    assert.equal(retryHeld(s), true);
+    const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });
+    assert.deepEqual(decision, { apply: false, why: "held", blocked: { why: "failed", tag: NEW } }, "the schedule would apply a release the list does not name");
+  });
+
+  // A restart onto the moved tree runs the failed release's code from source, while
+  // the pages are whatever the last finished build left: build/.built-rev names the
+  // commit that build finished on, and the failed run removed it.
+  it("after a restart onto the half-built release, says the pages are still the old release's", async (t: TestContext) => {
+    await failedOnce(t);
+    await updateNoticesStore.reload();
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.rmSync(builtRev, { force: true });
+    const s = await make([], NEW.slice(1)).checkForUpdate();
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, "a restart onto an unfinished build read as installed");
+    // Built in full for what runs: nothing half about it.
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    assert.equal((await make([], NEW.slice(1)).checkForUpdate()).failedUpdate?.halfInstalled, undefined);
+    // Still on the old release: the pages are its own.
+    fs.rmSync(builtRev, { force: true });
+    assert.equal((await make([], OLD.slice(1)).checkForUpdate()).failedUpdate?.halfInstalled, undefined);
+  });
+
+  // Try again from the half-built tree fails again: the pages are still the release the
+  // FIRST attempt left, whatever the process runs now, through every further failure and
+  // restart; one that succeeds clears it.
+  it("names the pages' release right through a second and a third failure, each after a restart, until one succeeds", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(ROOT, "build", ".built-rev"), { force: true });
+    for (const attempt of ["second", "third"]) {
+      await updateNoticesStore.reload(); // a restart onto the moved tree
+      const box = make([], NEW.slice(1));
+      await box.checkForUpdate();
+      await box.applyUpdate(); // Try again, as the notice asks; it fails again
+      await until(() => box.getStatus().phase === "idle", "the poller to read the failure", 5000);
+      const s = await box.checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW);
+      assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, `after the ${attempt} failure the pages were named as the release that failed`);
+    }
+    await updateNoticesStore.reload();
+    const box = make([], NEW.slice(1));
+    await box.checkForUpdate();
+    outcome = "ok";
+    await box.applyUpdate();
+    await until(() => box.getStatus().step === "restarting", "the poller to read the success", 5000);
+    assert.equal(box.getStatus().failedUpdate, undefined, "a Try again that succeeded left the notice");
+  });
+
+  // The launch clears the last result for its run; one that throws after that point
+  // must not take the failure, and with it the schedule's hold, along with it.
+  for (const where of ["the spawn", "the strategy's plan"] as const) {
+    it(`a Try again that throws at ${where} keeps the failure and its hold`, async (t: TestContext) => {
+      const { u } = await failedOnce(t);
+      if (where === "the spawn") {
+        (u as unknown as { deps: { spawn: unknown } }).deps.spawn = () => {
+          throw new Error("spawn bash EAGAIN");
+        };
+      } else {
+        (u as unknown as { strategy: { plan: unknown } }).strategy.plan = () => {
+          throw new Error("no plan");
+        };
+      }
+      await assert.rejects(() => u.applyUpdate());
+      const s = u.getStatus();
+      assert.equal(s.failedUpdate?.tag, NEW, `a launch that threw at ${where} lost the failure`);
+      assert.equal(s.failedUpdate?.unfinished, undefined, `a launch that threw at ${where} lost the failure's reason`);
+      assert.match(s.lastResult?.log ?? "", /npm run build failed$/);
+      assert.equal(s.phase, "idle");
+      assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
+    });
+  }
+
+  // Every write in a launch can fail; none may leave a state that lets the schedule
+  // retry the release that failed, or names the wrong one. The worst pair: the record
+  // is written, the launch throws, and the put-back fails too.
+  it("a Try again whose launch throws and whose put-back fails still holds the failed release", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    (u as unknown as { deps: { spawn: unknown } }).deps.spawn = () => {
+      throw new Error("spawn bash EAGAIN");
+    };
+    const real = updateNoticesStore.update.bind(updateNoticesStore);
+    let writes = 0;
+    t.mock.method(updateNoticesStore, "update", (async (...args: Parameters<typeof real>) => {
+      if (++writes === 2) throw new Error("EIO: the put-back failed");
+      return real(...args);
+    }) as typeof real);
+    await assert.rejects(() => u.applyUpdate(), /could not be put back/);
+    const s = u.getStatus();
+    assert.equal(s.failedUpdate?.tag, NEW, "the failed release lost its name");
+    assert.equal(retryHeld({ ...s, targetTag: NEW }), true, "the schedule could retry the release that failed");
+  });
+
+  // A record of the last build that cannot be read (a directory where the file
+  // should be, permissions) says nothing either way: no half-built notice, and the
+  // check is not thrown away for it. Said once.
+  it("a build record that cannot be read costs the check nothing, and the notice says what it cannot tell", async (t: TestContext) => {
+    const { lines } = await failedOnce(t);
+    await updateNoticesStore.reload();
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.rmSync(builtRev, { recursive: true, force: true });
+    fs.mkdirSync(builtRev, { recursive: true });
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    const box = make([], NEW.slice(1));
+    await box.checkForUpdate();
+    const s = await box.checkForUpdate();
+    assert.equal(s.error, null, "an unreadable build record threw the whole check away");
+    assert.equal(s.targetTag, NEW);
+    // What is true: the server runs the failed release, and whether its build finished
+    // cannot be told. The notice says the pages MAY still be the earlier release's.
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD, unsure: true }, "a half-built server with an unreadable record said nothing of its pages");
+    assert.equal(lines.filter((l) => /^\[updater\] could not read the record of the last finished build/.test(l)).length, 1, JSON.stringify(lines));
+  });
+
+  // The power goes while a Try again runs, before its script has written a result.
+  // After the reboot there is no result of that run at all; what is on file is the
+  // attempt, and an attempt with no result of its own is a failed or unfinished
+  // update of its release: held from the schedule, offered with Try again.
+  it("a power cut during a Try again leaves the release held and offered after the reboot", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    outcome = "dies";
+    await u.applyUpdate();
+    for (const version of [OLD, NEW].map((v) => v.slice(1))) {
+      await updateNoticesStore.reload(); // the reboot
+      const s = await make([], version).checkForUpdate();
+      assert.equal(s.failedUpdate?.tag, NEW, `after a reboot on ${version} the release that never finished was not named`);
+      assert.equal(s.failedUpdate?.unfinished, true);
+      assert.equal(retryHeld({ ...s, targetTag: NEW }), true, `after a reboot on ${version} the schedule could retry it`);
+    }
+  });
+
+  // The other side of that rule: a run that did install and lost only its result (the
+  // power went after the build, before the result was written) is running now, built
+  // in full; it is never shown as failed.
+  it("a run that installed but lost its result is not shown as failed", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(TMP, "update-result.json"), { force: true });
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    await updateNoticesStore.reload();
+    const s = await make([], NEW.slice(1)).checkForUpdate();
+    assert.equal(s.failedUpdate, undefined, "an installed release was shown as failed for want of its result");
+  });
+
+  // The fourth review's repros, kept: each broke the invariant that the schedule never
+  // re-applies a release that failed here, or shows an installed one as failed.
+  it("REVIEW-A a track switch that pins no tag keeps the failed release held", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    let broken = false;
+    const tags = () => { if (broken) throw new Error("fatal: offline"); return [NEW, OLD]; };
+    const u = updaterFor(true, { head: () => head, onSpawn: script, tags });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "first failure", 5000);
+    assert.equal(retryHeld(await u.checkForUpdate()), true, "precondition");
+    broken = true;
+    await u.switchTrack("main").catch(() => {});
+    await until(() => u.getStatus().phase === "idle", "second run", 5000);
+    broken = false;
+    const s = await u.checkForUpdate();
+    assert.equal(s.targetTag, NEW);
+    assert.equal(retryHeld(s), true, `REVIEW-A hold lost: failedUpdate=${JSON.stringify(s.failedUpdate)} lastResult.ok=${s.lastResult?.ok}`);
+    assert.notEqual(s.autoApplyBlocked, undefined, "the schedule may apply the release that failed");
+  });
+
+  it("REVIEW-B2 a corrupt update record set aside keeps the schedule off the failed release", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    await failedOnce(t);
+    await new Promise((r) => setTimeout(r, 300));
+    const file = path.join(TMP, "update-notices.json");
+    assert.ok(fs.existsSync(file), "store file at " + file);
+    assert.ok(JSON.parse(fs.readFileSync(file, "utf8")).lastAttempt, "attempt on disk");
+    fs.writeFileSync(file, "{not json");
+    await updateNoticesStore.reload();
+    const s = await make().checkForUpdate();
+    const aside = fs.readdirSync(TMP).filter((f) => f.startsWith("update-notices.json.corrupt-"));
+    assert.ok(aside.length > 0 || lines.some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
+    assert.equal(s.lastResult?.ok, false);
+    assert.notEqual(s.autoApplyBlocked, undefined, `REVIEW-B2 hold lost: targetTag=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`);
+  });
+
+  it("REVIEW-C an installed run that lost its result is shown as installed when the first check is offline", async (t: TestContext) => {
+    await failedOnce(t);
+    fs.rmSync(path.join(TMP, "update-result.json"), { force: true });
+    const builtRev = path.join(ROOT, "build", ".built-rev");
+    fs.mkdirSync(path.dirname(builtRev), { recursive: true });
+    fs.writeFileSync(builtRev, `${"f".repeat(40)}\n`);
+    t.after(() => fs.rmSync(path.join(ROOT, "build"), { recursive: true, force: true }));
+    await updateNoticesStore.reload();
+    const s = await updaterFor(true, { head: () => head, version: NEW.slice(1), offline: true }).checkForUpdate();
+    assert.equal(s.failedUpdate, undefined, `REVIEW-C installed shown as failed while offline: ${JSON.stringify(s.failedUpdate)}`);
+  });
+
+  // The scripts keep the last 4000 characters of a run's log; a tail cut there can begin
+  // in the middle of a URL's userinfo. The status never serves that first partial line.
+  it("serves a cut log tail without its first partial line", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    // The last 4000 characters, the cut falling inside "https://u:FAKE_TOKEN_123@...".
+    const severed = "TOKEN_123@example.com/o/r.git/': Could not resolve host\n";
+    const last = "\n[update] git fetch failed (offline?)";
+    const tail = severed + "[update] ".padEnd(4000 - severed.length - last.length, "x") + last;
+    assert.equal(tail.length, 4000);
+    fs.writeFileSync(path.join(TMP, "update-result.json"), JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: tail }));
+    const served = u.getStatus().lastResult?.log ?? "";
+    assert.ok(!served.includes("TOKEN_123"), "a cut tail's first partial line, the end of a credential, was served");
+    assert.match(served, /git fetch failed \(offline\?\)$/);
+  });
+
+  // vNEW fails and the server restarts on its code, the pages still vOLD's. A newer
+  // vNEWER is then tried and fails too: the pages are still vOLD's, not the release
+  // the process happened to run when vNEWER was tried.
+  it("names the pages' release right when a different, newer release fails after a half-built restart", async (t: TestContext) => {
+    const NEWER = "v1.10.0-beta.32";
+    await failedOnce(t);
+    fs.rmSync(path.join(ROOT, "build", ".built-rev"), { force: true });
+    const releases = async () => parseReleases([{ tag_name: NEWER, name: NEWER, draft: false, published_at: "2026-08-14T00:00:00Z" }, ...RELEASES.map((r) => ({ tag_name: r.tag, name: r.tag, draft: false, published_at: "2026-08-13T00:00:00Z" }))]);
+    const tags = () => [NEWER, NEW, OLD];
+    const at = (version: string) => updaterFor(true, { head: () => head, tags, version, onSpawn: script, releases });
+    await updateNoticesStore.reload(); // restart on vNEW's code
+    const onNew = at(NEW.slice(1));
+    assert.equal((await onNew.checkForUpdate()).targetTag, NEWER);
+    await onNew.applyUpdate(); // vNEWER, which fails too
+    await until(() => onNew.getStatus().phase === "idle", "the poller to read the failure", 5000);
+    await updateNoticesStore.reload(); // restart on vNEWER's code
+    const s = await at(NEWER.slice(1)).checkForUpdate();
+    assert.equal(s.failedUpdate?.tag, NEWER);
+    assert.deepEqual(s.failedUpdate?.halfInstalled, { pagesFrom: OLD }, "the pages were named as the release the process ran when the newer one was tried");
+  });
+
+  it("dismissing the notice hides it and keeps the schedule off the release", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    const s = await u.dismissFailedUpdate();
+    assert.equal(s.failedUpdate?.dismissed, true);
+    assert.equal(retryHeld(s), true, "a dismiss let the schedule retry the release that failed");
+    assert.deepEqual(s.autoApplyBlocked, { why: "failed", tag: NEW }, "a dismiss freed the schedule");
+  });
+
+  it("an update that succeeds clears the failure", async (t: TestContext) => {
+    const { u } = await failedOnce(t);
+    outcome = "ok";
+    await u.applyUpdate();
+    await until(() => u.getStatus().step === "restarting", "the poller to read the success", 5000);
+    assert.equal(u.getStatus().failedUpdate, undefined);
+  });
+
+  it("names no release on a packaged install, whose updates are retried as before", async (t: TestContext) => {
+    captureConsole(t, "log", "warn");
+    declare("tarball");
+    const u = updaterFor(false, { onSpawn: script });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
+    assert.equal(u.getStatus().failedUpdate, undefined);
+    assert.equal(u.getStatus().lastResult?.ok, false);
   });
 });

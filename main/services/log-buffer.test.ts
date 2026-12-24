@@ -168,3 +168,13 @@ describe("one message's length", () => {
     assert.equal(getLogLines().at(-1)!.msg, exact);
   });
 });
+
+// Every /log record goes through the buffer, the [last-update] replay of update.log
+// (which keeps git's own output) included: none shows a credential in a URL.
+describe("a credential in a URL", () => {
+  test("is not kept in a /log record", () => {
+    addLogLine("info", "[last-update] fatal: unable to access 'https://someone:FAKE_TOKEN_123@127.0.0.1:9/x.git/'");
+    const last = getLogLines().at(-1)?.msg ?? "";
+    assert.equal(last, "[last-update] fatal: unable to access 'https://127.0.0.1:9/x.git/'");
+  });
+});

@@ -124,10 +124,17 @@ describe("the update dialog on a git checkout", () => {
   });
 
   it("keeps the flat list when the notes cannot be read, rather than failing the check", async () => {
-    // A dialog with no grouping beats a box that cannot tell it has an update.
-    const s = await checkoutUpdater(async () => {
-      throw new Error("rate limited");
-    }).checkForUpdate();
+    // A dialog with no grouping beats a box that cannot tell it has an update. The
+    // release was confirmed published by an earlier check; nothing unconfirmed is
+    // offered while the list cannot be read.
+    let readable = true;
+    const u = checkoutUpdater(async () => {
+      if (!readable) throw new Error("rate limited");
+      return RELEASES;
+    });
+    await u.checkForUpdate();
+    readable = false;
+    const s = await u.checkForUpdate();
     assert.equal(s.error, null, "a missing changelog is not a failed update check");
     assert.equal(s.targetTag, "v1.12.0", "still knows what it would install");
     assert.deepEqual(s.changelogSections, [], "no sections rather than stale ones");

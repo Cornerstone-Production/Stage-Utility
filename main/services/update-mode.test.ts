@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 
 import type { UpdateMode } from "../types/stage.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 import { autoApplyDecision, migrateAutoUpdate } from "./auto-apply-gate.js";
 
 const migrate = migrateAutoUpdate;
@@ -23,6 +24,7 @@ function shouldAutoApply(opts: {
   serviceLive: boolean;
   windowUntil?: number | null;
   owed?: boolean;
+  blocked?: AutoApplyBlocked | null;
   dayOfWeek: number | null;
   hour: number;
   now: { weekday: number; hour: number };
@@ -34,6 +36,7 @@ function shouldAutoApply(opts: {
     serviceLive: opts.serviceLive,
     windowUntil: opts.windowUntil ?? null,
     owed: opts.owed ?? false,
+    blocked: opts.blocked ?? null,
     now: opts.now,
   }).apply;
 }
@@ -120,7 +123,7 @@ describe("the auto-apply gate", () => {
     // nothing live, and an unattended restart then is exactly what must not happen.
     const d = autoApplyDecision({
       cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 },
-      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false,
+      behind: 2, updating: false, serviceLive: false, windowUntil: Date.now() + 60_000, owed: false, blocked: null,
       now: { weekday: SUNDAY, hour: 3 },
     });
     assert.deepEqual(d, { apply: false, why: "window" });
@@ -128,12 +131,42 @@ describe("the auto-apply gate", () => {
 
   test("an owed update applies off its schedule once the window is closed and nothing is under way, and says it is late", () => {
     const owed = (over: Partial<Parameters<typeof autoApplyDecision>[0]>) =>
-      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, now: { weekday: SUNDAY, hour: 14 }, ...over });
+      autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: SUNDAY, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: null, now: { weekday: SUNDAY, hour: 14 }, ...over });
     assert.deepEqual(owed({}), { apply: true, late: true });
     assert.deepEqual(owed({ windowUntil: Date.now() + 60_000 }), { apply: false, why: "window" });
     assert.deepEqual(owed({ serviceLive: true }), { apply: false, why: "live" });
     assert.deepEqual(owed({ behind: 0 }), { apply: false, why: "off" });
     assert.deepEqual(owed({ owed: false }), { apply: false, why: "schedule" }, "off its schedule without being owed");
+  });
+
+  // update.sh moves the checkout before it builds, so a build that fails every time
+  // would be rebuilt at every scheduled hour, restart lock and all, for ever.
+  // Whatever the updater could not positively read (Updater.autoApplyRefusal), the
+  // schedule applies nothing, in its hour or owed: a release that failed here, a check
+  // not completed, a record or a build record that cannot be read, a result that names
+  // no release, an install waiting for its restart.
+  test("nothing applies while the updater says the release may not be applied, in its hour or owed", () => {
+    const reasons: AutoApplyBlocked[] = [
+      { why: "build" },
+      { why: "check" },
+      { why: "failed", tag: "v2.0.0" },
+      { why: "orphan" },
+      { why: "record" },
+      { why: "restart", tag: "v2.0.0" },
+      { why: "setaside" },
+      { why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" },
+      { why: "unwritable", file: "update-notices.json", error: "EROFS: read-only file system" },
+    ];
+    for (const blocked of reasons) {
+      for (const mode of ["auto-install", "auto-full"] as const) {
+        assert.equal(shouldAutoApply({ ...base, mode, blocked }), false, `${mode} applied while ${blocked.why}`);
+        assert.equal(shouldAutoApply({ ...base, mode, blocked, owed: true, now: { weekday: SUNDAY, hour: 14 } }), false, `${mode} applied an owed update while ${blocked.why}`);
+      }
+      assert.deepEqual(
+        autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: 1, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked, now: { weekday: SUNDAY, hour: 3 } }),
+        { apply: false, why: "held", blocked },
+      );
+    }
   });
 
   test("outside every window, with nothing under way, the schedule applies", () => {

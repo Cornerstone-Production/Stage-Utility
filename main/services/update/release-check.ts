@@ -223,23 +223,59 @@ async function bodyOf(
   return body;
 }
 
+/** Why a GitHub read failed, as the update panel words it (UpdateStatus.checkIncomplete). */
+export type GitHubReadCause = "no-answer" | "error" | "rate-limit" | "unreadable";
+
+/** A GitHub read that failed for a reason this module can name. */
+export class GitHubReadError extends Error {
+  constructor(
+    message: string,
+    readonly why: GitHubReadCause,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** A non-success answer as the failure a read throws: a rate limit (a 403 saying
+ *  the hourly quota is used up; a 429; a 403 with Retry-After, GitHub's secondary
+ *  rate limit) or an error with its status. Read from the headers, never the text. */
+function refusedAnswer(res: { status: number; headers?: { get(n: string): string | null } }, prefix: string, what = ""): GitHubReadError {
+  const quota = res.status === 403 ? rateLimitMessage(res) : null;
+  if (quota) return new GitHubReadError(`${prefix}: ${quota}`, "rate-limit");
+  const retryAfter = res.headers?.get("retry-after");
+  if (res.status === 429 || (res.status === 403 && retryAfter)) {
+    return new GitHubReadError(`${prefix}: GitHub answered ${res.status}${what}, a rate limit${retryAfter ? ` (retry after ${Number.parseInt(retryAfter, 10) || "?"} s)` : ""}`, "rate-limit");
+  }
+  return new GitHubReadError(`${prefix}: GitHub answered ${res.status}${what}`, "error", res.status);
+}
+
+/**
+ * Why a read failed, never its text: what it refused (an error status, a rate
+ * limit, an answer that is not what was asked for), no answer at all (a timeout,
+ * or a connection that failed: fetch throws a TypeError), or an answer that could
+ * not be read (one that does not parse, is over the cap, or redirects).
+ */
+export function readFailureOf(err: unknown): { cause: GitHubReadCause; status?: number } {
+  if (err instanceof GitHubReadError) return err.status === undefined ? { cause: err.why } : { cause: err.why, status: err.status };
+  const name = (err as { name?: unknown } | null)?.name;
+  if (name === "TimeoutError" || name === "AbortError" || err instanceof TypeError) return { cause: "no-answer" };
+  return { cause: "unreadable" };
+}
+
 /** A 404 from /releases/latest means the repository has no stable release yet. */
 export async function fetchReleases(doFetch: FetchLike = fetch): Promise<ReleaseInfo[]> {
   const page = await getJson(RELEASES_URL, doFetch);
   if (!page.ok && page.status !== 304) {
-    const quota = page.status === 403 ? rateLimitMessage(page) : null;
-    throw new Error(
-      quota
-        ? `Release check failed: ${quota}`
-        : `Release check failed: GitHub answered ${page.status}`,
-    );
+    throw refusedAnswer(page, "Release check failed");
   }
   const body = await bodyOf(RELEASES_URL, page);
   // Reject a non-array response so it cannot overwrite "update available" with "up to date".
   if (!Array.isArray(body)) {
     const msg = (body as { message?: unknown } | null)?.message;
-    throw new Error(
+    throw new GitHubReadError(
       `Release check failed: unexpected response${typeof msg === "string" ? ` — ${msg}` : ""}`,
+      "unreadable",
     );
   }
   const releases = parseReleases(body);
@@ -253,12 +289,7 @@ export async function fetchReleases(doFetch: FetchLike = fetch): Promise<Release
       }
     }
   } else if (latest.status !== 404) {
-    const quota = latest.status === 403 ? rateLimitMessage(latest) : null;
-    throw new Error(
-      quota
-        ? `Release check failed: ${quota}`
-        : `Release check failed: GitHub answered ${latest.status} for the newest stable`,
-    );
+    throw refusedAnswer(latest, "Release check failed", " for the newest stable");
   }
   return releases;
 }
@@ -269,11 +300,10 @@ export async function fetchReleaseByTag(tag: string, doFetch: FetchLike = fetch)
   const res = await getJson(url, doFetch);
   if (res.status === 404) return null;
   if (!res.ok && res.status !== 304) {
-    const quota = res.status === 403 ? rateLimitMessage(res) : null;
-    throw new Error(quota ? `Release read failed: ${quota}` : `Release read failed: GitHub answered ${res.status}`);
+    throw refusedAnswer(res, "Release read failed");
   }
   const [release] = parseReleases([await bodyOf(url, res)]);
-  if (release?.tag !== tag) throw new Error(`Release read failed: GitHub's answer is not the release ${tag}`);
+  if (release?.tag !== tag) throw new GitHubReadError(`Release read failed: GitHub's answer is not the release ${tag}`, "unreadable");
   return release;
 }
 
@@ -297,8 +327,7 @@ export async function fetchTagCommit(tag: string, doFetch: FetchLike = fetch): P
   for (let hop = 0; hop < 2; hop++) {
     const res = await getJson(url, doFetch);
     if (!res.ok && res.status !== 304) {
-      const quota = res.status === 403 ? rateLimitMessage(res) : null;
-      throw new Error(quota ? `Tag read failed: ${quota}` : `Tag read failed: GitHub answered ${res.status} for ${tag}`);
+      throw refusedAnswer(res, "Tag read failed", ` for ${tag}`);
     }
     const object = ((await bodyOf(url, res)) as { object?: { sha?: unknown; type?: unknown } } | null)?.object;
     const sha = typeof object?.sha === "string" && SHA.test(object.sha) ? object.sha : null;

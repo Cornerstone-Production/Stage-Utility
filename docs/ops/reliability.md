@@ -132,9 +132,12 @@ What brings the server back, by how it was installed:
 The macOS helper waits at most 22 seconds for the process to go. One still
 running after that is past every bound its way out has: the helper writes
 `[relaunch] the server (pid N) was still running 22 s after it began to exit; …`
-to `server.log` and kickstarts the job with `-k`, which ends it and starts it
-again. The way out hung somewhere, so the rows it would have kept for the next
-start may not have been kept.
+to `server.log`. When launchd runs the process as the job, and names its pid as
+the job's, the helper kickstarts the job with `-k`, which ends it and starts it
+again; otherwise it leaves the process running and kicks the job only if it is
+not running, so a server started by hand never has the installed one ended in
+its place. The way out hung somewhere, so the rows it would have kept for the
+next start may not have been kept.
 
 ## Where your data lives
 

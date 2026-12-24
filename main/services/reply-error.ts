@@ -10,7 +10,7 @@
 
 import { withoutDataDir } from "./app-paths.js";
 import { errnoCode, errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, withoutCredentials } from "./scrub.js";
 
 const DISK_FULL = "The server's disk is full.";
 const NOT_ALLOWED = "The server is not allowed to use its data folder.";
@@ -49,13 +49,14 @@ function fileCode(err: unknown): string | undefined {
   return lead && FILE_CODES.has(lead) ? lead : undefined;
 }
 
-/** `text` with its stack frames and file paths taken out. Unchanged when it has none. */
+/** `text` with its stack frames, file paths and any credential in a URL taken out. Unchanged when it has none. */
 export function replyText(text: string): string {
-  // Nearly every reply has none of these characters: skip the work for them.
-  if (!text.includes("/") && !text.includes("\\") && !text.includes("\n")) return text;
-  const lines = text.split("\n").filter((line) => !FRAME.test(line)).join("\n");
-  const shown = withoutDataDir(lines).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
-  return shown;
+  // Credentials first, whatever the text: the scrub every path shares (scrub.ts).
+  const clean = withoutCredentials(text);
+  // Nearly every reply has no path or frame in it: skip that work for them.
+  if (!clean.includes("/") && !clean.includes("\\") && !clean.includes("\n")) return clean;
+  const lines = clean.split("\n").filter((line) => !FRAME.test(line)).join("\n");
+  return withoutDataDir(lines).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
 }
 
 /** Say in the log what a reply was shortened from: the cause an operator will look for. */

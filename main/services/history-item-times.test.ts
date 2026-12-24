@@ -12,10 +12,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  bindItemTimeEdits,
   carryItemTimeEdits,
   overlaidTimeline,
-  rekeyItemTimeEdits,
 } from "./history-item-times.js";
 import { rebuildTimelineRecord, type EventRow } from "./archive/rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
@@ -414,38 +412,10 @@ describe("carryItemTimeEdits: a superseded duplicate", () => {
   });
 });
 
-describe("bindItemTimeEdits / rekeyItemTimeEdits", () => {
-  test("an edit follows its item through a renumber", () => {
-    const target = record([item({ itemId: "b", sequence: 0, startedAt: "2026-09-17T21:00:00.000Z", endedAt: "2026-09-17T21:10:00.000Z" })], [
-      { itemId: "b", sequence: 0, endedAt: "2026-09-17T21:02:00.000Z", editedAt: END },
-    ]);
-    const source = record([item({ itemId: "a", sequence: 0, startedAt: START, endedAt: "2026-09-17T20:30:00.000Z" })]);
-    const bound = bindItemTimeEdits(target, source);
-
-    // What mergeServiceRecords does: combine, sort by start, renumber.
-    const merged = [...target.items, ...source.items].sort(
-      (x, y) => Date.parse(x.startedAt) - Date.parse(y.startedAt),
-    );
-    merged.forEach((it, i) => { it.sequence = i; });
-
-    const { edits: rekeyed, orphaned } = rekeyItemTimeEdits(bound, merged);
-    assert.deepEqual(orphaned, []);
-    assert.deepEqual(rekeyed, [{ itemId: "b", sequence: 1, endedAt: "2026-09-17T21:02:00.000Z", editedAt: END }]);
-    assert.equal(
-      overlaidTimeline({ ...target, items: merged, itemTimeEdits: rekeyed }).items[1].actualDurationSec,
-      120,
-    );
-  });
-
-  test("an edit whose item did not survive the merge goes with it, and is returned orphaned", () => {
-    const edit = { itemId: "a", sequence: 0, endedAt: END, editedAt: END };
-    const rec = record([item({ itemId: "a", sequence: 0 })], [edit]);
-    assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), []), { edits: [], orphaned: [edit] });
-  });
-
-  test("an edit whose run is not in its own record is returned orphaned", () => {
-    const edit = { itemId: "ghost", sequence: 2, endedAt: END, editedAt: END };
-    const rec = record([item({ itemId: "a", sequence: 0 })], [edit]);
-    assert.deepEqual(rekeyItemTimeEdits(bindItemTimeEdits(rec), rec.items).orphaned, [edit]);
+describe("removedCorrections", () => {
+  test("an itemId that is not text is reported as not shown, not as its content", async () => {
+    const { removedCorrections } = await import("./history-item-times.js");
+    const out = removedCorrections([{ itemId: { a: 1 } as unknown as string, sequence: 0, endedAt: END }], []);
+    assert.deepEqual(out, [{ run: "(content not shown)#0", item: "(content not shown)", endedAt: END }]);
   });
 });

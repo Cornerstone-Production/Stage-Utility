@@ -13,6 +13,7 @@ import { inTrendScope, inAverageScope } from "./overview-scope";
 import type { SplServiceSummary } from "@main/types/stage";
 import { combineLeq, leqOf } from "@main/services/spl-leq";
 import { formatHms, formatSignedHms } from "@main/services/duration-format";
+import { isCountedItem } from "@main/services/item-counted";
 import { formatClock } from "../../lib/clock-format";
 import { serverClock } from "../../lib/server-clock";
 
@@ -139,29 +140,9 @@ export function fmtDelta(sec: number | null): string {
   return sec == null ? "" : formatSignedHms(sec, { hours: "never", zero: "±0:00" });
 }
 
-/** Trailing "Stream Buffer"-type padding items — post-service, often left running
- *  long, so they're excluded from all timing math (kept visible but not counted). */
-export function isBufferItem(title: string | null | undefined): boolean {
-  return (title ?? "").toUpperCase().includes("BUFFER");
-}
-
-/** Pre-service items (Doors, Pre-roll, …). Prefers the recorder's position-based
- *  flag (above the SERVICE START header — robust to early/late/storm-delayed starts);
- *  falls back to "went live before the scheduled time" for records made before it. */
-export function isPreServiceItem(it: ServiceTimelineItem, rec: ServiceTimeline): boolean {
-  if (typeof it.preService === "boolean") return it.preService;
-  if (!rec.serviceTimeStartsAt || !it.startedAt) return false;
-  const s = Date.parse(it.startedAt);
-  const svc = Date.parse(rec.serviceTimeStartsAt);
-  return Number.isFinite(s) && Number.isFinite(svc) && s < svc;
-}
-
-/** Whether an item counts toward the service timers. A per-item user override (the
- *  checkbox) wins; otherwise the auto default excludes buffer + pre-service items. */
-export function isCountedItem(it: ServiceTimelineItem, rec: ServiceTimeline): boolean {
-  if (typeof it.counted === "boolean") return it.counted;
-  return !isBufferItem(it.title) && !isPreServiceItem(it, rec);
-}
+// Whether an item counts toward the service timers: one rule for the page and
+// the server (a History merge reads it too), so it lives in main/.
+export { isBufferItem, isCountedItem, isPreServiceItem } from "@main/services/item-counted";
 
 /** Derived service-level timing from a record. */
 export function summarize(rec: ServiceTimeline, now = serverClock.now()) {

@@ -53,8 +53,10 @@ after(() => {
   for (const owned of started) killIfStillOurs(owned);
 });
 
-/** An updater whose script runs `body` in bash, under the options launch() passes. */
-function updaterRunning(body: string) {
+/** An updater whose script runs `body` in bash, under the options launch() passes.
+ *  `lagMs` holds the server after the spawn, before it follows the script, as a busy
+ *  event loop can: the script may write its result before the server looks. */
+function updaterRunning(body: string, lagMs = 0) {
   return new Updater({
     git: noRepoGit,
     fetchReleases: async () => RELEASES,
@@ -64,6 +66,9 @@ function updaterRunning(body: string) {
     spawn: ((_cmd: string, _args: string[], opts: Parameters<typeof spawn>[2]) => {
       const child = spawn("bash", ["-c", `${body}; sleep 30`], opts);
       started.push(ownProcess(child.pid as number, { group: true }));
+      for (const end = Date.now() + lagMs; Date.now() < end; ) {
+        /* the server busy elsewhere */
+      }
       return child;
     }) as never,
   });
@@ -86,9 +91,9 @@ describe("the notice of an update", () => {
     for (const f of ["update-track", "update-result.json", "update-progress.json", "update-restart-pending", "update-script.json"]) fs.rmSync(path.join(TMP, f), { force: true });
   });
 
-  async function apply(t: TestContext, body: string) {
+  async function apply(t: TestContext, body: string, lagMs = 0) {
     captureConsole(t, "log", "warn");
-    const u = updaterRunning(body);
+    const u = updaterRunning(body, lagMs);
     await u.checkForUpdate();
     await u.applyUpdate();
     assert.equal((await notice())?.version, "v1.10.0-beta.31", "recorded as the run starts");
@@ -98,6 +103,15 @@ describe("the notice of an update", () => {
   it("stays for a run that installed", async (t: TestContext) => {
     const u = await apply(t, `${deferred}; ${result(true)}`);
     await until(() => u.getStatus().phase === "idle", "the run to finish", 15_000);
+    assert.equal((await notice())?.version, "v1.10.0-beta.31");
+  });
+
+  // A result written before the server follows the script is still that run's: a
+  // run that installed never reads as stalled or failed for being quick.
+  it("stays for a run that installed and reported before the server followed it", async (t: TestContext) => {
+    const u = await apply(t, `${deferred}; ${result(true)}`, 300);
+    await until(() => u.getStatus().phase === "idle", "the run to finish", 15_000);
+    assert.equal(u.getStatus().lastResult?.ok, true, `a run that installed read as ${JSON.stringify(u.getStatus().lastResult)}`);
     assert.equal((await notice())?.version, "v1.10.0-beta.31");
   });
 

@@ -754,17 +754,24 @@ describe("the overrides in docs/release-notes/overrides", () => {
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
+      "fix(history): say why a merge did not apply a time correction, in words true for every cause",
       "fix(history): the Data archive panel says which services an import leaves out while they record",
       "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
+      "fix(updater): an install with no .git is not asked git whether it is a checkout",
       "fix: a merge that stops after the baptism timer moved says the sessions moved",
     ]);
     assert.deepEqual(decided(false), [
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
       "fix(server): a backup of a server holding entries it keeps aside restores, with them as they are",
       "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
+      "fix(updater): a git error is not a packaged install, and an offline checkout can still update",
+      "fix(updater): a restart onto an unfinished build says the pages are the old release's",
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
+    // Left out: two server fixes, and the merge's counted carry a later commit reverts.
     assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
+      "fix(history): merging keeps the target's left-out item left out on a run the source adds",
+      "fix(history): merging two services keeps an item left out of the timers left out",
       "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
       "fix(server): an entry kept aside is never shown on a log line, and a restore drops its credential",
     ]);

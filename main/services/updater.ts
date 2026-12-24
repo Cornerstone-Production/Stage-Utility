@@ -25,8 +25,9 @@ import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
 
 import { APP_ROOT } from "./app-root.js";
+import { clockWithDayOf } from "./app-timezone.js";
 import { pkgVersion } from "./app-version.js";
-import { updateNoticesStore } from "./update-notices-store.js";
+import { updateNoticesStore, type UpdateAttempt, type UpdateNotices } from "./update-notices-store.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -35,11 +36,11 @@ import type { UpdateStatus } from "../types/stage.js";
 import { getUserDataPath } from "./app-paths.js";
 import { serverPort } from "./server-port.js";
 import { detectInstallKind, type InstallKind } from "./update/install-kind.js";
-import { fetchReleases, fetchTagCommit, type ReleaseInfo } from "./update/release-check.js";
+import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type ReleaseInfo } from "./update/release-check.js";
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
-import { CheckoutCheck } from "./update/git-strategy.js";
+import { CheckoutCheck, TagFetchError, TagListError } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
-import { RunMonitor, type RunDeps } from "./update/run-monitor.js";
+import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 import { answerExitForUpdate, EXIT_ACCEPTED, ExitTicket } from "./update/exit-for-update.js";
@@ -49,10 +50,12 @@ import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
 import { plural } from "./plural.js";
-import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, type ParsedTag } from "./release-tags.js";
+import { compareTags, FIRST_SIGNED, latestOnTrack, parseTag, releaseTagOf, type ParsedTag } from "./release-tags.js";
 import { Refused } from "./refused.js";
 import { logUpdateEvent, updateLogPath } from "./update-log.js";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { autoApplyWaitSentence } from "./update/availability.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -73,6 +76,8 @@ export { pkgVersion };
 interface UpdaterDeps extends RunDeps {
   git?: (args: string[], timeoutMs?: number) => Promise<string>;
   fetchReleases?: typeof fetchReleases;
+  /** One release by its tag. Tests only; with only fetchReleases given, it answers from that list. */
+  fetchReleaseByTag?: (tag: string) => Promise<ReleaseInfo | null>;
   /** The Homebrew tap's HTTP read. Tests only. */
   fetchTap?: TapFetch;
   /** The commit GitHub names for a tag. Tests only. */
@@ -86,6 +91,80 @@ interface UpdaterDeps extends RunDeps {
   pinned?: PinnedDeps;
 }
 
+/*
+ * UPDATE FAILURE POINTS: what each point of failure in an update on a checkout leaves, on the next boot. The
+ * rule that makes every row true: the hold is derived from the attempt record (written
+ * before anything starts), not from the result file. An attempt with no result of its
+ * own, no script running and no finished install of its release is a failed or
+ * unfinished update of that release (Updater.failedUpdate).
+ *
+ * | Fails                                        | Held, offered with Try again | A release that installed shown as failed |
+ * |----------------------------------------------|------------------------------|------------------------------------------|
+ * | the record's write                           | no run starts; the last failure stays held as it was | no |
+ * | moving the last result aside (prepare)       | no run starts; record put back; held as it was | no |
+ * | plan() or the spawn                          | record and last result put back; held as it was | no |
+ * | either put-back as well                      | held (as unfinished, or by the restored result) | no |
+ * | following the spawned script                 | the run goes on against its record; held if it fails | no |
+ * | the script fails                             | held, with its reason | no |
+ * | the script dies, the server up               | updating until the stall mark; then held | no |
+ * | the stall mark's write                       | held as unfinished (no result is needed) | no |
+ * | the host, before the script reports          | held as unfinished | no |
+ * | the host, after a failed result              | held, with its reason | no |
+ * | the host, after a good result                | not held: it installed | no |
+ * | the host, after build/.built-rev, before the result | not held: the reboot runs it, built in full | no |
+ * | the host, after the build, before build/.built-rev | held as unfinished: the record of a finished build is what says it installed | no |
+ * | the build, then a restart onto the moved tree | held: running its code is no install without its finished build | no |
+ * | a later run that names no release (a track switch whose tags cannot be read) | held: the record is untouched, and the attempt's result is the one that run moved aside | no |
+ * | the first check after a restart, offline     | held until a check completes; the build record is read before the network | no |
+ * | the record's file, found corrupt             | held until an update started here records a release, a restart included (recordLost) | no |
+ * | the clock, stepped back during the run       | held with its reason: the file's result is the latest run's by the record (lastRunAt), not by its time | no |
+ */
+
+/** A launch whose script was spawned and then could not be followed: the attempt
+ *  record stays, since the script runs and reports against it. */
+class SpawnedError extends Error {}
+
+/** What a run's record replaced, for the put-back when its launch throws. */
+type RecordedRun = Pick<UpdateNotices, "lastAttempt" | "attempted" | "lastRunAt" | "recordLost">;
+
+/** How many releases tried here the record keeps: a long run of failures holds the
+ *  newest ones, and an older one is no longer what the schedule would apply. */
+const ATTEMPTED_KEPT = 10;
+
+/** The update record's name in the data folder, as the operator is told it. */
+const NOTICES_FILE = "update-notices.json";
+
+/** An OS error as the operator reads it, its code and short text (`EACCES: permission
+ *  denied`), found down the cause chain; never the path the OS appends. */
+function osError(err: unknown): string {
+  let code: string | null = null;
+  let e: unknown = err;
+  for (let depth = 0; e && depth < 6; depth++) {
+    const m = /^([A-Z][A-Z0-9_]+): ([^,\n]+)/.exec(errorMessage(e));
+    if (m) return scrub(`${m[1]}: ${m[2].trim()}`, 120);
+    const own = (e as NodeJS.ErrnoException).code;
+    if (!code && typeof own === "string" && /^E[A-Z0-9]+$/.test(own)) code = own;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return code ?? scrubCause(errorMessage(err)).slice(0, 120);
+}
+
+interface CheckStamp {
+  at: string | null;
+  failure?: { cause: NonNullable<UpdateStatus["checkIncomplete"]>["cause"]; status?: number; text: string };
+}
+
+/** What could not be done, for the [updater] line said when a check first fails. */
+const CANNOT_CHECK: Record<NonNullable<UpdateStatus["checkIncomplete"]>["cause"], string> = {
+  "no-answer": "GitHub's releases could not be read; nothing new is offered until they can",
+  error: "GitHub's releases could not be read; nothing new is offered until they can",
+  "rate-limit": "GitHub's releases could not be read; nothing new is offered until they can",
+  unreadable: "GitHub's releases could not be read; nothing new is offered until they can",
+  fetch: "the release tags could not be fetched; nothing new is offered until they can",
+  tags: "the release tags could not be read; nothing new is offered until they can",
+  check: "the update check failed; nothing new is offered until one completes",
+};
+
 export class Updater {
   /** How this copy was installed, and the strategy that updates it: fixed for
    *  the life of the process, so resolved once. */
@@ -97,10 +176,13 @@ export class Updater {
     this.strategy = selectStrategy(this.kind, process.platform);
     this.checkout = new CheckoutCheck({
       git: (args, timeoutMs) => this.git(args, timeoutMs),
-      fetchReleases: () => this.fetchReleases(),
+      fetchReleases: () => this.fetchReleases(null),
+      fetchReleaseByTag: (tag) => this.fetchReleaseByTag(null, tag),
+      running: () => this.version(),
+      attempted: () => updateNoticesStore.peek()?.lastAttempt?.tag ?? null,
     });
     this.packaged = new PackagedCheck(this.kind, {
-      fetchReleases: () => this.fetchReleases(),
+      fetchReleases: () => this.fetchReleases(null),
       fetchTap: deps.fetchTap,
     });
     this.monitor = new RunMonitor(
@@ -186,9 +268,24 @@ export class Updater {
    * Is THIS DIRECTORY a checkout — not merely inside somebody's? The single
    * predicate for "packaged or not", shared by the check and the track-switch
    * pin so the two can never disagree about what kind of install this is.
+   *
+   * No checkout is an answer git gives (`not a git repository`) or no git at all
+   * (ENOENT). Any other failure says nothing either way and throws: read as packaged, it
+   * would take a checkout whose release failed off the schedule's hold
+   * (autoApplyRefusal holds nothing for a packaged install).
    */
   private async isCheckout(): Promise<boolean> {
-    const top = await this.git(["rev-parse", "--show-toplevel"]).catch(() => "");
+    // No `.git` here: not a checkout, and git is not asked. A packaged install's git can
+    // be anything (macOS's xcrun stub with no Command Line Tools, a parent repository
+    // owned by someone else), and its failure must not stop that install updating.
+    if (!fs.existsSync(path.join(REPO_ROOT, ".git"))) return false;
+    let top: string;
+    try {
+      top = await this.git(["rev-parse", "--show-toplevel"]);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT" || /not a git repository/i.test(errorMessage(err))) return false;
+      throw new Error(`Could not tell whether this install is a git checkout (git rev-parse --show-toplevel): ${errorMessage(err)}`, { cause: err });
+    }
     if (top === "") return false;
     // realpath, not resolve: --show-toplevel dereferences symlinks (macOS's
     // /var IS one), so a literal comparison calls a real checkout packaged.
@@ -206,8 +303,57 @@ export class Updater {
     return stdout.trim();
   }
 
-  private fetchReleases(): Promise<ReleaseInfo[]> {
-    return (this.deps.fetchReleases ?? fetchReleases)();
+  /** The last check could not be completed: since when, why, and when one last was.
+   *  The one fact the schedule reads to apply nothing (auto-apply-gate.ts). */
+  private checkIncomplete: UpdateStatus["checkIncomplete"] = undefined;
+  private lastCompleteAt: string | null = null;
+  /** Every read of GitHub's releases: the list, and one release by its tag. A read
+   *  inside a check is given that check's stamp, so its failure is noted there and
+   *  nowhere else; one outside a check (a track switch's) passes none and changes no
+   *  state. */
+  private fetchReleases(stamp: CheckStamp | null): Promise<ReleaseInfo[]> {
+    return this.readGitHub(stamp, () => (this.deps.fetchReleases ?? fetchReleases)());
+  }
+
+  /** One release by its tag, for a newer tag the list's page does not show. */
+  private fetchReleaseByTag(stamp: CheckStamp | null, tag: string): Promise<ReleaseInfo | null> {
+    const fromSeam = this.deps.fetchReleaseByTag ??
+      (this.deps.fetchReleases ? async (t: string) => (await this.deps.fetchReleases!()).find((r) => r.tag === t) ?? null : null);
+    return this.readGitHub(stamp, () => (fromSeam ?? fetchReleaseByTag)(tag));
+  }
+
+  private async readGitHub<T>(stamp: CheckStamp | null, read: () => Promise<T>): Promise<T> {
+    try {
+      const value = await read();
+      if (stamp) stamp.at ??= new Date().toISOString();
+      return value;
+    } catch (err) {
+      if (stamp) {
+        stamp.at ??= new Date().toISOString();
+        stamp.failure ??= { ...readFailureOf(err), text: errorMessage(err) };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Whether this check could be completed, decided once it is over from the first
+   * thing that failed in it (a fetch of the tags, a read of GitHub, anything else the
+   * check threw), never per read. While it could not, nothing new is offered and the
+   * schedule applies nothing. Said on [updater] when it changes, never per check.
+   */
+  private noteCheck(stamp: CheckStamp): void {
+    const failed = stamp.failure;
+    if (!failed) {
+      if (this.checkIncomplete) logUpdateEvent("updates can be checked again; checking for updates as usual");
+      this.checkIncomplete = undefined;
+      this.lastCompleteAt = stamp.at ?? new Date().toISOString();
+      return;
+    }
+    if (!this.checkIncomplete) logUpdateEvent(`cannot check for updates: ${CANNOT_CHECK[failed.cause]} — ${scrubCause(failed.text)}`);
+    // The cause shown is the latest one; the line above is said once per stretch.
+    const { text: _text, ...why } = failed;
+    this.checkIncomplete = { since: this.checkIncomplete?.since ?? stamp.at ?? new Date().toISOString(), lastCompleteAt: this.lastCompleteAt, ...why };
   }
 
   /** The strategy, when this install can update through it right now, else why
@@ -229,7 +375,9 @@ export class Updater {
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
   getStatus(): UpdateStatus {
     const ready = this.ready();
-    return {
+    const lastResult = this.monitor.readResult();
+    const failedUpdate = this.failedUpdate(lastResult);
+    const status: UpdateStatus = {
       ...this.status,
       canUpdate: ready.strategy !== null,
       updateBlockedReason: ready.reason,
@@ -240,37 +388,320 @@ export class Updater {
       version: this.version(),
       step: this.status.phase === "updating" ? this.status.step : null,
       restartPending: this.isRestartPending(),
-      lastResult: this.monitor.readResult(),
+      lastResult,
+      ...(failedUpdate ? { failedUpdate } : {}),
+      ...(this.checkIncomplete ? { checkIncomplete: this.checkIncomplete } : {}),
     };
+    const blocked = this.autoApplyRefusal(status, lastResult);
+    return blocked ? { ...status, autoApplyBlocked: blocked } : status;
+  }
+
+  /**
+   * The failure of the last update started on a checkout: a failed result written
+   * since it started. The result file is the verdict and the notices store names
+   * the release, so both outlive a restart; a successful run replaces the result.
+   */
+  private failedUpdate(result: UpdateStatus["lastResult"]): UpdateStatus["failedUpdate"] {
+    const notices = updateNoticesStore.peek();
+    const attempt = notices?.lastAttempt;
+    if (!attempt) return undefined;
+    const own = this.ownResult(attempt, notices?.lastRunAt ?? null, result);
+    if (own?.ok) return undefined;
+    if (!own) {
+      // Still running, or about to: not failed yet.
+      if (this.launching || this.status.phase === "updating" || this.monitor.running()) return undefined;
+      // Installed and running, built in full: only its result was lost.
+      if (releaseTagOf(this.version()) === attempt.tag && this.builtForHead === true) return undefined;
+      // Whether it installed cannot be read yet: nothing is claimed either way (the
+      // schedule is held all the same, autoApplyRefusal).
+      if (releaseTagOf(this.version()) === attempt.tag && this.builtForHead === null && this.builtRecordUnread === null) return undefined;
+    }
+    // Every other case is a failed or unfinished update of that release: held from the
+    // schedule and offered with Try again (the UPDATE FAILURE POINTS table, above the class).
+    // Running the failed release's code (a restart onto the moved tree) while the
+    // last finished build is not of it: the pages are still the release it left.
+    // An unreadable build record cannot tell: the pages only may be the earlier ones.
+    const runsIt = releaseTagOf(this.version()) === attempt.tag;
+    const unsure = runsIt && this.builtForHead === null && this.builtRecordUnread !== null;
+    const halfInstalled = runsIt && (this.builtForHead === false || unsure);
+    return {
+      tag: attempt.tag,
+      failedAt: own?.finishedAt ?? attempt.at,
+      dismissed: attempt.dismissed,
+      ...(own ? {} : { unfinished: true as const }),
+      ...(halfInstalled ? { halfInstalled: { pagesFrom: attempt.from, ...(unsure ? { unsure: true as const } : {}) } } : {}),
+    };
+  }
+
+  /**
+   * The attempt's own result. The latest run moved the one before it aside before its
+   * spawn (RunMonitor.prepare), so the file is that run's whatever its clock says: the
+   * attempt's own when the latest run was the attempt's (lastRunAt is its `at`). When a
+   * later run recorded no release (a tagless track switch), the attempt's result is the
+   * one that run moved aside, if it is from after the attempt started.
+   */
+  private ownResult(attempt: UpdateAttempt, lastRunAt: string | null, result: UpdateStatus["lastResult"]): UpdateStatus["lastResult"] {
+    if (lastRunAt === null || lastRunAt === attempt.at) return result;
+    const before = this.monitor.readPreviousResult();
+    return before && isThisRunsResult(before.finishedAt, Date.parse(attempt.at)) ? before : null;
+  }
+
+  /**
+   * THE AUTO-APPLY INVARIANT. The schedule applies the release on offer only when it
+   * can positively read that this release has not already failed or been left
+   * unfinished here. Anything it cannot read refuses, with why: the update record set
+   * aside as corrupt (until the store is written whole again), a check that could not
+   * be completed, a build record that could not be read, a failed result that names no
+   * release, or the release itself on the list of those tried here and not running (a
+   * failed or unfinished one, or one installed and waiting for its restart). Every
+   * automatic apply goes through this (stage-controller.ts updateCheckTick, via
+   * UpdateStatus.autoApplyBlocked and auto-apply-gate.ts); the operator's Update now and
+   * Try again never do, and work in every one of these states. What clears each: a check
+   * that completes, a build record that reads, the next update the operator starts
+   * here (which writes the record whole), or a newer release than any tried here.
+   */
+  private autoApplyRefusal(status: UpdateStatus, result: UpdateStatus["lastResult"]): UpdateStatus["autoApplyBlocked"] {
+    // Every clause below is asked again by applyUpdate for a scheduled run, after its awaits.
+    const notices = updateNoticesStore.peek();
+    const checkout = this.knownCheckout;
+    const io = this.recordIoBlock();
+    if (checkout !== false && io) return io;
+    if (checkout !== false && this.setAsideOnly) return { why: "setaside" };
+    if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
+    if (status.checkIncomplete) return { why: "check" };
+    if (checkout === false) return undefined; // a packaged install: retried as before
+    // Nothing read yet since start. Defence only: the tick never reaches it, since its
+    // check reads these first and a read that fails leaves the check incomplete (above).
+    // A status read before any check (the card on a fresh start, a scheduled apply's
+    // second look) does.
+    if (checkout === null || notices === null) return { why: "check" };
+    if (this.builtForHead === null) return { why: "build" };
+    const target = status.targetTag;
+    // Tried here, and not running built in full: a restart onto a half-built tree runs the
+    // release's code without its finished build, and is no install of it.
+    const installed = releaseTagOf(this.version()) === target && this.builtForHead === true;
+    if (target && (notices.attempted.includes(target) || status.failedUpdate?.tag === target) && !installed) {
+      // Installed by its own run and waiting for the restart: not failed, and not to be rebuilt.
+      const own = notices.lastAttempt?.tag === target ? this.ownResult(notices.lastAttempt, notices.lastRunAt, result) : null;
+      return { why: own?.ok ? "restart" : "failed", tag: target };
+    }
+    if (result && !result.ok && !notices.lastAttempt) return { why: "orphan" };
+    return undefined;
+  }
+
+  /** A release tried here leaves the list once it, or a newer release, runs here built
+   *  in full, unless it is the failure on show. A write that fails throws, and leaves the
+   *  list as it was: holding more, never less. */
+  private async pruneAttempted(): Promise<void> {
+    const running = parseTag(`v${this.version().replace(/^v/, "")}`);
+    const notices = updateNoticesStore.peek();
+    if (!running || !notices || this.builtForHead !== true) return;
+    const failed = this.failedUpdate(this.monitor.readResult())?.tag;
+    const keep = (t: string) => {
+      const parsed = parseTag(t);
+      return parsed === null || compareTags(parsed, running) > 0 || t === failed;
+    };
+    if (notices.attempted.every(keep)) return;
+    await updateNoticesStore.update((cur) => ({ ...cur, attempted: cur.attempted.filter(keep) }));
+  }
+
+  /**
+   * The update record cannot be read (its store refuses saves until a restart) or
+   * written (the data folder refuses it): the one state the hold could not see once the
+   * file reads again, since a run started now would go unrecorded. Update now and Try
+   * again are refused with the same sentence the card shows (autoApplyWaitSentence).
+   */
+  private recordIoBlock(): AutoApplyBlocked | undefined {
+    const unread = updateNoticesStore.refusingSaves();
+    if (unread) return { why: "unreadable", file: NOTICES_FILE, error: osError(unread) };
+    if (this.unwritable) return { why: "unwritable", file: NOTICES_FILE, error: this.unwritable.error };
+    return undefined;
+  }
+
+  /** Why the record could not be written, and what found it: a probe of its folder
+   *  (cleared by the next probe that passes) or a write (cleared only by one that lands,
+   *  so a full disk the probe cannot see is not said fixed at every press). */
+  private unwritable: { error: string; by: "probe" | "write" } | null = null;
+  /** The record I/O state last said on [updater], so each change is said once. */
+  private recordIoSaid: string | null = null;
+
+  /** Whether the record can be written (its folder takes a new file: the store writes one
+   *  and renames it over the old), noted and said once per change. */
+  private async probeRecord(): Promise<void> {
+    try {
+      await fs.promises.access(getUserDataPath(), fs.constants.W_OK);
+      if (this.unwritable?.by === "probe") this.unwritable = null;
+    } catch (err) {
+      this.unwritable = { error: osError(err), by: "probe" };
+    }
+    this.sayRecordIo();
+  }
+
+  private sayRecordIo(): void {
+    const io = this.recordIoBlock();
+    const key = io ? `${io.why} ${io.error}` : null;
+    if (key === this.recordIoSaid) return;
+    if (io) logUpdateEvent(autoApplyWaitSentence(io));
+    else logUpdateEvent(`${NOTICES_FILE} can be read and written again; updates start as usual`);
+    this.recordIoSaid = key;
+  }
+
+  /**
+   * No update record on disk, and a copy of one set aside as corrupt beside it: the
+   * record was lost and its "lost" mark never written (the disk was full, say), so this
+   * is no fresh install, whatever the empty store says. Held until an update started
+   * here records a release, however the file comes back meanwhile (readLocal writes the
+   * mark at the first write that lands); said once. A fresh install has neither file,
+   * and a record on disk beside an old copy is not held.
+   */
+  private setAsideOnly = false;
+
+  private noteSetAsideOnly(): void {
+    const dir = getUserDataPath();
+    const was = this.setAsideOnly;
+    // Set aside by this process: that is the corrupt-record hold ("record"), not this one.
+    const lostBefore = !updateNoticesStore.loadedFromCorrupt && !fs.existsSync(path.join(dir, NOTICES_FILE)) && fs.readdirSync(dir).some((f) => f.startsWith(`${NOTICES_FILE}.corrupt-`));
+    this.setAsideOnly = !this.recordRewritten && (was || lostBefore);
+    if (this.setAsideOnly && !was) logUpdateEvent(autoApplyWaitSentence({ why: "setaside" }));
+  }
+
+  /** What this process knows of whether it is a checkout: null until first asked. */
+  private knownCheckout: boolean | null = null;
+
+  /** The store was written whole by this process (an update recorded). */
+  private recordRewritten = false;
+
+  /** Between an attempt's record and its spawn: not failed, about to run. */
+  private launching = false;
+
+  /** Whether the last finished install and build (build/.built-rev, written by the
+   *  update script only once both succeed) is of the commit HEAD names; null when
+   *  not known (not a checkout, or git could not say). Read by each check. */
+  private builtForHead: boolean | null = null;
+
+  private async readBuiltForHead(): Promise<boolean | null> {
+    let head: string;
+    try {
+      head = await this.git(["rev-parse", "HEAD"]);
+    } catch (err) {
+      // Which commit runs cannot be read: whether its build finished cannot either. The
+      // schedule is held for it (autoApplyRefusal). Said once per cause.
+      const why = `rev-parse: ${errorMessage(err)}`;
+      if (this.builtRecordUnread !== why) logUpdateEvent(`could not read which commit the checkout is on (git rev-parse HEAD): ${scrubCause(errorMessage(err))}; whether its build finished is not known`);
+      this.builtRecordUnread = why;
+      return null;
+    }
+    if (!head) return null;
+    try {
+      const known = fs.readFileSync(path.join(REPO_ROOT, "build", ".built-rev"), "utf8").split("\n")[0].trim() === head;
+      this.builtRecordUnread = null;
+      return known;
+    } catch (err) {
+      // No record: no install and build has finished since the update script last removed it.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+      // Unreadable says nothing either way: no half-built notice is claimed for it,
+      // and the check it is part of stands. Said once per cause.
+      const why = (err as NodeJS.ErrnoException).code ?? errorMessage(err);
+      if (this.builtRecordUnread !== why) logUpdateEvent(`could not read the record of the last finished build (build/.built-rev): ${scrubCause(errorMessage(err))}; no half-finished update is reported`);
+      this.builtRecordUnread = why;
+      return null;
+    }
+  }
+
+  /** Why build/.built-rev could not be read at the last check, so it is said once. */
+  private builtRecordUnread: string | null = null;
+
+  /** Hide the failed-update notice. The release is still offered, and still not
+   *  applied by the schedule. */
+  async dismissFailedUpdate(): Promise<UpdateStatus> {
+    await updateNoticesStore.update((cur) => (cur.lastAttempt ? { ...cur, lastAttempt: { ...cur.lastAttempt, dismissed: true } } : cur));
+    this.broadcast();
+    return this.getStatus();
   }
 
   /** Fetch upstream and recompute how far behind we are. Network-touching. */
   async checkForUpdate(): Promise<UpdateStatus> {
+    // One check at a time: a Check pressed while the hourly one runs is that check,
+    // and both callers get its answer, so the one the schedule reads is never another's.
+    this.checking ??= this.runCheck().finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
+  }
+
+  /** The check under way, which every caller of checkForUpdate shares. */
+  private checking: Promise<UpdateStatus> | null = null;
+
+  /**
+   * What the checkout says about itself, read without the network: the update record
+   * (getStatus reads it synchronously), whether this directory is a checkout, and
+   * whether the last finished build is of the commit it runs. Read at boot
+   * (recoverApplyRecord) and at the start of every check.
+   */
+  async readLocal(): Promise<void> {
+    // getStatus reads the last attempt synchronously; this read fills the store.
+    const notices = await updateNoticesStore.load();
+    this.noteSetAsideOnly();
+    // Found corrupt and set aside, in this process or (a missing record beside its corrupt
+    // copy) in one before it: said on disk at the first write that lands, so every later
+    // write keeps it (the tick's announcement writes the store too) and a restart still
+    // holds the schedule. Until it lands, the hold in memory stands.
+    if (((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || this.setAsideOnly) && !notices.recordLost) {
+      await updateNoticesStore.update((cur) => ({ ...cur, recordLost: true }));
+    }
+    // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
+    this.knownCheckout = await this.isCheckout();
+    // Whether the record can be read and written: the card says so before anyone presses.
+    if (this.knownCheckout) await this.probeRecord();
+    this.builtForHead = this.knownCheckout ? await this.readBuiltForHead() : null;
+    // The track a checkout follows is local as well (the check reads it the same way), so
+    // one that then fails at the network still knows it: Update now and Try again run,
+    // and the script says why it could not, rather than being refused for want of a track.
+    if (this.knownCheckout && !this.status.branch) this.status.branch = await this.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  }
+
+  private async runCheck(): Promise<UpdateStatus> {
     // Don't stomp an in-flight apply.
     if (this.status.phase === "updating") return this.getStatus();
     this.status.phase = "checking";
     this.status.error = null;
+    // The one time this check stamps everything it learns with (when it first reads
+    // GitHub, or its end when it reads nothing), and the first thing that failed in
+    // it, passed to each of its reads as a value.
+    const stamp: CheckStamp = { at: null };
     let found: { fields: Partial<UpdateStatus>; error: string | null };
     try {
-      // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
-      found = (await this.isCheckout())
-        ? { fields: await this.checkout.check(), error: null }
-        : await this.packaged.check(this.version());
+      // What is local first, before any network step, so a check that fails part-way
+      // still knows whether the release it runs finished building.
+      await this.readLocal();
+      const checkout = this.knownCheckout === true;
+      found = checkout
+        ? { fields: await this.checkout.check({ fetchReleases: () => this.fetchReleases(stamp), fetchReleaseByTag: (tag) => this.fetchReleaseByTag(stamp, tag) }), error: null }
+        : await this.packaged.check(this.version(), () => this.fetchReleases(stamp));
+      // A packaged check reports its failures rather than throwing them: one that is not
+      // a read of GitHub (already noted) still makes this a check that was not completed.
+      if (found.error && !stamp.failure) stamp.failure = { cause: "check", text: found.error };
+      // A write that fails here makes this a check that was not completed (the catch below).
+      await this.pruneAttempted();
     } catch (err) {
-      console.warn(`[updater] the update check failed: ${scrubCause(errorMessage(err))}`);
+      // Said by noteCheck, once per stretch of checks that cannot be completed, with why.
       found = { fields: {}, error: replyText(errorMessage(err)) };
+      stamp.failure ??= { cause: err instanceof TagFetchError ? "fetch" : err instanceof TagListError ? "tags" : "check", text: errorMessage(err) };
     }
+    // A tag the last check named as having no release is this check's to name again.
+    const { unpublishedTag: _last, ...kept } = this.status;
     this.status = {
-      ...this.status,
+      ...kept,
       ...found.fields,
       version: this.version(),
-      lastCheckedAt: new Date().toISOString(),
+      lastCheckedAt: (stamp.at ??= new Date().toISOString()),
       // Read now, not at the start: an apply can launch while the check
       // awaits, and the phase is then the run's. The result is kept, since a
       // failed or deferred-restart apply leaves this process to pin from it.
       phase: this.phase === "updating" ? "updating" : "idle",
       error: found.error,
     };
+    this.noteCheck(stamp);
     this.broadcast();
     return this.getStatus();
   }
@@ -305,7 +736,8 @@ export class Updater {
    * A failure here does not block the update. A box that cannot write a notice
    * must still be able to install, and this is the one place a log-only catch is
    * right: there is no caller left to tell, the operator is mid-update, and the
-   * cost is a missing dialog rather than a missing release.
+   * cost is a missing dialog rather than a missing release. Which release the run
+   * installs is recordAttempt's, which does block.
    */
   private async captureJustUpdated(targetTag: string | null): Promise<void> {
     try {
@@ -325,6 +757,90 @@ export class Updater {
       }));
     } catch (err) {
       console.warn("[updater] could not record the update notice:", scrubError(err));
+    }
+  }
+
+  /**
+   * Record, before anything starts, which release this run on a checkout sets out
+   * to install (failedUpdate names a failure by it, and the schedule holds it).
+   * A record that cannot be written refuses the run: one that went ahead would
+   * leave the previous release recorded, so its failure would be named as that
+   * one and the schedule would hold the wrong release and retry this one. Returns
+   * what it replaced, for putBackAttempt; undefined when nothing was recorded (a
+   * packaged install, whose updates are retried as before).
+   */
+  private async recordAttempt(tag: string | null, at: string, checkout: boolean): Promise<RecordedRun | undefined> {
+    if (!checkout) return undefined;
+    await this.probeRecord();
+    // A write that failed is tried again (the write is the only test of it); the rest
+    // refuse before anything is written.
+    const io = this.recordIoBlock();
+    if (io && !(io.why === "unwritable" && this.unwritable?.by === "write")) throw new Refused(autoApplyWaitSentence(io), 409);
+    // Every run on a checkout records when it started (lastRunAt), so the result in the
+    // file is known to be its. A run with a release records that release as well: as the
+    // last attempt (named in the notice) and on `attempted` (held from the schedule). A
+    // run with none, such as a track switch whose tags could not be read, touches
+    // neither: a run that changes nothing must not erase what is known about another.
+    // A Try again keeps the record's `from`: the pages are still the build of the release
+    // the first attempt started from, whatever this process runs now. What every failure
+    // point leaves is the UPDATE FAILURE POINTS table, above the class.
+    const failed = this.getStatus().failedUpdate;
+    const retrying = tag !== null && failed?.tag === tag;
+    // What the pages really are: the build a half-built restart left (whichever release
+    // is tried now, this one or a newer one), else what this process runs.
+    const pages = failed?.halfInstalled?.pagesFrom ?? this.status.currentTag ?? releaseTagOf(this.version());
+    let previous: RecordedRun | undefined;
+    this.launching = true;
+    try {
+      await updateNoticesStore.update((cur) => {
+        previous = { lastAttempt: cur.lastAttempt, attempted: cur.attempted, lastRunAt: cur.lastRunAt, recordLost: cur.recordLost };
+        if (!tag) return { ...cur, lastRunAt: at };
+        const same = retrying && cur.lastAttempt?.tag === tag ? cur.lastAttempt : null;
+        return {
+          ...cur,
+          lastRunAt: at,
+          // A release recorded: what is tried here is known again from this run on.
+          recordLost: false,
+          lastAttempt: { tag, at, from: failed?.halfInstalled ? pages : same ? same.from : pages, dismissed: false },
+          attempted: [...cur.attempted.filter((t) => t !== tag), tag].slice(-ATTEMPTED_KEPT),
+        };
+      });
+    } catch (err) {
+      this.launching = false;
+      // Not started: a run that went ahead unrecorded is the one the hold cannot see.
+      this.unwritable = { error: osError(err), by: "write" };
+      this.sayRecordIo();
+      throw new Refused(autoApplyWaitSentence(this.recordIoBlock() as AutoApplyBlocked), 409);
+    }
+    if (this.unwritable) {
+      this.unwritable = null;
+      this.sayRecordIo();
+    }
+    // A release is on record again: a record set aside as corrupt is past. A run that
+    // records none (a tagless track switch) leaves the schedule held.
+    if (tag) {
+      this.recordRewritten = true;
+      this.setAsideOnly = false;
+    }
+    return previous;
+  }
+
+  /** A run recorded by recordAttempt that did not start: the record goes back to
+   *  what it was, so the last failure keeps its name and its hold. */
+  private async launchRecorded(previous: RecordedRun | undefined, start: () => UpdateStatus): Promise<UpdateStatus> {
+    try {
+      return start();
+    } catch (err) {
+      this.launching = false;
+      if (previous === undefined || err instanceof SpawnedError) throw err;
+      try {
+        await updateNoticesStore.update((cur) => ({ ...cur, ...previous }));
+      } catch (putBack) {
+        throw new Error(`${errorMessage(err)} The record of the last update could not be put back either: ${errorMessage(putBack)}`, { cause: putBack });
+      }
+      throw err;
+    } finally {
+      this.launching = false;
     }
   }
 
@@ -356,7 +872,7 @@ export class Updater {
    * builds, and (on success) kills this process so the service manager restarts
    * it with the new build. Returns immediately; progress arrives via SSE.
    */
-  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+  async applyUpdate(opts: { deferRestart?: boolean; scheduled?: { tag: string | null } } = {}): Promise<UpdateStatus> {
     this.refuseWhileApplying();
     const ready = this.ready();
     if (!ready.strategy) throw new Error(ready.reason);
@@ -380,8 +896,23 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
+    const checkout = await this.isCheckout();
+    // The schedule decided on a status read before the awaits since (its announcement,
+    // the dirty-tree check, the tag lookup): asked again here, after the last of them, it
+    // applies only the release it decided on, and only while nothing holds it. The hold is
+    // worked out for the release on offer now, so that must still be the one applied.
+    const status = this.getStatus();
+    const now = status.targetTag ?? null;
+    if (opts.scheduled && (status.autoApplyBlocked || tag !== opts.scheduled.tag || now !== tag)) {
+      const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${now ?? "none"}`;
+      throw new Refused(scrub(`The scheduled update to ${opts.scheduled.tag ?? "the newest commit"} was not applied: ${why}`, 600), 409);
+    }
+    // The schedule never gets here with a release that failed (Updater.autoApplyRefusal), so this is the operator's Try again.
+    const failed = status.failedUpdate;
+    if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), checkout);
     // Never a step down: only an operator's track switch may install an older release.
-    const started = this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null);
+    const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null));
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
     await this.captureJustUpdated(tag);
     return started;
@@ -442,7 +973,7 @@ export class Updater {
     // called a checkout with a declared kind "packaged" while the check called
     // it git).
     if (!(await this.isCheckout())) {
-      return (await this.fetchReleases()).map((r) => r.tag);
+      return (await this.fetchReleases(null)).map((r) => r.tag);
     }
     // The same hold the check applies, so the pin cannot name a tag the check
     // would not offer.
@@ -479,7 +1010,9 @@ export class Updater {
     // The newest release on the chosen track, worked out here, may be older than
     // the one installed (beta to stable). This run, and only this run, may install
     // it; its signed manifest must still verify (scripts/update-gate.ts).
-    return this.launch(branch, true, false, tag, await this.tagCommitFor(tag), tag);
+    const tagCommit = await this.tagCommitFor(tag);
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), await this.isCheckout());
+    return this.launchRecorded(previous, () => this.launch(branch, true, false, tag, tagCommit, tag));
   }
 
   /**
@@ -558,9 +1091,44 @@ export class Updater {
       logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
+    // Throws when the last result cannot be moved aside: nothing has started.
+    const reporting = this.monitor.prepare(tag);
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = this.spawnPlanned(strategy, reporting, branch, checkout, deferRestart, tag, tagCommit, stepDown);
+    } catch (err) {
+      const lost = this.monitor.abandon();
+      if (lost) logUpdateEvent(lost);
+      throw err;
+    }
+    // Spawned: the script runs whatever happens next, so nothing past here may undo
+    // the attempt record (launchRecorded puts it back only for a throw before this).
+    try {
+      child.unref();
+      this.monitor.follow(child);
+    } catch (err) {
+      throw new SpawnedError(`The update started but could not be followed: ${errorMessage(err)}`, { cause: err });
+    }
+
+    this.status = { ...this.status, phase: "updating", step: "pull" };
+    this.broadcast();
+    return this.getStatus();
+  }
+
+  /** The strategy's command for this run, spawned. Throws before the spawn or from it. */
+  private spawnPlanned(
+    strategy: UpdateStrategy,
+    reporting: Record<string, string>,
+    branch: string,
+    checkout: boolean,
+    deferRestart: boolean,
+    tag: string | null,
+    tagCommit: string,
+    stepDown: string | null,
+  ): ReturnType<typeof spawn> {
     const env = {
       ...process.env,
-      ...this.monitor.prepare(),
+      ...reporting,
       STAGE_UPDATE_REPO: REPO_ROOT,
       // The commit GitHub names for the pinned tag; the script refuses a fetched
       // tag anywhere else. Empty means unchecked (see tagCommitFor).
@@ -608,7 +1176,7 @@ export class Updater {
       `install kind=${this.kind} strategy=${strategy.kind} platform=${process.platform} root=${REPO_ROOT}`,
     );
     logUpdateEvent(`spawning (cwd=${plan.cwd ?? REPO_ROOT}): ${plan.command} ${plan.args.join(" ")}`);
-    const child = (this.deps.spawn ?? spawn)(plan.command, plan.args, {
+    return (this.deps.spawn ?? spawn)(plan.command, plan.args, {
       // The strategy's, when it has one. A packaged install must NOT run from
       // the install root: that directory is what the update replaces, and the
       // script dies the moment it is deleted underneath it.
@@ -616,12 +1184,6 @@ export class Updater {
       ...UPDATE_SCRIPT_SPAWN,
       env: plan.env,
     });
-    child.unref();
-    this.monitor.follow(child);
-
-    this.status = { ...this.status, phase: "updating", step: "pull" };
-    this.broadcast();
-    return this.getStatus();
   }
 
   /**
@@ -631,6 +1193,9 @@ export class Updater {
    */
   recoverApplyRecord(): void {
     this.monitor.recoverApplyRecord();
+    // What is local is read at boot too, so the status before the first check already
+    // knows the update record and the build record (and says so when it cannot).
+    void this.readLocal().catch((err: unknown) => logUpdateEvent(`could not read this install's update and build records at start: ${scrubError(err)}`));
   }
 
   private broadcast(): void {

@@ -13,6 +13,7 @@ import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
+import { describeRemoved, NOT_APPLIED_BECAUSE, REMOVED_LINE_MAX, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -69,7 +70,9 @@ import {
   mergeAttendanceRecord,
   mergeCsv,
   mergeSplRecord,
+  correctionsTheRecordTakes,
   mergeTimelineRecord,
+  sameCorrection,
 } from "./merge-records.js";
 
 export const ARCHIVE_KIND = "stage-utility-archive";
@@ -221,10 +224,14 @@ export interface ImportResult {
   recordsFlagged: Flagged[];
   /** Attendance samples a merge left out because they were not readings. */
   samplesLeftOut: { serviceKey: string; count: number }[];
-  /** Item time corrections a MERGE could not keep, per service: a merged run that
-   *  loses the clash takes its correction with it. Empty on a clean import and on
-   *  every replace. */
-  itemTimeEditsDropped: { serviceKey: string; runs: string[] }[];
+  /** The archive's item time corrections the import did not keep, per service,
+   *  in any mode: one that did not fit the record it would land on (see
+   *  correctionsTheRecordTakes), or lost to this machine's own. Empty on a clean import. */
+  itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
+  /** This machine's own corrections an imported record no longer takes, same shape. */
+  ownItemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[];
+  /** Why the check of a record's corrections after the import closed it could not run or save, else null. */
+  itemTimeEditsCheckFailed: string | null;
   /**
    * Imported services whose records a boot-time close had left half-closed,
    * repaired by the boot repair's rule (see repairBootCloseGaps), which ran at
@@ -653,6 +660,30 @@ async function inspectBundle(bundle: Bundle): Promise<ImportPlan> {
  * in `open`, above the first upsert, so a corrupt member cannot leave half a year
  * imported.
  */
+/** A timeline record as the import checks its corrections: unvalidated, so
+ *  every field is read with care. */
+interface ImportedItem {
+  itemId: string;
+  title?: unknown;
+  sequence?: number;
+  startedAt?: unknown;
+  endedAt?: unknown;
+}
+interface ImportedEdit {
+  itemId: string;
+  sequence: number;
+  startedAt?: unknown;
+  endedAt?: unknown;
+}
+interface ImportedTimeline {
+  serviceKey: string;
+  serviceDate: string;
+  startedAt?: unknown;
+  endedAt?: unknown;
+  items?: ImportedItem[];
+  itemTimeEdits?: ImportedEdit[];
+}
+
 export async function importArchive(
   zip: Uint8Array,
   opts: { mode?: ServiceDisposition } = {},
@@ -820,11 +851,13 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     get: (k: string) => Promise<T | null>,
     upsert: (r: T) => Promise<void>,
     mergeOne: (mine: T, theirs: T) => T,
+    /** The last step before the write, on the record as it will be stored, whatever the mode. */
+    finish: (rec: T, mine: T | null) => T = (rec) => rec,
   ) => {
     if (!theirs) return;
     const mine = merge.has(s.serviceKey) ? await get(s.serviceKey) : null;
     if (!admit(s)) return;
-    await upsert(mine ? mergeOne(mine, theirs) : theirs);
+    await upsert(finish(mine ? mergeOne(mine, theirs) : theirs, mine));
   };
   const splOf = new Map(spl.map((r) => [r.serviceKey, r]));
   const attendanceOf = new Map(attendance.map((r) => [r.serviceKey, r]));
@@ -833,7 +866,71 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   const convertedToRaw = new Set<string>();
   // A correction whose run loses the merge clash is reported per service, not
   // swallowed: it is the operator's work.
-  const itemTimeEditsDropped: { serviceKey: string; runs: string[] }[] = [];
+  const itemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[] = [];
+  // This machine's own corrections an imported record no longer takes, apart from the archive's.
+  const ownItemTimeEditsDropped: { serviceKey: string; runs: string[]; corrections: RemovedCorrection[] }[] = [];
+  // This machine's corrections of each service it merged, as they were, to tell
+  // its own from the archive's when the check after the close removes one.
+  const ownEditsOf = new Map<string, readonly ImportedEdit[]>();
+  /** Name what the import left out, item and times, in the report and on a line. */
+  const reportDropped = (
+    rec: ImportedTimeline,
+    archive: readonly ImportedEdit[],
+    own: readonly ImportedEdit[],
+    items: readonly ImportedItem[],
+    /** True where two records were merged: the merge's reasons are the true ones there. */
+    merged: boolean,
+  ) => {
+    const add = (list: typeof itemTimeEditsDropped, edits: readonly ImportedEdit[]) => {
+      const corrections = removedCorrections(edits, items);
+      const entry = list.find((d) => d.serviceKey === rec.serviceKey);
+      if (entry) {
+        entry.runs.push(...corrections.map((c) => c.run));
+        entry.corrections.push(...corrections);
+      } else list.push({ serviceKey: rec.serviceKey, runs: corrections.map((c) => c.run), corrections });
+      return corrections;
+    };
+    if (archive.length) {
+      const corrections = add(itemTimeEditsDropped, archive);
+      console.warn(
+        `[archive] import into ${scrub(rec.serviceKey)}: ` +
+          `${scrub(archive.length)} item time correction(s) were not applied ` +
+          `(${scrub(describeRemoved(corrections, rec.serviceDate), REMOVED_LINE_MAX)}): ` +
+          (merged ? `${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.` : "the correction does not fit the record as it was imported."),
+      );
+    }
+    if (own.length) {
+      const corrections = add(ownItemTimeEditsDropped, own);
+      console.warn(
+        `[archive] import into ${scrub(rec.serviceKey)}: ${scrub(own.length)} of this machine's own item time correction(s) ` +
+          `no longer fit the imported record and were removed (${scrub(describeRemoved(corrections, rec.serviceDate), REMOVED_LINE_MAX)}); ` +
+          "re-enter them in Edit times if they still apply.",
+      );
+    }
+  };
+  /** Of the corrections a check removed, which were this machine's own (by item and times). */
+  const ownOf = (key: string, removed: readonly ImportedEdit[]) => {
+    const own = ownEditsOf.get(key) ?? [];
+    const mine = removed.filter((e) => own.some((o) => o.itemId === e.itemId && sameCorrection(o, e)));
+    return { own: mine, archive: removed.filter((e) => !mine.includes(e)) };
+  };
+  /**
+   * Every timeline record the import writes, whatever the mode, passes through
+   * here as the last step: a correction the edit route would refuse on it is
+   * left out and named. A merged record was checked as it merged; a new or a
+   * replaced one is the archive's as it came.
+   */
+  const finishTimeline = <T extends ImportedTimeline>(rec: T, mine: T | null): T => {
+    if (mine) ownEditsOf.set(rec.serviceKey, mine.itemTimeEdits ?? []);
+    const { taken, refused } = correctionsTheRecordTakes(rec, rec.itemTimeEdits ?? []);
+    if (refused.length === 0) return rec;
+    const out = { ...rec };
+    if (taken.length) out.itemTimeEdits = taken;
+    else delete out.itemTimeEdits;
+    const { own, archive } = ownOf(rec.serviceKey, refused);
+    reportDropped(rec, archive, own, rec.items ?? [], mine != null);
+    return out;
+  };
   const recordsWritten = new Set<string>();
   const writeRecords = async (s: ArchiveServiceMeta) => {
     if (recordsWritten.has(s.serviceKey)) return; // a key the manifest lists twice
@@ -899,18 +996,12 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       (k) => serviceTimelineStore.get(k),
       (r) => serviceTimelineStore.upsert(r),
       (a, b) => {
-        const { record, droppedItemTimeEdits } = mergeTimelineRecord(a as never, b as never);
-        if (droppedItemTimeEdits.length) {
-          const runs = droppedItemTimeEdits.map((e) => e.itemId + "#" + String(e.sequence));
-          itemTimeEditsDropped.push({ serviceKey: a.serviceKey, runs });
-          console.warn(
-            `[archive] import into ${scrub(a.serviceKey)}: ` +
-              `${scrub(droppedItemTimeEdits.length)} item time correction(s) were not applied ` +
-              `(${scrub(runs.join(", "))}): the run was gone after the merge, or this machine has its own correction for it.`,
-          );
-        }
+        const { record, droppedItemTimeEdits, ownItemTimeEditsDropped: ownDropped } = mergeTimelineRecord(a as never, b as never);
+        // With the item and the times, so each can be entered again.
+        reportDropped(a as ImportedTimeline, droppedItemTimeEdits, ownDropped, [...(a.items ?? []), ...(b.items ?? [])], true);
         return record as never;
       },
+      finishTimeline,
     );
   };
 
@@ -1108,6 +1199,29 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     console.warn(`[history] import: could not close the open records it brought in, so the next start closes them: ${scrubCause(openCloseFailed)}`);
   }
 
+  // The repair and the close above can move a record's end, and its items':
+  // the record's window is final only now, so every timeline record the import
+  // wrote is checked again against it, and what it no longer takes is left out
+  // and named as at the write.
+  let itemTimeEditsCheckFailed: string | null = null;
+  for (const key of importedKeys) {
+    if (heldByRecorder(key)) continue; // a recorder here is writing it, as the close leaves it
+    try {
+      const rec = await serviceTimelineStore.get(key);
+      if (!rec?.itemTimeEdits?.length) continue;
+      const { taken, refused } = correctionsTheRecordTakes(rec, rec.itemTimeEdits);
+      if (refused.length === 0) continue;
+      if (taken.length) rec.itemTimeEdits = taken;
+      else delete rec.itemTimeEdits;
+      await serviceTimelineStore.upsert(rec);
+      const { own, archive } = ownOf(key, refused);
+      reportDropped(rec as unknown as ImportedTimeline, archive, own, rec.items, false);
+    } catch (err) {
+      itemTimeEditsCheckFailed = errorMessage(err);
+      console.warn(`[archive] import into ${scrub(key)}: could not check its item time corrections against its closed window: ${scrubCause(itemTimeEditsCheckFailed)}`);
+    }
+  }
+
   // As they now stand, not as the archive held them: a merge or a replace can
   // meet a timeline or attendance record already here, which History lists.
   const withTimeline = new Set((await serviceTimelineStore.list()).map((r) => r.serviceKey));
@@ -1135,6 +1249,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     recordsFlagged: bundle.flagged,
     samplesLeftOut,
     itemTimeEditsDropped,
+    ownItemTimeEditsDropped,
+    itemTimeEditsCheckFailed,
     gapsRepaired,
     // Read by the browser (archive-routes.ts), so no path of the server's; the log above keeps it.
     gapRepairFailed: gapRepairFailed && replyText(gapRepairFailed),

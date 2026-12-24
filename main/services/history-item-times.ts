@@ -15,8 +15,11 @@
 //     an edit is a statement about the summary, and Reset puts the summary back.
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
+import { clockOf, zonedDateKey } from "./app-timezone.js";
 import { scrub } from "./scrub.js";
+import { isRecord } from "../types/is-record.js";
 
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
  *  a Planning Center value, and any separator picked by hand is a separator two
@@ -99,52 +102,6 @@ export function broadcastTimeline(record: ServiceTimeline): void {
   broadcast("service-timeline:history", overlaidTimeline(record));
 }
 
-/**
- * Bind each record's edits to the ITEM OBJECTS they describe, before anything
- * renumbers them.
- *
- * `mergeServiceRecords` re-sorts the combined items by start time and assigns
- * `sequence = i`, so an edit keyed by (itemId, sequence) points at a different
- * row afterwards — the operator's correction would still be in the record and
- * silently land on the wrong item. `mergeItemRuns` returns the same object
- * references it was given, so object identity is the one handle that survives
- * the renumber.
- */
-export function bindItemTimeEdits(...records: ServiceTimeline[]): BoundItemTimeEdits {
-  const byItem = new Map<ServiceTimelineItem, ServiceItemTimeEdit>();
-  const unbound: ServiceItemTimeEdit[] = [];
-  for (const rec of records) {
-    for (const edit of rec.itemTimeEdits ?? []) {
-      const item = rec.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
-      if (item) byItem.set(item, edit);
-      else unbound.push(edit);
-    }
-  }
-  return { byItem, unbound };
-}
-
-/** Edits bound to item objects, and those whose run was not in their own record. */
-export interface BoundItemTimeEdits {
-  byItem: Map<ServiceTimelineItem, ServiceItemTimeEdit>;
-  unbound: ServiceItemTimeEdit[];
-}
-
-/** Re-key bound edits onto the items' CURRENT sequence numbers. An edit whose
- *  item did not survive the merge, or that never bound, is returned orphaned
- *  for the caller to log. */
-export function rekeyItemTimeEdits(bound: BoundItemTimeEdits, items: ServiceTimelineItem[]): CarriedItemTimeEdits {
-  const edits: ServiceItemTimeEdit[] = [];
-  const landed = new Set<ServiceItemTimeEdit>();
-  for (const item of items) {
-    const edit = bound.byItem.get(item);
-    if (!edit) continue;
-    edits.push({ ...edit, itemId: item.itemId, sequence: item.sequence });
-    landed.add(edit);
-  }
-  const orphaned = [...bound.unbound, ...[...bound.byItem.values()].filter((e) => !landed.has(e))];
-  return { edits, orphaned };
-}
-
 /** The result of carrying edits onto a freshly derived item list. */
 export interface CarriedItemTimeEdits {
   /** Edits re-keyed onto the runs they belong to, in the new numbering. */
@@ -158,7 +115,7 @@ export interface CarriedItemTimeEdits {
  * Carry edits from `prior` onto items derived fresh, pairing by RUN.
  *
  * Object identity is no help here: a rebuild from `events.csv` constructs new
- * item objects, so `bindItemTimeEdits` has nothing to bind to. The pairing is
+ * item objects, so a merge's binding (mergeRunsKeepingCorrections) has nothing to bind to. The pairing is
  * the Nth run of an itemId to the Nth run of that itemId — exactly the rule
  * `rebuildTimelineRecord` already uses to carry the recorder's own `counted`
  * observation, and `rebuildSplRecord` to carry `itemType`.
@@ -185,20 +142,12 @@ export function carryItemTimeEdits(
   const byRun = new Map<string, ServiceItemTimeEdit>();
   for (const e of edits) byRun.set(runKey(e), e);
 
-  const priorRuns = new Map<string, ServiceTimelineItem[]>();
-  for (const i of prior.items) {
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
-  }
+  const priorRun = pairRuns(prior.items, items);
 
   const out: ServiceItemTimeEdit[] = [];
   const carried = new Set<ServiceItemTimeEdit>();
-  const runIndex = new Map<string, number>();
   for (const item of items) {
-    const n = runIndex.get(item.itemId) ?? 0;
-    runIndex.set(item.itemId, n + 1);
-    const before = priorRuns.get(item.itemId)?.[n];
+    const before = priorRun.get(item);
     if (!before) continue; // a run the prior record did not have — nothing to carry
     const edit = byRun.get(runKey({ itemId: item.itemId, sequence: before.sequence }));
     if (!edit) continue;
@@ -256,12 +205,9 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
     const next: ServiceItemTimeEdit = { ...edit };
     if (next.startedAt != null) next.startedAt = clamp(next.startedAt);
     if (next.endedAt != null) next.endedAt = clamp(next.endedAt);
-    const effStart = Date.parse(next.startedAt ?? item.startedAt);
     // An edit that sets only a start still ends where the item itself ended, so
     // a start the clamp pulled onto or past that end is as collapsed as any.
-    const effEnd = Date.parse(next.endedAt ?? item.endedAt ?? "");
-    const hasEnd = next.endedAt != null || Number.isFinite(effEnd);
-    if (hasEnd && !(Number.isFinite(effStart) && Number.isFinite(effEnd) && effEnd > effStart)) {
+    if (!correctionFits(item, next)) {
       orphaned.push(edit); // the clamp collapsed it; a zero or negative span is not a correction
       continue;
     }
@@ -270,7 +216,117 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   return { edits: kept, orphaned };
 }
 
-/** Report orphaned edits where they occur in a rebuild, merge or window edit to avoid repeated warnings on reads. */
+/** Why a merge did not apply a correction. One sentence for every cause, the
+ *  same words on History's merge and an archive import's line. */
+export const NOT_APPLIED_BECAUSE =
+  "the run was gone after the merge, the correction did not fit the run it would land on, or";
+
+/** A correction a merge or an import did not keep, with enough to enter it
+ *  again: its run, the item's title, and the times it set, as stored. */
+export interface RemovedCorrection {
+  run: string;
+  item: string;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+/** The removed corrections as the reply carries them. `items` are the runs of
+ *  both records, read for each item's title (the item id when none names it). */
+export function removedCorrections(
+  edits: readonly { itemId: string; sequence: number; startedAt?: unknown; endedAt?: unknown }[],
+  items: readonly ({ itemId: string; title?: unknown } | null)[],
+): RemovedCorrection[] {
+  return edits.map((e) => {
+    // A record stored as it came can hold an item that is not an object.
+    const title = items.find((i) => isRecord(i) && i.itemId === e.itemId)?.title;
+    // An itemId that is not text (a record stored as it came) is not shown.
+    const id = typeof e.itemId === "string" ? e.itemId : "(content not shown)";
+    const out: RemovedCorrection = { run: `${id}#${e.sequence}`, item: typeof title === "string" && title ? title : id };
+    if (typeof e.startedAt === "string") out.startedAt = e.startedAt;
+    if (typeof e.endedAt === "string") out.endedAt = e.endedAt;
+    return out;
+  });
+}
+
+/** How many removed corrections a log line names in full; the rest it counts
+ *  (they are all in the reply). */
+export const REMOVED_NAMED_IN_LOG = 5;
+/** An item title as a removed correction's entry shows it, at most. */
+export const REMOVED_TITLE_MAX = 60;
+/** A run key, or a stamp that cannot be read, as an entry shows it, at most. */
+const REMOVED_PART_MAX = 40;
+/** The longest entry: a quoted title, its run, and both times, each capped
+ *  (scrub adds one character, the ellipsis, to what it cuts). */
+const REMOVED_ENTRY_MAX = 2 + (REMOVED_TITLE_MAX + 1) + 1 + (REMOVED_PART_MAX + 1) + 2 + "start ".length + (REMOVED_PART_MAX + 1) + ", end ".length + (REMOVED_PART_MAX + 1);
+/** What a line's whole description can need: five full entries, their
+ *  separators, and the count of the rest. The cap passed to scrub at the call,
+ *  so it never cuts an entry. */
+export const REMOVED_LINE_MAX = REMOVED_NAMED_IN_LOG * REMOVED_ENTRY_MAX + (REMOVED_NAMED_IN_LOG - 1) * 2 + "; and 9999999999 more".length;
+
+/** The removed corrections for a log line: `"<item>" <run>: start <time>, end
+ *  <time>` each, the time on the app zone's clock with the date in front when it
+ *  is not the service's own day, the first REMOVED_NAMED_IN_LOG of them, then
+ *  how many more. Each part is scrubbed and capped here, so five entries always
+ *  fit in REMOVED_LINE_MAX: the caller passes that cap to its own scrub. */
+export function describeRemoved(list: readonly RemovedCorrection[], serviceDate: string): string {
+  const at = (v: string) => {
+    const ms = Date.parse(v);
+    if (!Number.isFinite(ms)) return scrub(v, REMOVED_PART_MAX);
+    const day = zonedDateKey(ms);
+    return `${day === serviceDate ? "" : `${day} `}${clockOf(ms)}`;
+  };
+  const one = (c: RemovedCorrection) => {
+    const times = [c.startedAt != null ? `start ${at(c.startedAt)}` : "", c.endedAt != null ? `end ${at(c.endedAt)}` : ""].filter(Boolean);
+    return `"${scrub(c.item, REMOVED_TITLE_MAX)}" ${scrub(c.run, REMOVED_PART_MAX)}: ${times.join(", ") || "no times"}`;
+  };
+  const more = list.length - REMOVED_NAMED_IN_LOG;
+  return list.slice(0, REMOVED_NAMED_IN_LOG).map(one).join("; ") + (more > 0 ? `; and ${more} more` : "");
+}
+
+/** Report the source's corrections a History merge did not apply, once per merge. */
+export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notApplied: readonly RemovedCorrection[], serviceDate: string): void {
+  if (notApplied.length === 0) return;
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(notApplied.length)} item time correction(s) ` +
+      `were not applied (${scrub(describeRemoved(notApplied, serviceDate), REMOVED_LINE_MAX)}): ` +
+      `${scrub(NOT_APPLIED_BECAUSE)} the target has its own correction for it.`,
+  );
+}
+
+/** Report the target's own corrections a History merge removed because the
+ *  merged record does not take them (no run in it, or no longer inside it), once per merge. */
+export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, removed: readonly RemovedCorrection[], serviceDate: string): void {
+  if (removed.length === 0) return;
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(removed.length)} of this service's own item time ` +
+      `correction(s) no longer fit the merged record and were removed (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); ` +
+      "re-enter them in Edit times if they still apply.",
+  );
+}
+
+/** Report the corrections a Rebuild from raw left out of the rebuilt record:
+ *  one whose run the rows no longer produce, or one that no longer fits it. */
+export function logRemovedByRebuild(serviceKey: string, removed: readonly RemovedCorrection[], serviceDate: string): void {
+  if (removed.length === 0) return;
+  console.warn(
+    `[history] ${scrub(serviceKey)}: a rebuild from raw removed ${scrub(removed.length)} item time correction(s) whose run is gone ` +
+      `or that no longer fit the rebuilt record (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); re-enter them in Edit times if they still apply.`,
+  );
+}
+
+/** Report, once per merge, the items whose counted setting on the source the
+ *  merged record does not hold. The merge keeps counted as it always has (the
+ *  target's run wins); until it can ask, the operator learns of it here. */
+export function logCountedNotKept(sourceKey: string, targetKey: string, runs: readonly ServiceTimelineItem[]): void {
+  if (runs.length === 0) return;
+  const items = [...new Set(runs.map((r) => r.title || r.itemId))];
+  console.warn(
+    `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: the merged record does not keep the source's counted setting ` +
+      `for ${scrub(items.join(", "))}; set it again in Edit times if it should apply.`,
+  );
+}
+
+/** Report orphaned edits where they occur in a rebuild or window edit to avoid repeated warnings on reads. */
 export function logOrphanedItemTimeEdits(
   serviceKey: string,
   cause: string,

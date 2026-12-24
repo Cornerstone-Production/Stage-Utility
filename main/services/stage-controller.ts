@@ -66,6 +66,9 @@ import {
 import { plural } from "./plural.js";
 import { createHash, randomUUID } from "crypto";
 import { scrub, scrubCause, scrubError } from "./scrub.js";
+import { logUpdateEvent } from "./update-log.js";
+import { autoApplyWaitSentence } from "./update/availability.js";
+import type { AutoApplyBlocked } from "../types/state.js";
 import { appTimeZone, clockWithDayOf, hostTimeZone, isValidTimeZone, setAppTimeZone, startOfZonedDay, zonedDateKey, zonedParts } from "./app-timezone.js";
 import { buildGrid, gridWindow, monthAnchor } from "./calendar-grid.js";
 import { errorMessage } from "./errors.js";
@@ -4085,6 +4088,8 @@ export class StageController {
    * store for one flag would be a backup entry for an observation.
    */
   private updateOwed: "live" | "window" | null = null;
+  /** Why the schedule last said it was held (and, for a failure, its release and when it failed): said once per change. */
+  private retryHeldSaid: string | null = null;
 
   private async updateCheckTick(now: Date = new Date()): Promise<void> {
     try {
@@ -4093,7 +4098,24 @@ export class StageController {
     await announceIfNew(updater.getStatus());
       // Nothing to pull, or nothing automatic: nothing is owed.
       if (this.state.autoUpdate.mode === "manual" || status.behind <= 0) this.updateOwed = null;
-      const decision = this.shouldAutoApply(status.behind, now);
+      const decision = this.shouldAutoApply(status.behind, now, status.autoApplyBlocked ?? null);
+      // Once per change of why (a failure keyed by its release and when it failed),
+      // whatever ticks come between; a restart may say it again.
+      if (!decision.apply && decision.why === "held") {
+        const { blocked } = decision;
+        const failed = blocked.why === "failed" && status.failedUpdate?.tag === blocked.tag ? status.failedUpdate : undefined;
+        const key = `${blocked.why} ${blocked.tag ?? ""} ${failed?.failedAt ?? ""}`;
+        // A record that cannot be read or written (which refuses an operator's update too),
+        // or that is lost with only a corrupt copy left, is said by the updater itself,
+        // once per change.
+        const saidByUpdater = blocked.why === "unreadable" || blocked.why === "unwritable" || blocked.why === "setaside";
+        if (this.retryHeldSaid !== key && !saidByUpdater) {
+          this.retryHeldSaid = key;
+          logUpdateEvent(scrub(failed
+            ? `not retrying ${failed.tag} automatically, it failed at ${clockWithDayOf(Date.parse(failed.failedAt), now.getTime())}; Try again in Settings`
+            : `auto-update waits: ${autoApplyWaitSentence(blocked)}`));
+        }
+      }
       // Said once per decision: when it becomes owed, and if what holds it changes. The hourly checks in between say nothing.
       if (!decision.apply && (decision.why === "window" || decision.why === "live") && this.updateOwed !== decision.why) {
         this.updateOwed = decision.why;
@@ -4114,7 +4136,15 @@ export class StageController {
         this.sayRecordOpen("The scheduled auto-update");
         // auto-install applies the build but leaves the restart to the operator,
         // so an update can land on Saturday and be taken on Monday.
-        await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install" });
+        // The release decided on, which applyUpdate asks the hold about again after its awaits.
+        try {
+          await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install", scheduled: { tag: status.targetTag ?? null } });
+        } catch (err) {
+          // Refused on its second look: said as what it is, not as a failed check. Nothing
+          // above this timer to return it to; anything else goes to the catch below.
+          if (!(err instanceof Refused)) throw err;
+          logUpdateEvent(scrub(errorMessage(err), 600));
+        }
       }
     } catch (err) {
       console.error("[stage-controller] update check failed:", scrubError(err));
@@ -4124,7 +4154,7 @@ export class StageController {
   /** Auto-apply gate: enabled + something to pull + inside the scheduled
    *  day/hour + no service under way + outside every cached service window
    *  (auto-apply-gate.ts). */
-  shouldAutoApply(behind: number, now: Date): AutoApplyDecision {
+  shouldAutoApply(behind: number, now: Date, blocked: AutoApplyBlocked | null = null): AutoApplyDecision {
     return autoApplyDecision({
       cfg: this.state.autoUpdate,
       behind,
@@ -4132,6 +4162,7 @@ export class StageController {
       serviceLive: this.serviceActivity().active,
       windowUntil: serviceWindow.activeUntil(now.getTime()),
       owed: this.updateOwed !== null,
+      blocked,
       // The APP's zone. On a UTC host "Monday 03:00" fires at 22:00 Sunday in
       // Chicago — i.e. an unattended restart in the middle of an evening service.
       now: zonedParts(now.getTime()),

@@ -70,20 +70,34 @@ function nothingToKick(): RelaunchPrep {
 
 /**
  * Wait for the exit, pause, then kick, leaving any successor launchd already
- * started running (`-p`); past the bound, end the process that would not exit
- * (`-k -p`). What changes per run (the pid, the bound, server.log's path) comes
- * from the environment scheduleRelaunch spawns it with, never from the script's
- * text. bash 3.2, as macOS ships it.
+ * started running (`-p`). Past the bound, the process that would not exit is
+ * ended (`-k -p`) only when it is the job: this process runs as that job
+ * (`isThisJob`: launchd named it in XPC_SERVICE_NAME, not a probe that found it
+ * loaded), and launchd's own pid for the job, read with `launchctl print`, is
+ * the pid being waited on. Otherwise the hang is said and the job is only
+ * kicked with `-p`: a hand-run server, or one under another job, never gets the
+ * installed daemon ended in its place, and a reused pid is never ended either.
+ *
+ * What changes per run (the pid, the bound, server.log's path, the launchctl to
+ * run) comes from the environment scheduleRelaunch spawns it with, never from
+ * the script's text. SECONDS is reset first: bash takes it from the environment.
+ * bash 3.2, as macOS ships it.
  */
-function kickPrep(job: string, step = 0): RelaunchPrep {
+function kickPrep(job: string, step: number, isThisJob: boolean): RelaunchPrep {
   const pause = KICK_DELAYS_SEC[Math.min(Math.max(0, step), KICK_DELAYS_SEC.length - 1)];
+  const keep = (why: string) =>
+    `say error "the server (pid $pid) was still running $bound s after it began to exit, and ${why}; not ending it, and kickstarting job ${job} only if it is not running"; ${kickstartLabel(job, { kill: false, bin: '"$lc"' })}`;
   const script = [
-    `pid="$STAGE_RELAUNCH_PID"; bound="$STAGE_RELAUNCH_WAIT_SEC"; log="$STAGE_RELAUNCH_LOG"`,
+    `SECONDS=0; pid="$STAGE_RELAUNCH_PID"; bound="$STAGE_RELAUNCH_WAIT_SEC"; log="$STAGE_RELAUNCH_LOG"; lc="$STAGE_RELAUNCH_LAUNCHCTL"`,
     // One line in server.log's own format (log-persist.ts), which the next start replays into /log.
     `say() { [ -n "$log" ] && printf '%s\\t%s:e\\t[relaunch] %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >>"$log" 2>/dev/null; }`,
+    `jobpid() { { "$lc" print "gui/$(id -u)/${job}" 2>/dev/null || "$lc" print "system/${job}" 2>/dev/null; } | awk '$1 == "pid" && $2 == "=" { print $3; exit }'; }`,
     `while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$bound" ]; do sleep 0.2; done`,
-    `if kill -0 "$pid" 2>/dev/null; then say error "the server (pid $pid) was still running $bound s after it began to exit; kickstarting job ${job} with -k, which ends it"; ${kickstartLabel(job, { kill: true })}`,
-    `else waited=$SECONDS; sleep ${pause}; say info "the server (pid $pid) exited within $waited s; kickstarting job ${job} ${pause} s later"; ${kickstartLabel(job, { kill: false })}; fi`,
+    `if kill -0 "$pid" 2>/dev/null; then ` +
+      (isThisJob
+        ? `if [ "$(jobpid)" = "$pid" ]; then say error "the server (pid $pid) was still running $bound s after it began to exit; kickstarting job ${job} with -k, which ends it"; ${kickstartLabel(job, { kill: true, bin: '"$lc"' })}; else ${keep(`launchd's job ${job} is not that process`)}; fi`
+        : keep(`it is not launchd's job ${job}`)),
+    `else waited=$SECONDS; sleep ${pause}; say info "the server (pid $pid) exited within $waited s; kickstarting job ${job} ${pause} s later"; ${kickstartLabel(job, { kill: false, bin: '"$lc"' })}; fi`,
   ].join("; ");
   return { plan: { command: "bash", args: ["-c", script], env: {} }, job, failure: null };
 }
@@ -115,12 +129,12 @@ export function prepareRelaunch(
     case "tarball": {
       const found = resolveDaemonLabel(env, probe);
       if (!found.ok) return { plan: null, job: null, failure: found.reason };
-      return kickPrep(found.label, kickStep);
+      return kickPrep(found.label, kickStep, found.via === "environment");
     }
     case "beta":
-      return kickPrep(serviceLabel(FORMULA.beta), kickStep);
+      return kickPrep(serviceLabel(FORMULA.beta), kickStep, env.XPC_SERVICE_NAME === serviceLabel(FORMULA.beta));
     case "main":
-      return kickPrep(serviceLabel(FORMULA.main), kickStep);
+      return kickPrep(serviceLabel(FORMULA.main), kickStep, env.XPC_SERVICE_NAME === serviceLabel(FORMULA.main));
     default:
       return nothingToKick();
   }
@@ -311,6 +325,8 @@ export interface RelaunchDeps {
   waitSec: number;
   /** Where the kick says what it did: server.log in the data dir. */
   logFile: () => string;
+  /** The launchctl the helper runs: `launchctl`, found on PATH. A test hands it a stand-in's absolute path. */
+  launchctl: string;
 }
 
 /** Spawn the detached kickstart helper (survives our exit); a no-op off macOS
@@ -345,7 +361,7 @@ export function scheduleRelaunch(deps: Partial<RelaunchDeps> = {}): RelaunchPrep
   const child = spawnChild(prep.plan.command, prep.plan.args, {
     detached: true,
     stdio: "ignore",
-    env: { ...env, ...prep.plan.env, STAGE_RELAUNCH_PID: String(pid), STAGE_RELAUNCH_WAIT_SEC: String(waitSec), STAGE_RELAUNCH_LOG: logFile },
+    env: { ...env, ...prep.plan.env, STAGE_RELAUNCH_PID: String(pid), STAGE_RELAUNCH_WAIT_SEC: String(waitSec), STAGE_RELAUNCH_LOG: logFile, STAGE_RELAUNCH_LAUNCHCTL: deps.launchctl ?? "launchctl" },
   });
   child.unref();
   return prep;

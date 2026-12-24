@@ -375,6 +375,8 @@ interface Case {
   /** After the failed run, origin reverts the update, so the retry lands on a third commit
    *  whose files are the first's again: what is on disk is still not what the record names. */
   revertAfterFailure?: boolean;
+  /** After the failed run, the release's signature is replaced by one from another key. */
+  resignAfterFailure?: boolean;
   /** A failure marker left by the last build: for the commit the update starts from, or an older one. */
   marker?: "this-commit" | "older-commit";
   /** The checkout's change helpers exit non-zero without answering (3 and 4, so the log can tell them apart), as an unrunnable one does. */
@@ -526,10 +528,11 @@ function runUpdate(
     git(repo, "commit", "-q", "-m", "local");
   }
   const bin = stubBin(dir);
+  let manifest = "";
   if (c.tag) {
     const rel = c.release ?? {};
     const assets = path.join(dir, "assets");
-    const manifest = rel.manifest ? rel.manifest(c.tag.name, second, before) : `${c.tag.name} ${second}\n`;
+    manifest = rel.manifest ? rel.manifest(c.tag.name, second, before) : `${c.tag.name} ${second}\n`;
     const key = rel.key === "other" || c.keySwapped ? OTHER_KEY : KEY;
     let sig = key.sign(rel.signed ?? manifest);
     if (rel.oversize) sig = Buffer.concat([sig, Buffer.alloc(5000)]);
@@ -603,6 +606,7 @@ function runUpdate(
       git(other, "revert", "--no-edit", "HEAD");
       git(other, "push", "-q", "origin", "main");
     }
+    if (c.resignAfterFailure && c.tag) fs.writeFileSync(path.join(dir, "assets", c.tag.name, "release-commit.txt.sig"), OTHER_KEY.sign(manifest));
   }
   const result = runOnce(c.fails === true);
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
@@ -692,6 +696,22 @@ for (const [script, available] of SCRIPT_LIST) {
 
     test("a retry after a failed build reinstalls and builds", () => {
       assert.deepEqual(runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" }).calls, ["ci --include=dev", "run build"]);
+    });
+
+    // The failed run left the checkout on the release, so the retry's move is no move at
+    // all. Its release is still checked exactly as the first run's was, before anything
+    // is installed or built: a retry is not a way past the signature.
+    test("a retry after a failed build checks the release's signature again before it builds", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" });
+      const manifests = r.fetchCalls.filter((c) => c.startsWith(`${DOWNLOAD}${NEXT}/release-commit.txt `));
+      assert.equal(manifests.length, 2, `the retry did not download the signed manifest again: ${r.fetchCalls.join("\n")}`);
+      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+    });
+
+    test("a retry after a failed build refuses a release whose signature no longer verifies, and builds nothing", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build", resignAfterFailure: true, fails: true });
+      assert.match(r.log, /release-commit\.txt\.sig does not verify against the installed release signing key/);
+      assert.deepEqual(r.calls, [], "the retry installed or built a release whose signature did not verify");
     });
 
     // npm ci empties node_modules before it fails. A retry landing on a commit whose lockfile

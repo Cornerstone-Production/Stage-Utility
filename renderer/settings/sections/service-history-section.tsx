@@ -209,7 +209,7 @@ export function editedTooltip(it: ServiceTimelineItem): string {
  *  describeRebuild), because unlike the other three it is a MERGE, never a
  *  replace, with its own six-way split of what happened to each session;
  *  `gapRepair` is what the boot repair's rule did afterwards, said on its own. */
-type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair">;
+type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair" | "itemTimeEditsRemoved">;
 
 /**
  * The noun each REPLACE-style leg counts, in the order they are reported.
@@ -298,6 +298,14 @@ export function describeRebuild(out: RebuildOutcome): string {
   if (out.failed.length) parts.push(`could not save: ${out.failed.join(", ")}`);
   const gap = GAP_REPAIR_CLAUSE[out.gapRepair ?? "none"];
   if (gap) parts.push(gap);
+  // A correction the rebuilt runs no longer take: how many, and where its times are.
+  const removed = out.itemTimeEditsRemoved?.length ?? 0;
+  if (removed > 0) {
+    parts.push(
+      `${removed} time correction${removed === 1 ? "" : "s"} no longer ${removed === 1 ? "fits" : "fit"} the rebuilt recording and ` +
+        `${removed === 1 ? "was" : "were"} removed; ${removed === 1 ? "its" : "their"} times are in the server log`,
+    );
+  }
   return parts.join(" · ");
 }
 
@@ -1437,7 +1445,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }))) return;
       if (!stillOn(source, "Merge")) return;
       try {
-        const merged = await invoke<{ readersNotTold?: string[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        const merged = await invoke<{ readersNotTold?: string[]; itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
         setMergingFor(closeFor(source));
         setMergeTarget("");
         setSelectedKey(tgt.serviceKey); // jump to the record we merged into
@@ -1451,11 +1459,28 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
+        // Corrections the merge did not keep: the operator is told how many,
+        // whose, and where their times are.
+        const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
+        const notApplied = count(merged.itemTimeEditsDropped);
+        const removed = count(merged.ownItemTimeEditsDropped);
+        const lost: string[] = [];
+        if (notApplied) {
+          lost.push(`${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ${notApplied === 1 ? "was" : "were"} not applied`);
+        }
+        if (removed) {
+          lost.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
+        }
+        // The times they set are on the server log line, so each can be entered again.
+        const corrections = lost.length ? `${lost.join(", and ")}; ${notApplied + removed === 1 ? "its" : "their"} times are in the server log.` : "";
         // Rows a hold kept back were written, but a page that shows them (the
         // Baptisms lane) was not told: the merge is done, that page is stale.
+        // That sentence comes first, as the one to act on now; the corrections after it.
         if ((merged.readersNotTold?.length ?? 0) > 0) {
-          toast.error("Merged, but a page showing this service may be out of date until it is reloaded. The server log says which.");
-        } else toast.success("Merged");
+          const stale = "Merged, but a page showing this service may be out of date until it is reloaded. The server log says which.";
+          toast.error(corrections ? `${stale} Also, ${corrections}` : stale);
+        } else if (corrections) toast.info(`Merged. ${corrections}`);
+        else toast.success("Merged");
       } catch (e) {
         reportEditFailure("history", "merge services", e, "Merge failed");
       }

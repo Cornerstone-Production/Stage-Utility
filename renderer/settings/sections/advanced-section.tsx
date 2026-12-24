@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import { availableCount } from "@main/services/update/availability";
+import { autoApplyWaitSentence, availableCount, retryHeld } from "@main/services/update/availability";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, RefreshCwIcon, DownloadIcon, CheckCircle2Icon, AlertTriangleIcon, XIcon, RotateCwIcon, LockIcon, FileTextIcon } from "lucide-react";
@@ -260,6 +260,27 @@ function UpdateProgress({ step }: { step: UpdateStatus["step"] }) {
 
 // Exported for update-lock-affordance.test.tsx, which renders it directly — the
 // whole AdvancedSection needs a full StageState it has no opinion about.
+/** Why GitHub's releases cannot be read, in the operator's words: the cause the
+ *  server read, never its error text. */
+function unreadWhy(u: NonNullable<UpdateStatus["checkIncomplete"]>): string {
+  switch (u.cause) {
+    case "no-answer":
+      return "GitHub did not answer.";
+    case "error":
+      return u.status ? `GitHub answered with an error (${u.status}).` : "GitHub answered with an error.";
+    case "rate-limit":
+      return "GitHub is limiting requests from this network; it will be tried again.";
+    case "unreadable":
+      return "GitHub's answer could not be read.";
+    case "fetch":
+      return "the release tags could not be fetched.";
+    case "tags":
+      return "the release tags could not be read.";
+    case "check":
+      return "the update check failed.";
+  }
+}
+
 export function UpdatesPanel({
   updateStatus,
   autoUpdate,
@@ -294,6 +315,15 @@ export function UpdatesPanel({
   const behindNews = s?.behindUserFacing ?? behind;
   // One definition, shared with the toast and the nav dot.
   const available = availableCount(s);
+  // The release on offer failed to install: Update now reads Try again, and stays
+  // offered after a restart onto the half-installed tree, which counts nothing behind.
+  const tryAgain = retryHeld(s);
+  // Running the failed release's code over the previous release's pages (a restart before its build finished).
+  const half = s?.failedUpdate?.halfInstalled ? s.failedUpdate : null;
+  const offered = available > 0 || tryAgain;
+  const running = s ? (s.currentTag ?? `v${s.version}`) : null;
+  // GitHub's releases list cannot be read: nothing new can be offered, so "Up to date" would be a guess.
+  const unread = s?.checkIncomplete ?? null;
   // Merged but not yet released — CI still running, or red. Only worth saying when
   // there is nothing to install, otherwise it competes with the update itself.
   const unreleased = s?.tagBased ? (s.unreleasedCommits ?? 0) : 0;
@@ -369,7 +399,7 @@ export function UpdatesPanel({
       if (await confirmOverride(lock.reasons)) await handlers.handleApplyUpdate(true);
       return;
     }
-    if (await confirm({ title: "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: "Update now" })) {
+    if (await confirm({ title: tryAgain ? `Try ${s?.targetTag} again?` : "Update now?", message: "The displays will go blank and reload for a few seconds while the server restarts.", confirmLabel: tryAgain ? "Try again" : "Update now" })) {
       // A lock the page had not read is refused by the server with its reasons, and asked about then, once.
       const reasons = await handlers.handleApplyUpdate();
       if (reasons && (await confirmOverride(reasons))) await handlers.handleApplyUpdate(true);
@@ -478,18 +508,24 @@ export function UpdatesPanel({
               <FieldLabel>
                 {!s
                   ? "Checking for updates…"
-                  : available > 0
+                  : half
+                    ? <><span className="font-mono">{half.tag}</span> did not finish installing</>
+                  : offered
                     ? s.tagBased && s.targetTag
                       ? <><span className="font-mono">{s.targetTag}</span> available</>
                       : `${plural(available, "update")} available`
-                    : "Up to date"}
+                    : unread
+                      ? "Can't check for updates"
+                      : s.unpublishedTag
+                        ? "Nothing to install yet"
+                        : "Up to date"}
               </FieldLabel>
               {s ? (
                 // The status line, and What's new at its end: the notes of the
                 // release this line names. It wraps under the line on a narrow card.
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                   <FieldDescription className="mt-0">
-                    Running <span className="font-mono">{s.currentTag ?? `v${s.version}`}</span>
+                    Running <span className="font-mono">{running}</span>
                     {s.currentSha ? <> · <span className="font-mono">{s.currentSha}</span></> : null}
                     {s.currentDate ? <> · <span className="font-mono">{formatDate(s.currentDate, NUMERIC_DATE)}</span></> : null}
                     {s.branch ? ` (${s.branch})` : ""}.
@@ -541,16 +577,72 @@ export function UpdatesPanel({
                   the new build was already live. Showing both left the operator
                   reading "Update installed successfully" directly above "Last
                   update failed" for the same run. */}
-              {!justUpdated && !updating && s?.lastResult && !s.lastResult.ok ? (
+              {half && !updating ? (
+                // Not dismissible: until the update finishes, every page here is the older build.
                 <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
                   <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
-                  Last update failed{s.lastResult.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.
-                  {s.lastResult.log ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                  <span className="min-w-0 flex-1">
+                    {half.halfInstalled?.unsure ? (
+                      <>
+                        The server restarted on <span className="font-mono">{half.tag}</span> but its build record could not be read, so these pages may{" "}
+                        {half.halfInstalled.pagesFrom ? <>still be <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "still be from an earlier version"}. Try again to rebuild.
+                      </>
+                    ) : (
+                      <>
+                        The server restarted on <span className="font-mono">{half.tag}</span> but its build did not finish, so these pages are{" "}
+                        {half.halfInstalled?.pagesFrom ? <>still <span className="font-mono">{half.halfInstalled.pagesFrom}</span>&apos;s</> : "from an earlier version"}. Try again to finish the update.
+                      </>
+                    )}
+                  </span>
+                </p>
+              ) : null}
+              {!justUpdated && !updating && (s?.failedUpdate ? !s.failedUpdate.dismissed : s?.lastResult && !s.lastResult.ok) ? (
+                <p className="mt-1 flex items-start gap-1.5 text-caption2 text-red-10">
+                  <AlertTriangleIcon className="size-3.5 shrink-0 mt-0.5" />
+                  <span className="min-w-0 flex-1">
+                    {s?.failedUpdate ? (
+                      <>
+                        The update to <span className="font-mono">{s.failedUpdate.tag}</span> {s.failedUpdate.unfinished ? "did not finish" : "failed"}
+                        {" "}(<>{s.failedUpdate.unfinished ? "started " : ""}<span className="font-mono">{formatDateTime(s.failedUpdate.failedAt)}</span></>)
+                        {running !== s.failedUpdate.tag ? <>; still running <span className="font-mono">{running}</span></> : null}.
+                      </>
+                    ) : (
+                      `Last update failed${s?.lastResult?.finishedAt ? ` (${formatDateTime(s.lastResult.finishedAt)})` : ""}.`
+                    )}
+                    {/* An unfinished run left no result: no reason of its own to show. */}
+                    {/* The reason is the failed run's own: a later run that named no release writes the latest result. */}
+                    {!s?.failedUpdate?.unfinished && s?.lastResult?.log && (!s.failedUpdate || s.failedUpdate.failedAt === s.lastResult.finishedAt) ? ` ${s.lastResult.log.split("\n").filter(Boolean).slice(-1)[0]}` : ""}
+                  </span>
+                  {s?.failedUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void invoke("update:dismissFailed", {}).catch((e: unknown) => reportFailure("updater", "dismiss the failed-update notice", e))}
+                      className="touch-target shrink-0 rounded p-0.5 text-red-10/70 hover:text-red-10"
+                      aria-label="Dismiss"
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                  ) : null}
                 </p>
               ) : null}
               {/* A checkout built past the newest release: not behind, and not a
                   failure either. It moves at the next release. */}
-              {!justUpdated && s && available === 0 && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
+              {unread && !updating ? (
+                <p className="mt-1 text-caption2 text-gray-9">
+                  Updates can&apos;t be checked right now: {unreadWhy(unread)}{" "}
+                  {unread.lastCompleteAt ? (
+                    <>The last complete check was <span className="font-mono">{formatDateTime(unread.lastCompleteAt)}</span>.</>
+                  ) : (
+                    "No check has completed since the server started."
+                  )}
+                </p>
+              ) : null}
+              {s?.unpublishedTag && !offered && !unread && !updating ? (
+                <p className="mt-1 text-caption2 text-gray-9">
+                  <span className="font-mono">{s.unpublishedTag}</span> is tagged but GitHub lists no published release for it yet; nothing to install.
+                </p>
+              ) : null}
+              {!justUpdated && s && available === 0 && !unread && !s.unpublishedTag && !awaiting && !updating && (!s.lastResult || s.lastResult.ok) ? (
                 s.aheadOfRelease && s.targetTag ? (
                   <p className="mt-1 text-caption2 text-gray-9">
                     This install is newer than <span className="font-mono">{s.targetTag}</span>, the latest release. It will update at the next one.
@@ -573,7 +665,7 @@ export function UpdatesPanel({
                   it isn't ready yet. It usually appears within a few minutes.
                 </p>
               ) : null}
-              {!updating && available === 0 && !awaiting && unreleased > 0 ? (
+              {!updating && available === 0 && !awaiting && !unread && unreleased > 0 ? (
                 <p className="mt-1 text-caption2 text-gray-9">
                   {plural(unreleased, "commit")} merged since {s?.targetTag} and not yet
                   released. Updates arrive once the release build passes.
@@ -598,9 +690,9 @@ export function UpdatesPanel({
                 variant="accent"
                 size="small"
                 onClick={onUpdateNow}
-                disabled={updating || (s?.tagBased ? available === 0 : behind === 0)}
-                icon={updating ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-                label={updating ? "Updating…" : "Update now"}
+                disabled={updating || (s?.tagBased ? !offered : behind === 0)}
+                icon={updating ? <Loader2Icon className="size-3.5 animate-spin" /> : tryAgain ? <RotateCwIcon className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+                label={updating ? "Updating…" : tryAgain ? "Try again" : "Update now"}
                 lockedLabel="Update anyway"
               />
               <GuardedButton
@@ -696,7 +788,7 @@ export function UpdatesPanel({
         )}
 
         {show("update-mode") && autoUpdate.mode === "auto-install" ? (
-          <p className="text-caption1 text-fg-muted">
+          <p className="px-4 py-2 text-caption1 text-fg-muted">
             The new build is applied in the window and then waits. Displays keep running the old one
             until you press Restart, so an update can land on Saturday and be taken on Monday.
           </p>
@@ -738,8 +830,14 @@ export function UpdatesPanel({
           </Field>
         ) : null}
         {show("update-window") && drawsWindowRow(s, autoUpdate) && autoUpdateWindow ? (
-          <p className="text-caption1 text-warn-11" data-auto-update-window>
+          <p className="px-4 py-2 text-caption1 text-warn-11" data-auto-update-window>
             {windowedSchedule(autoUpdateWindow, timeZone)}
+          </p>
+        ) : null}
+        {/* An update record that cannot be read or written refuses Update now as well, so it is said in every mode. */}
+        {show("update-mode") && s?.autoApplyBlocked && (drawsWindowRow(s, autoUpdate) || s.autoApplyBlocked.why === "unreadable" || s.autoApplyBlocked.why === "unwritable") ? (
+          <p className="px-4 py-2 text-caption1 text-warn-11" data-auto-apply-blocked={s.autoApplyBlocked.why}>
+            {autoApplyWaitSentence(s.autoApplyBlocked)}
           </p>
         ) : null}
         {children}
@@ -1440,11 +1538,11 @@ export function AdvancedSection({
   const available = availableCount(updateStatus);
   const updatesBadge = !updateStatus
     ? undefined
-    : available > 0
+    : available > 0 || retryHeld(updateStatus)
       ? updateStatus.tagBased && updateStatus.targetTag
         ? `${updateStatus.targetTag} available`
         : `${plural(available, "update")} available`
-      : `Up to date · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
+      : `${updateStatus.checkIncomplete ? "Can't check for updates" : updateStatus.unpublishedTag ? "Nothing to install yet" : "Up to date"} · ${updateStatus.currentTag ?? `v${updateStatus.version}`}`;
 
   /** What each card draws, given the rows it is asked to show. Every card on the page is here. */
   const bodies: Record<AdvancedCardKey, (show: ShowRow, title: ReactNode, flashId?: string) => ReactNode> = {

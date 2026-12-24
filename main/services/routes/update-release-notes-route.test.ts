@@ -49,7 +49,7 @@ beforeEach(async (t) => {
     throw new Error("getaddrinfo ENOTFOUND api.github.com");
   }) as typeof fetch;
   captureConsole(t, "warn");
-  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null });
+  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -57,13 +57,13 @@ afterEach(() => {
 
 describe("the update-notice routes What's new uses", () => {
   it("GET notices drops a notice for a version that is not running", async () => {
-    await updateNoticesStore.save({ announcedTag: null, justUpdated: { ...notice, version: "v999.0.0" }, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: { ...notice, version: "v999.0.0" }, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     assert.equal(await notices(), null, "the dialog would say Updated to a version that is not running");
     assert.equal((await updateNoticesStore.load()).justUpdated, null);
   });
 
   it("POST dismiss answers 200, clears the notice and leaves its notes for the read", async () => {
-    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     const dismissed = await callRoute(systemRoutes, "/api/update/notices/dismiss", { method: "POST", body: {} });
     assert.equal(dismissed.status, 200);
     assert.equal(await notices(), null);
@@ -73,7 +73,7 @@ describe("the update-notice routes What's new uses", () => {
   });
 
   it("GET release-notes before Dismiss does not acknowledge the notice", async () => {
-    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     assert.ok((await whatsNew()).ok);
     assert.ok(await notices(), "What's new spent the after-update dialog");
   });

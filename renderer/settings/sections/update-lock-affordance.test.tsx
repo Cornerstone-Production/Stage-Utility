@@ -65,6 +65,8 @@ let tracks: Record<string, unknown>[] = [];
 let trackReplies: { status: number; json: unknown }[] = [];
 /** What handleApplyUpdate hands back, in order: a 409's reasons, or null. */
 let applyReplies: (string[] | null)[] = [];
+/** POSTs to /api/update/failed/dismiss. */
+let dismissals = 0;
 
 (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: { method?: string; body?: string }) => {
   // The live-update subscription is nobody's read; see isPlumbing.
@@ -73,6 +75,10 @@ let applyReplies: (string[] | null)[] = [];
     tracks.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
     const r = trackReplies.shift() ?? { status: 200, json: { phase: "updating" } };
     return { ok: r.status < 400, status: r.status, statusText: "", json: async () => r.json, text: async () => JSON.stringify(r.json) };
+  }
+  if (init?.method === "POST" && url.includes("/api/update/failed/dismiss")) {
+    dismissals++;
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
   }
   if (init?.method === "POST" && url.includes("/api/update/restart")) {
     restarts.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
@@ -93,7 +99,7 @@ const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; });
+beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; dismissals = 0; });
 afterEach(async () => { cleanup(); await settle(); });
 
 /** Every apply the panel asked for, with the override flag it passed. */
@@ -435,3 +441,166 @@ describe("Switch track refused because the chosen track has no signed release", 
   });
 });
 
+
+// update.sh moves the checkout before it builds, so a failed build left the panel
+// reading the new release as running and "Up to date", with nothing offered.
+// The server's side (what it reports, what the schedule does) is in
+// main/services/updater-install-kinds.test.ts; this is what the panel draws of it.
+describe("after a failed update", () => {
+  const failed = {
+    restartPending: false,
+    lastResult: { ok: false, finishedAt: "2020-01-02T03:00:00.000Z", log: "[update] npm run build\n[update] npm run build failed" },
+    failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false },
+  } satisfies Partial<UpdateStatus>;
+  const notice = () => screen.getByText((_, el) => el?.tagName === "SPAN" && /^The update to v9\.9\.10 failed/.test(el.textContent ?? ""));
+
+  test("names the release that failed, what still runs and why, and Try again runs it", async () => {
+    await mount(failed);
+    assert.match(notice().textContent ?? "", /^The update to v9\.9\.10 failed \(.+\); still running v9\.9\.9\. \[update\] npm run build failed$/);
+    assert.equal(button("Try again").disabled, false);
+    fireEvent.click(button("Try again"));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Try again" }));
+    await eventually(() => assert.deepEqual(applied, [undefined]));
+  });
+
+  // A later run that named no release (a track switch whose tags could not be read)
+  // wrote the latest result: its reason is not the failed release's.
+  test("does not give a later run's reason as the failed release's", async () => {
+    await mount({ ...failed, lastResult: { ok: false, finishedAt: "2020-01-02T04:00:00.000Z", log: "[update] git fetch failed (offline?)" } });
+    assert.match(notice().textContent ?? "", /^The update to v9\.9\.10 failed \(.+\); still running v9\.9\.9\.$/);
+  });
+
+  test("after a restart onto the half-installed release, Try again is still offered", async () => {
+    // HEAD and package.json name the release that failed, so nothing counts as behind.
+    await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0 });
+    assert.doesNotMatch(notice().textContent ?? "", /still running/);
+    assert.equal(button("Try again").disabled, false, "the release that never finished building was not offered");
+  });
+
+  test("after a restart onto the half-built release, says so, dismissed or not, and offers Try again", async () => {
+    const half = { ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0 };
+    const said = "The server restarted on v9.9.10 but its build did not finish, so these pages are still v9.9.9's. Try again to finish the update.";
+    for (const dismissed of [false, true]) {
+      cleanup();
+      await mount({ ...half, failedUpdate: { ...failed.failedUpdate, dismissed, halfInstalled: { pagesFrom: "v9.9.9" } } });
+      const text = document.body.textContent ?? "";
+      assert.ok(text.includes(said), `dismissed=${dismissed}: ${text}`);
+      assert.match(text, /v9\.9\.10 did not finish installing/);
+      assert.doesNotMatch(text, /v9\.9\.10 available/);
+      assert.equal(button("Try again").disabled, false);
+    }
+  });
+
+  test("with the build record unreadable, says the pages may still be the earlier release's", async () => {
+    await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0, failedUpdate: { ...failed.failedUpdate, halfInstalled: { pagesFrom: "v9.9.9", unsure: true } } });
+    assert.ok((document.body.textContent ?? "").includes("The server restarted on v9.9.10 but its build record could not be read, so these pages may still be v9.9.9's. Try again to rebuild."), document.body.textContent ?? "");
+  });
+
+  test("Dismiss hides the notice; the release stays offered", async () => {
+    await mount(failed);
+    fireEvent.click(button("Dismiss"));
+    await eventually(() => assert.equal(dismissals, 1));
+    cleanup();
+    await mount({ ...failed, failedUpdate: { ...failed.failedUpdate, dismissed: true } });
+    assert.doesNotMatch(document.body.textContent ?? "", /The update to v9\.9\.10 failed/, "a dismissed notice is still drawn");
+    assert.equal(button("Try again").disabled, false);
+  });
+
+  // The run left no result (the server or the machine stopped first): the attempt is
+  // what is on file, and the panel says it did not finish, with no reason it lacks.
+  test("an update that did not finish says so, and offers Try again", async () => {
+    await mount({ ...failed, lastResult: null, failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false, unfinished: true } });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /The update to v9\.9\.10 did not finish \(started .+\); still running v9\.9\.9\./);
+    assert.equal(button("Try again").disabled, false);
+  });
+
+  test("a newer release than the one that failed is an ordinary update", async () => {
+    await mount({ ...failed, targetTag: "v9.9.11", releasesBehind: 2 });
+    assert.ok(notice());
+    assert.equal(button("Update now").disabled, false);
+    assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
+  });
+});
+
+// While GitHub's releases list cannot be read the server offers nothing new and
+// keeps what it had confirmed; the panel says it cannot check, and when it last could.
+describe("while GitHub's releases cannot be read", () => {
+  const unread = { restartPending: false, checkIncomplete: { since: "2020-01-02T04:00:00.000Z", lastCompleteAt: "2020-01-02T03:00:00.000Z", cause: "no-answer" } } satisfies Partial<UpdateStatus>;
+
+  test("says updates cannot be checked, and when GitHub last answered, instead of Up to date", async () => {
+    await mount({ ...unread, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /Can't check for updates/);
+    assert.match(text, /Updates can't be checked right now: GitHub did not answer\. The last complete check was .+\./);
+    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+    assert.equal(button("Update now").disabled, true, "offered an update nothing confirmed");
+  });
+
+  test("says why, by cause, never the error's own text", async () => {
+    const causes = [
+      [{ cause: "no-answer" }, "GitHub did not answer."],
+      [{ cause: "error", status: 503 }, "GitHub answered with an error (503)."],
+      [{ cause: "rate-limit" }, "GitHub is limiting requests from this network; it will be tried again."],
+      [{ cause: "unreadable" }, "GitHub's answer could not be read."],
+      [{ cause: "fetch" }, "the release tags could not be fetched."],
+      [{ cause: "tags" }, "the release tags could not be read."],
+      [{ cause: "check" }, "the update check failed."],
+    ] as const;
+    for (const [why, said] of causes) {
+      cleanup();
+      await mount({ ...unread, checkIncomplete: { ...unread.checkIncomplete, ...why } });
+      assert.ok((document.body.textContent ?? "").includes(`Updates can't be checked right now: ${said}`), `${why.cause}: ${document.body.textContent}`);
+    }
+  });
+
+  test("an update confirmed before stays offered", async () => {
+    await mount(unread);
+    assert.match(document.body.textContent ?? "", /v9\.9\.10 available/);
+    assert.equal(button("Update now").disabled, false);
+  });
+
+  test("after a restart with GitHub unreadable, says no check has completed since", async () => {
+    // Tags past the running release are not "merged and not yet released": they may be released; nothing can tell.
+    await mount({ ...unread, checkIncomplete: { since: "2020-01-02T04:00:00.000Z", lastCompleteAt: null, cause: "no-answer" }, releasesBehind: 0, behind: 0, unreleasedCommits: 2 });
+    assert.match(document.body.textContent ?? "", /No check has completed since the server started\./);
+    assert.doesNotMatch(document.body.textContent ?? "", /not yet released/, "unconfirmed releases read as unreleased commits");
+  });
+});
+
+// A newer tag GitHub lists no release for is not something to install, and not
+// "Up to date" either.
+describe("a newer tag with no published release", () => {
+  test("says so plainly instead of Up to date", async () => {
+    await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9", unpublishedTag: "v9.9.10" });
+    const text = document.body.textContent ?? "";
+    assert.match(text, /v9\.9\.10 is tagged but GitHub lists no published release for it yet; nothing to install\./);
+    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+  });
+
+  test("a checkout on the newest release still reads Up to date", async () => {
+    await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
+    assert.match(document.body.textContent ?? "", /Up to date/);
+  });
+});
+
+// Whatever holds automatic updates is said in one sentence with what clears it, while
+// an automatic mode is on: the schedule never stops silently. Where it sits (its inset
+// lined up with the rows above it) is checked in a browser, not here: jsdom loads no
+// stylesheet.
+describe("automatic updates that wait", () => {
+  test("say why and what clears it, in an automatic mode only", async () => {
+    const blocked = { why: "record" } as const;
+    await mount({ restartPending: false, autoApplyBlocked: blocked }, { autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } });
+    assert.ok((document.body.textContent ?? "").includes("Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."), document.body.textContent ?? "");
+    assert.equal(button("Update now").disabled, false, "the operator's own update is held by it");
+    cleanup();
+    await mount({ restartPending: false, autoApplyBlocked: blocked });
+    assert.doesNotMatch(document.body.textContent ?? "", /Automatic updates wait/, "said with automatic updates off");
+  });
+
+  test("an update record that cannot be written is said with automatic updates off too, since Update now is refused", async () => {
+    await mount({ restartPending: false, autoApplyBlocked: { why: "unwritable", file: "update-notices.json", error: "EACCES: permission denied" } });
+    assert.ok((document.body.textContent ?? "").includes("Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be."), document.body.textContent ?? "");
+  });
+});
