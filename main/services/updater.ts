@@ -481,9 +481,13 @@ export class Updater {
     // release's code without its finished build, and is no install of it.
     const installed = releaseTagOf(this.version()) === target && this.builtForHead === true;
     if (target && (notices.attempted.includes(target) || status.failedUpdate?.tag === target) && !installed) {
-      // Installed by its own run and waiting for the restart: not failed, and not to be rebuilt.
       const own = notices.lastAttempt?.tag === target ? this.ownResult(notices.lastAttempt, notices.lastRunAt, result) : null;
-      return { why: own?.ok ? "restart" : "failed", tag: target };
+      if (!own?.ok) return { why: "failed", tag: target };
+      // Installed by its own run and waiting for the restart: not failed, and not to be rebuilt.
+      if (status.restartPending) return { why: "restart", tag: target };
+      // Its run reported success, yet this process neither runs it nor waits to restart into
+      // it: the run installed another release (a Homebrew upgrade installs the tap's, whatever
+      // was asked). Nothing about this one failed, so it is not held.
     }
     if (result && !result.ok && !notices.lastAttempt) return { why: "orphan" };
     return undefined;

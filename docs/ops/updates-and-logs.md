@@ -400,7 +400,10 @@ script ended without a result, and whose release is not the one the server now r
 (a power cut, a kill), did not finish, and is held the same way. A Homebrew run that
 found nothing newer in the tap (`brew has no newer build yet`) or could not refresh it
 (`brew update failed`) reports a failure, so that release is held too until Try
-again or a newer release.
+again or a newer release. A Homebrew upgrade installs the tap's version whatever was
+asked: a run that reports success while the server comes back on an older release than
+the one asked holds nothing, and the release asked for is applied on the schedule once
+the tap has it.
 
 #### When automatic updates wait
 
