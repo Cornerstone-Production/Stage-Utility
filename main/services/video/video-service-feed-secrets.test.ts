@@ -230,25 +230,25 @@ test("an add, onto an empty slot or one an earlier feed of the same id left", as
 test("an import of a new feed, onto an empty slot or one an earlier feed of the same id left", async (t) => {
   assert.deepEqual(print(await newFeedRows(t, "import-new")), [
     "import-new embed pw=absent slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new embed pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new embed pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new embed pw=empty slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new embed pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new embed pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new embed pw=short slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new embed pw=short slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new embed pw=short slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new embed pw=usable slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new embed pw=usable slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new embed pw=usable slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new external pw=absent slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new external pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new external pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new external pw=empty slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new external pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new external pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new external pw=short slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new external pw=short slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new external pw=short slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new external pw=usable slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new external pw=usable slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new external pw=usable slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new pull pw=absent slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new pull pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new pull pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new pull pw=empty slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new pull pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new pull pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new pull pw=short slot=empty => added 1 replaced 0 written 1 minted 0 cleared 0 | slot none -> short | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
     "import-new pull pw=short slot=stale => added 1 replaced 0 written 1 minted 0 cleared 0 | slot stale -> short | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
     "import-new pull pw=usable slot=empty => added 1 replaced 0 written 1 minted 0 cleared 0 | slot none -> usable | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
@@ -262,9 +262,9 @@ test("an import of a new feed, onto an empty slot or one an earlier feed of the 
     "import-new push pw=usable slot=empty => added 1 replaced 0 written 1 minted 0 cleared 0 | slot none -> usable | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
     "import-new push pw=usable slot=stale => added 1 replaced 0 written 1 minted 0 cleared 0 | slot stale -> usable | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
     "import-new srt pw=absent slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new srt pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new srt pw=absent slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new srt pw=empty slot=empty => added 1 replaced 0 written 0 minted 0 cleared 0 | slot none -> none | writes 0 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
-    "import-new srt pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: cleared a password left behind by an earlier feed with the same id\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0\"]",
+    "import-new srt pw=empty slot=stale => added 1 replaced 0 written 0 minted 0 cleared 0 | slot stale -> none | writes 1 | log [\"[video] <feed>: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed\",\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, cleared 1 password left under a new feed's id\"]",
     "import-new srt pw=short slot=empty => added 0 replaced 0 written 0 minted 0 cleared 0 skipped (An SRT passphrase must be 10 to 80 characters long.) | slot none -> none | writes 0 | log [\"[video-import] added 0, replaced 0, kept 0, same 0, skipped 1; skipped \\\"<feed>\\\" (An SRT passphrase must be 10 to 80 characters long.)\"]",
     "import-new srt pw=short slot=stale => added 0 replaced 0 written 0 minted 0 cleared 0 skipped (An SRT passphrase must be 10 to 80 characters long.) | slot stale -> stale | writes 0 | log [\"[video-import] added 0, replaced 0, kept 0, same 0, skipped 1; skipped \\\"<feed>\\\" (An SRT passphrase must be 10 to 80 characters long.)\"]",
     "import-new srt pw=usable slot=empty => added 1 replaced 0 written 1 minted 0 cleared 0 | slot none -> usable | writes 1 | log [\"[video-import] added 1, replaced 0, kept 0, same 0, skipped 0, wrote 1 password\"]",
@@ -480,4 +480,66 @@ test("an import that replaces an existing feed, with every kind", async (t) => {
     "import-replace srt->srt pw=short => added 0 replaced 0 written 0 minted 0 cleared 0 skipped (An SRT passphrase must be 10 to 80 characters long.) | slot old -> old | writes 0 | log [\"[video-import] added 0, replaced 0, kept 0, same 0, skipped 1; skipped \\\"<feed>\\\" (An SRT passphrase must be 10 to 80 characters long.)\"]",
     "import-replace srt->srt pw=usable => added 0 replaced 1 written 1 minted 0 cleared 0 | slot old -> usable | writes 1 | log [\"[video-import] added 0, replaced 1, kept 0, same 0, skipped 0, wrote 1 password\"]",
   ]);
+});
+
+// A leftover password is cleared from a new feed's id on import; the report
+// names those feeds apart from the ones whose address changed, since an
+// operator restoring feeds from an export made without passwords must enter
+// them again. Only an import that lands says so.
+
+test("an import names the new feeds whose leftover password it cleared, apart from the moved ones", async (t) => {
+  const moved = await existing("Moved cam", "pull");
+  const leftover = { pull: "Left pull", srt: "Left srt", embed: "Left embed", external: "Left external" } as const;
+  for (const name of Object.values(leftover)) await secretsStore.setSecret(feedSecretSlot(idOf(name)), "password", STALE);
+  const lines = captureConsole(t, "log", "warn");
+  const result = await videoService.importFeeds({
+    bundle: {
+      kind: "stage-utility-video-feeds",
+      version: 1,
+      feeds: [
+        ...Object.entries(leftover).map(([variant, name]) => ({ id: idOf(name), ...body(name, variant as Variant, "absent") })),
+        { id: moved, name: "Moved cam", source: { kind: "pull", url: "rtsp://192.0.2.99/s", username: "" } },
+        { id: "fresh-cam", ...body("Fresh cam", "pull", "absent") },
+      ],
+    },
+  });
+  t.mock.restoreAll();
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual([...result.report.passwordsLeftBehind].sort(), Object.values(leftover).sort());
+  assert.deepEqual(result.report.passwordsCleared, ["Moved cam"], "a leftover clear counted as an address change");
+  for (const name of Object.values(leftover)) {
+    assert.equal(await stored(idOf(name)), undefined, `${name} kept the leftover password`);
+    assert.ok(lines.includes(`[video] ${name}: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed`), `no line for ${name}: ${JSON.stringify(lines)}`);
+  }
+  assert.ok(lines.some((l) => l.startsWith("[video-import] ") && l.includes("cleared 4 passwords left under a new feed's id")), JSON.stringify(lines));
+  for (const l of lines) assert.equal(FAKES.some((f) => l.includes(f)), false, "a password reached the log");
+  for (const id of [moved, "fresh-cam", ...Object.values(leftover).map(idOf)]) await videoService.removeFeed(id);
+});
+
+test("an import with no leftover password names none", async () => {
+  const result = await videoService.importFeeds({ bundle: bundle({ id: "clean-cam", ...body("Clean cam", "pull", "absent") }) });
+  assert.ok(result.ok);
+  assert.deepEqual(result.report.passwordsLeftBehind, []);
+  await videoService.removeFeed("clean-cam");
+});
+
+test("an import rolled back after clearing a leftover password puts it back and says nothing was changed", async (t) => {
+  await secretsStore.setSecret(feedSecretSlot("left-a"), "password", STALE);
+  const realSet = secretsStore.setSecret.bind(secretsStore);
+  t.mock.method(secretsStore, "setSecret", async (...args: Parameters<typeof realSet>) => {
+    if (args[0] === feedSecretSlot("push-b")) throw new Error("secrets disk full");
+    return realSet(...args);
+  });
+  const lines = captureConsole(t, "log", "warn", "error");
+  await assert.rejects(
+    videoService.importFeeds({
+      bundle: { kind: "stage-utility-video-feeds", version: 1, feeds: [{ id: "left-a", ...body("Left A", "pull", "absent") }, { id: "push-b", ...body("Push B", "push", "absent") }] },
+    }),
+    /secrets disk full/,
+  );
+  t.mock.restoreAll();
+  assert.equal(await stored("left-a"), STALE, "the rollback did not put the leftover password back");
+  assert.equal(lines.some((l) => l.includes("needs a password entered again")), false, `a rolled-back import claimed a clear: ${JSON.stringify(lines)}`);
+  assert.ok(lines.some((l) => l.includes("import failed, nothing was changed")), JSON.stringify(lines));
+  await secretsStore.clearSecrets(feedSecretSlot("left-a"));
 });

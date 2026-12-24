@@ -1814,7 +1814,9 @@ class VideoService {
     // The feed is not published until its password is stored, and a failed
     // write takes the feed back out.
     try {
-      await this.writeFeedSecret(added.id, added.name, undefined, added.source.kind, parsed.password);
+      if ((await this.writeFeedSecret(added.id, undefined, added.source.kind, parsed.password)) === "leftBehind") {
+        console.warn(`[video] ${scrub(added.name)}: cleared a password left behind by an earlier feed with the same id`);
+      }
     } catch (err) {
       await undoThenRethrow(
         err,
@@ -1877,7 +1879,7 @@ class VideoService {
       }
       throw err;
     }
-    await this.writeFeedSecret(id, feed.name, existing.source.kind, feed.source.kind, parsed.password);
+    await this.writeFeedSecret(id, existing.source.kind, feed.source.kind, parsed.password);
     if (clearedForMove && parsed.password === undefined) this.logMovedPassword(feed.name, targetBefore, targetAfter);
     // What was remembered describes the old source.
     if (sourceMoved(existing.source, feed.source)) await this.forgetFeedRuntime(id);
@@ -1888,13 +1890,12 @@ class VideoService {
 
   /** A feed's secret slot after an add, an edit or an import writes it (feed-secrets.ts has the rule).
    *  The slot is read for a new feed only: an edit that changes no secret never touches secrets.bin. */
-  private async writeFeedSecret(id: string, name: string, oldKind: VideoSourceKind | undefined, newKind: VideoSourceKind, password: string | undefined): Promise<SecretChange> {
+  private async writeFeedSecret(id: string, oldKind: VideoSourceKind | undefined, newKind: VideoSourceKind, password: string | undefined): Promise<SecretChange> {
     const held = oldKind === undefined && (await this.storedPassword(id)) !== undefined;
     const change = secretChange(oldKind, newKind, password, held);
     if (typeof change === "object") await this.setFeedPassword(id, change.set);
     else if (change === "mint") await this.setFeedPassword(id, generatePushPassword());
     else if (change !== "keep") await this.clearFeedSecret(id);
-    if (change === "leftBehind") console.warn(`[video] ${scrub(name)}: cleared a password left behind by an earlier feed with the same id`);
     return change;
   }
 
@@ -2162,6 +2163,7 @@ class VideoService {
     const undo: Array<() => Promise<void>> = [];
     const newPushPasswords: string[] = [];
     const passwordsCleared: string[] = [];
+    const passwordsLeftBehind: string[] = [];
     let passwordsWritten = 0;
     try {
       for (const { plan, outcome, prior } of landed) {
@@ -2175,9 +2177,10 @@ class VideoService {
         // the password cleared above for a move included.
         const previous = moved ? { ...stored, password: moved.password } : stored;
         undo.push(() => this.restoreFeedSecrets(id, previous));
-        const change = await this.writeFeedSecret(id, parsed.name, prior?.source.kind, parsed.source.kind, parsed.password);
+        const change = await this.writeFeedSecret(id, prior?.source.kind, parsed.source.kind, parsed.password);
         if (typeof change === "object") passwordsWritten++;
         else if (change === "mint") newPushPasswords.push(parsed.name);
+        else if (change === "leftBehind") passwordsLeftBehind.push(parsed.name);
         else if (change === "keep" && moved) {
           // Kept, but a pull feed now on another camera lost the old one's above.
           this.logMovedPassword(parsed.name, moved.before, moved.after);
@@ -2210,6 +2213,10 @@ class VideoService {
       throw err;
     }
 
+    // Said only once the secrets landed: a rolled-back import put these back.
+    for (const name of passwordsLeftBehind) {
+      console.warn(`[video] ${scrub(name)}: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed`);
+    }
     const names = (o: Landed["outcome"]): string[] =>
       landed.filter((l) => l.outcome === o).map((l) => (o === "kept" || o === "same" ? l.prior!.name : l.plan.parsed!.name));
     const report: ImportReport = {
@@ -2224,6 +2231,7 @@ class VideoService {
       ],
       newPushPasswords,
       passwordsCleared,
+      passwordsLeftBehind,
       passwordsWritten,
       portsApplied: false,
     };
@@ -2261,6 +2269,7 @@ class VideoService {
       (report.passwordsWritten ? `, wrote ${plural(report.passwordsWritten, "password")}` : "") +
       (report.newPushPasswords.length ? `, made ${plural(report.newPushPasswords.length, "new publish password")}` : "") +
       (report.passwordsCleared.length ? `, cleared ${plural(report.passwordsCleared.length, "password")} whose address changed` : "") +
+      (passwordsLeftBehind.length ? `, cleared ${plural(passwordsLeftBehind.length, "password")} left under a new feed's id` : "") +
       (report.portsApplied ? ", applied relay ports" : "") +
       (report.portsError ? `, could not apply relay ports: ${report.portsError}` : "") +
       skippedText;

@@ -662,7 +662,10 @@ it replaces, unless the feed's kind changes or its address is on another
 camera (or no longer encrypted); the result names each feed whose password was
 cleared that way. A new push feed from a file
 without a password gets a new publish password made here, and the result names
-it: its device needs the new password pasted in.
+it: its device needs the new password pasted in. A new feed whose id still holds
+a password from an earlier feed (one removed, or a feed list lost while the
+passwords stayed) never takes that password: it is cleared, and the result says
+"N imported feeds need a password entered again" and names them.
 
 The review is what gets applied: if a feed is edited, added, deleted or given
 a new password on this server between the review and **Import**, that feed is
@@ -840,7 +843,8 @@ Exporting and importing feeds writes one line each, tagged `[video-export]`
 and `[video-import]`: the count of feeds, and whether passwords or relay ports
 were included or applied. The import line also names each skipped feed and
 why, and says `cleared N passwords whose address changed` when it moved pull
-feeds to another camera. An import that fails writes `import failed, nothing was changed:` and the
+feeds to another camera, and `cleared N passwords left under a new feed's id`
+when new feeds landed on ids that still held a password. An import that fails writes `import failed, nothing was changed:` and the
 reason, or `import failed and could not restore:` when putting things back
 failed too. A password is never in any of them.
 
@@ -951,8 +955,11 @@ from the server:
 - `<feed>: cleared the stored password: its address changed from <old> to
   <new>`, when an edit or an import moves a pull feed to another camera, or
   off an encrypted scheme; `<feed>: cleared a password left behind by an
-  earlier feed with the same id` when a new feed, added or imported, lands on
-  the slot of one removed before it. Neither line carries the password.
+  earlier feed with the same id` when an added feed lands on the slot of one
+  removed before it, and `<feed>: needs a password entered again: a password
+  was stored under the same id, and a stored password is never reused for a
+  newly imported feed` when an imported one does, said only once the import has
+  landed. None of these lines carries the password.
 - A screen struggling with a feed — dropped frames and stalls, in the last
   minute — the moment its window crosses the threshold above, and playing it
   smoothly again the moment it clears; each once, not repeated while it stays

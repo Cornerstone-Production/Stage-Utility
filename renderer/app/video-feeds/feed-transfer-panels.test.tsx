@@ -91,7 +91,7 @@ interface Call { method: string; url: string; body?: unknown }
 let stageState: { timezone: string | null; hostTimezone: string } | Record<string, never> = {};
 
 function stub(
-  report: unknown = { added: ["GYM"], addedIds: ["gym"], replaced: ["BOX"], kept: [], same: ["Resi"], skipped: [{ name: "Odd", reason: "This build does not offer teleport." }], newPushPasswords: ["OBS"], passwordsCleared: ["BOX"], passwordsWritten: 0, portsApplied: false },
+  report: unknown = { added: ["GYM"], addedIds: ["gym"], replaced: ["BOX"], kept: [], same: ["Resi"], skipped: [{ name: "Odd", reason: "This build does not offer teleport." }], newPushPasswords: ["OBS"], passwordsCleared: ["BOX"], passwordsLeftBehind: [], passwordsWritten: 0, portsApplied: false },
   /** Holds the review's answer until it settles, for a test that needs it in flight. */
   previewGate?: Promise<void>,
   /** What the review answers; the server's own order, whatever the file's is. */
@@ -429,4 +429,40 @@ test("a kind in the file that is an Object.prototype member is shown as written"
   } finally {
     g.restore();
   }
+});
+
+/** Imports FILE against a stubbed reply carrying `passwordsLeftBehind`, and
+ *  returns the report's text once it is drawn. */
+async function reportFor(passwordsLeftBehind: string[]): Promise<string> {
+  const g = stub({ added: ["GYM"], addedIds: ["gym"], replaced: [], kept: [], same: [], skipped: [], newPushPasswords: [], passwordsCleared: [], passwordsLeftBehind, passwordsWritten: 0, portsApplied: false });
+  try {
+    const { container } = mount();
+    await pageReady();
+    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+    await settle();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json")] } });
+    await settle();
+    await settle();
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /^Import \d+ feeds?$/ })));
+    await settle();
+    await eventually(() => assert.ok(screen.getByText(/^Imported /)));
+    return (container.textContent ?? "").replace(/\s+/g, " ");
+  } finally {
+    g.restore();
+  }
+}
+
+test("an import that cleared a leftover password names each feed that needs its password again", async () => {
+  assert.ok(
+    (await reportFor(["GYM"])).includes(
+      "1 imported feed needs a password entered again: GYM. A password was stored under the same id, and a stored password is never reused for a newly imported feed.",
+    ),
+  );
+  cleanup();
+  await resetClientCaches();
+  assert.ok((await reportFor(["GYM", "BOX", "Resi"])).includes("3 imported feeds need a password entered again: GYM, BOX and Resi. A password was stored"));
+  cleanup();
+  await resetClientCaches();
+  assert.equal((await reportFor([])).includes("need a password entered again"), false, "the sentence shows with nothing cleared");
 });
