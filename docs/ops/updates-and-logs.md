@@ -749,7 +749,10 @@ none, shows at the time of the line before it.
 
 Inside it, the update script's own narration is prefixed `[update]`, and a
 Homebrew run writes `[brew] run starting <time>` before the output of `brew` and
-`launchctl`. Only the `[update]` lines are copied into `/log` while the update
+`launchctl`. A Homebrew run boots the service out and waits up to 22 seconds for
+it to finish its way out before it restarts it; one still loaded then is said,
+and the restart goes ahead: `[brew] homebrew.mxcl.<formula> was still loaded 22 s
+after bootout; going on`. Only the `[update]` lines are copied into `/log` while the update
 runs; the rest stays in the file.
 
 `update.log` is **hard-capped at 128 KB** — once over it, trimmed to the last 96 KB (three quarters) on an

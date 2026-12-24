@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 
+import { EXIT_WAIT_SEC } from "../exit-bound.js";
 import type { InstallKind } from "./install-kind.js";
 import type { ApplyOptions, SpawnPlan, UpdateStrategy } from "./strategy.js";
 
@@ -14,13 +15,21 @@ export const FORMULA = { main: "stage-utility", beta: "stage-utility-beta" } as 
 /** launchd's label for a formula's service. */
 export const serviceLabel = (formula: string): string => `homebrew.mxcl.${formula}`;
 
-/** Boot out the label because bootstrap refuses an existing registration. */
-const bootout = (formula: string): string =>
+/**
+ * Boot out the label because bootstrap refuses an existing registration, then
+ * wait for it to be gone: the server leaves through its way out (shutdown.ts),
+ * so it is given EXIT_WAIT_SEC, polled every 0.25 s, before the restart goes
+ * ahead regardless, saying so on a [brew] line in update.log. Exits 0 either
+ * way: it sits inside `&&` chains.
+ */
+export const bootout = (formula: string): string =>
   `(launchctl bootout "gui/$(id -u)/${serviceLabel(formula)}" 2>/dev/null || ` +
   `launchctl bootout "system/${serviceLabel(formula)}" 2>/dev/null || true; ` +
-  `for _ in $(seq 1 40); do ` +
+  `for _ in $(seq 1 ${EXIT_WAIT_SEC * 4}); do ` +
   `launchctl print "gui/$(id -u)/${serviceLabel(formula)}" >/dev/null 2>&1 || break; ` +
-  `sleep 0.25; done)`;
+  `sleep 0.25; done; ` +
+  `if launchctl print "gui/$(id -u)/${serviceLabel(formula)}" >/dev/null 2>&1; then ` +
+  `echo "[brew] ${serviceLabel(formula)} was still loaded ${EXIT_WAIT_SEC} s after bootout; going on"; fi)`;
 
 export const kickstartLabel = (label: string, opts: { kill: boolean }): string => {
   // Use -k only where a surviving process would serve from a deleted keg.

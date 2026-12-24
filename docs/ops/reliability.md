@@ -125,7 +125,7 @@ What brings the server back, by how it was installed:
 |---|---|---|---|
 | Linux, one-line install (systemd, `Restart=always`) | `SIGTERM`; systemd waits up to 90 s | the server exits after its way out (up to 16.7 s); systemd starts it again | the installer sends `SIGTERM`; the way out runs, then systemd starts it again |
 | macOS, one-line install (launchd, `KeepAlive`) | `SIGTERM`; launchd waits its `ExitTimeOut` | the server exits after its way out; a helper it starts beforehand waits for the process to be gone, then 2 s (longer after repeated crashes, see [`[relaunch]`](updates-and-logs.md)), then runs `launchctl kickstart -p` | the installer sends `SIGTERM`; the way out runs, and launchd's own `KeepAlive` respawn starts it again, with no kick |
-| Homebrew (launchd) | `brew services stop`: `SIGTERM`, as above | as the one-line macOS install | the update script boots the service out, waits up to 10 s for it to be gone, then `brew services restart` and `launchctl kickstart -k -p` |
+| Homebrew (launchd) | `brew services stop`: `SIGTERM`, as above | as the one-line macOS install | the update script boots the service out, waits up to 22 s for it to be gone, then `brew services restart` and `launchctl kickstart -k -p` |
 | Windows (a scheduled task) | ending the task, or `Stop-Process`: no way out runs | the server exits after its way out; the task is expected to start it again (`RestartCount 999`, every minute), which has not been confirmed for a task whose program exits by itself | the update script ends the server with `Stop-Process -Force`: no way out runs, and what has not reached the disk is lost |
 
 The macOS helper waits at most 22 seconds for the process to go. One still
