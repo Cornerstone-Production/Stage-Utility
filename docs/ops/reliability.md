@@ -415,7 +415,10 @@ RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
 with no `id`, a video feed with no `id` or `source` (or an embed with no usable
 player or reference, an external feed with no usable address), a saved colour
 that is not text, a followed team this build cannot poll, a saved layout or group
-that is not an object, and `null` in any of them. The server starts with
+that is not an object, a stage-message group, quick message or quick reply that
+breaks a rule `PUT /api/messaging` holds it to (a group id this app did not
+issue, a name already taken, a text too long, a list past its cap), and `null` in
+any of them. The server starts with
 the good entries in use and the bad one:
 
 - **left out** of the page, the panel and everything that sends,
@@ -467,8 +470,8 @@ and name and nothing else of it. That covers an entry, not a single setting: in
 `settings.json` and `servicecue-layouts.json` a setting or layout field that
 holds the wrong kind of value is still shown on the restore line that leaves it
 out. Other files are not yet held to that. Not all
-of them keep such an entry through a save: `messaging.json` drops it on its next
-save, and a context bar set you save replaces whatever the file held for it.
+of them keep such an entry through a save: a context bar set you save replaces
+whatever the file held for it.
 
 ### When an integration does not start
 
