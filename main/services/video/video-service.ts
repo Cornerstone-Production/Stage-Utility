@@ -3,7 +3,7 @@
 // The one owner of `video:state`. Every change goes through here and ends in
 // publish(), so the page, every widget and the hello burst see one snapshot.
 
-import { createHmac, randomBytes, randomInt } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 
@@ -29,6 +29,7 @@ import { systemFfmpegFinder, type FfmpegFinder } from "./ffmpeg-system.js";
 import { AudioMemory } from "./audio-memory.js";
 import { embedSrc } from "./embed.js";
 import { FEED_ID_PATTERN, feedIdFor, feedSecretSlot, isReservedFeedId, feedOwnerOf } from "./feed-id.js";
+import { generatePushPassword, secretChange, type SecretChange } from "./feed-secrets.js";
 import { feedState, type BFramesMark } from "./feed-state.js";
 import { MAX_FEEDS, OFFERED_KINDS, externalProtocol, feedUrlOf, parseFeedInput, pullCredentialTarget } from "./feed-input.js";
 import { credentialTargetMoved, describeTarget, type CredentialTarget } from "../credential-target.js";
@@ -162,16 +163,6 @@ function sourceMoved(a: VideoSource, b: VideoSource): boolean {
   if ((a.kind === "pull" || a.kind === "external") && (b.kind === "pull" || b.kind === "external")) return a.url !== b.url;
   if (a.kind === "embed" && b.kind === "embed") return a.player !== b.player || a.ref !== b.ref;
   return false;
-}
-
-/** A push feed's publish password: 16 base62 characters from randomInt, not
- *  byte-mod-62, which biases the first 8 chars. */
-const PASSWORD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-const PASSWORD_LENGTH = 16;
-function generatePushPassword(): string {
-  let out = "";
-  for (let i = 0; i < PASSWORD_LENGTH; i++) out += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
-  return out;
 }
 
 /** How often relay.status() is polled while something watches `video:state`. */
@@ -1820,18 +1811,10 @@ class VideoService {
     if (!feed) throw new Error("[video] the feed store's update never ran");
     const added = feed;
 
-    // A push feed's password is minted here, never taken from the body; pull
-    // takes the body's, if any. The feed is not published until its password is
-    // stored, and a failed write takes the feed back out. With no password to
-    // store the slot is emptied: a new feed can land on a removed one's id, and
-    // must not inherit that camera's password.
-    const password = added.source.kind === "push" ? generatePushPassword() : parsed.password;
+    // The feed is not published until its password is stored, and a failed
+    // write takes the feed back out.
     try {
-      if (password) await this.setFeedPassword(added.id, password);
-      else if ((await this.storedPassword(added.id)) !== undefined) {
-        await this.clearFeedSecret(added.id);
-        console.warn(`[video] ${scrub(added.name)}: cleared a password left behind by an earlier feed with the same id`);
-      }
+      await this.writeFeedSecret(added.id, added.name, undefined, added.source.kind, parsed.password);
     } catch (err) {
       await undoThenRethrow(
         err,
@@ -1894,7 +1877,7 @@ class VideoService {
       }
       throw err;
     }
-    await this.updateFeedSecret(id, existing.source.kind, feed.source.kind, parsed.password);
+    await this.writeFeedSecret(id, feed.name, existing.source.kind, feed.source.kind, parsed.password);
     if (clearedForMove && parsed.password === undefined) this.logMovedPassword(feed.name, targetBefore, targetAfter);
     // What was remembered describes the old source.
     if (sourceMoved(existing.source, feed.source)) await this.forgetFeedRuntime(id);
@@ -1903,30 +1886,16 @@ class VideoService {
     return { ok: true, feed: await this.view(feed) };
   }
 
-  /**
-   * updateFeed's secrets-slot half. The rule depends on whether the kind changes:
-   *  - into push: a fresh password, minted as addFeed mints one; staying push touches nothing.
-   *  - staying pull: undefined leaves the password, "" clears it, anything else sets it.
-   *  - into pull: the old kind's secret never survives, so undefined clears too.
-   *  - into embed or external: whatever pull or push left is cleared.
-   */
-  private async updateFeedSecret(
-    id: string,
-    oldKind: VideoSourceKind,
-    newKind: VideoSourceKind,
-    password: string | undefined,
-  ): Promise<void> {
-    if (newKind === "push") {
-      if (oldKind !== "push") await this.setFeedPassword(id, generatePushPassword());
-      return;
-    }
-    if (newKind === "pull") {
-      if (oldKind === "pull" && password === undefined) return;
-      if (password) await this.setFeedPassword(id, password);
-      else await this.clearFeedSecret(id);
-      return;
-    }
-    if (oldKind === "pull" || oldKind === "push") await this.clearFeedSecret(id);
+  /** A feed's secret slot after an add, an edit or an import writes it (feed-secrets.ts has the rule).
+   *  The slot is read for a new feed only: an edit that changes no secret never touches secrets.bin. */
+  private async writeFeedSecret(id: string, name: string, oldKind: VideoSourceKind | undefined, newKind: VideoSourceKind, password: string | undefined): Promise<SecretChange> {
+    const held = oldKind === undefined && (await this.storedPassword(id)) !== undefined;
+    const change = secretChange(oldKind, newKind, password, held);
+    if (typeof change === "object") await this.setFeedPassword(id, change.set);
+    else if (change === "mint") await this.setFeedPassword(id, generatePushPassword());
+    else if (change !== "keep") await this.clearFeedSecret(id);
+    if (change === "leftBehind") console.warn(`[video] ${scrub(name)}: cleared a password left behind by an earlier feed with the same id`);
+    return change;
   }
 
   /**
@@ -2206,30 +2175,13 @@ class VideoService {
         // the password cleared above for a move included.
         const previous = moved ? { ...stored, password: moved.password } : stored;
         undo.push(() => this.restoreFeedSecrets(id, previous));
-        const newKind = parsed.source.kind;
-        const oldKind = prior?.source.kind;
-        if (parsed.password !== undefined) {
-          await this.setFeedPassword(id, parsed.password);
-          passwordsWritten++;
-        } else if (oldKind === newKind) {
-          // A replaced feed of the same kind keeps this server's password,
-          // unless it now pulls from another camera, whose was cleared above.
-          if (moved) {
-            this.logMovedPassword(parsed.name, moved.before, moved.after);
-            passwordsCleared.push(parsed.name);
-          }
-        } else if (oldKind === undefined) {
-          if (newKind === "push") {
-            await this.setFeedPassword(id, generatePushPassword());
-            newPushPasswords.push(parsed.name);
-          } else if ((await this.storedPassword(id)) !== undefined) {
-            // As addFeed: a new feed must not inherit a removed one's password.
-            await this.clearFeedSecret(id);
-            console.warn(`[video] ${scrub(parsed.name)}: cleared a password left behind by an earlier feed with the same id`);
-          }
-        } else {
-          await this.updateFeedSecret(id, oldKind, newKind, undefined);
-          if (newKind === "push") newPushPasswords.push(parsed.name);
+        const change = await this.writeFeedSecret(id, parsed.name, prior?.source.kind, parsed.source.kind, parsed.password);
+        if (typeof change === "object") passwordsWritten++;
+        else if (change === "mint") newPushPasswords.push(parsed.name);
+        else if (change === "keep" && moved) {
+          // Kept, but a pull feed now on another camera lost the old one's above.
+          this.logMovedPassword(parsed.name, moved.before, moved.after);
+          passwordsCleared.push(parsed.name);
         }
       }
     } catch (err) {
