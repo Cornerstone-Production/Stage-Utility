@@ -600,4 +600,51 @@ describe("the macOS and Linux launchers hold a discovery reply to the same rules
     assert.equal(mac.length, samples.length);
     assert.deepEqual(mac, verdicts(LINUX, LINUX_LAUNCHER, samples));
   });
+  // The discovery core is one text in both launchers, so a fix lands in both or fails here. A
+  // function is its definition as the rendered launcher holds it, from the line that opens it at
+  // column 0 to its closing brace at column 0 (or to the end of that line, for a one-liner); a
+  // comment naming it is not one. The functions the two share are the core, minus the ones that
+  // are each platform's own (how it hears a server, finds its MACs and reaches the system log), so
+  // a function added to both has to be put on one list or the other.
+  describe("the discovery core", () => {
+    const CORE = [
+      "bound",
+      "clean",
+      "field",
+      "find_server",
+      "pick",
+      "remember",
+      "server_id",
+      "server_url",
+      "valid",
+    ];
+    const PLATFORM = ["discover", "macs", "say"];
+    const vars = { STATE_DIR: "/x", PORT: "8789", BAD_PORTS: badPorts(MAC), APPS_DIR: "/Applications" };
+    const defs = (script: string, open: RegExp): Map<string, string> => {
+      const lines = render(script, open, vars).split("\n");
+      const out = new Map<string, string>();
+      lines.forEach((line, i) => {
+        const name = /^([a-z_]+)\(\) \{/.exec(line)?.[1];
+        if (!name) return;
+        assert.ok(!out.has(name), `${name}() is defined twice in ${path.basename(script)}`);
+        const end = /\}$/.test(line) ? i : lines.indexOf("}", i);
+        out.set(name, lines.slice(i, end + 1).join("\n"));
+      });
+      return out;
+    };
+    const mac = defs(MAC, MAC_LAUNCHER);
+    const linux = defs(LINUX, LINUX_LAUNCHER);
+
+    it("is exactly these functions, every other shared one being a platform's own", () => {
+      const shared = [...mac.keys()].filter((n) => linux.has(n));
+      assert.deepEqual(shared.filter((n) => !PLATFORM.includes(n)).sort(), CORE);
+    });
+
+    for (const name of CORE) {
+      it(`has ${name}() word for word in both`, () => {
+        assert.ok(mac.get(name), `install-macos.sh's launcher has no ${name}()`);
+        assert.equal(linux.get(name), mac.get(name), `${name}() differs between the launchers`);
+      });
+    }
+  });
 });
