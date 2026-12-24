@@ -213,6 +213,22 @@ const filesOf = (...bases: string[]) => A_FILES.filter((n) => bases.includes(n.s
 
 const DISK_FULL = "The server's disk is full. The log page has the cause.";
 const DATA_FOLDER = "The server could not read or write its data folder. The log page has the cause.";
+const NAMES: Record<string, string> = { spl: "sound levels", attendance: "attendance counts", events: "plan item changes", baptism: "baptism timings" };
+const names = (bases: readonly string[]) => {
+  const n = bases.map((b) => NAMES[b]!);
+  return n.length <= 1 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`;
+};
+/** What a merge stopped part-way through the raw samples answers (history-edit.ts rawMergeStopped). */
+const stoppedPartWay = (moved: readonly string[], inBoth: string | null, cause: string) => (p: Pair) => {
+  const notMoved = ARCHIVE_SOURCES.filter((b) => !moved.includes(b) && b !== inBoth);
+  const where = [
+    moved.length > 0 && (inBoth || notMoved.length > 0 ? `the ${names(moved)} had moved to "${p.T}"` : `every raw sample had moved to "${p.T}"`),
+    inBoth && `the ${names([inBoth])} were written to "${p.T}" but are still in "${p.A}" too`,
+    notMoved.length > 0 && `the ${names(notMoved)} had not moved`,
+  ].filter(Boolean);
+  const next = inBoth ? `Pressing Merge again finishes it, but counts the ${names([inBoth])} twice.` : "Press Merge again to finish it.";
+  return `The merge of "${p.A}" into "${p.T}" stopped part-way through the raw samples: ${where.join("; ")}. No record had merged yet. ${next} ${cause}`;
+};
 
 /** The first merge, with one fs/promises call made to fail when `matches` says so. */
 const failing = (name: "rename" | "rm", matches: (p: Pair, target: string) => boolean, code: string, opts: { land?: boolean } = {}) => (p: Pair) =>
@@ -250,7 +266,7 @@ interface Case {
   aExtra?: Record<string, string>;
   /** What the route answers the first attempt. */
   status: number;
-  message: string;
+  message: string | ((p: Pair) => string);
   /** A's folder after the first attempt; null when it is gone. */
   aLeft: string[] | null;
   /** A's records still there after the first attempt. */
@@ -270,7 +286,7 @@ const CASES: Case[] = [
   ...ARCHIVE_SOURCES.map((base, i): Case => ({
     name: `the write of the target's ${base}.csv fails`,
     first: failing("rename", targetFile(base), "ENOSPC"),
-    status: 500, message: DISK_FULL,
+    status: 500, message: i === 0 ? DISK_FULL : stoppedPartWay(ARCHIVE_SOURCES.slice(0, i), null, DISK_FULL),
     aLeft: filesOf(...ARCHIVE_SOURCES.slice(i)), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   })),
   {
@@ -278,28 +294,28 @@ const CASES: Case[] = [
     // target's file is there but not known to be on disk, so A's copy stays.
     name: "the last write lands and then fails",
     first: failing("rename", targetFile("baptism"), "EIO", { land: true }),
-    status: 500, message: DATA_FOLDER,
+    status: 500, message: stoppedPartWay(["spl", "attendance", "events"], "baptism", DATA_FOLDER),
     aLeft: filesOf("baptism"), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["baptism"],
   },
   // Removing a moved base's files from A fails: the first, a middle and the last base.
   ...(["spl", "events", "baptism"] as const).map((base): Case => ({
     name: `A's ${base}.csv cannot be removed after it moved`,
     first: failing("rm", sourceFile(`${base}.csv`), "EBUSY"),
-    status: 500, message: DATA_FOLDER,
+    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES.slice(0, ARCHIVE_SOURCES.indexOf(base)), base, DATA_FOLDER),
     aLeft: filesOf(...ARCHIVE_SOURCES.slice(ARCHIVE_SOURCES.indexOf(base))), sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [base],
   })),
   {
     // A's spl.csv went, its spl.2.csv did not.
     name: "A's spl files are removed part-way after they moved",
     first: failing("rm", sourceFile("spl.2.csv"), "EBUSY"),
-    status: 500, message: DATA_FOLDER,
+    status: 500, message: stoppedPartWay([], "spl", DATA_FOLDER),
     aLeft: [...filesOf("attendance", "baptism", "events"), "spl.2.csv"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: ["spl"],
   },
   {
     // Every base moved and its files went; the emptied folder will not go (a file held open on Windows).
     name: "A's emptied folder cannot be removed",
     first: failing("rm", sourceFolder, "EBUSY"),
-    status: 500, message: DATA_FOLDER,
+    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES, null, DATA_FOLDER),
     aLeft: [], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   },
   {
@@ -307,7 +323,7 @@ const CASES: Case[] = [
     name: "A's folder, holding only a file the merge does not know, cannot be removed",
     aExtra: { "notes.txt": "kept by hand\n" },
     first: failing("rm", sourceFolder, "EBUSY"),
-    status: 500, message: DATA_FOLDER,
+    status: 500, message: stoppedPartWay(ARCHIVE_SOURCES, null, DATA_FOLDER),
     aLeft: ["notes.txt"], sourceLeft: ALL_RECORDS, retryMerged: ALL_RECORDS, open: [],
   },
   {
@@ -388,9 +404,12 @@ test("control: a merge with no failure holds every row of A and T once, and a se
 
 for (const [i, c] of CASES.entries()) {
   test(`${c.name}: what the first attempt answers and leaves, and what the retry answers`, async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    const lines = captureConsole(t, "log", "warn", "error");
     const { p, first, afterFirst, spill, retry } = await failThenRetry(c, `c${i}`);
-    assert.deepEqual({ status: first.status, message: (first as { message?: string }).message }, { status: c.status, message: c.message });
+    assert.deepEqual({ status: first.status, message: (first as { message?: string }).message }, { status: c.status, message: typeof c.message === "string" ? c.message : c.message(p) });
+    // A stop after something moved says on one [history] line what had and had not.
+    const said = lines.filter((l) => l.startsWith(`[history] merge of ${p.A} into ${p.T} stopped part-way through the raw samples: moved [`));
+    assert.equal(said.length, typeof c.message === "string" ? 0 : 1, lines.join("\n"));
     assert.deepEqual(afterFirst.aFiles, c.aLeft, "A's folder after the failed attempt");
     assert.deepEqual(afterFirst.records.sourceLeft, c.sourceLeft, "A's records after the failed attempt");
     assert.equal(spill, false, "a failed merge left an exit spill file");
@@ -405,6 +424,8 @@ for (const [i, c] of CASES.entries()) {
     assert.equal(retry.status, 200, JSON.stringify(retry));
     const body = (retry as { body: { merged: string[]; archivesMoved: boolean } }).body;
     assert.deepEqual(body.merged, c.retryMerged);
+    // Moved by this run: false when the first attempt had already moved every row.
+    assert.equal(body.archivesMoved, (c.aLeft ?? []).some((n) => A_FILES.includes(n)), "archivesMoved");
     assert.equal(await exists(p.aDir), false, "A's folder outlived the retry");
     assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED }, "the records are not one merged service");
     assert.deepEqual((await fsp.readdir(p.tDir)).filter((n) => n.endsWith(".tmp")), [], "a scratch file was left in the target");

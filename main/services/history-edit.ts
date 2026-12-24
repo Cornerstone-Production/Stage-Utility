@@ -13,7 +13,7 @@ import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeStoppedPartWayError, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -42,7 +42,7 @@ import {
 } from "./history-item-times.js";
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
-import { plural } from "./plural.js";
+import { joinWithAnd, plural } from "./plural.js";
 import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
@@ -1541,10 +1541,17 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
     );
     return false;
   }
-  const moved = await sampleArchive.mergeInto(
-    { serviceKey: sourceKey, serviceDate: sourceDate },
-    { serviceKey: targetKey, serviceDate: targetDate },
-  );
+  const moved = await sampleArchive
+    .mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate })
+    .catch((err: unknown) => {
+      if (!(err instanceof MergeStoppedPartWayError)) throw err;
+      const list = (bases: string[]) => bases.join(", ") || "none";
+      console.error(
+        `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
+          `moved [${scrub(list(err.moved))}], in both folders [${scrub(list(err.inBoth ? [err.inBoth] : []))}], not moved [${scrub(list(err.notMoved))}]: ${scrubCause(errorMessage(err))}`,
+      );
+      throw new Error(rawMergeStopped(sourceKey, targetKey, err), { cause: err });
+    });
   const summary = Object.entries(moved)
     .map(([base, n]) => `${n} ${base}`)
     .join(", ");
@@ -1552,7 +1559,34 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(summary || "no rows")} ` +
       `into ${scrub(targetDate)}; removed the source archive.`,
   );
-  return true;
+  // Only what this run moved: a merge run again after a stop may find nothing left to move.
+  return summary !== "";
+}
+
+/** Each raw source as the operator knows it, for what a stopped merge says. */
+const RAW_SAMPLE_NAMES: ReadonlyMap<string, string> = new Map([
+  ["spl", "sound levels"],
+  ["attendance", "attendance counts"],
+  ["events", "plan item changes"],
+  ["baptism", "baptism timings"],
+]);
+
+/**
+ * What the operator is told when a merge stops part-way through the raw
+ * samples (mergeInto), after something moved. Every sentence of it is here.
+ */
+function rawMergeStopped(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError): string {
+  const names = (bases: string[]) => joinWithAnd(bases.map((b) => RAW_SAMPLE_NAMES.get(b) ?? b));
+  const [from, into] = [`"${scrub(sourceKey)}"`, `"${scrub(targetKey)}"`];
+  const where = [
+    stop.moved.length > 0 && (stop.inBoth || stop.notMoved.length > 0 ? `the ${names(stop.moved)} had moved to ${into}` : `every raw sample had moved to ${into}`),
+    stop.inBoth && `the ${names([stop.inBoth])} were written to ${into} but are still in ${from} too`,
+    stop.notMoved.length > 0 && `the ${names(stop.notMoved)} had not moved`,
+  ].filter(Boolean);
+  const next = stop.inBoth
+    ? `Pressing Merge again finishes it, but counts the ${names([stop.inBoth])} twice.`
+    : "Press Merge again to finish it.";
+  return `The merge of ${from} into ${into} stopped part-way through the raw samples: ${where.join("; ")}. No record had merged yet. ${next} ${replyMessage(stop.cause)}`;
 }
 
 /**
