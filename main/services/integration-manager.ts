@@ -1034,8 +1034,7 @@ class IntegrationManager {
         }
         // Test by listing service types — minimal request.
         const msg = `Connected — found ${await pcoServicesApi.checkCredentials(appId, secret)} service type(s)`;
-        this.setConnectionState("planning-center", "connected", msg);
-        this.broadcastStates();
+        this.recordTest("planning-center", "connected", msg);
         return { ok: true, message: msg };
       }
 
@@ -1155,7 +1154,8 @@ class IntegrationManager {
       }
 
       if (id === "scores") {
-        return this.reportTest("scores", await scoresService.test());
+        // The saved teams, as applyScores reads them: the poller's own list can be older than the store.
+        return this.reportTest("scores", await scoresService.test((await scoresFavourites.load()).favourites));
       }
 
       if (id === "resi") {
@@ -1215,8 +1215,7 @@ class IntegrationManager {
       // relay status itself changes, so a row wrongly set here could stay
       // wrong for hours. Test still answers the caller with the failure; it
       // just never touches the row for id === "video".
-      if (id !== "video") this.setConnectionState(id, "error", msg);
-      this.broadcastStates();
+      if (id !== "video") this.recordTest(id, "error", msg);
       return { ok: false, message: msg };
     }
   }
@@ -1225,9 +1224,28 @@ class IntegrationManager {
 
   /** Put a Test's answer on the integration's row, and hand it back to the caller. */
   private reportTest<T extends { ok: boolean; message?: string }>(id: string, result: T): T {
-    this.setConnectionState(id, result.ok ? "connected" : "error", result.message ?? null);
-    this.broadcastStates();
+    this.recordTest(id, result.ok ? "connected" : "error", result.message ?? null);
     return result;
+  }
+
+  /**
+   * A Test is a one-shot question: its answer always goes back to the caller. On
+   * the row, a failure is written whether or not the integration is switched on (an
+   * operator fills in, saves and Tests before switching on, and the card is where the
+   * reason stays), and a pass is written only while it is on. A pass while it is off
+   * writes the plain off state, what switching it off writes, so the row never reads
+   * "Connected" (nor counts toward the connected total) over a link nobody holds, and
+   * an earlier failure is cleared. Read at the moment of the answer, not at the start
+   * of the Test: the switch may move while it is out.
+   */
+  private recordTest(id: string, connection: IntegrationState["connection"], message: string | null): void {
+    if (connection === "connected" && !this.states.get(id)?.enabled) {
+      console.log(`[integration-manager] test ${scrub(id)} passed; the integration is switched off, so its row is not marked connected`);
+      this.setConnectionState(id, "disconnected", null);
+    } else {
+      this.setConnectionState(id, connection, message);
+    }
+    this.broadcastStates();
   }
 
   private setConnectionState(

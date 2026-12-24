@@ -76,8 +76,9 @@ describe("the primary's connection on the instances payload", () => {
     assert.deepEqual(primary(), { state: "disconnected", message: null });
   });
 
-  it("says a Test's error, with its message, while the integration is off", async () => {
-    states.set("propresenter", { ...states.get("propresenter")!, config: { name: "Main", host: "127.0.0.1", port: String(closedPort) } });
+  it("says a Test's error, with its message, while the integration is on", async () => {
+    // On in the row only: nothing is started, so the Test's own answer is what the row holds.
+    states.set("propresenter", { ...states.get("propresenter")!, enabled: true, config: { name: "Main", host: "127.0.0.1", port: String(closedPort) } });
     const answer = await integrationManager.test("propresenter");
     assert.equal(answer.ok, false);
     assert.equal(primary().state, "error");
@@ -85,8 +86,9 @@ describe("the primary's connection on the instances payload", () => {
     assert.deepEqual(primary(), { state: row().connection, message: row().message });
   });
 
-  it("says a Test that throws as an error, with the failure", async () => {
-    await integrationManager.setEnabled("propresenter", false);
+  it("says a Test that throws as an error, with the failure, while the integration is on", async () => {
+    states.set("propresenter", { ...states.get("propresenter")!, enabled: true, connection: "disconnected", message: null });
+    propresenterManager.setPrimaryConnection("disconnected", null);
     mock.method(propresenterService, "test", () => Promise.reject(new Error("socket hang up")));
     try {
       await integrationManager.test("propresenter");
@@ -96,5 +98,22 @@ describe("the primary's connection on the instances payload", () => {
     assert.equal(primary().state, "error");
     assert.match(primary().message ?? "", /socket hang up/);
     assert.deepEqual(primary(), { state: row().connection, message: row().message });
+  });
+
+  it("says a failing Test's error while the integration is off, and plain off after a passing one", async () => {
+    states.set("propresenter", { ...states.get("propresenter")!, enabled: false, connection: "disconnected", message: null });
+    propresenterManager.setPrimaryConnection("disconnected", null);
+    assert.equal((await integrationManager.test("propresenter")).ok, false, "the refused dial");
+    assert.equal(primary().state, "error");
+    assert.ok(primary().message, "the error carries its message");
+    assert.deepEqual(primary(), { state: row().connection, message: row().message });
+    mock.method(propresenterService, "test", () => Promise.resolve({ ok: true, message: "Stubbed ok" }));
+    try {
+      await integrationManager.test("propresenter");
+    } finally {
+      mock.restoreAll();
+    }
+    assert.deepEqual(primary(), { state: "disconnected", message: null });
+    assert.deepEqual({ connection: row().connection, message: row().message }, { connection: "disconnected", message: null });
   });
 });
