@@ -13,7 +13,7 @@ import { errorMessage, isNotFound } from "../errors.js";
 import { replyText } from "../reply-error.js";
 import { canonicalJson } from "../canonical-json.js";
 import { scrub, scrubCause, scrubError } from "../scrub.js";
-import { describeRemoved, NOT_APPLIED_BECAUSE, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
+import { describeRemoved, NOT_APPLIED_BECAUSE, REMOVED_LINE_MAX, removedCorrections, type RemovedCorrection } from "../history-item-times.js";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -908,7 +908,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
           console.warn(
             `[archive] import into ${scrub(a.serviceKey)}: ` +
               `${scrub(droppedItemTimeEdits.length)} item time correction(s) were not applied ` +
-              `(${scrub(describeRemoved(corrections, a.serviceDate))}): ${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.`,
+              `(${scrub(describeRemoved(corrections, a.serviceDate), REMOVED_LINE_MAX)}): ${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.`,
           );
         }
         return record as never;

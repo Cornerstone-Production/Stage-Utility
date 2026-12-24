@@ -245,24 +245,35 @@ export function removedCorrections(
 }
 
 /** How many removed corrections a log line names in full; the rest it counts
- *  (they are all in the reply). Five keeps one merge's line to a few hundred
- *  characters however many it removed. */
+ *  (they are all in the reply). */
 export const REMOVED_NAMED_IN_LOG = 5;
+/** An item title as a removed correction's entry shows it, at most. */
+export const REMOVED_TITLE_MAX = 60;
+/** A run key, or a stamp that cannot be read, as an entry shows it, at most. */
+const REMOVED_PART_MAX = 40;
+/** The longest entry: a quoted title, its run, and both times, each capped
+ *  (scrub adds one character, the ellipsis, to what it cuts). */
+const REMOVED_ENTRY_MAX = 2 + (REMOVED_TITLE_MAX + 1) + 1 + (REMOVED_PART_MAX + 1) + 2 + "start ".length + (REMOVED_PART_MAX + 1) + ", end ".length + (REMOVED_PART_MAX + 1);
+/** What a line's whole description can need: five full entries, their
+ *  separators, and the count of the rest. The cap passed to scrub at the call,
+ *  so it never cuts an entry. */
+export const REMOVED_LINE_MAX = REMOVED_NAMED_IN_LOG * REMOVED_ENTRY_MAX + (REMOVED_NAMED_IN_LOG - 1) * 2 + "; and 9999999999 more".length;
 
 /** The removed corrections for a log line: `"<item>" <run>: start <time>, end
  *  <time>` each, the time on the app zone's clock with the date in front when it
  *  is not the service's own day, the first REMOVED_NAMED_IN_LOG of them, then
- *  how many more. Not scrubbed: the caller scrubs it at the call. */
+ *  how many more. Each part is scrubbed and capped here, so five entries always
+ *  fit in REMOVED_LINE_MAX: the caller passes that cap to its own scrub. */
 export function describeRemoved(list: readonly RemovedCorrection[], serviceDate: string): string {
   const at = (v: string) => {
     const ms = Date.parse(v);
-    if (!Number.isFinite(ms)) return v;
+    if (!Number.isFinite(ms)) return scrub(v, REMOVED_PART_MAX);
     const day = zonedDateKey(ms);
     return `${day === serviceDate ? "" : `${day} `}${clockOf(ms)}`;
   };
   const one = (c: RemovedCorrection) => {
     const times = [c.startedAt != null ? `start ${at(c.startedAt)}` : "", c.endedAt != null ? `end ${at(c.endedAt)}` : ""].filter(Boolean);
-    return `"${c.item}" ${c.run}: ${times.join(", ") || "no times"}`;
+    return `"${scrub(c.item, REMOVED_TITLE_MAX)}" ${scrub(c.run, REMOVED_PART_MAX)}: ${times.join(", ") || "no times"}`;
   };
   const more = list.length - REMOVED_NAMED_IN_LOG;
   return list.slice(0, REMOVED_NAMED_IN_LOG).map(one).join("; ") + (more > 0 ? `; and ${more} more` : "");
@@ -273,7 +284,7 @@ export function logNotAppliedByMerge(sourceKey: string, targetKey: string, notAp
   if (notApplied.length === 0) return;
   console.warn(
     `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(notApplied.length)} item time correction(s) ` +
-      `were not applied (${scrub(describeRemoved(notApplied, serviceDate))}): ` +
+      `were not applied (${scrub(describeRemoved(notApplied, serviceDate), REMOVED_LINE_MAX)}): ` +
       `${scrub(NOT_APPLIED_BECAUSE)} the target has its own correction for it.`,
   );
 }
@@ -284,7 +295,7 @@ export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, remov
   if (removed.length === 0) return;
   console.warn(
     `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)}: ${scrub(removed.length)} of this service's own item time ` +
-      `correction(s) no longer fit the merged record and were removed (${scrub(describeRemoved(removed, serviceDate))}); ` +
+      `correction(s) no longer fit the merged record and were removed (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); ` +
       "re-enter them in Edit times if they still apply.",
   );
 }

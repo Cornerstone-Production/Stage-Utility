@@ -19,7 +19,7 @@ tempDataDir("stage-history-merge-corrections-", { home: true });
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
 const { overlaidTimeline } = await import("./history-item-times.js");
-const { clockOf } = await import("./app-timezone.js");
+const { clockOf, setAppTimeZone } = await import("./app-timezone.js");
 
 const T = Date.parse("2026-10-04T14:00:00.000Z");
 const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
@@ -339,24 +339,51 @@ describe("a History merge never writes a correction the edit route would refuse"
 });
 
 describe("a merge that removes many corrections", () => {
-  it("names the first five in full on its line and counts the rest; the reply carries every one", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
-    // Eight corrections of runs the source has and the target does not, each
-    // starting before the merged record does: none can be written.
-    const runs = Array.from({ length: 8 }, (_, i) => run(`item${i}`, i, 700 + i * 60, 740 + i * 60));
+  // Real Planning Center ids are long numbers, titles are real song names, and
+  // the line shows times on the app zone's clock: the shape that once cut the
+  // line at its fourth correction.
+  const TITLES = ["Great Are You Lord", "Build My Life", "Goodness of God", "Way Maker", "Holy Forever", "Gratitude", "Firm Foundation", "King of Kings"];
+  async function mergeRemoving(n: number, title: (i: number) => string = (i) => TITLES[i]!) {
+    setAppTimeZone("America/Chicago");
+    const runs = Array.from({ length: n }, (_, i) => ({ ...run(`91234567${i}`, i, 700 + i * 60, 740 + i * 60), title: title(i) }));
     await seed(
       timeline(TGT, [run("a", 0, 60, 600)]),
-      { ...timeline(SRC, runs, runs.map((r, i) => edit(r.itemId, i, { startedAt: iso(-300 + i) }))), startedAt: iso(-600) },
+      // Each starts before the merged record does and ends inside it: none can be written.
+      { ...timeline(SRC, runs, runs.map((r, i) => edit(r.itemId, i, { startedAt: iso(-300 + i), endedAt: iso(730 + i * 60) }))), startedAt: iso(-600) },
     );
+    return mergeServiceRecords(SRC, TGT);
+  }
+  const entry = (i: number, title = TITLES[i]!) => `"${title}" 91234567${i}#${i}: start ${clock(-300 + i)}, end ${clock(730 + i * 60)}`;
 
-    const outcome = await mergeServiceRecords(SRC, TGT);
-
-    assert.equal(outcome.itemTimeEditsDropped[0]!.corrections.length, 8, "every one is in the reply");
+  it("names all five when five are removed, and counts none", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await mergeRemoving(5);
     const said = notApplied(lines);
     assert.equal(said.length, 1, lines.join("\n"));
-    const named = [0, 1, 2, 3, 4].map((i) => `"item${i}" item${i}#${i}: start ${clock(-300 + i)}`).join("; ");
-    assert.ok(said[0]!.includes(`(${named}; and 3 more)`), said[0]);
-    assert.ok(!said[0]!.includes("item5#5"), "the sixth is counted, not named");
+    assert.ok(said[0]!.includes(`(${[0, 1, 2, 3, 4].map((i) => entry(i)).join("; ")}): `), said[0]);
+  });
+
+  it("names five and counts one more when six are removed", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await mergeRemoving(6);
+    const said = notApplied(lines)[0]!;
+    assert.ok(said.includes(`(${[0, 1, 2, 3, 4].map((i) => entry(i)).join("; ")}; and 1 more): `), said);
+  });
+
+  it("names five and counts three more when eight are removed; the reply carries all eight", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const outcome = await mergeRemoving(8);
+    assert.equal(outcome.itemTimeEditsDropped[0]!.corrections.length, 8, "every one is in the reply");
+    const said = notApplied(lines)[0]!;
+    assert.ok(said.includes(`(${[0, 1, 2, 3, 4].map((i) => entry(i)).join("; ")}; and 3 more): `), said);
+    assert.ok(!said.includes("912345675#5"), "the sixth is counted, not named");
+  });
+
+  it("a 10,000-character title is cut to 60, and the run and both times still show", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await mergeRemoving(1, () => "x".repeat(10_000));
+    const said = notApplied(lines)[0]!;
+    assert.ok(said.includes(`("${"x".repeat(60)}…" 912345670#0: start ${clock(-300)}, end ${clock(730)}): `), said);
   });
 });
 
