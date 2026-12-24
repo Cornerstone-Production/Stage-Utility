@@ -29,7 +29,11 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-merge-corrections-property-", { home: true });
 
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
-const { mergeServiceRecords } = await import("./history-edit.js");
+const { mergeServiceRecords, rebuildServiceRecords } = await import("./history-edit.js");
+const { buildArchive, importArchive } = await import("./archive/archive-bundle.js");
+const { serviceDirPath } = await import("./archive/archive-paths.js");
+const fs = await import("node:fs/promises");
+const path = await import("node:path");
 const { correctionFits, correctionInWindow, mergeItemRuns, mergeTimelineRecord } = await import("./archive/merge-records.js");
 
 const T = Date.parse("2026-10-04T14:00:00.000Z");
@@ -243,5 +247,72 @@ describe("a merge writes only corrections the edit route would take, and reports
       seen[judge(n, target, source, got, ref, said)] += 1;
     }
     assert.ok(seen.same > 10 && seen.carried >= 3, JSON.stringify(seen));
+  });
+});
+
+/** Every correction on the stored record is one the edit route takes on it. */
+async function storedAllTaken(key: string, what: string): Promise<number> {
+  const rec = await serviceTimelineStore.get(key);
+  for (const e of rec?.itemTimeEdits ?? []) {
+    const run = rec!.items.find((i) => i.itemId === e.itemId && i.sequence === e.sequence);
+    assert.ok(run, `${what}: a stored correction names no run: ${JSON.stringify({ rec })}`);
+    assert.ok(correctionFits(run, e), `${what}: a stored correction leaves no span: ${JSON.stringify({ rec })}`);
+    assert.ok(correctionInWindow(rec!, run, e), `${what}: a stored correction lies outside the record's window: ${JSON.stringify({ rec })}`);
+  }
+  return rec?.itemTimeEdits?.length ?? 0;
+}
+
+// The other two writers, on the record each actually stores: an import in every
+// mode (a service this machine lacks, a merge, a replace; records open or
+// closed), and Rebuild from raw over raw rows stamped a few seconds after the
+// recorded starts, as the sound-level recorder stamps them.
+describe("every writer stores only corrections the edit route would take (generated records)", () => {
+  it("an archive import, in every mode", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const next = generator(77, { openRecords: true, sameServiceOneIn: 2 });
+    const modes = ["new", "merge", "replace"] as const;
+    let stored = 0;
+    for (let n = 0; n < 18; n++) {
+      const { target, source } = next();
+      const mode = modes[n % 3]!;
+      const key = target.serviceKey;
+      for (const r of await serviceTimelineStore.list()) await serviceTimelineStore.delete(r.serviceKey);
+      await serviceTimelineStore.upsert({ ...source, serviceKey: key, serviceTimeId: key });
+      const zip = await buildArchive();
+      await serviceTimelineStore.delete(key);
+      if (mode !== "new") await serviceTimelineStore.upsert(target);
+      await importArchive(zip, { mode: mode === "replace" ? "replace" : "merge" });
+      stored += await storedAllTaken(key, `pair ${n} (${mode})`);
+    }
+    assert.ok(stored > 0, "some corrections were stored, so the check had something to judge");
+  });
+
+  it("Rebuild from raw", async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const next = generator(91, { openRecords: false, sameServiceOneIn: 2 });
+    let seed = 5;
+    const rnd = (k: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return Math.floor((seed / 0x80000000) * k);
+    };
+    let stored = 0;
+    for (let n = 0; n < 12; n++) {
+      const { target } = next();
+      if (target.items.length === 0) continue;
+      const key = `${target.serviceKey}-rb${n}`;
+      const dir = serviceDirPath(key, target.serviceDate);
+      await fs.mkdir(dir, { recursive: true });
+      const rows = target.items.map((i) => `${new Date(Date.parse(i.startedAt) + rnd(8) * 1000).toISOString()},pco,item,${i.itemId},${i.itemId},300,false`);
+      await fs.writeFile(path.join(dir, "events.csv"), ["at,source,kind,detail,itemId,plannedLengthSec,preService", ...rows, ""].join("\n"), "utf8");
+      // Corrections an operator could type on the stored record: some ending a
+      // few seconds after go-live (a false start), some later in the run.
+      const itemTimeEdits = target.items
+        .filter((i) => i.endedAt != null && rnd(2) === 0)
+        .map((i) => ({ itemId: i.itemId, sequence: i.sequence, endedAt: new Date(Date.parse(i.startedAt) + (rnd(2) ? 1 + rnd(5) : 20) * 1000).toISOString(), editedAt: iso(9000) }));
+      await serviceTimelineStore.upsert({ ...target, serviceKey: key, serviceTimeId: key, ...(itemTimeEdits.length ? { itemTimeEdits } : { itemTimeEdits: undefined }) });
+      await rebuildServiceRecords(key);
+      stored += await storedAllTaken(key, `rebuild ${n}`);
+    }
+    assert.ok(stored > 0, "some corrections were stored, so the check had something to judge");
   });
 });
