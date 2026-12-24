@@ -207,10 +207,11 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
   }
 }
 
-/** A service in its attendance taper, as an edit found it: how many whole minutes were left. */
+/** A service in its attendance taper, as an edit found it: the whole minutes left and when it stops (ISO). */
 interface Taper {
   serviceKey: string;
   left: number;
+  until: string;
 }
 
 /** Release every recorder's copy of these keys. Called BEFORE the first awaited
@@ -222,17 +223,26 @@ interface Taper {
  *  then writes over the edit.
  *
  *  Returns the services whose attendance taper this released, read before the
- *  forget: an edit hands them to resumeTaper once it has written, a delete or
- *  a merge to logTaperEnded. */
+ *  forget: a delete or a merge logs them (logTaperEnded), an edit calls
+ *  forgetForEdit and oneEditAtATime hands them back once it has finished. */
 function forgetAll(action: string, ...serviceKeys: string[]): Taper[] {
   for (const k of serviceKeys) assertNotLive(k, action);
   assertSaved(action, ...serviceKeys);
   const tapers = serviceKeys.flatMap((serviceKey) => {
     const left = attendanceRecorder.taperMinutesLeft(serviceKey);
-    return left === null ? [] : [{ serviceKey, left }];
+    const taper = attendanceRecorder.taper();
+    return left === null || !taper ? [] : [{ serviceKey, left, until: taper.until }];
   });
   for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
   return tapers;
+}
+
+/** The tapers the edit now running released, for oneEditAtATime to hand back. Edits run one at a time, so one slot is enough. */
+let released: Taper[] = [];
+
+/** forgetAll for an edit: notes the taper it releases, to be picked back up when the edit is over. */
+function forgetForEdit(action: string, serviceKey: string): void {
+  released = forgetAll(action, serviceKey);
 }
 
 /** What a delete or a merge did to a taper: nothing picks it up again. */
@@ -252,16 +262,17 @@ export class TaperNotResumedError extends Error {
 
 /**
  * Hand an edited record back to the attendance recorder for the rest of its
- * taper. Called after the edit's last write, on the edits' queue: the record is
- * read from the store here, so it holds the edit, and adopted with no await
- * between the read and the adoption (adoptEditedForTaper decides and takes it
- * in one synchronous call). A taper that is over by now, or a recorder that
- * holds something again, is said on the log and is no failure. A re-read that
- * throws is: the edit has saved, so its caller is told that, and the log has
- * the cause.
+ * taper, to the end the taper had when the edit began. Called when the edit is
+ * over, whether it saved or was refused or failed, on the edits' queue: the
+ * record is read from the store here, so it holds the edit (or the record as it
+ * was, when the edit changed nothing), and adopted with no await between the
+ * read and the adoption (adoptEditedForTaper decides and takes it in one
+ * synchronous call). A taper that is over by now, or a recorder that holds
+ * something again, is said on the log and is no failure. A re-read that throws
+ * is: the log has the cause and the edit's caller is told.
  */
 async function resumeTaper(tapers: Taper[]): Promise<void> {
-  for (const { serviceKey } of tapers) {
+  for (const { serviceKey, until } of tapers) {
     let record: ServiceAttendance | null;
     try {
       record = await attendanceStore.get(serviceKey);
@@ -273,7 +284,7 @@ async function resumeTaper(tapers: Taper[]): Promise<void> {
       console.warn(`[attendance-recorder] ${scrub(serviceKey)}: no attendance record to pick the taper back up after a History edit, so it is not sampled any more`);
       continue;
     }
-    const outcome = attendanceRecorder.adoptEditedForTaper(record);
+    const outcome = attendanceRecorder.adoptEditedForTaper(record, until);
     if (outcome === "resumed") {
       console.log(`[attendance-recorder] ${scrub(serviceKey)}: the taper carries on after a History edit, with ${scrub(attendanceRecorder.taperMinutesLeft(serviceKey))} min left`);
     } else if (outcome === "holding") {
@@ -296,7 +307,20 @@ const edits = new WriteQueue();
 function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
   return async (...args) => {
     refuseWhileImporting();
-    return edits.enqueue(() => edit(...args));
+    return edits.enqueue(async () => {
+      released = [];
+      let result: R;
+      try {
+        result = await edit(...args);
+      } catch (err) {
+        // The edit's own failure is the one its caller gets. resumeTaper has
+        // already logged why it could not pick the taper back up.
+        await resumeTaper(released.splice(0)).catch(() => undefined);
+        throw err;
+      }
+      await resumeTaper(released.splice(0));
+      return result;
+    });
   };
 }
 
@@ -527,7 +551,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   // After every refusal, before the first write (see forgetAll).
-  const tapers = forgetAll("re-windowed", serviceKey);
+  forgetForEdit("re-windowed", serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 
@@ -545,7 +569,6 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
     await splHistoryStore.upsert(spl);
     broadcast("spl:history", spl);
   }
-  await resumeTaper(tapers);
   return trim;
 });
 
@@ -557,7 +580,7 @@ function noRecord(serviceKey: string, what = ""): Refused {
 /** Overrides whether every run of this plan item counts toward the service timers. */
 export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
   await assertEditable("edited", serviceKey);
-  const tapers = forgetAll("edited", serviceKey); // see editServiceWindow
+  forgetForEdit("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
   if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
@@ -569,7 +592,6 @@ export const setItemCounted = oneEditAtATime(async function setItemCounted(servi
   }
   await serviceTimelineStore.upsert(tl);
   broadcastTimeline(tl);
-  await resumeTaper(tapers);
 });
 
 /** A correction the record itself refuses. 400, not 500: the request was
@@ -666,7 +688,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
-  const tapers = forgetAll("edited", serviceKey);
+  forgetForEdit("edited", serviceKey);
   const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e.itemId === itemId && e.sequence === sequence));
   const cleared = startedAt === undefined && endedAt === undefined;
   if (!cleared) {
@@ -686,7 +708,6 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
       `${scrub(cleared ? "reset to the recording" : "edited")} by operator ` +
       `(${scrub(span(item.startedAt, item.endedAt))} → ${scrub(span(effStart, effEnd))})`,
   );
-  await resumeTaper(tapers);
   return out;
 });
 
@@ -713,14 +734,13 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
  *  for when the stored peak/min look stale but the samples are fine. */
 export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
   await assertEditable("recalculated", serviceKey);
-  const tapers = forgetAll("recalculated", serviceKey); // see editServiceWindow
+  forgetForEdit("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
   sayNotRebased(serviceKey, "Recalculate", skipped);
-  await resumeTaper(tapers);
 });
 
 export interface RebuiltRecord {
@@ -796,7 +816,7 @@ export class RebuildFailedError extends Error {
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
 export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
-  const tapers = forgetAll("rebuilt", serviceKey); // see editServiceWindow
+  forgetForEdit("rebuilt", serviceKey); // see editServiceWindow
 
   const outcome: RebuildOutcome = {
     timeline: { ...NO_RECORD },
@@ -1017,7 +1037,6 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
   } else {
     console.log(`[history] rebuilt ${scrub(serviceKey)} from raw: ${scrub(summarise(outcome))}`);
   }
-  await resumeTaper(tapers);
   return outcome;
 });
 
