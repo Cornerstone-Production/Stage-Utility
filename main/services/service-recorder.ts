@@ -383,6 +383,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     for (const [k, m] of merging) if (now < m.until) this.forgotten.add(k);
   }
 
+  /** Take one key back out of `forgotten`: a record an edit released that the
+   *  recorder holds again (the attendance taper), so a failed save of it is held
+   *  and retried, not dropped as an edit's. Only where no establish is half done. */
+  protected unforget(serviceKey: string): void {
+    this.forgotten.delete(serviceKey);
+  }
+
   /** Called once a record has just been established or resumed. */
   protected onRecordEstablished(): void {}
 
