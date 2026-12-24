@@ -21,19 +21,29 @@ import { APP_ROOT } from "./app-root.js";
  */
 export function installedVersion(root: string = APP_ROOT): string {
   try {
+    return readInstalledVersion(root);
+  } catch {
+    return "0.0.0"; // neither
+  }
+}
+
+/**
+ * The same, or a throw saying why neither file gives a version: package.json's
+ * version when it has one, else VERSION, whose read error (or emptiness) is the one
+ * thrown. The updater asks it whether the release a packaged install runs is the one
+ * its folder holds, and must tell "cannot read" from an answer.
+ */
+export function readInstalledVersion(root: string = APP_ROOT): string {
+  try {
     const v = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
     // A string: {"version": 1} is a manifest with no usable version, not "1".
     if (typeof v === "string" && v) return v;
   } catch {
     // no manifest — packaged install
   }
-  try {
-    const v = fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
-    if (v) return v;
-  } catch {
-    // neither — fall through
-  }
-  return "0.0.0";
+  const v = fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
+  if (!v) throw new Error("VERSION is empty");
+  return v;
 }
 
 /** Read as this module loads, which is start-up: the files on disk can move after it. */

@@ -377,7 +377,7 @@ export interface UpdateStatus {
   /** Outcome of the most recent apply (read from the updater's result file). */
   /** `unchanged`: the run finished with nothing to install (a checkout already past the newest release). */
   lastResult: { ok: boolean; finishedAt: string; log: string | null; unchanged?: true } | null;
-  /** On a checkout, when the last update this server started failed: the release it
+  /** On any install kind, when the last update this server started failed: the release it
    *  was for, when it failed (`lastResult` has why), and whether the operator
    *  dismissed the notice. The schedule does not apply that release again; only the
    *  operator does. Absent otherwise. */
