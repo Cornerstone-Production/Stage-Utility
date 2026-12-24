@@ -1,13 +1,16 @@
 // What this proves, and no more. For the stores in COVERED (each with its real
 // save path: the module's own mutating method, or the DataStore save its manager
-// calls), three entries no reader can use are put inside the list the store
+// calls), four entries no reader can use are put inside the list the store
 // reads: one that is not an object, one with no id, one of the wrong shape, and
-// one whose id and name are not text, each carrying a fake marker. Then:
+// one whose id and name are not text, each carrying a fake marker (the last two
+// with a label too, one text holding an address with a password, one not text).
+// Then:
 //
 //   - a start of server.ts on those files, a backup, the store's real save, and a
 //     restore of each file (all but the wrong-shape entry, a restore question of
 //     its own, see NOT_YET_COVERED's note) show no
 //     marker on any log line, in any reply or in any thrown message;
+//   - each real save wrote its file (a save that never ran fails here);
 //   - each of the four entries is still in the file, byte for byte, after the
 //     real save, or is on DOES_NOT_KEEP with what happens to it;
 //   - each restore lands, or is refused for a reason on EXPECTED_REFUSED;
@@ -35,13 +38,13 @@ const SECRET = "FAKE-SECRET-not-real-61dd";
 const MARKERS = [NON_OBJECT, NO_ID, SHAPE, SECRET];
 const markersIn = (text: string) => MARKERS.filter((m) => text.includes(m));
 
-/** The three entries, by name. */
+/** The four entries, by name. */
 const JUNK: Record<string, unknown> = {
   "non-object": `junk ${NON_OBJECT}`,
-  "no-id": { note: NO_ID, password: SECRET },
+  "no-id": { note: NO_ID, password: SECRET, label: `see https://user:${SECRET}@host.invalid/x` },
   "wrong-shape": { id: "wrong-shape", name: 5, enabled: "yes", config: `x ${SHAPE}`, token: SECRET, source: { url: `rtsp://admin:${SECRET}@192.0.2.30/x` }, note: SHAPE },
   // An id and a name that are not text: a line naming the entry by them would show them.
-  "object-id": { id: { k: SECRET }, name: { k: SECRET } },
+  "object-id": { id: { k: SECRET }, name: { k: SECRET }, label: { k: SECRET } },
 };
 
 type Save = () => Promise<unknown>;
@@ -58,7 +61,8 @@ const COVERED: [string, string | null, Save][] = [
   ["bar-config.json", "items", async () => {
     const { barConfigStore } = await import("./bar-config-store.js");
     await barConfigStore.init();
-    await barConfigStore.set({ mobileItems: ["clock"] });
+    // The set the operator saves (stage-controller.ts setBarItems).
+    await barConfigStore.set({ items: ["clock"] });
   }],
   ["history-milestones.json", null, async () => {
     const { historyMilestonesStore } = await import("./history-milestones-store.js");
@@ -134,9 +138,15 @@ const COVERED: [string, string | null, Save][] = [
  *  happens to it. Sorted, one per line. A rule with an id is listed and kept,
  *  with what it lacks filled in (rule-steps.ts withSteps). messaging.json leaves
  *  out what breaks a rule, names it at read, and its next save drops it, by
- *  design (messaging-store.ts readFile). */
+ *  design (messaging-store.ts readFile). The context bar's set is the operator's
+ *  whole list: a set saved now replaces whatever the file held for it, readable
+ *  or not, by design (bar-config-store.ts set). */
 const DOES_NOT_KEEP = [
   "automation-rules.json wrong-shape: rewritten by its save",
+  "bar-config.json no-id: dropped by its save",
+  "bar-config.json non-object: dropped by its save",
+  "bar-config.json object-id: dropped by its save",
+  "bar-config.json wrong-shape: dropped by its save",
   "messaging.json no-id: dropped by its save",
   "messaging.json non-object: dropped by its save",
   "messaging.json object-id: dropped by its save",
@@ -152,8 +162,10 @@ const EXPECTED_REFUSED: string[] = [];
  * Every registered store not in COVERED, and why. Sorted, one per line. Two
  * reasons: no real save path is driven here yet (a manager or the controller
  * owns it), or it is runtime data, cleared or rebuilt by the server, not the
- * operator's. A restore of an entry of the wrong shape in a covered store (a
- * target whose enabled is "yes") is refused today, and is the follow-up's.
+ * operator's. A restore of an entry of the wrong shape (one whose enabled is
+ * "yes") is not driven here: the automation rules and the video feeds refuse
+ * it today, while OSC, RossTalk and wireless restores land it; that is the
+ * follow-up's.
  */
 const NOT_YET_COVERED = [
   "attendance-history.json: runtime: a keyed store of per-service files; its old single file is split at boot",
@@ -238,12 +250,17 @@ describe("an entry no reader can use, in the covered stores", () => {
     const thrown: string[] = [];
     for (const [file, field] of COVERED) fs.writeFileSync(path.join(DIR, file), JSON.stringify(seeded(file, field, settledDir)));
     const notKept: string[] = [];
+    const notWritten: string[] = [];
+    // A time no save could stamp: a file still holding it after its save was never written.
+    const BEFORE = new Date("2001-01-01T00:00:00Z");
     for (const [file, field, save] of COVERED) {
       let refusedWith = "";
+      fs.utimesSync(path.join(DIR, file), BEFORE, BEFORE);
       await save().catch((err: unknown) => {
         refusedWith = String(err instanceof Error ? err.message : err);
         thrown.push(`${file} save: ${refusedWith}`);
       });
+      if (!refusedWith && fs.statSync(path.join(DIR, file)).mtimeMs <= BEFORE.getTime()) notWritten.push(file);
       const now = listIn(JSON.parse(fs.readFileSync(path.join(DIR, file), "utf8")), field).map((e) => JSON.stringify(e));
       for (const [name, entry] of Object.entries(JUNK)) {
         if (now.includes(JSON.stringify(entry))) continue;
@@ -280,6 +297,7 @@ describe("an entry no reader can use, in the covered stores", () => {
     assert.deepEqual(markersIn(replies.join("\n")), [], `an entry's content reached a restore's reply:\n${replies.filter((r) => markersIn(r).length > 0).join("\n")}`);
     assert.deepEqual(markersIn(thrown.join("\n")), [], `an entry's content reached a thrown message:\n${thrown.filter((m) => markersIn(m).length > 0).join("\n")}`);
     assert.deepEqual(markersIn(lines.join("\n")), [], `an entry's content reached a log line:\n${lines.filter((l) => markersIn(l).length > 0).join("\n")}`);
+    assert.deepEqual(notWritten, [], "a covered store's save never wrote its file, so what it keeps is not shown");
     assert.deepEqual(notKept.sort(), DOES_NOT_KEEP, "what the covered stores' real saves keep changed");
     assert.deepEqual(refused.sort(), EXPECTED_REFUSED, "which restores are refused, or why, changed");
     assert.equal(replies.length + refused.length, COVERED.length, "a restore neither landed nor was refused");

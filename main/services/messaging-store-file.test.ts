@@ -81,3 +81,15 @@ describe("reading a hand-edited file", () => {
     assert.ok(!lines[0].includes("\n"), "a newline in a stored name forged a log line");
   });
 });
+
+// Last, as it reads a second file over the first.
+describe("the same bad entry twice", () => {
+  test("is named by each one's own place, not the first one's", async () => {
+    fs.writeFileSync(path.join(DATA, "messaging.json"), JSON.stringify({ quickMessages: ["", "Walk now", ""] }));
+    const lines = await captureConsoleDuringAsync(["warn"], async () => {
+      await messagingStore.reload();
+    });
+    const line = lines.find((l) => l.startsWith("[messages] messaging.json")) ?? "";
+    assert.match(line, /a quick message: entry 1: a quick message cannot be empty, a quick message: entry 3: a quick message cannot be empty/);
+  });
+});

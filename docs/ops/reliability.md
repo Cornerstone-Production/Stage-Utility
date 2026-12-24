@@ -438,12 +438,16 @@ the backup restores. A restore never fills in a missing `config`. An entry bad
 in a way its store does not keep aside (a target whose name is not text, a rule
 whose trigger is not an object) still refuses the restore, naming it.
 
-For OSC, RossTalk and wireless targets, rules, saved colours, followed teams,
-screens, video feeds, views, accepted host names, saved layouts and groups,
-History milestones, notes, the context bar, messaging and ServiceCue layouts,
-every line and reply about an entry it cannot read, at a start, on a save, in a
-backup and on a restore, shows its place, id and name and nothing else of it.
-Other files are not yet held to that.
+In `automation-rules.json`, `bar-config.json`, `history-milestones.json`,
+`host-names.json`, `layout-groups.json`, `layout-templates.json`,
+`messaging.json`, `notes.json`, `osc-targets.json`, `rosstalk-targets.json`,
+`saved-colors.json`, `scores-favourites.json`, `servicecue-layouts.json`,
+`settings.json`, `video-feeds.json`, `views.json` and
+`wireless-connections.json`, every line and reply about an entry no reader can
+use, at a start, on a save, in a backup and on a restore, shows its place, id
+and name and nothing else of it. Other files are not yet held to that. Not all
+of them keep such an entry through a save: `messaging.json` drops it on its next
+save, and a context bar set you save replaces whatever the file held for it.
 
 ### When an integration does not start
 
