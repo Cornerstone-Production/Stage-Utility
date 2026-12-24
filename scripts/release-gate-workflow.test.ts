@@ -1,0 +1,145 @@
+// The release gate runs what a pull request's CI runs (.github/workflows/release.yml and ci.yml).
+//
+// ci.yml runs on pull requests only, so the gate in release.yml is the one check of the MERGED
+// tree: two pull requests each green on their own branch meet there first. A check ci.yml runs
+// and the gate does not is a defect two green PRs can land together. So every command ci.yml
+// runs is in one of two lists below: run by the gate too, or deliberately not, with the reason.
+// A new check in ci.yml is red here until someone decides which.
+//
+// Both workflows are parsed, so a comment or a step name that mentions a command does not count:
+// only a step's `run:` does. A command is one line of the script, a line's `&&` chain split into
+// its parts, after the step's `env:` as KEY=value: the wrangler check with its
+// SERVICECUE_REQUIRE_WRANGLER unset skips instead of failing, so the flag is part of what it is.
+// A multi-line script (a loop, an if) is one entry, its lines joined with "; ".
+//
+// The gate is the jobs a release waits on that a beta-verified tree skips (the
+// `needs.target.outputs.verified != 'true'` condition verified-tree.test.ts reads too). A gate
+// step with an `if:` or `continue-on-error` does not count: it can pass without having run.
+
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { parse } from "yaml";
+
+const WORKFLOWS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".github", "workflows");
+
+interface Step {
+  run?: string;
+  env?: Record<string, unknown>;
+  if?: unknown;
+  "continue-on-error"?: unknown;
+}
+interface Job {
+  if?: string;
+  needs?: string | string[];
+  steps?: Step[];
+}
+interface Workflow {
+  jobs: Record<string, Job>;
+}
+
+const load = (name: string) => parse(fs.readFileSync(path.join(WORKFLOWS, name), "utf8")) as Workflow;
+
+/** A step's commands, each after its env. */
+function commands(step: Step): string[] {
+  if (typeof step.run !== "string") return [];
+  const env = Object.entries(step.env ?? {})
+    .map(([k, v]) => `${k}=${String(v)} `)
+    .sort()
+    .join("");
+  const lines = step.run
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "" && l !== "set -euo pipefail");
+  const parts = lines.length === 1 ? lines[0]!.split(" && ").map((c) => c.trim()) : [lines.join("; ")];
+  return parts.map((c) => env + c);
+}
+
+const unique = (list: string[]) => [...new Set(list)].sort();
+
+/** ci.yml's jobs that run no check of the code: they decide what runs, or read the others' results. */
+const CI_JOBS_WITHOUT_CHECKS = [
+  "build", // the one verdict: reads the other jobs' results
+  "scope", // decides which jobs a pull request needs
+];
+
+const ci = load("ci.yml");
+const release = load("release.yml");
+
+const ciCommands = unique(
+  Object.entries(ci.jobs)
+    .filter(([id]) => !CI_JOBS_WITHOUT_CHECKS.includes(id))
+    .flatMap(([, job]) => (job.steps ?? []).flatMap(commands)),
+);
+
+const gateJobs = Object.entries(release.jobs)
+  .filter(([, job]) => /needs\.target\.outputs\.verified != 'true'/.test(job.if ?? ""))
+  .map(([id]) => id)
+  .sort();
+
+const gateCommands = new Set(
+  gateJobs.flatMap((id) =>
+    (release.jobs[id]!.steps ?? []).filter((s) => s.if === undefined && s["continue-on-error"] === undefined).flatMap(commands),
+  ),
+);
+
+/** What ci.yml runs that the release gate runs too. */
+const RUN_BY_BOTH = [
+  "SERVICECUE_REQUIRE_WRANGLER=1 node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
+  "node scripts/check-display-bundle.ts",
+  "npm --prefix publish/servicecue ci",
+  "npm ci --include=dev",
+  "npm run lint",
+  "npm run servicecue:bundle",
+  "npm run type-check",
+  "npm test -- --test-shard=${{ matrix.shard }}/4",
+  "npx vite build",
+];
+
+/** What ci.yml runs that the release gate deliberately does not, and why. */
+const NOT_RUN_BY_THE_GATE: [command: string, reason: string][] = [
+  [
+    "UPDATE_REQUIRE_PWSH=1 node --import tsx --test scripts/update-scripts.test.ts",
+    "the gate's npm test runs this file in a shard; ubuntu-latest ships pwsh, so its PowerShell rows run there too",
+  ],
+  [
+    'bad=$(grep -rnE "uses: [^ ]+@(v[0-9]+|main|master)([^0-9a-f]|$)" .github/workflows/ || true); if [ -n "$bad" ]; then; echo "::error::a mutable action reference can be repointed at new code — pin it to a commit SHA"; echo "$bad"; exit 1; fi; echo "all actions pinned"',
+    "reads only the workflow files, which reach beta through a pull request that ran it",
+  ],
+  ["node scripts/ci-scope.ts --worker-tests | xargs node scripts/run-tests.ts", "a subset of npm test, which the gate's shards run whole"],
+  ["npm --prefix publish/servicecue audit --audit-level=high", "an audit answers for the advisories of the day, not the merged tree"],
+  ["npm --prefix publish/servicecue run typecheck", "the Worker package's own checks are ci.yml's: the gate has not taken them on"],
+  ["npm --prefix publish/servicecue test", "the Worker package's own checks are ci.yml's: the gate has not taken them on (it starts workerd)"],
+  ["npm audit --audit-level=high", "an audit answers for the advisories of the day, not the merged tree"],
+  ["npm ci", "the gate installs with npm ci --include=dev, the same lockfile with devDependencies whatever NODE_ENV says"],
+  ["npx eslint publish/servicecue", "npm run lint (eslint .) covers publish/servicecue"],
+];
+
+describe("the release gate runs what a pull request's CI runs", () => {
+  it("reads the gate from release.yml: the jobs a verified tree skips, each one the release waits on", () => {
+    assert.deepEqual(gateJobs, ["verify-checks", "verify-tests"]);
+    const needs = [release.jobs["release"]?.needs ?? []].flat();
+    for (const id of gateJobs) assert.ok(needs.includes(id), `the release job does not wait on ${id}`);
+  });
+
+  it("runs every check ci.yml runs, but for the listed exceptions", () => {
+    assert.deepEqual(
+      ciCommands.filter((c) => gateCommands.has(c)),
+      RUN_BY_BOTH,
+      "ci.yml and the release gate share a different set of commands: a check left the gate, or a new one reached both",
+    );
+    assert.deepEqual(
+      ciCommands.filter((c) => !gateCommands.has(c)),
+      NOT_RUN_BY_THE_GATE.map(([command]) => command),
+      "ci.yml runs a command the release gate does not: add it to the gate, or to NOT_RUN_BY_THE_GATE with the reason",
+    );
+  });
+
+  it("lists every ci.yml job, so a new one is read or named here", () => {
+    for (const id of CI_JOBS_WITHOUT_CHECKS) assert.ok(id in ci.jobs, `ci.yml has no job ${id}`);
+    assert.ok(ciCommands.length > 0, "found no command in ci.yml: this test no longer reads it");
+  });
+});

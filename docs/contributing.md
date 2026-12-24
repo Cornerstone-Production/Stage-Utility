@@ -365,8 +365,13 @@ type-check, audit, and a test that runs the Worker in workerd. A PR shows each, 
 one `build` check that passes only when every job the change needs did: a job passes
 it when it succeeded, or when it was skipped because the change did not need it, and
 any job that failed or was cancelled fails it. The release workflow
-verifies a push with the same split, minus the audit, the action-pin check and the
-Worker package's job. Coverage is not part of the PR gate: `coverage.yml` reports it
+verifies a push with the same split, minus the audits and the action-pin check. Of
+the Worker package's job it runs the bundle-against-wrangler test (a dry run, with no
+account), and the update-script tests run in its test shards; the package's own
+type-check and workerd test stay in CI. Its first job also runs the display-bundle
+check on the build. `scripts/release-gate-workflow.test.ts` holds the two workflows to
+one list: every command CI runs is run by the gate too, or named there with the reason
+it is not. Coverage is not part of the PR gate: `coverage.yml` reports it
 for `beta` weekly, and on demand from the Actions tab once the workflow is on `main`.
 
 When a change touches `publish/servicecue/`, run that job's three commands too. The
@@ -874,7 +879,7 @@ alone has no height. A page that owns the screen takes `su-h-viewport`
 (`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
 of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
 before it. Not two declarations in one rule: the build's minifier keeps only the
-last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+last. `scripts/check-display-bundle.ts` fails CI, and the release gate, on a lookbehind in the build, and
 on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
 It may have no `ResizeObserver` either, and `new ResizeObserver` in a layout
 effect throws at mount and blanks the layout around it: observe a box through

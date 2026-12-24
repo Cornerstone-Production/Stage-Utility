@@ -137,6 +137,20 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --include=dev && npm run lint && npm run type-check && npx vite build && npm run servicecue:bundle
+      # The checks ci.yml runs on a pull request that need the build above or the Worker's
+      # wrangler, so they run here on the merged tree too: two PRs each green on their own
+      # can still put a lookbehind in a display chunk, or a Worker wrangler would build
+      # differently. Same commands as ci.yml; scripts/release-gate-workflow.test.ts holds
+      # the two to the same list. The wrangler check is a dry run with no account: nothing
+      # is sent to Cloudflare.
+      - name: Display bundle has no lookbehind
+        run: node scripts/check-display-bundle.ts
+      - name: Install the Worker's dependencies
+        run: npm --prefix publish/servicecue ci
+      - name: The bundle is what wrangler uploads
+        run: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts
+        env:
+          SERVICECUE_REQUIRE_WRANGLER: "1"
 
   verify-tests:
     name: verify tests (${{ matrix.shard }}/4)
