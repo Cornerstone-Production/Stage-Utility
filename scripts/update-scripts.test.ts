@@ -58,6 +58,7 @@ const DOWNLOAD = `${GITHUB_RELEASE_DOWNLOAD}/`;
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
 const pwshRequired = process.env.UPDATE_REQUIRE_PWSH === "1";
+if (pwshRequired && !pwsh) throw new Error("UPDATE_REQUIRE_PWSH=1 but pwsh is not installed");
 
 const git = (cwd: string, ...args: string[]) => {
   const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
