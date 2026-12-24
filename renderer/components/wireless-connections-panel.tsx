@@ -511,8 +511,9 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
 
   async function commitMeterRate(ms: number) {
     // No range check: the bound NumberInput declares the server's own range and
-    // clamps before it calls onChange, so a value the server would refuse or
-    // change cannot reach this state at all — not by typing, not by a stepper press.
+    // clamps before it calls onChange, so a number outside that range cannot
+    // reach this state — not by typing, not by a stepper press. (The server still
+    // takes a fraction and keeps its whole part.)
     if (ms === meterData?.ms) return;
     try {
       const next = await ipc<{ ms: number }>("wireless:setMeterRate", { ms });
@@ -522,7 +523,9 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
     } catch (err) {
       toast.error(`Failed to set polling interval: ${errorMessage(err)}`);
       logFailure("wireless", "set polling interval", err);
-      setMeterInput(meterData?.ms ?? 1000);
+      // The rate stored NOW, as the cache holds it at this moment: another save may have
+      // landed while this one was out, and `meterData` is from when this one started.
+      setMeterInput(queryClient.getQueryData<{ ms: number }>(["wireless:getMeterRate"])?.ms ?? 1000);
     }
   }
 

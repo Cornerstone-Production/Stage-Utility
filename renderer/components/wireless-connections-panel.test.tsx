@@ -320,6 +320,39 @@ describe("the polling interval field offers only what the server keeps", () => {
   });
 });
 
+describe("two polling interval saves out at once", () => {
+  test("a save that fails after a later one landed shows the rate that one stored", async () => {
+    // Deferred reply, no sleeps: 1500 is out and stalls, 2500 saves and is stored, then 1500 fails.
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    const input = await eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+    let failFirst: (r: unknown) => void = () => {};
+    const stalled = new Promise((r) => (failFirst = r));
+    const viaBridge = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes("/api/wireless/meter-rate") && init?.method === "POST" && init.body === JSON.stringify({ ms: 1500 })) return stalled;
+      return viaBridge(url as string, init);
+    }) as typeof fetch;
+    try {
+      commit(input, "1500");
+      await settle({ turns: 3 });
+      commit(input, "2500");
+      await eventually(() => assert.equal(wirelessManager.getMeterRate(), 2500));
+      await settle({ turns: 3 });
+      failFirst({ ok: false, status: 500, statusText: "500", json: async () => ({ error: "timed out" }), text: async () => '{"error":"timed out"}' });
+      await eventually(() => assert.ok(screen.getByText(/Failed to set polling interval: timed out/)));
+      await settle({ turns: 3 });
+      assert.equal(input.value, "2500", "the field went back to the rate from before the later save");
+    } finally {
+      globalThis.fetch = viaBridge;
+    }
+  });
+});
+
 describe("a wireless number field stepped once", () => {
   /** A press and release on the field's Increase stepper. */
   function increase(input: HTMLElement): void {
