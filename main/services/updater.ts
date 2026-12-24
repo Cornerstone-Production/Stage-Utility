@@ -455,6 +455,7 @@ export class Updater {
    * here (which writes the record whole), or a newer release than any tried here.
    */
   private autoApplyRefusal(status: UpdateStatus, result: UpdateStatus["lastResult"]): UpdateStatus["autoApplyBlocked"] {
+    // Every clause below is asked again by applyUpdate for a scheduled run, after its awaits.
     const notices = updateNoticesStore.peek();
     const checkout = this.knownCheckout;
     const io = this.recordIoBlock();
@@ -463,7 +464,11 @@ export class Updater {
     if (checkout !== false && this.setAsideOnly) return { why: "setaside" };
     if (status.checkIncomplete) return { why: "check" };
     if (checkout === false) return undefined; // a packaged install: retried as before
-    if (checkout === null || notices === null) return { why: "check" }; // nothing read yet since start
+    // Nothing read yet since start. Defence only: the tick never reaches it, since its
+    // check reads these first and a read that fails leaves the check incomplete (above).
+    // A status read before any check (the card on a fresh start, a scheduled apply's
+    // second look) does.
+    if (checkout === null || notices === null) return { why: "check" };
     if (this.builtForHead === null) return { why: "build" };
     const target = status.targetTag;
     // Tried here, and not running built in full: a restart onto a half-built tree runs the
@@ -851,7 +856,7 @@ export class Updater {
    * builds, and (on success) kills this process so the service manager restarts
    * it with the new build. Returns immediately; progress arrives via SSE.
    */
-  async applyUpdate(opts: { deferRestart?: boolean } = {}): Promise<UpdateStatus> {
+  async applyUpdate(opts: { deferRestart?: boolean; scheduled?: { tag: string | null } } = {}): Promise<UpdateStatus> {
     this.refuseWhileApplying();
     const ready = this.ready();
     if (!ready.strategy) throw new Error(ready.reason);
@@ -875,10 +880,19 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
+    const checkout = await this.isCheckout();
+    // The schedule decided on a status read before the awaits since (its announcement,
+    // the dirty-tree check, the tag lookup): asked again here, after the last of them, it
+    // applies only the release it decided on, and only while nothing holds it.
+    const status = this.getStatus();
+    if (opts.scheduled && (status.autoApplyBlocked || tag !== opts.scheduled.tag)) {
+      const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${tag ?? "none"}`;
+      throw new Refused(scrub(`The scheduled update to ${opts.scheduled.tag ?? "the newest commit"} was not applied: ${why}`, 600), 409);
+    }
     // The schedule never gets here with a release that failed (Updater.autoApplyRefusal), so this is the operator's Try again.
-    const failed = this.getStatus().failedUpdate;
+    const failed = status.failedUpdate;
     if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
-    const previous = await this.recordAttempt(tag, new Date().toISOString(), await this.isCheckout());
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), checkout);
     // Never a step down: only an operator's track switch may install an older release.
     const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null));
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.

@@ -4093,7 +4093,8 @@ export class StageController {
         this.sayRecordOpen("The scheduled auto-update");
         // auto-install applies the build but leaves the restart to the operator,
         // so an update can land on Saturday and be taken on Monday.
-        await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install" });
+        // The release decided on, which applyUpdate asks the hold about again after its awaits.
+        await updater.applyUpdate({ deferRestart: this.state.autoUpdate.mode === "auto-install", scheduled: { tag: status.targetTag ?? null } });
       }
     } catch (err) {
       console.error("[stage-controller] update check failed:", scrubError(err));

@@ -296,3 +296,40 @@ describe("an update record that cannot be read or written", () => {
     await settle(u);
   });
 });
+
+describe("a scheduled apply asks the hold again", () => {
+  beforeEach(async () => {
+    await updateNoticesStore.update((c) => c);
+    w = fresh();
+    for (const f of [RESULT, PREV, NOTICES]) fs.rmSync(f, { force: true });
+    fs.mkdirSync(path.dirname(BUILT_REV), { recursive: true });
+    fs.writeFileSync(BUILT_REV, `${HEAD_SHA}\n`);
+    await restart();
+  });
+
+  // Updater.autoApplyRefusal's "nothing read yet" clause is never reached from the tick
+  // (its check reads first); a status read before any check is where it holds.
+  it("before any check, a status holds the schedule (nothing read yet)", () => {
+    assert.deepEqual(boot().getStatus().autoApplyBlocked, { why: "check" });
+  });
+
+  // The tick decides, then awaits (the announcement; inside applyUpdate the dirty-tree
+  // check and the tag lookup). A hold that appears in between stops the scheduled run.
+  it("a hold that appears after the schedule decided stops the scheduled run, and only it", async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const u = boot();
+    const s = await u.checkForUpdate();
+    assert.equal(s.autoApplyBlocked, undefined, "held before the hold appeared");
+    const deps = (u as unknown as { deps: { fetchTagCommit: () => Promise<string> } }).deps;
+    // During the tag lookup, a run elsewhere records the release as tried here.
+    deps.fetchTagCommit = async () => {
+      await updateNoticesStore.update((c) => ({ ...c, lastAttempt: { tag: NEW, at: new Date().toISOString(), from: OLD, dismissed: false }, attempted: [NEW], lastRunAt: new Date().toISOString() }));
+      return "a".repeat(40);
+    };
+    await assert.rejects(() => u.applyUpdate({ scheduled: { tag: NEW } }), /^Refused: The scheduled update to v1\.10\.0-beta\.31 was not applied: Automatic updates will not apply v1\.10\.0-beta\.31 again/);
+    assert.equal(w.spawns, 0, "the scheduled run went ahead on a release that is now held");
+    await u.applyUpdate();
+    assert.equal(w.spawns, 1, "the operator's own Try again was stopped too");
+    await settle(u);
+  });
+});
