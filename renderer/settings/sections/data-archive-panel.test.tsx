@@ -493,7 +493,7 @@ for (const keptHere of [true, false]) {
 }
 
 /** Import with these corrections left out, and optionally a reader not told, as Merge does. */
-async function mergeLeavingOut(body: { itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[]; readersNotTold?: string[] }) {
+async function mergeLeavingOut(body: { itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[]; readersNotTold?: string[]; itemTimeEditsCheckFailed?: string | null }) {
   fetchStub.restore();
   fetchStub = stubFetchWithLog((url) => {
     if (url === "/api/archive/inspect") return ok(PLAN);
@@ -522,4 +522,9 @@ test("and this machine's own it removed, joined as History joins them", async ()
 test("after a reader not told, as the last sentence", async () => {
   const text = await mergeLeavingOut({ itemTimeEditsDropped: [{ runs: ["a#0"] }], readersNotTold: ["x (baptism)"] });
   assert.match(text, /may be out of date until it is reloaded\. The server log says which\. 1 time correction in the archive was not applied; its times are in the server log\./);
+});
+
+test("a check of corrections that could not finish says so, and that they are kept as they came", async () => {
+  const text = await mergeLeavingOut({ itemTimeEditsCheckFailed: "disk full" });
+  assert.match(text, /Import done: merged 2\. Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which\./);
 });

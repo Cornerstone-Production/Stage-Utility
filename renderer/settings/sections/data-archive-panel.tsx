@@ -82,6 +82,8 @@ interface ImportOutcome {
   /** The archive's item time corrections the import did not keep, and this machine's own it removed. */
   itemTimeEditsDropped?: { runs: string[] }[];
   ownItemTimeEditsDropped?: { runs: string[] }[];
+  /** Why the check of corrections after the import closed a record could not finish, else null. */
+  itemTimeEditsCheckFailed?: string | null;
   /** Services the stop left unwritten, records included: the retry redoes
    *  them whole, in the same mode. */
   stoppedServices?: string[];
@@ -268,6 +270,11 @@ export function DataArchivePanel() {
       const correctionsNote = lost.length
         ? ` ${lost.join(", and ")}; ${notApplied + removed === 1 ? "its" : "their"} times are in the server log.`
         : "";
+      // The import finished, but a correction could not be checked once it had,
+      // so it is stored as it came. Said on every outcome, as the stop is.
+      const checkNote = body.itemTimeEditsCheckFailed
+        ? " Its time corrections could not all be checked once the import finished, so they are kept as they came; the server log says which."
+        : "";
       const leftOut = body.leftOut ?? [];
       const leftOutNote = leftOut.length > 0 ? ` ${leftOutText(leftOut, "done")}` : "";
       if (failed.length > 0) {
@@ -290,7 +297,8 @@ export function DataArchivePanel() {
             leftOutNote +
             splNote +
             notToldNote +
-            correctionsNote,
+            correctionsNote +
+            checkNote,
         );
       } else if (stopped > 0) {
         toast.error(
@@ -300,23 +308,24 @@ export function DataArchivePanel() {
             leftOutNote +
             splNote +
             notToldNote +
-            correctionsNote,
+            correctionsNote +
+            checkNote,
         );
       } else if (body.gapRepairFailed) {
         // The records landed; filling a length a crash left out in them did not.
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}, but a length a crash left out in them ` +
-            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote + correctionsNote,
+            `could not be filled in (${body.gapRepairFailed}). It is tried again when the server next starts.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
       } else if (body.recordsFlagged?.length) {
         toast.error(
           `Import done${parts.length ? `: ${parts.join(", ")}` : ""}. ${plural(body.recordsFlagged.length, "record")} ` +
             `in the file ${body.recordsFlagged.length === 1 ? "holds" : "hold"} a value this app does not expect and ` +
             `${body.recordsFlagged.length === 1 ? "was" : "were"} stored as ${body.recordsFlagged.length === 1 ? "it" : "they"} came ` +
-            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote,
+            `(${body.recordsFlagged[0].key}: ${body.recordsFlagged[0].reason}). The server log names each one.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote,
         );
-      } else if (leftOut.length > 0 || notToldNote) {
-        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote);
+      } else if (leftOut.length > 0 || notToldNote || checkNote) {
+        toast.error(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + leftOutNote + splNote + notToldNote + correctionsNote + checkNote);
       } else if (correctionsNote) {
         toast.info(`Import done${parts.length ? `: ${parts.join(", ")}` : ""}.` + splNote + correctionsNote);
       } else {
