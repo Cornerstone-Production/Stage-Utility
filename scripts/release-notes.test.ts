@@ -759,6 +759,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(pco): a roster read discarded after a plan switch still says on /log when it failed, and why",
       "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
       "fix(slots): a stray saved-layouts entry stays where it is on import, and is said once however it moves",
+      "fix(updater): an install with no .git is not asked git whether it is a checkout",
       "fix: a merge that stops after the baptism timer moved says the sessions moved",
     ]);
     assert.deepEqual(decided(false), [
@@ -768,6 +769,8 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
       "fix(slots): a save of several boards stays on screen when a plan's boards were being read",
       "fix(slots): a save whose board cannot be read back shows the rows it saved, and answers that it saved",
+      "fix(updater): a git error is not a packaged install, and an offline checkout can still update",
+      "fix(updater): a restart onto an unfinished build says the pages are the old release's",
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
     // Left out: two server fixes, and the merge's counted carry a later commit reverts.

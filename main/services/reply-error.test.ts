@@ -171,3 +171,20 @@ describe("error()", () => {
     assert.deepEqual(lines, []);
   });
 });
+
+// A failed `git fetch` prints its remote's URL, and a URL can carry a credential
+// (https://user:token@host/...). The update result's log is served on
+// /api/update/status to anyone on the LAN; the credential never is.
+describe("replyText and a credential in a URL", () => {
+  const FAKE = "FAKE_TOKEN_123";
+  it("takes the user and password out of a URL, and leaves the rest of it", () => {
+    const out = replyText(`fatal: unable to access 'https://someone:${FAKE}@127.0.0.1:9/x.git/': Failed to connect`);
+    assert.equal(out, "fatal: unable to access 'https://127.0.0.1:9/x.git/': Failed to connect");
+    assert.equal(replyText(`remote: https://x-access-token:${FAKE}@github.com/o/r.git`), "remote: https://github.com/o/r.git");
+  });
+  it("leaves a URL with no credential, and git's own ssh form, as they are", () => {
+    for (const text of ["fatal: unable to access 'https://github.com/o/r.git/'", "git@github.com:o/r.git: Permission denied"]) {
+      assert.equal(replyText(text), text);
+    }
+  });
+});

@@ -87,6 +87,12 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
+    // Hides the failed-update notice only: the release stays offered, and the schedule still does not retry it.
+    if (method === "POST" && pathname === "/api/update/failed/dismiss") {
+      json(res, await updater.dismissFailedUpdate());
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/update/check") {
       json(res, await updater.checkForUpdate());
       return;

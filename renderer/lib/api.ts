@@ -823,6 +823,7 @@ export type IpcChannel =
   | "stageplots:uploadPdf"
   | "update:apply"
   | "update:check"
+  | "update:dismissFailed"
   | "update:dismissNotice"
   | "update:lock"
   | "update:notices"
@@ -1596,6 +1597,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
       return apiFetch<T>("/api/update/notices");
     case "update:dismissNotice":
       return post<T>("/api/update/notices/dismiss", p);
+    case "update:dismissFailed":
+      return post<T>("/api/update/failed/dismiss", p);
     // What's new: the running release's notes, read-only. Read on a button
     // press only, never on load; a failure is an answer ({ok: false}), not an error.
     case "update:releaseNotes":
