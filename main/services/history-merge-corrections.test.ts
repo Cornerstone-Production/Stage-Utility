@@ -461,6 +461,32 @@ describe("a History merge and the counted setting it does not keep", () => {
     assert.deepEqual(countedLines(lines), []);
   });
 
+  it("names a pre-service item the source counted and the target left unset (unset leaves it out)", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [{ ...run("doors", 0, 0, 300), title: "Doors", preService: true }]),
+      timeline(SRC, [{ ...run("doors", 0, 5, 300), title: "Doors", preService: true, counted: true, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.equal(countedLines(lines).length, 1, lines.join("\n"));
+    assert.ok(countedLines(lines)[0]!.includes("for Doors;"), countedLines(lines)[0]);
+  });
+
+  it("names a BUFFER item the source counted and the target left unset", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    await seed(
+      timeline(TGT, [run("a", 0, 0, 300), { ...run("buf", 1, 3000, 3500), title: "Stream BUFFER" }]),
+      timeline(SRC, [{ ...run("buf", 0, 3005, 3500), title: "Stream BUFFER", counted: true, countedByOperator: true }]),
+    );
+
+    await mergeServiceRecords(SRC, TGT);
+
+    assert.equal(countedLines(lines).length, 1, lines.join("\n"));
+    assert.ok(countedLines(lines)[0]!.includes("for Stream BUFFER;"), countedLines(lines)[0]);
+  });
+
   it("says nothing when the two agree", async (t) => {
     const lines = captureConsole(t, "log", "warn");
     await seed(

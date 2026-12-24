@@ -43,6 +43,7 @@ import {
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
 import { clampItemsToWindow, closeTimelineItem, laterEnd, SERVICE_GAP_MS, whileMerging } from "./service-recorder.js";
@@ -1575,9 +1576,9 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
       const own = removedCorrections([...merged.orphaned, ...merged.ownRemoved], bothRuns);
       logOwnRemovedByMerge(sourceKey, targetKey, own, tgtTl.serviceDate);
       logNotAppliedByMerge(sourceKey, targetKey, notApplied, tgtTl.serviceDate);
-      // A setting the source made that the merged run reads otherwise. Unset is
-      // the default, counted, so a source's "counted" over an unset run is no difference.
-      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && ((standsFor.get(r) ?? r).counted ?? true) !== r.counted));
+      // A setting the source made that the merged run reads otherwise, by the
+      // page's own rule (an unset buffer or pre-service item is not counted).
+      logCountedNotKept(sourceKey, targetKey, srcTl.items.filter((r) => r.counted != null && isCountedItem(standsFor.get(r) ?? r, tgtTl) !== r.counted));
       if (notApplied.length) outcome.itemTimeEditsDropped.push({ serviceKey: targetKey, runs: notApplied.map((c) => c.run), corrections: notApplied });
       if (own.length) outcome.ownItemTimeEditsDropped.push({ serviceKey: targetKey, runs: own.map((c) => c.run), corrections: own });
       await dropSource(serviceTimelineStore, TIMELINE_REMOVED_CHANNEL);

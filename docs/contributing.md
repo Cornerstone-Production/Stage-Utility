@@ -753,6 +753,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
+| `main/services/item-counted.ts` | Does this recorded item count toward the service timers? (an operator's setting wins; unset leaves buffer and pre-service items out; the History page and a History merge read it) | `isCountedItem`, `isBufferItem`, `isPreServiceItem` |
 | `main/services/kept-entries.ts` | Which entries of a stored list its store keeps aside, and naming them (the store's line, a backup's line, a restore's reply; `restoreKept` in `restore-check.ts` restores them as they are) | `idProblem`, `unreadIn`, `describeKept` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
