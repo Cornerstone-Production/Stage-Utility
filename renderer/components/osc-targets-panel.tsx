@@ -20,6 +20,7 @@ import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { errorMessage } from "@main/services/errors";
 import { TARGET_NAME_MAX, TARGET_TEXT_MAX } from "@main/services/target-list";
 import { logFailure } from "../lib/report-failure";
+import { writeTo } from "../lib/optimistic";
 
 /** Where the server pushes the list each save also answers with. */
 const CHANGED = "osc:targets-changed";
@@ -169,15 +170,15 @@ export function OscTargetsPanel({ className }: { className?: string }) {
 
   async function commitPort(port: number) {
     if (port === portQuery.data?.port) return;
-    try {
-      const next = await ipc<{ port: number }>("osc:setFeedbackPort", { port });
-      queryClient.setQueryData(["osc:getFeedbackPort"], next);
-      setPortInput(next.port);
-      toast.success(`OSC feedback port set to ${next.port}`);
-    } catch (err) {
-      toast.error(`Failed to set port: ${errorMessage(err)}`);
-      logFailure("osc", "set port", err);
-    }
+    const next = await writeTo(
+      queryClient,
+      ["osc:getFeedbackPort"],
+      () => ipc<{ port: number }>("osc:setFeedbackPort", { port }),
+      { tag: "osc", fail: "Failed to set port" },
+    );
+    // A refused save puts the saved port back: the field must not keep showing a port that was never stored.
+    setPortInput(next?.port ?? portQuery.data?.port ?? 9000);
+    if (next) toast.success(`OSC feedback port set to ${next.port}`);
   }
 
   const portField = (

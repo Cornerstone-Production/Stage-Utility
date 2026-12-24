@@ -10,14 +10,14 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("./ui/index.js");
+const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 
@@ -31,6 +31,8 @@ const TARGET = {
 };
 
 /** Every write the panel sent, as method, path and parsed body. */
+/** When set, the server refuses a feedback-port save with this sentence. */
+let refusal: string | null = null;
 const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
 const stub = stubFetchWithLog((url, init) => {
   const path = new URL(url, "http://x").pathname;
@@ -40,7 +42,7 @@ const stub = stubFetchWithLog((url, init) => {
   // The shared event stream reports its subscriptions whenever it settles; that is not the panel's write.
   if (path.startsWith("/api/events/")) return ok({});
   writes.push({ method, path, body });
-  if (path === "/api/osc/feedback-port") return ok({ port: body.port });
+  if (path === "/api/osc/feedback-port") return refusal ? reply(400, { error: refusal }) : ok({ port: body.port });
   return ok([TARGET]);
 });
 
@@ -52,11 +54,12 @@ afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
   writes.length = 0;
+  refusal = null;
 });
 
 async function mount(): Promise<void> {
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  render(React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(OscTargetsPanel))));
+  render(React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(OscTargetsPanel), React.createElement(Toaster))));
   await eventually(() => screen.getByLabelText("Port"));
 }
 
@@ -71,6 +74,22 @@ function increase(label: string): void {
     fireEvent.pointerUp(plus, { pointerId: 1 });
   });
 }
+
+describe("a refused feedback port save", () => {
+  test("says why, logs it, and puts the saved port back in the field", async () => {
+    refusal = "The port could not be opened";
+    await mount();
+    const field = (await eventually(() => screen.getByLabelText("OSC feedback port"))) as HTMLInputElement;
+    await eventually(() => assert.equal(field.value, "9000"));
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "9100" } });
+    fireEvent.blur(field);
+    await eventually(() => assert.ok(screen.getByText(/Failed to set port: The port could not be opened/)));
+    assert.deepEqual(writes.map((w) => w.body), [{ port: 9100 }]);
+    assert.equal(field.value, "9000", "the field kept a port the server refused");
+    assert.ok(stub.logs.some((l) => l.tag === "osc" && /The port could not be opened/.test(l.message)), "the refusal never reached /log");
+  });
+});
 
 describe("an OSC number field stepped once", () => {
   test("saves the stepped feedback port", async () => {
