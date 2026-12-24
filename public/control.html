@@ -207,6 +207,28 @@ async function api(method, path, body) {
   return json;
 }
 
+// A change that was made, but some of whose boards could not be read back
+// (`unreadBoards` on its reply): what each shows instead. The same sentences
+// as unreadBoardsSentence in renderer/lib/report-failure.ts; this page imports
+// nothing, so they are written out here too.
+function unreadSentence(unread) {
+  const said = [];
+  for (const shows of ['saved', 'kept', 'nothing']) {
+    const boards = (unread || []).filter((b) => b.shows === shows);
+    if (boards.length === 0) continue;
+    const one = boards.length === 1;
+    const names = boards.map((b) => '"' + b.name + '"').join(', ');
+    if (shows === 'saved') said.push(names + ' could not be read back, so ' + (one ? 'it shows the layout this change left it' : 'they show the layouts this change left them') + ' with.');
+    else if (shows === 'kept') said.push(names + ' could not be read again, so ' + (one ? 'it keeps the layout it' : 'they keep the layouts they') + ' had.');
+    else said.push(names + ' could not be read, so ' + (one ? 'it shows nothing until it is' : 'they show nothing until they are') + ' read again.');
+  }
+  return said.join(' ');
+}
+function sayUnread(made, s) {
+  const unread = unreadSentence(s.unreadBoards);
+  if (unread) alert(made + ' ' + unread);
+}
+
 async function pollState() {
   try {
     const s = await api('GET', '/api/state');
@@ -281,6 +303,7 @@ document.getElementById('svc-select').addEventListener('change', async (e) => {
   try {
     const s = await api('POST', '/api/service-type', { id });
     applyState(s);
+    sayUnread('The service type changed.', s);
     loadServiceTypes();
     if (s.planMode === 'manual') loadPlans(id);
   } catch (err) {
@@ -312,6 +335,7 @@ document.getElementById('plan-select').addEventListener('change', async (e) => {
   try {
     const s = await api('POST', '/api/plan', { id });
     applyState(s);
+    sayUnread('The plan changed.', s);
   } catch (err) {
     alert('Error: ' + err.message);
   }
@@ -333,6 +357,7 @@ document.getElementById('btn-next').addEventListener('click', async () => {
   try {
     const s = await api('POST', '/api/plan/next');
     applyState(s);
+    sayUnread('The plan changed.', s);
   } catch (err) {
     alert('Error: ' + err.message);
   }
@@ -345,6 +370,7 @@ document.getElementById('btn-refresh').addEventListener('click', async () => {
   try {
     const s = await api('POST', '/api/refresh');
     applyState(s);
+    sayUnread('Refreshed.', s);
   } catch (err) {
     alert('Error: ' + err.message);
   } finally {
@@ -509,7 +535,7 @@ document.getElementById('btn-save-slots').addEventListener('click', async () => 
   try {
     const s = await api('POST', '/api/slots', { slots: editSlots });
     applyState(s);
-    alert('Slots saved.');
+    alert(('Slots saved. ' + unreadSentence(s.unreadBoards)).trim());
   } catch (err) {
     alert('Error: ' + err.message);
   } finally {
