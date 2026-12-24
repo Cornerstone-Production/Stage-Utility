@@ -432,8 +432,13 @@ written, a full disk say): the schedule waits until an update started here recor
 release, and `[updater]` says so once. The mark is written into the record at the first
 write that lands, so a record written again meanwhile (the announcement of a release,
 What's new) keeps it, through a restart too. A record on disk beside an old corrupt copy
-is not held. An install folder with no `.git` is never asked
-git whether it is a checkout, so a packaged install updates whatever its git does.
+is not held. A "lost" mark that cannot be written (a full disk) is said as the record
+that cannot be written (`Updates cannot start: update-notices.json in the data folder
+cannot be written (ENOSPC: no space left on device). They start again once it can
+be.`): the schedule waits, the check still completes and offers the release, and
+**Update now** writes the record once the disk takes it. An install folder with no
+`.git` is never asked git whether it is a checkout, so a packaged install updates
+whatever its git does.
 
 A packaged install knows a release finished installing when the release it runs is the
 one its folder names (`VERSION`, or `package.json`'s version): the swap that installs

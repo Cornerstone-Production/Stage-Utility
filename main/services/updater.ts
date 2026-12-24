@@ -537,6 +537,20 @@ export class Updater {
     this.sayRecordIo();
   }
 
+  /** A write to the record failed: no run may start unrecorded, and the next press tries
+   *  the write again (a probe cannot see a full disk). */
+  private recordWriteFailed(err: unknown): void {
+    this.unwritable = { error: osError(err), by: "write" };
+    this.sayRecordIo();
+  }
+
+  /** A write to the record landed: it can be written. */
+  private recordWritten(): void {
+    if (!this.unwritable) return;
+    this.unwritable = null;
+    this.sayRecordIo();
+  }
+
   private sayRecordIo(): void {
     const io = this.recordIoBlock();
     const key = io ? `${io.why} ${io.error}` : null;
@@ -666,9 +680,16 @@ export class Updater {
     // Found corrupt and set aside, in this process or (a missing record beside its corrupt
     // copy) in one before it: said on disk at the first write that lands, so every later
     // write keeps it (the tick's announcement writes the store too) and a restart still
-    // holds the schedule. Until it lands, the hold in memory stands.
+    // holds the schedule. Until it lands, the hold in memory stands, and a write that fails
+    // (a full disk) is the record's own state: it holds the schedule and is said, the press
+    // tries the write again, and this check goes on, so the release is still offered.
     if (((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || this.setAsideOnly) && !notices.recordLost) {
-      await updateNoticesStore.update((cur) => ({ ...cur, recordLost: true }));
+      try {
+        await updateNoticesStore.update((cur) => ({ ...cur, recordLost: true }));
+        this.recordWritten();
+      } catch (err) {
+        this.recordWriteFailed(err);
+      }
     }
     // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
     this.knownCheckout = await this.isCheckout();
@@ -827,14 +848,10 @@ export class Updater {
     } catch (err) {
       this.launching = false;
       // Not started: a run that went ahead unrecorded is the one the hold cannot see.
-      this.unwritable = { error: osError(err), by: "write" };
-      this.sayRecordIo();
+      this.recordWriteFailed(err);
       throw new Refused(autoApplyWaitSentence(this.recordIoBlock() as AutoApplyBlocked), 409);
     }
-    if (this.unwritable) {
-      this.unwritable = null;
-      this.sayRecordIo();
-    }
+    this.recordWritten();
     // A release is on record again: a record set aside as corrupt is past. A run that
     // records none (a tagless track switch) leaves the schedule held.
     if (tag) {
