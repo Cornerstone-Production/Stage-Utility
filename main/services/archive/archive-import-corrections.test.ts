@@ -45,10 +45,10 @@ async function everyCorrectionTaken(key: string): Promise<void> {
  *  no write, not even one a later step fixes, may carry a correction the edit
  *  route refuses. */
 function watchWrites(t: import("node:test").TestContext): () => void {
-  const written: { serviceKey: string; items: { itemId: string; sequence: number }[]; itemTimeEdits?: { itemId: string; sequence: number }[] }[] = [];
+  const written: import("../../types/stage.js").ServiceTimeline[] = [];
   const real = serviceTimelineStore.upsert.bind(serviceTimelineStore);
   t.mock.method(serviceTimelineStore, "upsert", async (r: Parameters<typeof real>[0]) => {
-    written.push(structuredClone(r) as never);
+    written.push(structuredClone(r));
     return real(r);
   });
   return () => {
