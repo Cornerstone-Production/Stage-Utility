@@ -20,6 +20,7 @@ const { integrationRoutes } = await import("../../main/services/routes/integrati
 const { clientLogRoutes } = await import("../../main/services/routes/client-log-routes.js");
 const { callRoute } = await import("../../main/services/routes/route-harness.js");
 const { wirelessManager } = await import("../../main/services/wireless-manager.js");
+const { METER_RATE_MS } = await import("../../main/services/meter-rate-range.js");
 const { wirelessSecretSlot } = await import("../../main/services/wireless-credentials.js");
 const { secretsStore } = await import("../../main/services/secrets.js");
 const { FORM_MASK } = await import("../../main/services/mask.js");
@@ -275,6 +276,47 @@ describe("a stored password in the panel", () => {
     assert.equal(await storedNow(id), "working-secret", "the mask with text replaced the stored password");
     await eventually(() => assert.equal(field.value, "", "the refused draft stayed in the field"));
     assert.equal(field.placeholder, FORM_MASK);
+  });
+});
+
+describe("the polling interval field offers only what the server keeps", () => {
+  // The server holds a rate to METER_RATE_MS and refuses one outside it. The field
+  // reads the same constant, so what it can send is what the server keeps.
+  // (jsdom loads no stylesheet and no layout, so how the field looks is not checked here.)
+  async function field(): Promise<HTMLInputElement> {
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    return eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+  }
+  const meterWrites = () => bridge.writes.filter((w) => w.url.includes("/api/wireless/meter-rate"));
+
+  test("a rate under the minimum is raised to it before it is sent, never sent and refused", async () => {
+    const input = await field();
+    const before = meterWrites().length;
+    commit(input, "50");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), METER_RATE_MS.min));
+    const sent = meterWrites().slice(before).map((w) => (JSON.parse(w.body ?? "{}") as { ms: number }).ms);
+    assert.deepEqual(sent, [METER_RATE_MS.min], "the field sent a rate the server would not keep");
+    assert.equal(input.value, String(METER_RATE_MS.min));
+  });
+
+  test("0 is raised the same way: it was never an off switch", async () => {
+    const input = await field();
+    const before = meterWrites().length;
+    commit(input, "0");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), METER_RATE_MS.min));
+    assert.deepEqual(meterWrites().slice(before).map((w) => (JSON.parse(w.body ?? "{}") as { ms: number }).ms), [METER_RATE_MS.min]);
+  });
+
+  test("a rate in range is stored as typed", async () => {
+    const input = await field();
+    commit(input, "250");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 250));
+    assert.equal(input.value, "250");
   });
 });
 
