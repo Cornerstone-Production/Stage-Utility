@@ -419,7 +419,10 @@ offer changed: `[updater] The scheduled update to v1.32.0 was not applied: <sent
 A record of past updates that is missing while a copy of it set aside as corrupt lies
 beside it is no fresh install (the copy was set aside and its "lost" mark could not be
 written, a full disk say): the schedule waits until an update started here records a
-release, and `[updater]` says so once. An install folder with no `.git` is never asked
+release, and `[updater]` says so once. The mark is written into the record at the first
+write that lands, so a record written again meanwhile (the announcement of a release,
+What's new) keeps it, through a restart too. A record on disk beside an old corrupt copy
+is not held. An install folder with no `.git` is never asked
 git whether it is a checkout, so a packaged install updates whatever its git does.
 
 A restart onto a release whose build did not finish runs its code, but has not

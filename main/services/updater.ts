@@ -460,8 +460,8 @@ export class Updater {
     const checkout = this.knownCheckout;
     const io = this.recordIoBlock();
     if (checkout !== false && io) return io;
-    if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
     if (checkout !== false && this.setAsideOnly) return { why: "setaside" };
+    if (checkout !== false && ((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || notices?.recordLost)) return { why: "record" };
     if (status.checkIncomplete) return { why: "check" };
     if (checkout === false) return undefined; // a packaged install: retried as before
     // Nothing read yet since start. Defence only: the tick never reaches it, since its
@@ -544,14 +544,18 @@ export class Updater {
    * No update record on disk, and a copy of one set aside as corrupt beside it: the
    * record was lost and its "lost" mark never written (the disk was full, say), so this
    * is no fresh install, whatever the empty store says. Held until an update started
-   * here records a release; said once per change. A fresh install has neither file.
+   * here records a release, however the file comes back meanwhile (readLocal writes the
+   * mark at the first write that lands); said once. A fresh install has neither file,
+   * and a record on disk beside an old copy is not held.
    */
   private setAsideOnly = false;
 
   private noteSetAsideOnly(): void {
     const dir = getUserDataPath();
     const was = this.setAsideOnly;
-    this.setAsideOnly = !this.recordRewritten && !fs.existsSync(path.join(dir, NOTICES_FILE)) && fs.readdirSync(dir).some((f) => f.startsWith(`${NOTICES_FILE}.corrupt-`));
+    // Set aside by this process: that is the corrupt-record hold ("record"), not this one.
+    const lostBefore = !updateNoticesStore.loadedFromCorrupt && !fs.existsSync(path.join(dir, NOTICES_FILE)) && fs.readdirSync(dir).some((f) => f.startsWith(`${NOTICES_FILE}.corrupt-`));
+    this.setAsideOnly = !this.recordRewritten && (was || lostBefore);
     if (this.setAsideOnly && !was) logUpdateEvent(autoApplyWaitSentence({ why: "setaside" }));
   }
 
@@ -631,11 +635,14 @@ export class Updater {
   async readLocal(): Promise<void> {
     // getStatus reads the last attempt synchronously; this read fills the store.
     const notices = await updateNoticesStore.load();
-    // Found corrupt and set aside: said on disk, so a restart still holds the schedule.
-    if (updateNoticesStore.loadedFromCorrupt && !this.recordRewritten && !notices.recordLost) {
+    this.noteSetAsideOnly();
+    // Found corrupt and set aside, in this process or (a missing record beside its corrupt
+    // copy) in one before it: said on disk at the first write that lands, so every later
+    // write keeps it (the tick's announcement writes the store too) and a restart still
+    // holds the schedule. Until it lands, the hold in memory stands.
+    if (((updateNoticesStore.loadedFromCorrupt && !this.recordRewritten) || this.setAsideOnly) && !notices.recordLost) {
       await updateNoticesStore.update((cur) => ({ ...cur, recordLost: true }));
     }
-    this.noteSetAsideOnly();
     // Is THIS DIRECTORY a checkout? A Homebrew keg sits inside Homebrew's own repository.
     this.knownCheckout = await this.isCheckout();
     // Whether the record can be read and written: the card says so before anyone presses.
@@ -805,7 +812,10 @@ export class Updater {
     }
     // A release is on record again: a record set aside as corrupt is past. A run that
     // records none (a tagless track switch) leaves the schedule held.
-    if (tag) this.recordRewritten = true;
+    if (tag) {
+      this.recordRewritten = true;
+      this.setAsideOnly = false;
+    }
     return previous;
   }
 

@@ -40,6 +40,7 @@ const { parseReleases } = await import("./update/release-check.js");
 const { updateNoticesStore } = await import("./update-notices-store.js");
 const { autoApplyDecision } = await import("./auto-apply-gate.js");
 const { autoApplyWaitSentence } = await import("./update/availability.js");
+const { dismissJustUpdated } = await import("./update/running-notes.js");
 import type { AutoApplyBlocked, UpdateStatus } from "../types/state.js";
 
 const OLD = "v1.10.0-beta.30";
@@ -148,6 +149,31 @@ async function restart(): Promise<void> {
   Object.assign(updateNoticesStore as unknown as Record<string, unknown>, { corruptLoad: false, readFailure: null, servedDefaults: null });
 }
 
+/** A run that never reported, update-notices.json then found corrupt and set aside with
+ *  its "lost" mark failing to write (a full disk), and a restart: no record on disk,
+ *  only its corrupt copy. The updater returned has run its first check. */
+async function setAsideOnly(t: TestContext): Promise<Box> {
+  const u0 = boot();
+  await u0.checkForUpdate();
+  w.outcome = "dies";
+  await u0.applyUpdate();
+  w.outcome = "fail";
+  await updateNoticesStore.update((c) => c);
+  fs.writeFileSync(NOTICES, "{not json");
+  await updateNoticesStore.reload();
+  const full = t.mock.method(updateNoticesStore, "update", async () => { throw Object.assign(new Error("ENOSPC: no space left on device, open 'update-notices.json'"), { code: "ENOSPC" }); });
+  await boot().checkForUpdate();
+  full.mock.restore();
+  assert.ok(!fs.existsSync(NOTICES), "the store was still on disk before the restart");
+  await restart();
+  const b = boot();
+  await b.checkForUpdate();
+  return b;
+}
+
+/** What someone with the app open makes the tick write: the announcement (announce.ts). */
+const announce = () => updateNoticesStore.update((cur) => ({ ...cur, announcedTag: NEW }));
+
 interface Row {
   name: string;
   /** Builds the row's state, ending on the status the schedule reads. */
@@ -176,7 +202,12 @@ const ROWS: Row[] = [
   { name: "notices store corrupt and set aside", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
   { name: "notices store corrupt and set aside, then a restart", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); await boot().checkForUpdate(); fs.rmSync(RESULT, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
   { name: "notices store corrupt, its lost mark not written (disk full), then a restart", arrange: async (t) => { const u0 = boot(); await u0.checkForUpdate(); w.outcome = "dies"; await u0.applyUpdate(); w.outcome = "fail"; await updateNoticesStore.update((c) => c); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const full = t.mock.method(updateNoticesStore, "update", async () => { throw Object.assign(new Error("ENOSPC: no space left on device, open 'update-notices.json'"), { code: "ENOSPC" }); }); await boot().checkForUpdate(); full.mock.restore(); assert.ok(!fs.existsSync(NOTICES), "the store was still on disk before the restart"); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "setaside" }, panel: "none", log: /^\[updater\] Automatic updates wait: update-notices\.json is missing and only a copy set aside as corrupt is left beside it/, works: true },
+  { name: "notices store lost with only its corrupt copy, the announcement written, then a restart: still held", arrange: async (t) => { await setAsideOnly(t); await announce(); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: null, works: true },
+  { name: "notices store lost with only its corrupt copy, then What's new dismisses its notice, then a restart: still held", arrange: async (t) => { const b = await setAsideOnly(t); await b.checkForUpdate(); await dismissJustUpdated("1.10.0-beta.30"); await restart(); const c = boot(); return { u: c, s: await c.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: null, works: true },
+  { name: "notices store lost with only its corrupt copy, then an operator's update records a release: that hold clears", arrange: async (t) => { const b = await setAsideOnly(t); await announce(); await b.applyUpdate(); await settle(b); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
+  { name: "notices store lost with only its corrupt copy, then the announcement is written: still held", arrange: async (t) => { const b = await setAsideOnly(t); await announce(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "setaside" }, panel: "none", log: /^\[updater\] Automatic updates wait: update-notices\.json is missing and only a copy set aside as corrupt is left beside it/, works: true },
   { name: "notices store missing, a failed result kept", arrange: async () => { await failedNew(); fs.rmSync(NOTICES, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "orphan" }, panel: "none", log: null, works: true },
+  { name: "notices store present beside an old corrupt copy: not held", arrange: async () => { fs.writeFileSync(path.join(TMP, "update-notices.json.corrupt-1000"), "{old"); await updateNoticesStore.update((c) => ({ ...c, announcedTag: OLD })); assert.ok(fs.existsSync(NOTICES)); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "notices store unreadable", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "refusingSaves", () => Object.assign(new Error("update-notices.json could not be read (EACCES)"), { cause: Object.assign(new Error("EACCES: permission denied, open 'update-notices.json'"), { code: "EACCES" }) })); return { u, s: u.getStatus() }; }, applies: false, blocked: { why: "unreadable", file: "update-notices.json", error: "EACCES: permission denied" }, panel: "none", log: null, works: /Updates cannot start: update-notices\.json in the data folder cannot be read \(EACCES: permission denied\)\. Fix that, then restart the server, and updates start again\.$/ },
   { name: "other track's tags unreadable during a switch", arrange: async () => { const u = await failedNew(); w.tagsFail = true; await u.switchTrack("main").catch(() => {}); await settle(u); w.tagsFail = false; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
   { name: "restart onto the half-built release", arrange: async () => { await failedNew(); fs.rmSync(BUILT_REV, { force: true }); await restart(); const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
