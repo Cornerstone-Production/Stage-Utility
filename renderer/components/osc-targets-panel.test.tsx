@@ -44,7 +44,8 @@ const stub = stubFetchWithLog((url, init) => {
   // The shared event stream reports its subscriptions whenever it settles; that is not the panel's write.
   if (path.startsWith("/api/events/")) return ok({});
   writes.push({ method, path, body });
-  if (path === "/api/osc/feedback-port" && held?.port === body.port) return held.answer;
+  const stalled = held;
+  if (path === "/api/osc/feedback-port" && stalled !== null && stalled.port === body.port) return stalled.answer;
   if (path === "/api/osc/feedback-port") return refusal ? reply(400, { error: refusal }) : ok({ port: body.port });
   return ok([TARGET]);
 });
