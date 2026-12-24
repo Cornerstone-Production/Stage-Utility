@@ -893,10 +893,12 @@ export class Updater {
     const checkout = await this.isCheckout();
     // The schedule decided on a status read before the awaits since (its announcement,
     // the dirty-tree check, the tag lookup): asked again here, after the last of them, it
-    // applies only the release it decided on, and only while nothing holds it.
+    // applies only the release it decided on, and only while nothing holds it. The hold is
+    // worked out for the release on offer now, so that must still be the one applied.
     const status = this.getStatus();
-    if (opts.scheduled && (status.autoApplyBlocked || tag !== opts.scheduled.tag)) {
-      const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${tag ?? "none"}`;
+    const now = status.targetTag ?? null;
+    if (opts.scheduled && (status.autoApplyBlocked || tag !== opts.scheduled.tag || now !== tag)) {
+      const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${now ?? "none"}`;
       throw new Refused(scrub(`The scheduled update to ${opts.scheduled.tag ?? "the newest commit"} was not applied: ${why}`, 600), 409);
     }
     // The schedule never gets here with a release that failed (Updater.autoApplyRefusal), so this is the operator's Try again.

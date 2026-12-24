@@ -363,4 +363,24 @@ describe("a scheduled apply asks the hold again", () => {
     assert.equal(w.spawns, 1, "the operator's own Try again was stopped too");
     await settle(u);
   });
+
+  // The hold is worked out for the release on offer when it is asked. A check that moves
+  // the offer on to a newer release during the awaits must not let the scheduled run
+  // apply the older one, held by then, on the strength of the newer one's answer.
+  it("a scheduled run is not applied when the offer moved on while the release it applies became held", async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const u = boot();
+    const s = await u.checkForUpdate();
+    assert.equal(s.targetTag, NEW);
+    assert.equal(s.autoApplyBlocked, undefined, "held before the hold appeared");
+    const deps = (u as unknown as { deps: { fetchTagCommit: () => Promise<string> } }).deps;
+    deps.fetchTagCommit = async () => {
+      await updateNoticesStore.update((c) => ({ ...c, lastAttempt: { tag: NEW, at: new Date().toISOString(), from: OLD, dismissed: false }, attempted: [NEW], lastRunAt: new Date().toISOString() }));
+      // A check finishing now offers a newer release, which nothing holds.
+      (u as unknown as { status: { targetTag: string } }).status.targetTag = "v1.10.0-beta.32";
+      return "a".repeat(40);
+    };
+    await assert.rejects(() => u.applyUpdate({ scheduled: { tag: NEW } }), /^Refused: The scheduled update to v1\.10\.0-beta\.31 was not applied/);
+    assert.equal(w.spawns, 0, "the scheduled run applied a release held at the moment it was applied");
+  });
 });
