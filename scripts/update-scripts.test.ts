@@ -79,7 +79,7 @@ function stubBin(dir: string): string {
   const fails = path.join(dir, "npm-fails");
   fs.writeFileSync(
     path.join(bin, "npm"),
-    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
+    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\n[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "the update's token reached npm" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
     { mode: 0o755 },
   );
   return bin;
@@ -566,6 +566,8 @@ function runUpdate(
     STAGE_UPDATE_DEFER_RESTART: c.restart ? "" : "1",
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, c.markerUnwritable ? "missing/restart-pending" : "restart-pending"),
     ...(server ? { STAGE_UPDATE_SERVER_URL: server.url, STAGE_UPDATE_SERVER_PID: String(server.serverPid) } : {}),
+    // Taken out of the environment before anything starts: the stand-in npm says so if it sees it.
+    STAGE_UPDATE_EXIT_TOKEN: "FAKE-TOKEN-1",
     STAGE_UPDATE_TAG: c.tag?.name ?? "",
     STAGE_UPDATE_STEP_DOWN: c.stepDown ?? "",
     STAGE_UPDATE_ALLOW_UNSIGNED: c.allowUnsigned ? "1" : "",
@@ -1228,8 +1230,10 @@ describe("the installers ask before they restart, as the update scripts do", () 
 // pair of functions, each run here as written in its own file.
 describe("the scripts signal only the server they started beside", () => {
   const ROOT = path.dirname(SCRIPTS);
-  const bashFns = (file: string) => [/^server_identity\(\) \{$/, /^stop_server\(\) \{$/].map((re) => fn(file, re)).join("\n");
-  const psFns = (file: string) => [/^function Get-ServerIdentity \{$/, /^function Stop-Server \{$/].map((re) => fn(file, re)).join("\n");
+  const bashFns = (file: string) =>
+    [/^take_exit_token\(\) \{$/, /^server_identity\(\) \{$/, /^request_server_exit\(\) \{$/, /^stop_server\(\) \{$/].map((re) => fn(file, re)).join("\n");
+  const psFns = (file: string) =>
+    [/^function Read-ExitToken \{$/, /^function Get-ServerIdentity \{$/, /^function Request-ServerExit \{$/, /^function Stop-Server \{$/].map((re) => fn(file, re)).join("\n");
 
   test("install.sh and update.sh carry the same functions; install.ps1 and update.ps1 too", () => {
     assert.equal(bashFns(path.join(ROOT, "install.sh")), bashFns(path.join(SCRIPTS, "update.sh")));
@@ -1278,7 +1282,8 @@ describe("the scripts signal only the server they started beside", () => {
               : between === "a second passes"
                 ? "Start-Sleep -Seconds 1\n"
                 : "") +
-          `$s = Stop-Server; "$(if ($s[0]) { 'signalled' } else { 'kept' })|$($s[1])"`,
+          // What it says when it stops the server is the next describe's: here, only whether.
+          `$s = Stop-Server; if ($s[0]) { "signalled|" } else { "kept|$($s[1])" }`,
       ],
       { ...process.env, STAGE_UPDATE_SERVER_PID: String(pid), STAGE_UPDATE_RESTART_PENDING: marker },
     );
@@ -1387,7 +1392,11 @@ describe("the installers' swap path asks before it restarts", () => {
       STAGE_UPDATE_DEFER_RESTART: "",
       STAGE_UPDATE_SERVER_URL: url,
       STAGE_UPDATE_SERVER_PID: String(serverPid),
+      // The stand-ins below record it if anything the installer starts inherits it.
+      STAGE_UPDATE_EXIT_TOKEN: "FAKE-TOKEN-1",
+      STAGE_UPDATE_EXIT_WAIT_SEC: "2",
     };
+    const leaked = path.join(dir, "token-leaked");
     let run;
     if (script === "install.sh") {
       // The releases API's pretty-printed form, which install.sh reads line by line.
@@ -1404,6 +1413,7 @@ describe("the installers' swap path asks before it restarts", () => {
       fs.writeFileSync(
         path.join(bin, "curl"),
         `#!/bin/sh
+[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "curl $*" >> "${leaked}"
 case "$*" in
   *127.0.0.1*) exec "${realCurl}" "$@" ;;
   *api.github.com*) cat "${release}" ;;
@@ -1422,9 +1432,11 @@ esac
       fs.writeFileSync(copy, source.replace(admin, "$isAdmin = $true"));
       const q = (p: string) => `'${p.replace(/'/g, "''")}'`;
       const shims = `
-function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec, $MaximumRedirection, $ErrorAction, $Method, $Headers)
   if ($OutFile) { Copy-Item ${q(archive)} $OutFile; return }
-  Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -TimeoutSec $TimeoutSec -MaximumRedirection $MaximumRedirection -UseBasicParsing -ErrorAction Stop
+  $m = if ($Method) { $Method } else { "Get" }
+  $h = if ($Headers) { $Headers } else { @{} }
+  Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -Method $m -Headers $h -TimeoutSec $TimeoutSec -MaximumRedirection $MaximumRedirection -UseBasicParsing -ErrorAction Stop
 }
 function Invoke-RestMethod { param($Uri, $Headers)
   [pscustomobject]@{ tag_name = "v${VERSION}"; assets = @([pscustomobject]@{ name = "stage-utility-${VERSION}-win-x64.tar.gz"; digest = "sha256:${digest}" }) }
@@ -1436,7 +1448,7 @@ function New-Item { param($Path, $ItemType, $Target, [switch]$Force)
   Microsoft.PowerShell.Management\\New-Item @a
 }
 # Native tar takes the script's Windows paths literally; pwsh's own cmdlets turn backslashes into slashes.
-function tar { & (Get-Command tar -CommandType Application)[0] @($args | ForEach-Object { $_ -replace '\\\\', '/' }) }
+function tar { if ($env:STAGE_UPDATE_EXIT_TOKEN) { Add-Content -Path ${q(leaked)} -Value "tar" }; & (Get-Command tar -CommandType Application)[0] @($args | ForEach-Object { $_ -replace '\\\\', '/' }) }
 & ${q(copy)}
 exit $LASTEXITCODE
 `;
@@ -1446,6 +1458,7 @@ exit $LASTEXITCODE
     assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
     const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8").replace(/^\uFEFF/, "")) as { ok: boolean };
     assert.equal(result.ok, true, log);
+    assert.equal(fs.existsSync(leaked) ? fs.readFileSync(leaked, "utf8") : "", "", "the update's token reached a command the installer ran");
     return {
       swapped: fs.realpathSync(path.join(prefix, "current")) === fs.realpathSync(path.join(prefix, "releases", VERSION)),
       serverPid,
@@ -1510,6 +1523,143 @@ exit $LASTEXITCODE
         g.close();
         stranger.end();
       }
+    });
+  }
+});
+
+// The stop sequence all four scripts share: ask the server to stop
+// (POST /api/update/exit-for-update with the update's token), wait up to
+// STAGE_UPDATE_EXIT_WAIT_SEC for it to exit, and only then force it. Run as
+// written in each file against a stand-in server in its own process, with the
+// wait shortened to 2 s. The stand-in records whether the token arrived, and
+// whether `ps` showed it on any command line while the script was asking.
+describe("the scripts ask the server to stop, wait, and only then force it", () => {
+  const ROOT = path.dirname(SCRIPTS);
+  const WAIT = 2;
+  const TOKEN = "FAKE-TOKEN-1";
+  const bashFns = (file: string) =>
+    [/^take_exit_token\(\) \{$/, /^server_identity\(\) \{$/, /^request_server_exit\(\) \{$/, /^stop_server\(\) \{$/].map((re) => fn(file, re)).join("\n");
+  const psFns = (file: string) =>
+    [/^function Read-ExitToken \{$/, /^function Get-ServerIdentity \{$/, /^function Request-ServerExit \{$/, /^function Stop-Server \{$/].map((re) => fn(file, re)).join("\n");
+
+  type Mode = "exits" | "ignores" | "too old" | "holds";
+  /** A stand-in server, not this process's child, answering the ask as `mode` says. */
+  function askedServer(dir: string, mode: Mode): { pid: number; url: string; heard: () => string } {
+    const script = path.join(dir, "server.cjs");
+    const heard = path.join(dir, "heard");
+    const portFile = path.join(dir, "port");
+    fs.writeFileSync(
+      script,
+      `const http = require("http"), fs = require("fs"), { execFileSync } = require("child_process");
+setTimeout(() => process.exit(0), 60000);
+http.createServer((q, r) => {
+  if (q.method !== "POST" || q.url !== "/api/update/exit-for-update") { r.statusCode = 404; return r.end(); }
+  const onCommandLine = execFileSync("ps", ["-A", "-o", "command="], { encoding: "utf8" }).includes(${JSON.stringify(TOKEN)});
+  fs.writeFileSync(${JSON.stringify(heard)}, (q.headers["x-stage-update-token"] === ${JSON.stringify(TOKEN)} ? "token" : "no token") + (onCommandLine ? ", on a command line" : ""));
+  const mode = ${JSON.stringify(mode)};
+  r.setHeader("content-type", "application/json");
+  if (mode === "too old") { r.statusCode = 404; return r.end(); }
+  if (mode === "holds") { r.statusCode = 409; return r.end('{"error":"a restart is held"}'); }
+  r.end('{"exiting":true}');
+  if (mode === "exits") setTimeout(() => process.exit(0), 700);
+}).listen(0, "127.0.0.1", function () { fs.writeFileSync(${JSON.stringify(portFile)}, String(this.address().port)); });
+`,
+    );
+    const pid = Number(spawnSync("sh", ["-c", `"${process.execPath}" "${script}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim());
+    standIns.push(ownProcess(pid));
+    const port = waitFor(() => (fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8") !== "" ? fs.readFileSync(portFile, "utf8") : undefined), "stand-in port");
+    return { pid, url: `http://127.0.0.1:${port}`, heard: () => (fs.existsSync(heard) ? fs.readFileSync(heard, "utf8") : "not asked") };
+  }
+
+  const envFor = (server: { pid: number; url: string }, dir: string) => ({
+    ...process.env,
+    STAGE_UPDATE_SERVER_PID: String(server.pid),
+    STAGE_UPDATE_SERVER_URL: server.url,
+    STAGE_UPDATE_EXIT_TOKEN: TOKEN,
+    STAGE_UPDATE_EXIT_WAIT_SEC: String(WAIT),
+    STAGE_UPDATE_RESTART_PENDING: path.join(dir, "pending"),
+  });
+  const bashIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+    runAsync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail; ${bashFns(file)}\nstop_note() { echo "$*" >> "${notes}"; }\ntake_exit_token\nSERVER_ID="$(server_identity)"\n` +
+          `if out="$(stop_server)"; then echo "stopped|$out"; else echo "kept|$out"; fi`,
+      ],
+      env,
+    );
+  const psIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+    runAsync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `${psFns(file)}\nfunction Write-StopNote($m) { Add-Content -Path '${notes}' -Value $m }\nRead-ExitToken\n$script:ServerId = Get-ServerIdentity\n` +
+          `$s = Stop-Server; "$(if ($s[0]) { 'stopped' } else { 'kept' })|$($s[1])"`,
+      ],
+      env,
+    );
+  const unavailable = pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)";
+  const copies: [string, ReturnType<typeof bashIn>, boolean | string, RegExp][] = [
+    ["install.sh", bashIn(path.join(ROOT, "install.sh")), true, /; signalled it to stop \(SIGTERM\) instead$/],
+    ["scripts/update.sh", bashIn(path.join(SCRIPTS, "update.sh")), true, /; signalled it to stop \(SIGTERM\) instead$/],
+    ["install.ps1", psIn(path.join(ROOT, "install.ps1")), unavailable, /; forced it to stop at once, and anything it had not written is lost$/],
+    ["scripts/update.ps1", psIn(path.join(SCRIPTS, "update.ps1")), unavailable, /; forced it to stop at once, and anything it had not written is lost$/],
+  ];
+
+  test("install.sh and update.sh carry the same functions; install.ps1 and update.ps1 too", () => {
+    assert.equal(bashFns(path.join(ROOT, "install.sh")), bashFns(path.join(SCRIPTS, "update.sh")));
+    assert.equal(psFns(path.join(ROOT, "install.ps1")), psFns(path.join(SCRIPTS, "update.ps1")));
+  });
+
+  for (const [name, run, available, notAsked] of copies) {
+    test(`${name}: asked and exits, asked and ignores, too old to ask, and holding`, { skip: available === true ? false : String(available) }, async () => {
+      const cases = await Promise.all(
+        (["exits", "ignores", "too old", "holds"] as Mode[]).map(async (mode) => {
+          const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
+          const server = askedServer(dir, mode);
+          const notes = path.join(dir, "notes");
+          const started = Date.now();
+          const out = await run(envFor(server, dir), notes);
+          const ms = Date.now() - started;
+          return { mode, server, out, ms, notes: fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim() : "", pending: fs.existsSync(path.join(dir, "pending")) };
+        }),
+      );
+      const [exits, ignores, tooOld, holds] = cases;
+      const waiting = (pid: number) => `asked the server (pid ${pid}) to stop for the restart; waiting up to ${WAIT} s for it to exit`;
+
+      assert.match(exits.out, new RegExp(`^stopped\\|the server \\(pid ${exits.server.pid}\\) exited within \\d+ s of being asked to stop$`), exits.out);
+      assert.equal(exits.notes, waiting(exits.server.pid), "it says it is waiting before it waits");
+      assert.equal(exits.server.heard(), "token", "the token reached the server in its header, and on no command line");
+      assert.equal(exited(exits.server.pid), true);
+
+      assert.match(ignores.out, new RegExp(`^stopped\\|the server \\(pid ${ignores.server.pid}\\) was still running ${WAIT} s after it was asked to stop; forced it to stop`), ignores.out);
+      assert.ok(ignores.ms >= WAIT * 1000, `forced after ${ignores.ms} ms, before the ${WAIT} s it was to wait`);
+      assert.equal(exited(ignores.server.pid), true, "a server that does not exit is forced");
+
+      assert.match(tooOld.out, /^stopped\|the server is too old to be asked to stop \(HTTP 404\)/, tooOld.out);
+      assert.match(tooOld.out, notAsked);
+      assert.ok(tooOld.ms < WAIT * 1000, `a server too old to ask was waited for (${tooOld.ms} ms)`);
+      assert.equal(tooOld.notes, "", "nothing is waited for");
+      assert.equal(exited(tooOld.server.pid), true);
+
+      assert.match(holds.out, /^kept\|restart held: the server would not stop for the update \(HTTP 409/, holds.out);
+      assert.equal(alive(holds.server.pid), true, "a held restart is not forced");
+      assert.equal(holds.pending, true, "a held restart is left pending");
+    });
+
+    test(`${name}: takes the token out of the environment before anything starts`, { skip: available === true ? false : String(available) }, async () => {
+      const file = name.startsWith("scripts/") ? path.join(SCRIPTS, path.basename(name)) : path.join(ROOT, name);
+      const env = { ...process.env, STAGE_UPDATE_EXIT_TOKEN: TOKEN };
+      const out = name.endsWith(".sh")
+        ? await runAsync("bash", ["-c", `set -euo pipefail; ${fn(file, /^take_exit_token\(\) \{$/)}\ntake_exit_token\necho "child sees: $(sh -c 'echo "\${STAGE_UPDATE_EXIT_TOKEN:-nothing}"'); kept: $EXIT_TOKEN"`], env)
+        : await runAsync("pwsh", ["-NoProfile", "-Command", `${fn(file, /^function Read-ExitToken \{$/)}\nRead-ExitToken\n"child sees: $(sh -c 'echo \${STAGE_UPDATE_EXIT_TOKEN:-nothing}'); kept: $($script:ExitToken)"`], env);
+      assert.equal(out, `child sees: nothing; kept: ${TOKEN}`);
+      // And it is the first thing the script does: called before any other command.
+      const lines = fs.readFileSync(file, "utf8").split("\n");
+      const call = lines.findIndex((l) => l === (name.endsWith(".sh") ? "take_exit_token" : "Read-ExitToken"));
+      assert.ok(call > 0, `${name} never takes the token`);
     });
   }
 });

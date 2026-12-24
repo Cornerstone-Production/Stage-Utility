@@ -18,6 +18,16 @@
 #
 set -euo pipefail
 
+# Take the token the server made for this update (main/services/update/exit-for-update.ts)
+# out of the environment, into a shell variable that is not exported, so nothing this
+# script starts inherits it. Called first thing, before anything is started.
+take_exit_token() {
+  EXIT_TOKEN="${STAGE_UPDATE_EXIT_TOKEN:-}"
+  unset STAGE_UPDATE_EXIT_TOKEN
+}
+
+take_exit_token
+
 # Also spelled in main/services/github-repo.ts and the other installers.
 REPO="${STAGE_REPO:-Cornerstone-Production/Stage-Utility}"
 TRACK="${STAGE_TRACK:-main}"
@@ -172,25 +182,77 @@ server_identity() {
   fi
 }
 
-# Signal the server to exit for its restart, only while its pid still names the
-# process this update started beside ($SERVER_ID, read by server_identity when the
-# script started). One that could not be read then is not signalled either. Whatever
-# is not signalled leaves the restart pending, as a held one does, so a server still
-# running offers it in Settings rather than waiting on a restart that is not coming.
-# The same two functions are in scripts/update.sh and install.sh, and their
-# PowerShell twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds
-# each pair to the same text and runs all four. Returns 0 when it signalled;
-# otherwise prints why not, and says so when the marker could not be written.
+# Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
+# loopback address, with this update's token), so it leaves through its way out and
+# writes what it holds. The token reaches curl as a config line on its standard
+# input, never as an argument `ps` would show. Prints "asked|" (a 2xx whose JSON says
+# exiting is true, the only answer that counts), "held|<why>" (409: the server holds
+# the restart) or "unasked|<why>" (anything else, a 404 from a server too old to
+# have the route included).
+request_server_exit() {
+  local out rc=0 code
+  if [ -z "${EXIT_TOKEN:-}" ] || [ -z "${STAGE_UPDATE_SERVER_URL:-}" ] || [ -z "${STAGE_UPDATE_EXIT_WAIT_SEC:-}" ]; then
+    echo "unasked|this server gave the update no way to ask it to stop"
+    return 0
+  fi
+  out="$(printf 'header = "X-Stage-Update-Token: %s"\n' "$EXIT_TOKEN" | curl -s -K - -X POST --max-time 10 -w '\n%{http_code}' "$STAGE_UPDATE_SERVER_URL/api/update/exit-for-update" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "unasked|the server did not answer the request to stop (curl exit $rc)"
+    return 0
+  fi
+  code="${out##*$'\n'}"
+  case "$code" in
+    2??)
+      if grep -Eq '"exiting"[[:space:]]*:[[:space:]]*true' <<<"${out%$'\n'*}"; then echo "asked|"; else echo "unasked|the server answered the request to stop without agreeing (HTTP $code)"; fi ;;
+    409) echo "held|restart held: the server would not stop for the update (HTTP 409: a service is under way, or it is not running this update)" ;;
+    404) echo "unasked|the server is too old to be asked to stop (HTTP 404)" ;;
+    *) echo "unasked|the server refused the request to stop (HTTP $code)" ;;
+  esac
+}
+
+# Stop the server for its restart, only while its pid still names the process this
+# update started beside ($SERVER_ID, read by server_identity when the script started).
+# One that could not be read then is not stopped either. It is asked first
+# (request_server_exit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
+# EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit;
+# only one still running then is killed (SIGKILL). One that could not be asked is
+# signalled (SIGTERM), which on Linux and macOS runs the same way out. A restart the
+# server holds (409), and whatever is not stopped, leaves the restart pending, so a
+# server still running offers it in Settings rather than waiting on a restart that is
+# not coming. stop_note, which each script defines, says it is waiting before it does.
+# The same functions are in scripts/update.sh and install.sh, and their PowerShell
+# twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair
+# to the same text and runs all four. Returns 0 when it stopped the server, printing
+# how; otherwise prints why not, and says so when the marker could not be written.
 stop_server() {
-  local pid="${STAGE_UPDATE_SERVER_PID:-}" why
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" why asked start polls
   if [ -z "$SERVER_ID" ]; then
     why="restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled"
   elif [ "$(server_identity)" != "$SERVER_ID" ]; then
     why="not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
-  elif kill "$pid" 2>/dev/null; then
-    return 0
   else
-    why="could not signal the server (pid $pid)"
+    asked="$(request_server_exit)"
+    case "$asked" in
+      "asked|"*)
+        stop_note "asked the server (pid $pid) to stop for the restart; waiting up to $STAGE_UPDATE_EXIT_WAIT_SEC s for it to exit"
+        # Counted in polls, not SECONDS, which ticks in whole seconds and would cut the wait short.
+        start=$SECONDS polls=$((STAGE_UPDATE_EXIT_WAIT_SEC * 5))
+        while kill -0 "$pid" 2>/dev/null && [ "$polls" -gt 0 ]; do sleep 0.2; polls=$((polls - 1)); done
+        if ! kill -0 "$pid" 2>/dev/null; then
+          echo "the server (pid $pid) exited within $((SECONDS - start + 1)) s of being asked to stop"
+          return 0
+        fi
+        kill -9 "$pid" 2>/dev/null
+        echo "the server (pid $pid) was still running $STAGE_UPDATE_EXIT_WAIT_SEC s after it was asked to stop; forced it to stop (SIGKILL), and anything it had not written is lost"
+        return 0 ;;
+      "held|"*) why="${asked#held|}" ;;
+      *)
+        if kill "$pid" 2>/dev/null; then
+          echo "${asked#unasked|}; signalled it to stop (SIGTERM) instead"
+          return 0
+        fi
+        why="${asked#unasked|}; could not signal the server (pid $pid)" ;;
+    esac
   fi
   local pending="the new build is installed and waits for a restart from Settings"
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
@@ -496,10 +558,13 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   write_progress restarting
   write_result true ""
   if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
-    log "signalling server pid ${STAGE_UPDATE_SERVER_PID} to exit for restart"
+    log "stopping server pid ${STAGE_UPDATE_SERVER_PID} for the restart"
     sleep 1  # let the HTTP response that triggered this flush first
-    # [update], so a server that is still running forwards why to /log.
-    STOPPED="$(stop_server)" || echo "[update] $STOPPED"
+    # [update], so a server that is still running forwards it to /log. stop_server's
+    # own note, written while its output is captured, goes out on stderr.
+    stop_note() { echo "[update] $*" >&2; }
+    STOPPED="$(stop_server)" || true
+    [ -z "$STOPPED" ] || echo "[update] $STOPPED"
   else
     log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
   fi

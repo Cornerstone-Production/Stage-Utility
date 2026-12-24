@@ -239,6 +239,31 @@ refuses, `[updater] refused a request to stop the server for an update: <why>`, 
 why is `it did not come from this machine`, `no update is running`, `its token is
 missing, not this update's, or already used`, or `a restart is held (…)`.
 
+The script asks, waits, and only then forces, and says which on `[update]` lines in
+`update.log` and on `/log`:
+
+- `asked the server (pid N) to stop for the restart; waiting up to 22 s for it to exit`,
+  then `the server (pid N) exited within S s of being asked to stop`, or `the server
+  (pid N) was still running 22 s after it was asked to stop; forced it to stop, and
+  anything it had not written is lost` (`forced it to stop (SIGKILL), …` from the
+  shell scripts). The 22 s is the server's own (`EXIT_WAIT_SEC`), handed to the script
+  as `STAGE_UPDATE_EXIT_WAIT_SEC`.
+- A server that could not be asked is stopped at once, without the wait: `<why>;
+  signalled it to stop (SIGTERM) instead` on Linux and macOS, where a signal runs the
+  same way out, and `<why>; forced it to stop at once, and anything it had not written
+  is lost` on Windows, where nothing does. Why is `the server is too old to be asked to
+  stop (HTTP 404)`, `this server gave the update no way to ask it to stop` (an older
+  server, or a script run by hand), `the server did not answer the request to stop (…)`,
+  `the server refused the request to stop (HTTP N)` or `the server answered the request
+  to stop without agreeing (HTTP N)`.
+- A server that holds the restart is not stopped, and the restart is left pending:
+  `restart held: the server would not stop for the update (HTTP 409: …); the new build is
+  installed and waits for a restart from Settings`.
+
+On Linux the success line may be missing: systemd stops the service's whole control
+group once the server exits, the update script with it, so the asking line is the last
+one written.
+
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
 is marked **stalled**: the page leaves "updating", the result says the update stopped
 responding, and `[updater]` says `update STALLED at step <step> … still watching it`.

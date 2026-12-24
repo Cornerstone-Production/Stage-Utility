@@ -123,9 +123,9 @@ describe("TarballStrategy — a download that fails says why, at once", () => {
     return { dir, bin, files };
   }
 
-  function runBash(curlBody: string) {
+  function runBash(curlBody: string, extra: Record<string, string> = {}) {
     const { bin, files } = rig(curlBody);
-    const plan = new TarballStrategy("linux").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result, STAGE_UPDATE_LIVE_LOG: files.live } });
+    const plan = new TarballStrategy("linux").plan({ ...base, env: { STAGE_UPDATE_RESULT: files.result, STAGE_UPDATE_LIVE_LOG: files.live, ...extra } });
     const startedAt = Date.now();
     const r = spawnSync(plan.command, plan.args, {
       env: {
@@ -177,6 +177,18 @@ describe("TarballStrategy — a download that fails says why, at once", () => {
     assert.equal(fs.readFileSync(files.ran, "utf8").trim(), "swap", "the installer did not run, or ran without the env");
     assert.ok(!fs.existsSync(files.result), "a successful download wrote a result of its own");
     assert.deepEqual(fs.readdirSync(files.tmp), [], "the downloaded installer was left behind");
+  });
+
+  // The token the installer asks the server to stop with (exit-for-update.ts) is
+  // for the installer alone: curl, started before it, does not inherit it.
+  it("hands the update's token to the installer and not to curl", () => {
+    const { r, files } = runBash(
+      `printf '%s\\n' "\${STAGE_UPDATE_EXIT_TOKEN:-none}" > "$RAN.curl"; printf '%s\\n' 'echo "\${STAGE_UPDATE_EXIT_TOKEN:-none}" > "$RAN"' > "$out"; exit 0`,
+      { STAGE_UPDATE_EXIT_TOKEN: "FAKE-TOKEN-1" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(`${files.ran}.curl`, "utf8").trim(), "none", "curl inherited the token");
+    assert.equal(fs.readFileSync(files.ran, "utf8").trim(), "FAKE-TOKEN-1", "the installer did not get the token");
   });
 
   it("the installer's own exit status is the run's", () => {
