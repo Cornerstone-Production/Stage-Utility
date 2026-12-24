@@ -411,3 +411,11 @@ describe("carryItemTimeEdits: a superseded duplicate", () => {
     assert.deepEqual(orphaned, [], "the superseded one is not orphaned: its run was carried");
   });
 });
+
+describe("removedCorrections", () => {
+  test("an itemId that is not text is reported as not shown, not as its content", async () => {
+    const { removedCorrections } = await import("./history-item-times.js");
+    const out = removedCorrections([{ itemId: { a: 1 } as unknown as string, sequence: 0, endedAt: END }], []);
+    assert.deepEqual(out, [{ run: "(content not shown)#0", item: "(content not shown)", endedAt: END }]);
+  });
+});

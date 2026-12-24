@@ -239,7 +239,9 @@ export function removedCorrections(
   return edits.map((e) => {
     // A record stored as it came can hold an item that is not an object.
     const title = items.find((i) => isRecord(i) && i.itemId === e.itemId)?.title;
-    const out: RemovedCorrection = { run: `${e.itemId}#${e.sequence}`, item: typeof title === "string" && title ? title : e.itemId };
+    // An itemId that is not text (a record stored as it came) is not shown.
+    const id = typeof e.itemId === "string" ? e.itemId : "(content not shown)";
+    const out: RemovedCorrection = { run: `${id}#${e.sequence}`, item: typeof title === "string" && title ? title : id };
     if (typeof e.startedAt === "string") out.startedAt = e.startedAt;
     if (typeof e.endedAt === "string") out.endedAt = e.endedAt;
     return out;
