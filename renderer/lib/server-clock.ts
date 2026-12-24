@@ -1,5 +1,26 @@
 // server-clock.ts — the one clock every surface in this app renders from.
 //
+// THE INVARIANT. What a display may believe about the server's time, and how
+// fast it must get there:
+//
+//  1. It believes the best recent reading: the paired one with the smallest
+//     round trip, else the largest unpaired one. A reading can arrive late; it
+//     cannot arrive early. So no single reading can put the display AHEAD of the
+//     server by more than half of SERVER_CLOCK_MAX_RTT_MS, the longest round
+//     trip a reading is trusted as paired over. A longer one counts as unpaired.
+//  2. One reading never moves the display back by more than
+//     SERVER_CLOCK_MAX_BACKWARD_MS, and eases it: the display pauses, it does
+//     not reverse.
+//  3. Readings that keep putting the server more than SERVER_CLOCK_STALE_MS
+//     behind the display, arriving over at least SERVER_CLOCK_CONFIRM_MS with
+//     none on time between them, are believed. The display steps back to the
+//     best of them at once. That is the one reversal it makes, and it lands
+//     SERVER_CLOCK_CONFIRM_MS after the first of them (one keepalive, outside a
+//     service), whatever the size of the lead.
+//  4. A reading SERVER_CLOCK_STEP_MS or more ahead of the display lands at once.
+//
+// The rest of this header is why each of those holds.
+//
 // This app has ONE clock: the server's. A wall Pi is the reason — an isolated
 // production LAN runs no NTP, so a display that has been on the wall for a year
 // can be minutes or hours out, and a component reading `Date.now()` reports that
@@ -127,8 +148,40 @@ export const SERVER_CLOCK_MAX_BACKWARD_MS = 1_000;
  * Refusal is suspended when it would leave the pool empty. Otherwise a clock
  * that had latched too high would refuse every sample that disagreed with it and
  * never come down — the lock-out a freshness test invites if it has no escape.
+ *
+ * A refused sample is not forgotten: it is held as a doubt. See
+ * SERVER_CLOCK_CONFIRM_MS.
  */
 export const SERVER_CLOCK_STALE_MS = 5_000;
+
+/**
+ * How long refused samples must keep arriving, with none on time between them,
+ * before the clock believes them and steps back.
+ *
+ * A late frame and a display that is ahead look the same in one sample. They
+ * differ over time: a late frame is followed by an on-time one, which clears
+ * the doubt, and a stream held and released in a batch arrives in one instant,
+ * which spans nothing. A display that is ahead is contradicted by every reading
+ * for as long as it stays ahead. Waiting out the window instead (and then
+ * creeping back a clamp at a time) left a display that had got 17 s ahead
+ * reading 17 s ahead for minutes, refusing every reading that said so.
+ *
+ * Equal to SERVER_CLOCK_STALE_MS: the contradiction has to outlast the most
+ * delivery delay the clock tolerates without question.
+ */
+export const SERVER_CLOCK_CONFIRM_MS = SERVER_CLOCK_STALE_MS;
+
+/**
+ * The longest round trip a reading is trusted as paired over.
+ *
+ * A paired reading adds half its round trip back on trust, so its error is up to
+ * half the round trip either way. A request that sat in the browser's queue for
+ * 34 s before it was sent, answered at once, would put the clock 17 s fast and,
+ * as the only paired reading, win outright. Beyond this its stamp is still a
+ * true lower bound on the server's time, so it is pooled as an unpaired reading.
+ * Twice SERVER_CLOCK_STEP_MS keeps the unmeasured half under a step.
+ */
+export const SERVER_CLOCK_MAX_RTT_MS = 2 * SERVER_CLOCK_STEP_MS;
 
 /**
  * How far apart two unpaired samples must arrive before they can sync a clock
@@ -176,7 +229,8 @@ export type ServerClockAction =
   /** Not a number, so not a reading. */
   | "ignored"
   /** Stamped further behind the clock's own reading than a delivery could
-   *  plausibly account for — pooling it would drag the clock backwards. */
+   *  plausibly account for — pooling it would drag the clock backwards. Held as
+   *  a doubt until SERVER_CLOCK_CONFIRM_MS of them confirm it. */
   | "stale"
   /** Pooled, but the clock has never been set and this is the only unpaired
    *  sample, or the only ones are from a single burst. Nothing to corroborate a
@@ -240,6 +294,12 @@ export class ServerClock {
    */
   private readonly paired: Sample[] = [];
   private readonly unpaired: Sample[] = [];
+  /** Readings refused as stale since the last one on time, oldest first. See
+   *  SERVER_CLOCK_CONFIRM_MS. */
+  private readonly doubts: Sample[] = [];
+  /** Whether the current run of doubts has been said on /log: once until the
+   *  next step, so a panel whose stream arrives in batches says it once. */
+  private doubtSaid = false;
   /** Where the clock is heading. null until the first usable reading. */
   private targetOffsetMs: number | null = null;
   private slewFromMs = 0;
@@ -287,23 +347,32 @@ export class ServerClock {
   observe(serverMs: number, rttMs?: number): ServerClockAction {
     if (!Number.isFinite(serverMs)) return "ignored";
     const at = this.src.mono();
-    const isPaired = rttMs != null && Number.isFinite(rttMs) && rttMs >= 0;
+    // A round trip too long to trust is not a pairing: see SERVER_CLOCK_MAX_RTT_MS.
+    const isPaired = rttMs != null && rttMs >= 0 && rttMs <= SERVER_CLOCK_MAX_RTT_MS;
     this.dropOld(this.paired, at);
     this.dropOld(this.unpaired, at);
+    this.dropOld(this.doubts, at);
+    const sample: Sample = isPaired
+      ? { offsetMs: serverMs + rttMs / 2 - at, atMs: at, rttMs }
+      : { offsetMs: serverMs - at, atMs: at, rttMs: Number.POSITIVE_INFINITY };
 
-    // Refuse an unpaired sample stamped further behind our own reading than a
-    // delivery could account for — unless refusing it would leave nothing, in
-    // which case it is the only evidence there is and the backward clamp in
-    // retarget() is what keeps it from being believed all at once.
-    if (!isPaired && this.targetOffsetMs !== null) {
-      const reading = at + this.offsetAt(at)!;
-      const behind = reading - serverMs;
+    // Refuse a sample that puts the server further behind our own reading than a
+    // delivery could account for, and hold it as a doubt — unless refusing it
+    // would leave nothing, in which case it is the only evidence there is and
+    // the backward clamp in retarget() is what keeps it from being believed all
+    // at once. Taken that way it still contradicts the clock, so it starts the
+    // doubts; on time, it clears them, since whatever was doubted was late.
+    let stale = false;
+    if (this.targetOffsetMs !== null) {
+      const behind = this.offsetAt(at)! - sample.offsetMs;
+      stale = behind > SERVER_CLOCK_STALE_MS;
       const havePooled = this.paired.length > 0 || this.unpaired.length > 0;
-      if (behind > SERVER_CLOCK_STALE_MS && havePooled) return "stale";
+      if (stale && havePooled) return this.doubt(sample, behind);
     }
 
-    if (isPaired) this.paired.push({ offsetMs: serverMs + rttMs / 2 - at, atMs: at, rttMs });
-    else this.unpaired.push({ offsetMs: serverMs - at, atMs: at, rttMs: Number.POSITIVE_INFINITY });
+    if (stale) this.doubts.push(sample);
+    else this.doubts.length = 0;
+    (isPaired ? this.paired : this.unpaired).push(sample);
 
     // A clock that has never been set will not take a lone unpaired reading: see
     // SERVER_CLOCK_MIN_SPREAD_MS. Pooled first, so the sample that arrives next
@@ -343,6 +412,8 @@ export class ServerClock {
     // clock that never tells it anything again.
     this.paired.length = 0;
     this.unpaired.length = 0;
+    this.doubts.length = 0;
+    this.doubtSaid = false;
     this.targetOffsetMs = null;
     this.slewing = false;
     this.clamping = false;
@@ -367,12 +438,50 @@ export class ServerClock {
     return last - first >= SERVER_CLOCK_MIN_SPREAD_MS;
   }
 
+  /**
+   * Hold a refused sample, and step back to the doubts once they have kept
+   * arriving for SERVER_CLOCK_CONFIRM_MS: they replace both pools, since every
+   * sample in those is one they contradict.
+   */
+  private doubt(sample: Sample, behind: number): ServerClockAction {
+    this.doubts.push(sample);
+    const spanMs = sample.atMs - this.doubts[0].atMs;
+    if (spanMs < SERVER_CLOCK_CONFIRM_MS) {
+      if (!this.doubtSaid) {
+        this.doubtSaid = true;
+        this.src.log(
+          `a reading puts the server ${describeOffset(-behind)} of this display; ` +
+            `set aside until readings over ${SERVER_CLOCK_CONFIRM_MS / 1000}s agree`,
+        );
+      }
+      return "stale";
+    }
+    const count = this.doubts.length;
+    this.paired.length = 0;
+    this.unpaired.length = 0;
+    for (const s of this.doubts) (Number.isFinite(s.rttMs) ? this.paired : this.unpaired).push(s);
+    this.doubts.length = 0;
+    const best = this.paired.length > 0 ? bestPaired(this.paired) : bestUnpaired(this.unpaired);
+    const diff = best - this.offsetAt(sample.atMs)!;
+    this.targetOffsetMs = best;
+    this.slewing = false;
+    this.clamping = false;
+    this.doubtSaid = false;
+    this.src.log(
+      `stepped back to follow the server: ${count} readings over ${(spanMs / 1000).toFixed(1)}s ` +
+        `put it ${describeOffset(diff)} of this display`,
+    );
+    this.announceStep();
+    return "step";
+  }
+
   private retarget(target: number, at: number): ServerClockAction {
     const current = this.offsetAt(at);
     if (current === null) {
       // First reading on this page. Nothing to ease from.
       this.targetOffsetMs = target;
       this.slewing = false;
+      this.doubtSaid = false;
       const hostErrMs = this.src.wall() - (at + target);
       if (Math.abs(hostErrMs) >= SERVER_CLOCK_STEP_MS) {
         this.src.log(`this browser's clock is ${describeOffset(hostErrMs)} — showing server time instead`);
@@ -388,6 +497,7 @@ export class ServerClock {
       this.targetOffsetMs = target;
       this.slewing = false;
       this.clamping = false;
+      this.doubtSaid = false;
       this.src.log(`stepped ${describeOffset(diff)} to follow the server`);
       this.announceStep();
       return "step";

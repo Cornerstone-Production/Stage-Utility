@@ -18,6 +18,7 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
 import {
+  SERVER_CLOCK_CONFIRM_MS,
   SERVER_CLOCK_MAX_BACKWARD_MS,
   SERVER_CLOCK_SLEW_MS,
   SERVER_CLOCK_STALE_MS,
@@ -437,5 +438,117 @@ describe("ServerClock — slew and step", () => {
     w.deliverPaired(0);
     assert.equal(w.logs.length, 1);
     assert.match(w.logs[0], /7h 2m fast/);
+  });
+});
+
+describe("ServerClock — a display that is ahead of the server", () => {
+  // Production logged a display 17.0 s ahead of its server, then 9.3, 4.9 and
+  // 1.6 s as it crept back: a stale reading is refused while the pool holds
+  // anything, so a large lead only came down a clamp each time the window
+  // emptied, about a second every 30 s. Every countdown on it read 17 s short.
+
+  /** A clock synced on true time, then 17.0 s ahead because the server's clock
+   *  is now 17 s behind where it was: the same thing, seen from the display. */
+  const ahead17 = (): World => {
+    const w = new World();
+    w.syncUnpaired();
+    w.serverMs -= 17_000;
+    return w;
+  };
+
+  test("THE GUARD: 17.0 s ahead, a reading a second puts it right within the confirm time, in one step", () => {
+    const w = ahead17();
+    const steps: number[] = [];
+    let last = w.clock.now();
+    // 40 s of one on-time reading a second: past the 30 s window, so a lead the
+    // old window-then-clamp path would have taken back is still caught out.
+    for (let i = 1; i <= 40; i++) {
+      w.advance(1000);
+      w.deliver(0);
+      const next = w.clock.now();
+      if (next < last) steps.push(next - last);
+      last = next;
+      if (i === SERVER_CLOCK_CONFIRM_MS / 1000 + 1) {
+        assert.ok(Math.abs(w.errorMs()) <= 50, `${i} s of readings in, the display is still ${w.errorMs()}ms ahead`);
+      }
+    }
+    assert.ok(Math.abs(w.errorMs()) <= 50, `the display ended ${w.errorMs()}ms out`);
+    assert.equal(steps.length, 1, `the display went back ${steps.length} times (${steps}); one step is the rule`);
+    assert.ok(Math.abs(steps[0] + 17_000 - 1000) <= 50, `the one step back should be the lead less a tick, was ${steps[0]}ms`);
+    assert.equal(w.logs.filter((l) => /stepped back to follow the server: 6 readings over 5\.0s put it 17\.0s slow of this display/.test(l)).length, 1, JSON.stringify(w.logs));
+  });
+
+  test("outside a service, one keepalive is enough", () => {
+    const w = ahead17();
+    for (let i = 0; i < 2; i++) {
+      w.advance(15_000);
+      w.deliver(0);
+    }
+    assert.ok(Math.abs(w.errorMs()) <= 50, `two keepalives in, the display is still ${w.errorMs()}ms ahead`);
+  });
+
+  test("a lead first seen with the pool empty is still corrected on the next keepalive", () => {
+    // Outside a service the pool can age out between readings. The reading
+    // taken through that escape is a contradiction too, so it starts the doubt:
+    // seen in a browser, the page otherwise waited a third keepalive, 30 s more.
+    const w = new World();
+    w.syncUnpaired();
+    w.advance(SERVER_CLOCK_WINDOW_MS + 1000);
+    w.serverMs -= 17_000;
+    w.deliver(0);
+    w.advance(15_000);
+    w.deliver(0);
+    assert.ok(Math.abs(w.errorMs()) <= 50, `two keepalives in, the display is still ${w.errorMs()}ms ahead`);
+  });
+
+  test("one late reading on a clock that is right does not move it, however long after", () => {
+    const w = new World();
+    w.syncUnpaired();
+    let last = w.clock.now();
+    w.advance(1000);
+    w.clock.observe(w.serverMs - 17_000); // one frame held for 17 s
+    assert.ok(Math.abs(w.errorMs()) <= 50, `one late reading moved the clock ${w.errorMs()}ms`);
+    for (let i = 0; i < 40; i++) {
+      w.advance(1000);
+      w.deliver(0);
+      const next = w.clock.now();
+      assert.ok(next - last >= 990, `the display stalled or went back after one late reading: ${next - last}ms in a second or two`);
+      assert.ok(Math.abs(w.errorMs()) <= 50, `one late reading moved the clock ${w.errorMs()}ms`);
+      last = next;
+    }
+  });
+
+  test("late readings with one on time between them are not confirmation", () => {
+    const w = new World();
+    w.syncUnpaired();
+    // A reading a second, two in three of them stamped 17 s before they land.
+    for (let i = 0; i < 40; i++) {
+      w.advance(1000);
+      w.clock.observe(i % 3 === 2 ? w.serverMs : w.serverMs - 17_000);
+      assert.ok(Math.abs(w.errorMs()) <= 50, `${i + 1} s in, a stream late but for one frame in three moved the clock ${w.errorMs()}ms`);
+    }
+  });
+
+  test("a minute of frames released in one instant is not confirmation", () => {
+    // The fallback browser on a panel not on ?transport=poll holds the stream
+    // and lets a minute of it go at once. However many there are, they arrive
+    // together, so they span nothing.
+    const w = new World();
+    w.syncUnpaired();
+    w.advance(1000);
+    w.deliver(0);
+    for (let late = 60_000; late > SERVER_CLOCK_STALE_MS; late -= 1000) w.clock.observe(w.serverMs - late);
+    assert.ok(Math.abs(w.errorMs()) <= 50, `a batch released at once moved the clock ${w.errorMs()}ms`);
+  });
+
+  test("one stalled request cannot put the display ahead", () => {
+    // A request that waited 34 s in the browser before it was sent, answered at
+    // once, adds 17 s on trust as a pairing. Past SERVER_CLOCK_MAX_RTT_MS it is
+    // read as what it is: a stamp the server made no later than it arrived.
+    const w = new World();
+    w.syncUnpaired();
+    w.advance(1000);
+    w.deliverPairedAsymmetric(34_000, 0);
+    assert.ok(w.errorMs() <= 50, `one stalled reply put the display ${w.errorMs()}ms ahead`);
   });
 });

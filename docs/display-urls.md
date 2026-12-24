@@ -191,6 +191,16 @@ channel was last broadcast with. Until the second frame arrives — at most one
 15-second keepalive — the page shows the machine's own clock. On a machine with
 no NTP that is visible, and `?transport=poll` is the answer.
 
+On either transport, once set, the page's clock follows the server's and never
+runs backwards for one reading: a small correction is eased in, and a frame that
+arrives more than five seconds late is set aside. If the readings keep putting
+the server more than five seconds behind the page for five seconds, with none on
+time between them, the page believes them and steps back once, so a page that
+got ahead is right again within one keepalive. `/log` says both, once each:
+`[clock] a reading puts the server 17.0s slow of this display; set aside …` and
+`[clock] stepped back to follow the server: …`. A reply whose round trip took
+more than two seconds is not trusted to set the clock forward.
+
 The cost is one HTTP request per client every two seconds — about 43,000 a day
 against a stream's one connection — plus up to two seconds of latency on every
 update. A held stream is cheaper and immediate, so this is opt-in per URL and
