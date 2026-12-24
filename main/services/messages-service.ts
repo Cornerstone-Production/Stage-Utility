@@ -203,6 +203,15 @@ export function groupNames(ids: readonly string[], groups: readonly MessageGroup
   return ids.map((id) => (id === EVERYONE ? "Everyone" : names.get(id) ?? id)).join(", ");
 }
 
+/**
+ * The group ids a screen may hold: the config's groups, and those messaging.json
+ * keeps aside (an entry it cannot read is still the operator's group, read again
+ * once fixed). Only an id in neither is unknown and comes off the screens.
+ */
+function knownGroupIds(): Set<string> {
+  return new Set([...messagingStore.get().groups.map((g) => g.id), ...messagingStore.keptGroupIds()]);
+}
+
 export class MessagesService {
   private messages: StageMessage[] = [];
   private lastClearedDate: string | null = null;
@@ -282,8 +291,7 @@ export class MessagesService {
       await this.takeUnknownGroupsOffScreens([]);
       return;
     }
-    const known = new Set(messagingStore.get().groups.map((g) => g.id));
-    const held = stageController.unknownOutputGroups(known);
+    const held = stageController.unknownOutputGroups(knownGroupIds());
     // Nothing to protect, so nothing to say: a new install, or screens in no group.
     if (held.size === 0) return;
     console.warn(
@@ -481,8 +489,7 @@ export class MessagesService {
    * nobody deleted through here, and its line says so.
    */
   private async takeUnknownGroupsOffScreens(deleted: readonly MessageGroup[]): Promise<void> {
-    const known = new Set(messagingStore.get().groups.map((g) => g.id));
-    const stripped = await stageController.stripUnknownOutputGroups(known);
+    const stripped = await stageController.stripUnknownOutputGroups(knownGroupIds());
     const names = new Map(deleted.map((g) => [g.id, g.name]));
     for (const g of deleted) {
       console.log(`[messages] group "${scrub(g.name)}" deleted; removed from ${scrub(stripped.get(g.id) ?? 0)} screen(s)`);

@@ -6,8 +6,10 @@
 import { cutText, isRecord } from "../types/is-record.js";
 import { withoutCredentials } from "./video/redact-url.js";
 
-/** Why an entry is one no reader can use, or null when it reads. */
-export type EntryProblem = (entry: unknown) => string | null;
+/** Why an entry is one no reader can use, or null when it reads. `at` and
+ *  `list` are for a store whose rules read an entry against the entries before
+ *  it (messaging.json: a name already taken, a list already full). */
+export type EntryProblem = (entry: unknown, at: number, list: readonly unknown[]) => string | null;
 
 /** The first test of most stores' EntryProblem: an entry is an object with a
  *  text id, else "not an object" or "no id". */
@@ -25,7 +27,7 @@ export interface KeptEntry {
 /** The entries of `list` that `problem` refuses, with their places. */
 export function unreadIn(list: readonly unknown[], problem: EntryProblem): KeptEntry[] {
   return list.flatMap((entry, at) => {
-    const why = problem(entry);
+    const why = problem(entry, at, list);
     return why === null ? [] : [{ at, entry, why }];
   });
 }
