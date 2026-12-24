@@ -11,7 +11,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
@@ -20,10 +20,13 @@ const { render, screen, cleanup, fireEvent } = await import("@testing-library/re
 const React = await import("react");
 const { HistoryMilestonesPanel } = await import("./history-milestones-panel.js");
 const { MAX_LABEL_LENGTH } = await import("@main/services/history-milestone-limits");
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+afterEach(async () => {
+  cleanup();
+  await resetClientCaches();
+});
 
 const SAVED = [{ id: "m1", date: "2026-09-20", label: "Moved to two services", serviceTypeId: null }];
 
@@ -49,7 +52,7 @@ function stubFetch(listFails: boolean, typesFail = false) {
 }
 
 async function mount(): Promise<void> {
-  render(React.createElement(TooltipProvider, null, React.createElement(HistoryMilestonesPanel)));
+  render(React.createElement(TooltipProvider, null, React.createElement(ConfirmHost, null), React.createElement(HistoryMilestonesPanel)));
   await settle();
   await settle();
 }
@@ -137,6 +140,62 @@ test("the label field carries the server's length cap", async () => {
       (screen.getByLabelText("Milestone label") as HTMLInputElement).maxLength,
       MAX_LABEL_LENGTH,
     );
+  } finally {
+    f.restore();
+  }
+});
+
+test("a save posts the date, the trimmed label and the chosen type to the milestones route", async () => {
+  const posts: unknown[] = [];
+  const f = stubFetchWithLog((url, init) => {
+    if (url === "/api/history/milestones") {
+      if (init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        return ok(SAVED);
+      }
+      return ok([]);
+    }
+    return ok([]);
+  });
+  try {
+    await mount();
+    fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+    fireEvent.change(screen.getByLabelText("Milestone label"), { target: { value: "  Moved to two services  " } });
+    fireEvent.click(screen.getByRole("button", { name: /Add/ }));
+    await settle();
+    await settle();
+    assert.deepEqual(posts, [{ date: "2026-09-20", label: "Moved to two services", serviceTypeId: null }]);
+    assert.equal((screen.getByLabelText("Milestone label") as HTMLInputElement).value, "", "the form clears after a save");
+  } finally {
+    f.restore();
+  }
+});
+
+test("Delete asks first, then sends DELETE for that id and shows the list it answers with", async () => {
+  const calls: string[] = [];
+  const f = stubFetchWithLog((url, init) => {
+    if (url.startsWith("/api/history/milestones")) {
+      if (init?.method === "DELETE") {
+        calls.push(`${init.method} ${url}`);
+        return ok([]);
+      }
+      return ok(SAVED);
+    }
+    return ok([]);
+  });
+  try {
+    await mount();
+    assert.equal(!!screen.queryByText("Moved to two services"), true);
+    fireEvent.click(screen.getByLabelText("Delete milestone Moved to two services"));
+    await settle();
+    assert.deepEqual(calls, [], "deleted before it asked");
+    const buttons = screen.getAllByRole("button", { name: "Delete" });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await settle();
+    await settle();
+    assert.deepEqual(calls, ["DELETE /api/history/milestones/m1"]);
+    assert.equal(!!screen.queryByText("Moved to two services"), false);
+    assert.equal(!!screen.queryByText(/No milestones yet/i), true);
   } finally {
     f.restore();
   }
