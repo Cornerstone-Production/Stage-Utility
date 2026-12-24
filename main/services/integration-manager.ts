@@ -1034,8 +1034,7 @@ class IntegrationManager {
         }
         // Test by listing service types — minimal request.
         const msg = `Connected — found ${await pcoServicesApi.checkCredentials(appId, secret)} service type(s)`;
-        this.setConnectionState("planning-center", "connected", msg);
-        this.broadcastStates();
+        this.recordTest("planning-center", "connected", msg);
         return { ok: true, message: msg };
       }
 
@@ -1215,8 +1214,7 @@ class IntegrationManager {
       // relay status itself changes, so a row wrongly set here could stay
       // wrong for hours. Test still answers the caller with the failure; it
       // just never touches the row for id === "video".
-      if (id !== "video") this.setConnectionState(id, "error", msg);
-      this.broadcastStates();
+      if (id !== "video") this.recordTest(id, "error", msg);
       return { ok: false, message: msg };
     }
   }
@@ -1225,9 +1223,26 @@ class IntegrationManager {
 
   /** Put a Test's answer on the integration's row, and hand it back to the caller. */
   private reportTest<T extends { ok: boolean; message?: string }>(id: string, result: T): T {
-    this.setConnectionState(id, result.ok ? "connected" : "error", result.message ?? null);
-    this.broadcastStates();
+    this.recordTest(id, result.ok ? "connected" : "error", result.message ?? null);
     return result;
+  }
+
+  /**
+   * A Test is a one-shot question: its answer always goes back to the caller, and
+   * goes on the row only while the integration is switched on. Switched off,
+   * nothing is running, so a row that read "Connected" (and counted toward the
+   * connected total) would describe a link nobody holds. Read at the moment of the
+   * answer, not at the start of the Test: the switch may move while it is out.
+   */
+  private recordTest(id: string, connection: IntegrationState["connection"], message: string | null): void {
+    if (!this.states.get(id)?.enabled) {
+      console.log(
+        `[integration-manager] test ${scrub(id)} ${connection === "connected" ? "passed" : "failed"}; the row is left as it was because the integration is switched off`,
+      );
+      return;
+    }
+    this.setConnectionState(id, connection, message);
+    this.broadcastStates();
   }
 
   private setConnectionState(
