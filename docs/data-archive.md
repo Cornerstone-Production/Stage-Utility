@@ -278,6 +278,17 @@ archive sample that is not a reading is left out. The import logs an
 `[archive]` line for each of these. Records imported before this alignment
 existed are left as they are.
 
+An item time correction comes across with its run. The archive's correction of
+a run this machine also recorded is kept when this machine has none, by the
+rule History's **Merge** uses (see
+[Editing a recording in History](#editing-a-recording-in-history)); when both
+have one, the same times are kept once and different ones keep this machine's.
+In any mode, every record the import writes keeps only the corrections the edit
+route would take on it, and is checked again once the import has closed a
+record that arrived open. It names each correction it left out, item and times,
+in its result and on an `[archive]` line, the archive's apart from this
+machine's own; the rest of the service is written as it would have been.
+
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines
 watching one service overlap almost entirely. The raw samples are merged, so the
@@ -397,12 +408,40 @@ an archive, and it treats the raw layer differently in each direction:
   nothing reads them for a service with no record. Removing an operator's raw
   samples is a bigger decision than "delete this recording" asks for; the
   directory is named `YYYY-MM-DD_serviceKey` if you want to remove it by hand.
+- **No correction is stored that Edit times would refuse.** The edit itself
+  refuses one that ends before it starts or falls outside the recording's
+  window; a merge, an import in any mode and Rebuild from raw leave such a
+  correction out of what they write and name it, item and times. The one
+  write that keeps a record's corrections unchecked is a merge that only moves
+  the source's record onto the target, which changes neither its items nor its
+  window. Two writes at start-up do not check either: closing a record a crash left
+  open, at the last moment its own stamps or a people count show, and the
+  once-per-install repair of a record an older version closed. Either can end
+  a run or the record before a correction made on it, which then stays stored.
 - **Correcting one item's times never touches the raw rows.** An item's start
   and end are an observation the raw `events.csv` also holds, so a correction is
   stored beside the items as an overlay (`itemTimeEdits`) and applied on every
   read. Rebuilding the record from `events.csv` re-derives the raw run and the
   correction goes straight back on top, so a rebuild cannot undo an edit. Reset
   removes the overlay and the row reads what the recorder saw.
+- **Merging two recordings keeps a correction only one of them has.** Where
+  both recorded the same run of an item (its nth run in each), the merge keeps
+  the target's run. A correction the source made to it moves onto the target's
+  run when the two runs are the same moment (their recorded spans overlap; a
+  run left open ends where its record ends) and the edit could be typed on the
+  merged record: the run still ends after it starts, inside the merged window
+  (the target's start to the later end). When both corrected that run, the same
+  times are kept once, and different ones keep the target's. A correction of
+  the source's the merge does not apply (its run is gone, it does not fit the
+  run it would land on, or the target has its own) is named on a `[history]`
+  line, and after the merge History says how many. The same check runs on
+  every correction the merged record would hold, the target's own included:
+  one that names no run in it, or that no longer fits once the merge closes or
+  moves its window (an open target ends where the source ended), is removed,
+  logged, and counted after the merge as this service's. Enter it again in
+  **Edit times** if it still applies: the `[history]` line names each one the
+  merge did not keep, its item and the times it set (the first five, then how
+  many more), and the merge's reply carries every one.
 - **A corrected item does not move its neighbours.** Shortening an item leaves a
   gap before the next one, and the table shows the gap. Closing it would invent
   timings for items nobody asked about.
@@ -457,14 +496,21 @@ refused, as is one whose service is still recording.
 What survives: the recording's identity and window, the pacing reset, the
 per-item include/exclude overrides, and the per-item time corrections — those
 are an overlay over the rebuilt run rather than a change to it, so the rebuild
-re-derives the raw timings and the correction goes straight back on top.
+re-derives the raw timings and the correction goes straight back on top. A
+correction the rebuilt run no longer takes is left out: a raw row is stamped
+when the sound-level recorder saw the change, which can be after Planning
+Center's go-live the recording started the item at, so a correction ending
+within those seconds would end before its rebuilt run starts. The rebuild
+names each one it left out, item and times, on a `[history]` line and in its
+reply, and History says how many.
 
 A correction follows its RUN, not its row number. The rebuild pairs the nth run
 of an item to the nth run, the same way it carries the recorder's own
 include/exclude observation, so a rebuild that finds items the stored record
 never had moves every correction along with the run it was made about rather
 than leaving it on whichever row inherited its number. A correction whose run the
-rebuild no longer produces at all is dropped, and the [history] log names it.
+rebuild no longer produces at all is left out, and named with its item and times
+on the rebuild's `[history]` line and in its reply, with the rest it left out.
 
 Rows written before the item id and planned length were archived carry only a
 title. Those are matched to the stored record by title; a title the record never
