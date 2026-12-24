@@ -50,6 +50,10 @@ assert.ok(
 fs.mkdirSync(path.join(ROOT, ".git"), { recursive: true });
 fs.mkdirSync(path.join(ROOT, "scripts"), { recursive: true });
 fs.writeFileSync(path.join(ROOT, "package.json"), "{}");
+// What a packaged install's folder says it holds (the release tarball and the keg ship
+// it): read by the packaged cells as their install record, as a checkout reads
+// build/.built-rev. The release every cell runs.
+fs.writeFileSync(path.join(ROOT, "VERSION"), "1.10.0-beta.30\n");
 for (const script of ["update.sh", "update.ps1"]) fs.writeFileSync(path.join(ROOT, "scripts", script), "");
 process.env.STAGE_UTILITY_ROOT = ROOT;
 
@@ -1130,14 +1134,18 @@ describe("a checkout after an update that failed", () => {
     assert.equal(u.getStatus().failedUpdate, undefined);
   });
 
-  it("names no release on a packaged install, whose updates are retried as before", async (t: TestContext) => {
+  // A packaged install records the release it tries as a checkout does, so its failure
+  // is named and the schedule does not apply it again (updater-fail-closed.test.ts has a
+  // row per packaged kind and state).
+  it("names the release on a packaged install, and the schedule does not retry it", async (t: TestContext) => {
     captureConsole(t, "log", "warn");
     declare("tarball");
     const u = updaterFor(false, { onSpawn: script });
     await u.checkForUpdate();
     await u.applyUpdate();
     await until(() => u.getStatus().phase === "idle", "the poller to read the failed result", 5000);
-    assert.equal(u.getStatus().failedUpdate, undefined);
+    assert.equal(u.getStatus().failedUpdate?.tag, NEW);
+    assert.deepEqual(u.getStatus().autoApplyBlocked, { why: "failed", tag: NEW });
     assert.equal(u.getStatus().lastResult?.ok, false);
   });
 });

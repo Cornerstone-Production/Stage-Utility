@@ -30,7 +30,6 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
-import { refusingLaunchctl } from "../main/services/fixtures/launchctl-stub.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
@@ -86,6 +85,18 @@ function stubBin(dir: string): string {
     { mode: 0o755 },
   );
   return bin;
+}
+
+/** Fakes for launchctl, brew, systemctl and sudo that refuse whatever they are asked. */
+function refusingBin(): string {
+  const dir = path.join(SCRATCH, "refusing");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const tool of ["launchctl", "brew", "systemctl", "sudo"]) {
+      fs.writeFileSync(path.join(dir, tool), `#!/bin/sh\necho "refusing fake ${tool}: an update script under test reached it" >&2\nexit 97\n`, { mode: 0o755 });
+    }
+  }
+  return dir;
 }
 
 /** A stand-in for GitHub's release downloads, as a module node loads before the script:
@@ -375,6 +386,10 @@ interface Case {
   /** This npm call fails on the first run, which must then fail; the second run, with npm
    *  working again and nothing new on origin, is the one returned. */
   failOnce?: "ci --include=dev" | "run build";
+  /** `npm run build` fails on the one run, as a broken build does. */
+  buildFails?: boolean;
+  /** Origin is gone when the run fetches, as an offline box finds it: the fetch fails. */
+  originGone?: boolean;
   /** After the failed run, origin reverts the update, so the retry lands on a third commit
    *  whose files are the first's again: what is on disk is still not what the record names. */
   revertAfterFailure?: boolean;
@@ -454,7 +469,7 @@ interface Release {
 function runUpdate(
   script: "update.sh" | "update.ps1",
   given: Case,
-): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; readme: string; serverPid: number; restartPending: boolean } {
+): { calls: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean } {
   const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
   const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
   const origin = path.join(dir, "origin.git");
@@ -560,7 +575,9 @@ function runUpdate(
   const server = !c.restart ? undefined : "start" in c.restart ? c.restart.start(repo) : { url: c.restart.url, serverPid: c.restart.serverPid ?? standInServer() };
   const env = {
     ...process.env,
-    PATH: `${bin}${path.delimiter}${refusingLaunchctl()}${path.delimiter}${process.env.PATH}`,
+    // The stand-in npm first, then fakes that refuse anything a service manager or brew would
+    // do, so no run can reach the machine's own.
+    PATH: [bin, refusingBin(), process.env.PATH].join(path.delimiter),
     NODE_OPTIONS: `--import=${pathToFileURL(stubFetch(dir)).href}`,
     STAGE_UPDATE_REPO: repo,
     STAGE_UPDATE_BRANCH: "main",
@@ -587,15 +604,17 @@ function runUpdate(
     git(repo, "commit", "-q", "-m", "Trust the new release signing key", "scripts/kiosk/release-signing.pub.pem");
   }
   const calls = path.join(dir, "npm-calls");
+  let status: number | null = null;
   const runOnce = (fails: boolean) => {
     const run =
       script === "update.sh"
         ? spawnSync("bash", [path.join(SCRIPTS, "update.sh")], { env, encoding: "utf8" })
         : spawnSync("pwsh", ["-NoProfile", "-File", path.join(SCRIPTS, "update.ps1")], { env, encoding: "utf8" });
     const log = fs.existsSync(path.join(dir, "live.log")) ? fs.readFileSync(path.join(dir, "live.log"), "utf8") : "";
+    status = run.status;
     if (fails) assert.notEqual(run.status, 0, `${script} must fail: ${log}`);
     else assert.equal(run.status, 0, `${script}: ${run.stdout}${run.stderr}\n${log}`);
-    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string; unchanged?: boolean };
+    const result = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8")) as { ok: boolean; log: string; unchanged?: boolean; untried?: boolean };
     assert.equal(result.ok, !fails, log);
     return result;
   };
@@ -611,6 +630,8 @@ function runUpdate(
     }
     if (c.resignAfterFailure && c.tag) fs.writeFileSync(path.join(dir, "assets", c.tag.name, "release-commit.txt.sig"), OTHER_KEY.sign(manifest));
   }
+  if (c.buildFails) fs.writeFileSync(path.join(dir, "npm-fails"), "run build\n");
+  if (c.originGone) fs.renameSync(origin, `${origin}.gone`);
   const result = runOnce(c.fails === true);
   const serverPid = Number((env as Record<string, string | undefined>).STAGE_UPDATE_SERVER_PID ?? 0);
   const marker = path.join(repo, "build/servicecue.failed");
@@ -632,6 +653,8 @@ function runUpdate(
     second,
     log: result.log,
     unchanged: result.unchanged === true,
+    untried: result.untried === true,
+    status,
     readme: fs.readFileSync(path.join(repo, "README.md"), "utf8"),
   };
 }
@@ -1094,6 +1117,22 @@ for (const [script, available] of SCRIPT_LIST) {
       }
     });
 
+    // A run that changed nothing because it could not read is untried: the app tries the
+    // release again at its next scheduled time. One that failed after it moved is not.
+    test("a fetch that fails changes nothing and says the release was not tried (untried), exit status 1 as before", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], originGone: true, fails: true });
+      assert.equal(r.untried, true, r.log);
+      assert.equal(r.status, 1);
+      assert.equal(r.head, r.before, "the checkout moved");
+      assert.deepEqual(r.calls, []);
+    });
+
+    test("a build that fails is a real failure, not untried", () => {
+      const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], buildFails: true, fails: true });
+      assert.equal(r.untried, false, r.log);
+      assert.equal(r.head, r.second);
+    });
+
     test("with no release tag, a track that has never released follows its tip only with the override, and says it is unverified", () => {
       for (const installed of [INSTALLED, TIP_INSTALL]) {
         refused({ changes: ["renderer/app/x.tsx"], tip: true, installed }, /\[update\] no release tag was given - refusing to follow the tip of main unverified/);
@@ -1449,7 +1488,7 @@ esac
         { mode: 0o755 },
       );
       // A launchctl the installer reached would be refused, never the real one.
-      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: `${bin}${path.delimiter}${refusingLaunchctl()}${path.delimiter}${process.env.PATH}` }, encoding: "utf8" });
+      run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: [bin, refusingBin(), process.env.PATH].join(path.delimiter) }, encoding: "utf8" });
     } else {
       const source = fs.readFileSync(path.join(ROOT, "install.ps1"), "utf8");
       const admin = /\$isAdmin = \(\[Security\.Principal\.WindowsPrincipal\][\s\S]*?\.IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)/g;

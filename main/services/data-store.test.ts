@@ -168,6 +168,29 @@ describe("DataStore", () => {
     );
   });
 
+  // The one reader of the name the store sets a corrupt copy aside under: what a store
+  // moved aside is what it lists, and nothing of another store's (a name it is a prefix of).
+  test("setAsideCopies lists the copies a store set aside, sorted, and no other store's", async () => {
+    const { store, file } = freshStore();
+    const name = path.basename(file);
+    const { setAsideCopies } = await import("./data-store.js");
+    assert.deepEqual(await setAsideCopies(name), []);
+    await fs.writeFile(file, "{not json", "utf8");
+    const real = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(await store.load(), DEFAULTS);
+    } finally {
+      console.error = real;
+    }
+    await fs.writeFile(path.join(DATA_DIR, `${name}.corrupt-1`), "{", "utf8");
+    await fs.writeFile(path.join(DATA_DIR, `${name}2.corrupt-1`), "{", "utf8");
+    const copies = await setAsideCopies(name);
+    assert.equal(copies.length, 2, JSON.stringify(copies));
+    assert.equal(copies[0], `${name}.corrupt-1`);
+    assert.match(copies[1], new RegExp(`^${name.replace(".", "\\.")}\\.corrupt-\\d+$`), "the copy load() set aside is not listed");
+  });
+
   test(
     "a corrupt file that cannot be moved aside says so, not that it was backed up",
     { skip: process.getuid?.() === 0 && "mode bits do not stop root" },

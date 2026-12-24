@@ -229,6 +229,7 @@ export class RunMonitor {
         // inside a URL's userinfo: its first partial line is not served.
         log: typeof r.log === "string" ? replyText(withoutSeveredFirstLine(r.log, r.log.length >= RESULT_LOG_TAIL)) : null,
         ...(r.ok && r.unchanged === true ? { unchanged: true } : {}),
+        ...(!r.ok && r.untried === true ? { untried: true } : {}),
       };
     } catch {
       return null;
