@@ -254,9 +254,9 @@ export function installDom(
  * a platform gap has to be patched, and installDom already stubs ResizeObserver
  * for the same reason.
  *
- * What is NOT here is the fetch stub. The three differ — one records every
- * request, one answers a route the others do not — and a stub that took a
- * config object per caller would be a worse version of writing four lines.
+ * What is NOT here is the network. Which routes exist and what each answers is
+ * the test's own, and it writes them out as a table for fakeNetwork
+ * (main/services/fixtures/fake-network.ts).
  *
  * @param clientHeight what every element reports for clientHeight. jsdom does no
  *   layout, so the real answer is 0 and a component that sizes a child by
