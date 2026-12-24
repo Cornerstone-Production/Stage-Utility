@@ -124,7 +124,11 @@ screen(s)`. Messages already sent to it keep its id.
 
 What comes off the screens is whatever they hold that the config does not, worked
 out afresh on every save and once at start-up, not just the groups that save
-removed. If taking a group off the screens fails (a full disk), the config is
+removed. A group `messaging.json` holds but cannot read (see below) is not taken
+off by a save of the messaging config or at start-up: its screens keep it, so
+they still hold it once the entry is fixed. Saving a screen's own groups in
+Settings is different: it stores only the groups the server can read, so that
+save takes such a group off that screen. If taking a group off the screens fails (a full disk), the config is
 already saved: the answer is a `500` that says the groups were saved but the
 screens were not cleared, and saving again retries it. The `500` carries no
 version, and the save has already moved it on, so the retry has to be built from
@@ -134,11 +138,20 @@ holds that the config does not have, whether from that failure or a hand-edited
 `settings.json`, is taken off at the next save or start, and the log names it:
 `[messages] group g-0a1b2c3d is not in the config; taken off 2 screens`.
 
+A second group with the id of an earlier one is the operator's too, so the file
+keeps it. Delete the first, and the second is read in its place from the next
+restart, with its own name; the save says so on the log
+(`[messages] messaging.json's groups: entry 1 (id "g-0a1b2c3d", "Old stage"), kept aside until this save, reads now; …`).
+
 **At start-up this only happens when `messaging.json` was read whole.** A file
-that is missing, truncated, not an object, short of a `groups` list, or that lost
-entries reads as an empty config, and taking every group off every screen against
-it would delete memberships that restoring the file afterwards does not bring
-back. Then start-up leaves the screens alone and says so on the log
+that is missing, truncated, not an object or short of a `groups` list reads as an
+empty config, and taking every group off every screen against it would delete
+memberships that restoring the file afterwards does not bring back. An entry the
+file holds but the server cannot read (a group id this app did not issue, a name
+already taken, a list past its cap) is not shown in Settings → Messages or on any
+screen, is named on the log by its place, id and name, and stays in the file as it
+is, written back by every save ([An entry a store cannot use](../ops/reliability.md#an-entry-a-store-cannot-use)).
+A file holding one is not read whole either. Then start-up leaves the screens alone and says so on the log
 (`[messages] taking unknown groups off the screens was skipped at start-up: …`),
 only when a screen actually holds a group. Fix or restore the file and restart, or
 save the groups in Settings → Messages, which is the operator's own decision and

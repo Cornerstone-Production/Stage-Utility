@@ -41,6 +41,18 @@ export interface RolloverHeld {
   endsAt: string;
 }
 
+/**
+ * A board a change could not read, and what it shows instead: the layout a
+ * save, revert or promote just left it with (`saved`), the rows it already had
+ * for the plan followed (`kept`), or nothing until it is read again
+ * (`nothing`: what it had was another plan's).
+ */
+export interface UnreadBoard {
+  name: string;
+  why: string;
+  shows: "saved" | "kept" | "nothing";
+}
+
 export interface StageState {
   serviceTypeId: string | null;
   serviceTypeName: string | null;

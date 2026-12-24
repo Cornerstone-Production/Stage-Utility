@@ -416,7 +416,10 @@ RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
 with no `id`, a video feed with no `id` or `source` (or an embed with no usable
 player or reference, an external feed with no usable address), a saved colour
 that is not text, a followed team this build cannot poll, a saved layout or group
-that is not an object, and `null` in any of them. The server starts with
+that is not an object, a stage-message group, quick message or quick reply that
+breaks a rule `PUT /api/messaging` holds it to (a group id this app did not
+issue, a name already taken, a text too long, a list past its cap), and `null` in
+any of them. The server starts with
 the good entries in use and the bad one:
 
 - **left out** of the page, the panel and everything that sends,
@@ -468,8 +471,8 @@ and name and nothing else of it. That covers an entry, not a single setting: in
 `settings.json` and `servicecue-layouts.json` a setting or layout field that
 holds the wrong kind of value is still shown on the restore line that leaves it
 out. Other files are not yet held to that. Not all
-of them keep such an entry through a save: `messaging.json` drops it on its next
-save, and a context bar set you save replaces whatever the file held for it.
+of them keep such an entry through a save: a context bar set you save replaces
+whatever the file held for it.
 
 ### When an integration does not start
 
@@ -609,8 +612,10 @@ The reason is on `/log`, naming the fields and the errno:
 space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
 ```
 
-A plan change is the exception: the screens follow the new plan even when
-`settings.json` could not record it, and auto mode chooses again on its next refresh.
+A plan change is the exception: the screens follow the new service type and plan
+even when `settings.json` could not record them, the request that made the change
+fails with the reason, and a restart follows the whole pair the file still holds;
+auto mode chooses again on its next refresh.
 
 ### When a target or rule will not save
 
