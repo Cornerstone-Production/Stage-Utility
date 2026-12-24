@@ -25,6 +25,9 @@ $taskName = "StageUtility"
 
 function Say  ($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Fail ($m) { Write-Host "error $m" -ForegroundColor Red; Log "FAILED: $m"; Write-UpdateResult $false $m; exit 1 }
+# A read or download that failed before anything was changed: the release was not tried,
+# and the app tries it again at its next scheduled time ("untried" in the result).
+function Fail-Untried ($m) { Write-Host "error $m" -ForegroundColor Red; Log "FAILED: $m"; Write-UpdateResult $false $m -Untried; exit 1 }
 
 # The Video relay's audio conversion needs the system's own ffmpeg. Best effort,
 # like install.sh: whatever happens here the install carries on, since video works
@@ -80,12 +83,13 @@ function ConvertTo-JsonString ($Text) {
 # Date.parse(finishedAt) against the apply start, NaN fails that test, and every
 # result written here was discarded — a failure that had already named its cause
 # surfaced as the watchdog's 10-minute "stopped responding".
-function Write-UpdateResult ($Ok, $ErrorText) {
+function Write-UpdateResult ($Ok, $ErrorText, [switch]$Untried) {
   if (-not $env:STAGE_UPDATE_RESULT) { return }
   $finishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
   $b = if ($Ok) { "true" } else { "false" }
   $e = ConvertTo-JsonString $ErrorText
-  [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, "{`"ok`":$b,`"finishedAt`":`"$finishedAt`",`"log`":`"$e`"}", (New-Object System.Text.UTF8Encoding $false))
+  $u = if ($Untried) { ",`"untried`":true" } else { "" }
+  [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, "{`"ok`":$b,`"finishedAt`":`"$finishedAt`",`"log`":`"$e`"$u}", (New-Object System.Text.UTF8Encoding $false))
 }
 
 # ── Where this script's output goes ───────────────────────────────────────────
@@ -228,15 +232,17 @@ if ($env:STAGE_VERSION) {
 } else {
   Say "Finding the newest $track release"
   $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "stage-utility-installer" }
-  if ($track -eq "beta") {
-    # beta takes prereleases and releases both; main takes only full releases.
-    $release = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=20" -Headers $headers)[0]
-  } else {
-    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
-  }
+  try {
+    if ($track -eq "beta") {
+      # beta takes prereleases and releases both; main takes only full releases.
+      $release = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=20" -Headers $headers)[0]
+    } else {
+      $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+    }
+  } catch { Fail-Untried "Could not read the $track releases: $($_.Exception.Message)" }
   $tag = $release.tag_name
 }
-if (-not $tag) { Fail "Could not determine a release to install." }
+if (-not $tag) { Fail-Untried "Could not determine a release to install." }
 
 $version = $tag -replace '^v', ''
 $archive = "stage-utility-$version-$platform.tar.gz"
@@ -255,7 +261,8 @@ $work = Join-Path $env:TEMP ("stage-utility-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 try {
   Log "downloading to $work\$archive"
-  Invoke-WebRequest "$base/$archive" -OutFile "$work\$archive" -UseBasicParsing
+  try { Invoke-WebRequest "$base/$archive" -OutFile "$work\$archive" -UseBasicParsing }
+  catch { Fail-Untried "No build for $platform in $tag ($($_.Exception.Message)). Check that the release publishes $archive." }
   Log ("downloaded {0} bytes" -f (Get-Item "$work\$archive").Length)
 
   # The expected hash comes from the releases API, not from anything inside the
@@ -263,14 +270,15 @@ try {
   # because whoever alters the file alters the checksum with it.
   if (-not $release) {
     $headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "stage-utility-installer" }
-    $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
+    try { $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers }
+    catch { Fail-Untried "Could not read release $tag to verify the download: $($_.Exception.Message)" }
   }
 
   Write-UpdateProgress "install"
   Say "Verifying"
   $asset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
   if (-not $asset -or -not $asset.digest) {
-    Fail "Release $tag publishes no checksum for $archive; refusing to install unverified."
+    Fail-Untried "Release $tag publishes no checksum for $archive; refusing to install unverified."
   }
   $want = ($asset.digest -replace '^sha256:', '').ToLower()
   $got  = (Get-FileHash "$work\$archive" -Algorithm SHA256).Hash.ToLower()
