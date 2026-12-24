@@ -1,6 +1,7 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
+import { METER_RATE_MS } from "@main/services/meter-rate-range";
 import { TARGET_NAME_MAX, TARGET_TEXT_MAX, WIRELESS_CONFIG_RULES } from "@main/services/target-list";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import type { ConfigField } from "@main/types/integrations";
@@ -509,9 +510,9 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
   });
 
   async function commitMeterRate(ms: number) {
-    // No `ms < 0` check: the bound NumberInput declares `min={0}` and clamps
-    // before it calls onChange, so a negative cannot reach this state at all —
-    // not by typing and not by a stepper press.
+    // No range check: the bound NumberInput declares the server's own range and
+    // clamps before it calls onChange, so a value the server would refuse or
+    // change cannot reach this state at all — not by typing, not by a stepper press.
     if (ms === meterData?.ms) return;
     try {
       const next = await ipc<{ ms: number }>("wireless:setMeterRate", { ms });
@@ -560,8 +561,8 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
         onChange={setMeterInput}
         onCommit={commitMeterRate}
         step={100}
-        min={0}
-        max={60_000}
+        min={METER_RATE_MS.min}
+        max={METER_RATE_MS.max}
         suffix="ms"
         className="w-44"
         aria-label="Polling interval in milliseconds"
