@@ -25,6 +25,16 @@
     "reason": "The failed-write message after a Merge promised that importing again repairs the file on v1.31.1 too; the commit carries the trailer by mistake. A later commit on the same branch shows its sentence only for a failed write over a file that was here (keptHere)."
   },
   {
+    "commit": "f0562f349",
+    "betaOnly": true,
+    "reason": "Logs the failed roster read that 4e8f03125, from this cycle, began discarding without a word."
+  },
+  {
+    "commit": "f5e2abdca",
+    "betaOnly": true,
+    "reason": "The move on import and the repeated [slots] line came with a5a164233 in this cycle; on v1.31.1 the import failed on such an entry, so it never moved."
+  },
+  {
     "commit": "f120bf4ac",
     "betaOnly": false,
     "reason": "The half-built restart is reachable from v1.31.x; only its notice is new."
@@ -33,6 +43,16 @@
     "commit": "f44b38d5e",
     "betaOnly": true,
     "reason": "The timer move it reports on was added in this cycle (12d734a10); nothing to fix on the last stable release."
+  },
+  {
+    "commit": "777352882",
+    "betaOnly": false,
+    "reason": "On v1.31.1 the rollover kept its own plan check beside every scan, so an older hourly scan landing during a rollover already made the rollover drop its answer; the commit carries the trailer by mistake."
+  },
+  {
+    "commit": "5bd3ab74c",
+    "betaOnly": false,
+    "reason": "On v1.31.1 a plan's board load already out could also put a saved board back with what it read before a save of several boards, and the reload skipped it as present; the commit carries the trailer by mistake."
   },
   {
     "commit": "03162f9fd",
@@ -73,5 +93,10 @@
     "commit": "6ebe8b61c",
     "omit": true,
     "reason": "6a761eac1 on the same branch replaced the credential drop its subject names with leaving such an entry out of a restore, and says what ships."
+  },
+  {
+    "commit": "d9ef964fe",
+    "betaOnly": false,
+    "reason": "On v1.31.1 a slot save, revert or Set as default whose read of the board afterwards failed also answered 500 after the write had landed, and sent nothing to the screens; the commit carries the trailer by mistake. The blank board it also fixes was this cycle's."
   }
 ]
