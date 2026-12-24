@@ -276,6 +276,13 @@ function salted<T extends ServiceTimeline>(rec: T, rnd: (k: number) => number): 
   return out as unknown as T;
 }
 
+/** The record with a value that is not an item somewhere among its runs. */
+function withJunkItem<T extends ServiceTimeline>(rec: T, rnd: (k: number) => number): T {
+  const out = structuredClone(rec) as unknown as { items: unknown[] };
+  out.items.splice(rnd(out.items.length + 1), 0, [null, "x", 7][rnd(3)]);
+  return out as unknown as T;
+}
+
 // The other two writers, on the record each actually stores: an import in every
 // mode (a service this machine lacks, a merge, a replace; records open or
 // closed; some holding a value that is not an item or a correction, as an
@@ -294,9 +301,11 @@ describe("every writer stores only corrections the edit route would take (genera
     let stored = 0;
     for (let n = 0; n < 18; n++) {
       const pair = next();
-      const target = salted(pair.target, rnd);
-      const source = salted(pair.source, rnd);
       const mode = modes[n % 3]!;
+      const target = salted(pair.target, rnd);
+      // A merge over a service here pairs the archive's runs with this machine's:
+      // every such pair's archive record holds a value that is not an item.
+      const source = mode === "merge" ? withJunkItem(pair.source, rnd) : salted(pair.source, rnd);
       const key = target.serviceKey;
       for (const r of await serviceTimelineStore.list()) await serviceTimelineStore.delete(r.serviceKey);
       await serviceTimelineStore.upsert({ ...source, serviceKey: key, serviceTimeId: key });

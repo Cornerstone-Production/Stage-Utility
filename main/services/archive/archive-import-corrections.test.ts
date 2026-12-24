@@ -193,3 +193,35 @@ test("a replaced service whose archive record holds only a null correction impor
   assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined);
   assert.deepEqual(res.itemTimeEditsDropped.map((d) => d.runs), [["(not a correction)#0"]]);
 });
+
+// The same flagged shapes, imported with Merge over a service this machine has:
+// a value that is not an object is no run, so the union keeps it unpaired and
+// the archive's runs pair with this machine's by the runs that are.
+for (const [name, theirsItems, mineItems, edit, onto] of [
+  ["[null, song]", [null, run("song", 1, "09:10", "09:30")], [run("song", 0, "09:10", "09:30")], { itemId: "song", sequence: 1, endedAt: at("09:25"), editedAt: "t" }, at("09:10")],
+  [
+    "[song, null, song]",
+    [run("song", 0, "09:10", "09:15"), null, run("song", 2, "09:40", "09:45")],
+    [run("song", 0, "09:10", "09:15"), run("song", 1, "09:40", "09:45")],
+    { itemId: "song", sequence: 2, endedAt: at("09:44"), editedAt: "t" },
+    at("09:40"),
+  ],
+] as const) {
+  test(`a flagged archive record holding ${name}, merged over this machine's, keeps the correction on its run`, async (t) => {
+    captureConsole(t, "log", "warn", "error");
+    const key = `st1:p1:flagged-over-${name.length}`;
+    const res = await importOver(
+      { ...record(key, [], []), items: theirsItems, itemTimeEdits: [edit] } as never,
+      record(key, mineItems as never, [], at("10:00"), "Edited here"),
+      "merge",
+    );
+    assert.deepEqual(res.merged, [key], "the service merges");
+    assert.ok(res.recordsFlagged.length >= 1, "flagged as before");
+    const rec = (await serviceTimelineStore.get(key))!;
+    const kept = rec.itemTimeEdits ?? [];
+    assert.equal(kept.length, 1, "the correction is kept");
+    const runOf = rec.items.find((i) => i !== null && typeof i === "object" && i.itemId === kept[0]!.itemId && i.sequence === kept[0]!.sequence);
+    assert.equal(runOf?.startedAt, onto, "on the run it was made on");
+    assert.equal(kept[0]!.endedAt, edit.endedAt);
+  });
+}
