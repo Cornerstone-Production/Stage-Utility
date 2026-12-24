@@ -33,7 +33,10 @@ import * as path from "node:path";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { until } from "./fixtures/within.js";
+import type http from "node:http";
+
 import { FORMULA } from "./update/homebrew-strategy.js";
+import { COMEBACK_WAIT_SEC, EXIT_WAIT_SEC } from "./exit-bound.js";
 
 const TMP = tempDataDir("stage-install-kinds-", { home: true });
 
@@ -62,6 +65,7 @@ const { updateNoticesStore } = await import("./update-notices-store.js");
 const { retryHeld } = await import("./update/availability.js");
 const { setAppTimeZone } = await import("./app-timezone.js");
 const { autoApplyDecision } = await import("./auto-apply-gate.js");
+const { setWayOut } = await import("./update/relaunch.js");
 
 const asset = (tag: string) => {
   const a = platformAsset(tag.replace(/^v/, ""), process.platform, process.arch);
@@ -442,6 +446,60 @@ describe("the apply after a check, per install kind and per checkout answer", ()
       });
     }
   }
+
+  // The update script asks the server to stop for its restart with a token made
+  // for its run (exit-for-update.ts), and waits EXIT_WAIT_SEC for the exit before
+  // forcing it. Both reach the script, and only the script: the token is not in
+  // this server's own environment, on any line it logs, in update.log or in the
+  // status the page reads. It is taken by the first accepted ask, which leaves
+  // through the way out.
+  // A script that never asks (Homebrew's: brew restarts the service) is handed no
+  // token, so neither it nor brew and its children hold one.
+  it("hands a token only to a script that asks the server to stop", { skip: brewPresent ? false : "brew is not installed, so a Homebrew apply refuses" }, async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const tokens: Record<string, string | undefined> = {};
+    for (const kind of ["tarball", "homebrew"] as const) {
+      declare(kind);
+      const spawned: Spawned[] = [];
+      const u = updaterFor(false, { spawned });
+      await u.checkForUpdate();
+      await u.applyUpdate();
+      assert.equal(spawned.length, 1, `${kind}: one apply spawns once`);
+      tokens[kind] = spawned[0].env.STAGE_UPDATE_EXIT_TOKEN;
+      clearRunFiles();
+    }
+    assert.match(tokens.tarball ?? "", /^[0-9a-f]{64}$/);
+    assert.equal(tokens.homebrew, undefined, "the Homebrew script, brew and its children were handed the token");
+  });
+
+  it("hands the script a token of its own and the wait, and takes the token once", async (t: TestContext) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    declare("tarball");
+    const spawned: Spawned[] = [];
+    const u = updaterFor(false, { spawned });
+    await u.checkForUpdate();
+    await u.applyUpdate();
+    const token = spawned[0].env.STAGE_UPDATE_EXIT_TOKEN;
+    assert.match(token, /^[0-9a-f]{64}$/);
+    assert.equal(spawned[0].env.STAGE_UPDATE_EXIT_WAIT_SEC, String(EXIT_WAIT_SEC));
+    assert.equal(spawned[0].env.STAGE_UPDATE_COMEBACK_WAIT_SEC, String(COMEBACK_WAIT_SEC));
+    assert.equal(process.env.STAGE_UPDATE_EXIT_TOKEN, undefined, "the token is in the script's environment, not this server's");
+    // Not the launchd kick a tarball install on a Mac would spawn: a git checkout plans none.
+    declare("git");
+    const left: number[] = [];
+    setWayOut((code) => void left.push(code));
+    const req = (presented: string) =>
+      ({ socket: { remoteAddress: "127.0.0.1" }, headers: { "x-stage-update-token": presented } }) as unknown as http.IncomingMessage;
+    const open = { active: false, reasons: [] };
+    assert.deepEqual(u.exitForUpdate(req(token), open), { status: 200, body: { exiting: true } });
+    assert.equal(u.exitForUpdate(req(token), open).status, 403, "a token is good for one ask");
+    await until(() => left.length === 1, "the way out");
+    assert.deepEqual(left, [0], "an accepted ask leaves through exitForRestart's way out, once");
+    const said = [...lines, fs.existsSync(path.join(TMP, "update.log")) ? fs.readFileSync(path.join(TMP, "update.log"), "utf8") : "", JSON.stringify(u.getStatus())].join("\n");
+    assert.match(said, /the update script asked the server to stop for its restart/);
+    assert.match(said, /refused a request to stop the server for an update: its token is missing, not this update's, or already used/);
+    assert.ok(!said.includes(token), "the token appeared in a log line, update.log or the status");
+  });
 
   it("a deferred restart reaches the git script and the installer alike", async (t: TestContext) => {
     captureConsole(t, "log", "warn");

@@ -68,6 +68,7 @@ const logCapture =
 
 export class HomebrewStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "homebrew";
+  readonly asksToStop = false;
   readonly canDeferRestart = false;
 
   constructor(private readonly exists: (p: string) => boolean = fs.existsSync) {}

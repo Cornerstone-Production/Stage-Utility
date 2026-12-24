@@ -22,6 +22,7 @@ export class TagListError extends Error {}
 
 export class GitStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "git";
+  readonly asksToStop = true;
   readonly canDeferRestart = true;
 
   constructor(

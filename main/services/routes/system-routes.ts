@@ -115,6 +115,14 @@ export async function systemRoutes(c: RouteCtx): Promise<void> {
       json(res, { mayRestart: !lock.active, reasons: lock.reasons });
       return;
     }
+    // The update script, on this machine, asking the server to stop for its
+    // restart so the way out runs (exit-for-update.ts says who may, and checks
+    // the restart lock itself: a held one is a 409 the script leaves pending).
+    if (method === "POST" && pathname === "/api/update/exit-for-update") {
+      const answer = updater.exitForUpdate(req, restartLock());
+      json(res, answer.body, answer.status);
+      return;
+    }
     if (method === "POST" && pathname === "/api/update/apply") {
       const body = await readBodyOrEmpty(req);
       if (!lockAllows(c, body, "Update now")) return;

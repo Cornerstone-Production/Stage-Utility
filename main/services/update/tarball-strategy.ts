@@ -36,12 +36,15 @@ function bashScript(url: string): string {
     `exit 1`,
   ];
   return [
+    // The token the installer asks the server to stop with goes to the installer
+    // alone: out of this shell's environment before curl runs, back for that one command.
+    `exit_token="\${STAGE_UPDATE_EXIT_TOKEN:-}"; unset STAGE_UPDATE_EXIT_TOKEN`,
     `fail() { ${fail.join("; ")}; }`,
     `installer=$(mktemp) || fail "could not make a temporary file for the installer"`,
     `trap 'rm -f "$installer"' EXIT`,
     `curl_error=$(curl -fsSL --connect-timeout ${CONNECT_TIMEOUT_S} --max-time ${DOWNLOAD_TIMEOUT_S} -o "$installer" '${url}' 2>&1) || fail "could not download the installer from ${url}: $curl_error"`,
     `[ -s "$installer" ] || fail "the installer downloaded from ${url} is empty"`,
-    `bash "$installer"`,
+    `STAGE_UPDATE_EXIT_TOKEN="$exit_token" bash "$installer"`,
   ].join("; ");
 }
 
@@ -68,6 +71,7 @@ function powershellScript(url: string): string {
 
 export class TarballStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "tarball";
+  readonly asksToStop = true;
   readonly canDeferRestart = true;
 
   constructor(private readonly platform: NodeJS.Platform) {}

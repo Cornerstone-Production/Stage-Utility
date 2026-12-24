@@ -272,6 +272,53 @@ scripts that restart a server this way all ask, and read the answer the same way
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.
 
+To restart it, the script asks the server to stop (`POST /api/update/exit-for-update`,
+on the loopback address, with a token made for this update), so the server leaves
+the way a stop does ([Stopping and restarting](reliability.md#stopping-and-restarting))
+and writes what it holds. The server says `[updater] the update script asked the
+server to stop for its restart; leaving through the way out`, or, for a request it
+refuses, `[updater] refused a request to stop the server for an update: <why>`, where
+why is `it did not come from this machine`, `no update is running`, `its token is
+missing, not this update's, or already used`, or `a restart is held (…)`.
+
+The script asks, waits, and only then forces, and says which on `[update]` lines in
+`update.log` and on `/log`:
+
+- `asked the server (pid N) to stop for the restart; waiting up to 22 s for it to exit`,
+  then `the server (pid N) exited within S s of being asked to stop`, or `the server
+  (pid N) was still running 22 s after it was asked to stop; forced it to stop, and
+  anything it had not written is lost` (`forced it to stop (SIGKILL), …` from the
+  shell scripts). The 22 s is the server's own (`EXIT_WAIT_SEC`), handed to the script
+  as `STAGE_UPDATE_EXIT_WAIT_SEC`.
+- A server that could not be asked is stopped at once, without the wait: `<why>;
+  signalled it to stop (SIGTERM) instead` on Linux and macOS, where a signal runs the
+  same way out, and `<why>; forced it to stop at once, and anything it had not written
+  is lost` on Windows, where nothing does. Why is `the server is too old to be asked to
+  stop (HTTP 404)`, `this server gave the update no way to ask it to stop` (an older
+  server, or a script run by hand), `the server did not answer the request to stop (…)`,
+  `the server says it is not running this update (HTTP 409)`, `the server refused the
+  request to stop (HTTP N)` or `the server answered the request to stop without agreeing
+  (HTTP N)`.
+- A server that holds the restart is not stopped, and the restart is left pending:
+  `restart held: the server would not stop for the update while a restart is held (HTTP
+  409); the new build is installed and waits for a restart from Settings`.
+- The pid is checked again just before a forced stop. One that names another process by
+  then is left alone: `the server (pid N) was asked to stop, and 22 s later that pid is
+  not the server this update started beside; not forcing it`.
+- On Windows, once the old server has gone, the script waits up to 75 seconds
+  (`COMEBACK_WAIT_SEC`, handed over as `STAGE_UPDATE_COMEBACK_WAIT_SEC`) for a new one to
+  answer `/api/version` on the loopback address with another pid, and starts the
+  scheduled task only if none does, so it never starts a second instance: `the server
+  came back by itself (pid N) within S s of the old one stopping`, `the server did not
+  come back within 75 s; started the scheduled task StageUtility`, or `the server did
+  not come back within 75 s, and the scheduled task StageUtility could not be started:
+  <reason>. Start it with: Start-ScheduledTask -TaskName StageUtility`, which also ends
+  the script with exit status 1.
+
+On Linux the success line may be missing: systemd stops the service's whole control
+group once the server exits, the update script with it, so the asking line is the last
+one written.
+
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
 is marked **stalled**: the page leaves "updating", the result says the update stopped
 responding, and `[updater]` says `update STALLED at step <step> … still watching it`.

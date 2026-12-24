@@ -13,6 +13,16 @@
 #   switchTrack only) and STAGE_UPDATE_ALLOW_UNSIGNED (set by hand, never by the server).
 $ErrorActionPreference = "Continue"
 
+# Take the token the server made for this update (main/services/update/exit-for-update.ts)
+# out of the environment, into a script variable, so nothing this script starts
+# inherits it. Called first thing, before anything is started.
+function Read-ExitToken {
+  $script:ExitToken = $env:STAGE_UPDATE_EXIT_TOKEN
+  Remove-Item Env:STAGE_UPDATE_EXIT_TOKEN -ErrorAction SilentlyContinue
+}
+Read-ExitToken
+
+
 $repo   = if ($env:STAGE_UPDATE_REPO)   { $env:STAGE_UPDATE_REPO }   else { Split-Path -Parent $PSScriptRoot }
 if ($env:STAGE_UPDATE_NODE_DIR) { $env:PATH = "$($env:STAGE_UPDATE_NODE_DIR);$($env:PATH)" }
 $branch = if ($env:STAGE_UPDATE_BRANCH) { $env:STAGE_UPDATE_BRANCH } else { (git -C $repo rev-parse --abbrev-ref HEAD).Trim() }
@@ -102,17 +112,52 @@ function Get-ServerIdentity {
   try { return [pscustomobject]@{ Name = $p.ProcessName; Started = $p.StartTime.ToUniversalTime() } } catch { return $null }
 }
 
+# Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
+# loopback address, with this update's token in a header), so it leaves through its
+# way out and writes what it holds. Returns @("asked", "") only for a 2xx whose JSON
+# says exiting is true; @("held", why) for a 409 whose reason is restart-held;
+# @("unasked", why) for anything else: a 409 for no update running, a 404 from a server
+# too old to have the route.
+function Request-ServerExit {
+  if (-not $script:ExitToken -or -not $env:STAGE_UPDATE_SERVER_URL -or -not $env:STAGE_UPDATE_EXIT_WAIT_SEC) {
+    return @("unasked", "this server gave the update no way to ask it to stop")
+  }
+  try {
+    $r = Invoke-WebRequest -Method Post -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/exit-for-update" -Headers @{ "X-Stage-Update-Token" = $script:ExitToken } -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+    if ([string]$r.Content -cmatch '"exiting"\s*:\s*true') { return @("asked", "") }
+    return @("unasked", "the server answered the request to stop without agreeing (HTTP $([int]$r.StatusCode))")
+  } catch {
+    $e = $_.Exception
+    if ($e.Response) {
+      $code = [int]$e.Response.StatusCode
+      if ($code -eq 409) {
+        # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+        if ([string]$_.ErrorDetails.Message -cmatch '"reason"\s*:\s*"restart-held"') { return @("held", "restart held: the server would not stop for the update while a restart is held (HTTP 409)") }
+        return @("unasked", "the server says it is not running this update (HTTP 409)")
+      }
+      if ($code -eq 404) { return @("unasked", "the server is too old to be asked to stop (HTTP 404)") }
+      return @("unasked", "the server refused the request to stop (HTTP $code)")
+    }
+    return @("unasked", "the server did not answer the request to stop ($($e.Message))")
+  }
+}
+
 # Stop the server for its restart, only while its pid still names the process this
 # update started beside ($script:ServerId, read by Get-ServerIdentity when the script
-# started). One that could not be read then is not stopped either. Whatever is not
-# stopped leaves the restart pending, as a held one does, so a server still running
-# offers it in Settings rather than waiting on a restart that is not coming. The
-# start time is compared to the second: off Windows, .NET works it out from the time
-# since boot, so two reads of one process can differ by a fraction. The same two
+# started). One that could not be read then is not stopped either. It is asked first
+# (Request-ServerExit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
+# EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit; only
+# one still running then is forced. One that could not be asked is forced at once:
+# Windows has no signal that lets it leave by its own way out. A restart the server
+# holds (409), and whatever is not stopped, leaves the restart pending, so a server
+# still running offers it in Settings rather than waiting on a restart that is not
+# coming. Write-StopNote, which each script defines, says it is waiting before it
+# does. The start time is compared to the second: off Windows, .NET works it out from
+# the time since boot, so two reads of one process can differ by a fraction. The same
 # functions are in scripts/update.ps1 and install.ps1, and their bash twins in
 # update.sh and install.sh; scripts/update-scripts.test.ts holds each pair to the
-# same text and runs all four. Returns @(stopped?, why not), saying so when the
-# marker could not be written.
+# same text and runs all four. Returns @(stopped?, what happened or why not), saying
+# so when the marker could not be written.
 function Stop-Server {
   $serverPid = $env:STAGE_UPDATE_SERVER_PID
   $was = $script:ServerId
@@ -122,8 +167,29 @@ function Stop-Server {
   } elseif (-not $now -or $now.Name -ne $was.Name -or [Math]::Abs(($now.Started - $was.Started).TotalSeconds) -ge 1) {
     $why = "not signalling pid $serverPid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
   } else {
-    Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
-    return @($true, "")
+    $asked = Request-ServerExit
+    if ($asked[0] -eq "held") {
+      $why = $asked[1]
+    } elseif ($asked[0] -eq "asked") {
+      $wait = [int]$env:STAGE_UPDATE_EXIT_WAIT_SEC
+      Write-StopNote "asked the server (pid $serverPid) to stop for the restart; waiting up to $wait s for it to exit"
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      Wait-Process -Id ([int]$serverPid) -Timeout $wait -ErrorAction SilentlyContinue
+      if (-not (Get-Process -Id ([int]$serverPid) -ErrorAction SilentlyContinue)) {
+        return @($true, "the server (pid $serverPid) exited within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of being asked to stop")
+      }
+      # Read again just before the force: in the wait the server may have gone and its
+      # number passed to another process.
+      $again = Get-ServerIdentity
+      if (-not $again -or $again.Name -ne $was.Name -or [Math]::Abs(($again.Started - $was.Started).TotalSeconds) -ge 1) {
+        return @($true, "the server (pid $serverPid) was asked to stop, and $wait s later that pid is not the server this update started beside; not forcing it")
+      }
+      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
+      return @($true, "the server (pid $serverPid) was still running $wait s after it was asked to stop; forced it to stop, and anything it had not written is lost")
+    } else {
+      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
+      return @($true, "$($asked[1]); forced it to stop at once, and anything it had not written is lost")
+    }
   }
   $pending = "the new build is installed and waits for a restart from Settings"
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
@@ -132,6 +198,39 @@ function Stop-Server {
     }
   }
   return @($false, "$why; $pending")
+}
+# After Stop-Server has stopped the server, wait up to STAGE_UPDATE_COMEBACK_WAIT_SEC
+# (COMEBACK_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) for a
+# new one, and only if none comes, start the scheduled task. A new one is a server
+# answering GET /api/version on the loopback address with a pid other than the old
+# one's: the old process is confirmed gone and only one process can hold the port, so
+# no answer can be the old one's. Waiting first means the task is never started beside
+# an instance it started itself, whichever way Task Scheduler treats a clean exit.
+# The same function is in scripts/update.ps1 and install.ps1. Returns @(ok?, what
+# happened); not ok when the task could not be started, with the command to run.
+function Confirm-ServerBack([string]$TaskName) {
+  if (-not $env:STAGE_UPDATE_COMEBACK_WAIT_SEC -or -not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
+  $old = [string]$env:STAGE_UPDATE_SERVER_PID
+  $wait = [int]$env:STAGE_UPDATE_COMEBACK_WAIT_SEC
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.Elapsed.TotalSeconds -lt $wait) {
+    try {
+      $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/version" -TimeoutSec 2 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+      if ([string]$r.Content -match '"pid"\s*:\s*(\d+)' -and $Matches[1] -ne $old) {
+        return @($true, "the server came back by itself (pid $($Matches[1])) within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of the old one stopping")
+      }
+    } catch {
+      # Nothing answering yet is what this loop waits through; the outcome is said below.
+      $null = $_
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  try {
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    return @($true, "the server did not come back within $wait s; started the scheduled task $TaskName")
+  } catch {
+    return @($false, "the server did not come back within $wait s, and the scheduled task $TaskName could not be started: $($_.Exception.Message). Start it with: Start-ScheduledTask -TaskName $TaskName")
+  }
 }
 $script:ServerId = Get-ServerIdentity
 
@@ -415,12 +514,21 @@ if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
 Write-Progress-Step "restarting"
 Write-Result $true
 
-# Let the HTTP response flush, then restart by stopping the server. A server that is
-# not stopped may already be gone, so why goes to update.log.
+# Let the HTTP response flush, then restart by stopping the server (Stop-Server). Its
+# lines go to update.log as well as /log: the server they would reach /log through is
+# stopping, or already gone.
+function Write-StopNote($m) {
+  "[update] $m" | Out-File -Append $log
+  if ($ulog) { try { "$((Get-Date).ToUniversalTime().ToString("o")) [update.ps1] $m" | Out-File -Append -Encoding utf8 $ulog } catch {} }
+}
 Start-Sleep -Seconds 2
 if ($env:STAGE_UPDATE_SERVER_PID) {
   $stop = Stop-Server
-  if (-not $stop[0] -and $ulog) {
-    try { "$((Get-Date).ToUniversalTime().ToString("o")) [update.ps1] $($stop[1])" | Out-File -Append -Encoding utf8 $ulog } catch {}
+  if ($stop[1]) { Write-StopNote $stop[1] }
+  if ($stop[0]) {
+    # The task installers register (install.ps1).
+    $back = Confirm-ServerBack "StageUtility"
+    if ($back[1]) { Write-StopNote $back[1] }
+    if (-not $back[0]) { exit 1 }
   }
 }
