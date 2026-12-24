@@ -36,7 +36,7 @@ import { until } from "./fixtures/within.js";
 import type http from "node:http";
 
 import { FORMULA } from "./update/homebrew-strategy.js";
-import { EXIT_WAIT_SEC } from "./exit-bound.js";
+import { COMEBACK_WAIT_SEC, EXIT_WAIT_SEC } from "./exit-bound.js";
 
 const TMP = tempDataDir("stage-install-kinds-", { home: true });
 
@@ -129,8 +129,6 @@ const READS: Record<string, string[]> = {
 };
 /** What every script is handed, whichever it is. */
 const PROTOCOL_KEYS = [
-  "STAGE_UPDATE_EXIT_TOKEN",
-  "STAGE_UPDATE_EXIT_WAIT_SEC",
   "STAGE_UPDATE_LIVE_LOG",
   "STAGE_UPDATE_LOG",
   "STAGE_UPDATE_NODE_DIR",
@@ -455,6 +453,25 @@ describe("the apply after a check, per install kind and per checkout answer", ()
   // this server's own environment, on any line it logs, in update.log or in the
   // status the page reads. It is taken by the first accepted ask, which leaves
   // through the way out.
+  // A script that never asks (Homebrew's: brew restarts the service) is handed no
+  // token, so neither it nor brew and its children hold one.
+  it("hands a token only to a script that asks the server to stop", { skip: brewPresent ? false : "brew is not installed, so a Homebrew apply refuses" }, async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const tokens: Record<string, string | undefined> = {};
+    for (const kind of ["tarball", "homebrew"] as const) {
+      declare(kind);
+      const spawned: Spawned[] = [];
+      const u = updaterFor(false, { spawned });
+      await u.checkForUpdate();
+      await u.applyUpdate();
+      assert.equal(spawned.length, 1, `${kind}: one apply spawns once`);
+      tokens[kind] = spawned[0].env.STAGE_UPDATE_EXIT_TOKEN;
+      clearRunFiles();
+    }
+    assert.match(tokens.tarball ?? "", /^[0-9a-f]{64}$/);
+    assert.equal(tokens.homebrew, undefined, "the Homebrew script, brew and its children were handed the token");
+  });
+
   it("hands the script a token of its own and the wait, and takes the token once", async (t: TestContext) => {
     const lines = captureConsole(t, "log", "warn", "error");
     declare("tarball");
@@ -465,6 +482,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     const token = spawned[0].env.STAGE_UPDATE_EXIT_TOKEN;
     assert.match(token, /^[0-9a-f]{64}$/);
     assert.equal(spawned[0].env.STAGE_UPDATE_EXIT_WAIT_SEC, String(EXIT_WAIT_SEC));
+    assert.equal(spawned[0].env.STAGE_UPDATE_COMEBACK_WAIT_SEC, String(COMEBACK_WAIT_SEC));
     assert.equal(process.env.STAGE_UPDATE_EXIT_TOKEN, undefined, "the token is in the script's environment, not this server's");
     // Not the launchd kick a tarball install on a Mac would spawn: a git checkout plans none.
     declare("git");

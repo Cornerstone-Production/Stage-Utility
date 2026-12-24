@@ -71,6 +71,7 @@ function powershellScript(url: string): string {
 
 export class TarballStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "tarball";
+  readonly asksToStop = true;
 
   constructor(private readonly platform: NodeJS.Platform) {}
 

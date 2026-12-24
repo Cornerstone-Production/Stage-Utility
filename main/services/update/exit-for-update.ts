@@ -53,7 +53,11 @@ export class ExitTicket {
   }
 }
 
-export type ExitAnswer = { ok: true } | { ok: false; status: 403 | 409; reason: string };
+/** Why a request was refused, as the reply's `reason` field: the scripts tell a held
+ *  restart (leave it pending) from no update running (stop the server as before). */
+export type ExitRefusal = "not-local" | "no-update" | "bad-token" | "restart-held";
+
+export type ExitAnswer = { ok: true } | { ok: false; status: 403 | 409; code: ExitRefusal; reason: string };
 
 /** What decides an answer, so the decision runs under test without a server. */
 export interface ExitAsk {
@@ -65,11 +69,11 @@ export interface ExitAsk {
 
 /** The answer to a request to stop for an update; an accepted one has taken the token. */
 export function answerExitForUpdate({ req, runInProgress, lock, ticket }: ExitAsk): ExitAnswer {
-  if (!isLoopbackAddress(req.socket.remoteAddress)) return { ok: false, status: 403, reason: "it did not come from this machine" };
-  if (!runInProgress) return { ok: false, status: 409, reason: "no update is running" };
+  if (!isLoopbackAddress(req.socket.remoteAddress)) return { ok: false, status: 403, code: "not-local", reason: "it did not come from this machine" };
+  if (!runInProgress) return { ok: false, status: 409, code: "no-update", reason: "no update is running" };
   const presented = req.headers[EXIT_TOKEN_HEADER];
-  if (typeof presented !== "string" || !ticket.matches(presented)) return { ok: false, status: 403, reason: "its token is missing, not this update's, or already used" };
-  if (lock.active) return { ok: false, status: 409, reason: `a restart is held (${lock.reasons.join(", ")})` };
+  if (typeof presented !== "string" || !ticket.matches(presented)) return { ok: false, status: 403, code: "bad-token", reason: "its token is missing, not this update's, or already used" };
+  if (lock.active) return { ok: false, status: 409, code: "restart-held", reason: `a restart is held (${lock.reasons.join(", ")})` };
   ticket.take();
   return { ok: true };
 }

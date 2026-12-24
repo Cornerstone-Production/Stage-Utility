@@ -19,3 +19,12 @@ export const EXIT_BOUND_MS = 15_500;
  * above that sum.
  */
 export const EXIT_WAIT_SEC = 22;
+
+/**
+ * How long a Windows update script waits, after the old server has gone, for a
+ * new one to answer before it starts the scheduled task itself: the task's own
+ * restart interval (1 minute, install.ps1) plus a slow start. Starting the task
+ * only after this means it never starts a second instance beside one the task
+ * already started.
+ */
+export const COMEBACK_WAIT_SEC = 75;
