@@ -468,6 +468,30 @@ fs.writeFileSync(
   { mode: 0o755 },
 );
 
+// The strategy's own plan, run where it fails before trying anything: the Homebrew plan
+// with brew named by this stub's path (the plan's /opt/homebrew/bin/brew replaced, and
+// refused if any brew path is left), the tarball plan with this curl first on PATH. A
+// stub brew answers `update` and `list --versions`; anything else it is asked fails.
+const PLAN_BIN = path.join(STUBS, "plan-bin");
+const STUB_BREW = path.join(PLAN_BIN, "brew");
+fs.mkdirSync(PLAN_BIN, { recursive: true });
+fs.writeFileSync(
+  STUB_BREW,
+  [
+    "#!/bin/sh",
+    'case "$1" in',
+    '  update) [ "$STUB_BREW" = "update-fails" ] && { echo "fatal: unable to access the tap: Could not resolve host" >&2; exit 1; }; exit 0 ;;',
+    '  list) echo "$3 1.10.0-beta.30"; exit 0 ;;',
+    '  upgrade) exit 0 ;;',
+    "esac",
+    'echo "stub brew: not answering $*" >&2',
+    "exit 96",
+    "",
+  ].join("\n"),
+  { mode: 0o755 },
+);
+fs.writeFileSync(path.join(PLAN_BIN, "curl"), '#!/bin/sh\necho "curl: (6) Could not resolve host: example.com" >&2\nexit 6\n', { mode: 0o755 });
+
 type PackagedKind = "homebrew" | "tarball";
 const REASON: Record<PackagedKind, { log: string; exit: string }> = {
   // The Homebrew plan exits 0 whatever happened: its result is the only verdict.
@@ -477,7 +501,9 @@ const REASON: Record<PackagedKind, { log: string; exit: string }> = {
 
 interface PackagedWorld {
   kind: PackagedKind;
-  outcome: "ok" | "fail" | "hang";
+  outcome: "ok" | "fail" | "hang" | "plan";
+  /** For `plan`: what the stub brew does with `update`. */
+  brew: "update-fails" | "nothing-newer";
   tags: string[];
   /** The plans the strategy made, as the updater handed them to spawn. */
   plans: { command: string; args: string[] }[];
@@ -512,6 +538,20 @@ function bootPackaged(version = OLD) {
     stallMs: 600_000,
     spawn: ((command: string, args: string[], o: { env: Record<string, string>; cwd: string; detached: boolean }) => {
       pw.plans.push({ command, args });
+      if (pw.outcome === "plan") {
+        assert.equal(command, "bash");
+        const script = args[1].split(BREW_PATHS[0]).join(STUB_BREW);
+        for (const real of BREW_PATHS) assert.ok(!script.includes(real), `the plan still names ${real}`);
+        const child = realSpawn("/bin/bash", ["-c", script], {
+          cwd: o.cwd,
+          detached: o.detached,
+          stdio: "ignore",
+          env: { ...o.env, PATH: [PLAN_BIN, REFUSING, "/usr/bin", "/bin"].join(path.delimiter), STUB_BREW: pw.brew },
+        });
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        pw.children.push({ child, exited });
+        return child;
+      }
       const child = realSpawn(STUB, [], {
         cwd: o.cwd,
         detached: o.detached,
@@ -571,6 +611,8 @@ async function installedNew(): Promise<void> {
 
 interface PackagedRow extends Omit<Row, "arrange"> {
   arrange: (t: TestContext) => Promise<{ u: Box; s: UpdateStatus }>;
+  /** The kinds the row is about; every packaged kind when absent. */
+  kinds?: PackagedKind[];
   /** What else the row's status must show. */
   check?: (s: UpdateStatus) => void;
 }
@@ -583,7 +625,10 @@ const shownReason = (s: UpdateStatus) => {
 // prettier-ignore
 const PACKAGED_ROWS: PackagedRow[] = [
   { name: "a healthy install with no attempt record: the schedule applies, Update now works", arrange: async () => { const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
+  { name: "brew has no newer build yet (nothing tried): not held, the panel says why", kinds: ["homebrew"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; pw.brew = "nothing-newer"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /^brew has no newer build yet/); } },
+  { name: "brew update fails (nothing tried): not held, the panel says why", kinds: ["homebrew"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; pw.brew = "update-fails"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /^brew update failed/); } },
   { name: "build record (VERSION) unreadable", arrange: async () => { fs.rmSync(VERSION_FILE, { force: true }); fs.mkdirSync(VERSION_FILE); const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "build" }, panel: "none", log: /^\[updater\] could not read which release this install folder holds \(VERSION\): /, works: true },
+  { name: "installer download fails (nothing tried): not held, the panel says why", kinds: ["tarball"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /could not download the installer from .*Could not resolve host/); } },
   { name: "newer release appears after a failure", arrange: async () => { const u = await failedPackaged(); pw.tags = [NEWER, NEW, OLD]; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "failed", log: null, works: true, check: (s) => assert.equal(s.targetTag, NEWER) },
   { name: "operator presses Try again and it fails again: still held", arrange: async () => { const u = await failedPackaged(); await u.applyUpdate(); await settlePackaged(u); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: /^\[updater\] trying v1\.10\.0-beta\.31 again by hand; it failed at /, works: true },
   { name: "operator presses Try again and it installs: the hold clears", arrange: async () => { const u = await failedPackaged(); pw.outcome = "ok"; await u.applyUpdate({ deferRestart: true }); await settlePackaged(u); fs.writeFileSync(VERSION_FILE, `${NEW.slice(1)}\n`); fs.rmSync(path.join(TMP, "update-restart-pending"), { force: true }); pw.outcome = "fail"; await restart(); pw.tags = [NEWER, NEW, OLD]; const b = bootPackaged(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
@@ -599,7 +644,7 @@ for (const kind of ["homebrew", "tarball"] as const) {
   describe(`a ${kind} install holds a release that failed here, as a checkout does`, { skip: !POSIX && "the stub scripts are POSIX shell" }, () => {
     beforeEach(async () => {
       await updateNoticesStore.update((c) => c);
-      pw = { kind, outcome: "fail", tags: [NEW, OLD], plans: [], children: [] };
+      pw = { kind, outcome: "fail", brew: "nothing-newer", tags: [NEW, OLD], plans: [], children: [] };
       process.env.STAGE_UTILITY_INSTALL_KIND = kind;
       fs.rmSync(path.join(ROOT, ".git"), { recursive: true, force: true });
       fs.rmSync(VERSION_FILE, { recursive: true, force: true });
@@ -626,7 +671,7 @@ for (const kind of ["homebrew", "tarball"] as const) {
     });
 
     for (const row of PACKAGED_ROWS) {
-      it(row.name, { timeout: 20_000 }, async (t: TestContext) => {
+      it(row.name, { timeout: 20_000, skip: row.kinds && !row.kinds.includes(kind) && `a ${row.kinds.join(" or ")} row` }, async (t: TestContext) => {
         const lines = captureConsole(t, "log", "warn", "error");
         const { u, s } = await row.arrange(t);
         const decision = autoApplyDecision({ cfg: { mode: "auto-full", dayOfWeek: null, hour: 3 }, behind: s.behind, updating: false, serviceLive: false, windowUntil: null, owed: true, blocked: s.autoApplyBlocked ?? null, now: { weekday: 0, hour: 3 } });

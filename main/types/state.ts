@@ -387,8 +387,11 @@ export interface UpdateStatus {
    *  set by an auto-install update that deferred its restart. */
   restartPending: boolean;
   /** Outcome of the most recent apply (read from the updater's result file). */
-  /** `unchanged`: the run finished with nothing to install (a checkout already past the newest release). */
-  lastResult: { ok: boolean; finishedAt: string; log: string | null; unchanged?: true } | null;
+  /** `unchanged`: the run finished with nothing to install (a checkout already past the newest release).
+   *  `untried`: the run failed before it tried anything against the release (a packaged
+   *  install's download or tap refresh failed, or the tap had nothing newer): not a failed
+   *  release, so not held. */
+  lastResult: { ok: boolean; finishedAt: string; log: string | null; unchanged?: true; untried?: true } | null;
   /** On any install kind, when the last update this server started failed: the release it
    *  was for, when it failed (`lastResult` has why), and whether the operator
    *  dismissed the notice. The schedule does not apply that release again; only the

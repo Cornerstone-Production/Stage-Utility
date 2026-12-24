@@ -397,10 +397,12 @@ the download of the installer and the Homebrew update all write it, and none nam
 the release. The panel shows the failure with the script's last line, Dismiss hides it,
 **Try again** runs that release again, and the schedule does not apply it. A run whose
 script ended without a result, and whose release is not the one the server now runs
-(a power cut, a kill), did not finish, and is held the same way. A Homebrew run that
-found nothing newer in the tap (`brew has no newer build yet`) or could not refresh it
-(`brew update failed`) reports a failure, so that release is held too until Try
-again or a newer release. A Homebrew upgrade installs the tap's version whatever was
+(a power cut, a kill), did not finish, and is held the same way. A run that failed
+before it tried anything against the release is not a failure of it: the installer's
+download failing, a Homebrew run that could not refresh the tap (`brew update failed`)
+or found nothing newer in it (`brew has no newer build yet`). Its result says so
+(`"untried": true`), the panel shows why it failed, and the schedule tries the release
+again at its next time. A Homebrew upgrade installs the tap's version whatever was
 asked: a run that reports success while the server comes back on an older release than
 the one asked holds nothing, and the release asked for is applied on the schedule once
 the tap has it.

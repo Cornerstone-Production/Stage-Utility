@@ -39,12 +39,14 @@ const isRunning = (formula: string): string =>
 /** The same, in a subshell so it can sit inside an `&&` chain. */
 const kickstart = (formula: string): string => `(${kickstartLabel(serviceLabel(formula), { kill: true })})`;
 
-/** Result keys match the updater's readResult(): ok, finishedAt, log. `error` is
- *  placed inside double quotes, so a shell variable in it (`$reason`) expands;
- *  whatever it holds must already be JSON-escaped. Shared by the shell strategies. */
-export const writeResult = (ok: boolean, error: string): string =>
+/** Result keys match the updater's readResult(): ok, finishedAt, log, and `untried` on a
+ *  failure that came before anything was tried against the release (a download or a tap
+ *  refresh that failed, a tap with nothing newer): the schedule does not hold the release
+ *  for it. `error` is placed inside double quotes, so a shell variable in it (`$reason`)
+ *  expands; whatever it holds must already be JSON-escaped. Shared by the shell strategies. */
+export const writeResult = (ok: boolean, error: string, untried = false): string =>
   `if [ -n "$STAGE_UPDATE_RESULT" ]; then ` +
-  `printf '{"ok":%s,"finishedAt":"%s","log":"%s"}' ${ok} "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${error}" > "$STAGE_UPDATE_RESULT"; fi`;
+  `printf '{"ok":%s,"finishedAt":"%s","log":"%s"${untried ? ',"untried":true' : ""}}' ${ok} "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${error}" > "$STAGE_UPDATE_RESULT"; fi`;
 
 /** Capture brew and launchctl output because the detached script's stdio is ignored. */
 const logCapture =
@@ -102,6 +104,7 @@ export class HomebrewStrategy implements UpdateStrategy {
             writeResult(
               false,
               "brew update failed - could not refresh the tap. Nothing was changed or restarted.",
+              true,
             ) +
             `; exit 0; }`,
           `before=$(${brew} list --versions ${target})`,
@@ -120,6 +123,7 @@ export class HomebrewStrategy implements UpdateStrategy {
             writeResult(
               false,
               "brew has no newer build yet - the tap usually catches up within minutes of a release. Nothing was restarted.",
+              true,
             ) +
             `; exit 0; fi`,
           // Write the successful result before the restart kills the server.

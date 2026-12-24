@@ -406,7 +406,9 @@ export class Updater {
     const attempt = notices?.lastAttempt;
     if (!attempt) return undefined;
     const own = this.ownResult(attempt, notices?.lastRunAt ?? null, result);
-    if (own?.ok) return undefined;
+    // Succeeded, or failed before trying anything against the release (untried): the
+    // result, not this notice, says why.
+    if (own?.ok || own?.untried) return undefined;
     if (!own) {
       // Still running, or about to: not failed yet.
       if (this.launching || this.status.phase === "updating" || this.monitor.running()) return undefined;
@@ -482,9 +484,10 @@ export class Updater {
     const installed = releaseTagOf(this.version()) === target && this.builtForHead === true;
     if (target && (notices.attempted.includes(target) || status.failedUpdate?.tag === target) && !installed) {
       const own = notices.lastAttempt?.tag === target ? this.ownResult(notices.lastAttempt, notices.lastRunAt, result) : null;
-      if (!own?.ok) return { why: "failed", tag: target };
+      // A run that failed before trying the release (untried) is no failure of it: tried again.
+      if (!own || (!own.ok && !own.untried)) return { why: "failed", tag: target };
       // Installed by its own run and waiting for the restart: not failed, and not to be rebuilt.
-      if (status.restartPending) return { why: "restart", tag: target };
+      if (own.ok && status.restartPending) return { why: "restart", tag: target };
       // Its run reported success, yet this process neither runs it nor waits to restart into
       // it: the run installed another release (a Homebrew upgrade installs the tap's, whatever
       // was asked). Nothing about this one failed, so it is not held.
