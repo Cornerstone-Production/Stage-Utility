@@ -160,7 +160,9 @@ let writes: Pair[] = [];
 let armed: { turn: number; by: string } | null = null;
 let readSeq = 0;
 /** Every board saved: for which pair, the reads begun before it (`after`), and how many pairs had been written when it landed (null until it does). */
-let edits: { board: string; pair: string; after: number; landed: number | null }[] = [];
+let edits: { board: string; pair: string; after: number; landed: number | null; order: number }[] = [];
+/** Saves landed so far: the store applies them in the order they land. */
+let landings = 0;
 let r4: { board: string; pair: string }[] = [];
 /** Reads made to fail by label, for the scripted schedules; the seeded ones fail at random. */
 let failing = new Set<string>();
@@ -251,13 +253,15 @@ before(async () => {
     const op = opOf.getStore() ?? -1;
     const mine = ws.map((w) => {
       const pair = `${w.target.serviceTypeId}:${w.target.kind === "plan" ? w.target.planId : null}`;
-      const e = { board: w.boardId, pair, after: readSeq, landed: null as number | null };
+      const e = { board: w.boardId, pair, after: readSeq, landed: null as number | null, order: 0 };
       edits.push(e);
       if (opNames[op] === "save boards") r4.push({ board: w.boardId, pair });
       return { e, i: edits.length - 1, slots: w.slots };
     });
     return held("slots save", () => {
-      for (const { e } of mine) e.landed = writes.length;
+      // A read begun from here on reads the file this save left.
+      landings++;
+      for (const { e } of mine) Object.assign(e, { landed: writes.length, after: readSeq, order: landings });
       written?.({
         rowsFor: (b, t, p) => {
           const hit = mine.filter(({ e }) => e.board === b && e.pair === `${t}:${p}`).at(-1);
@@ -721,7 +725,7 @@ async function runSeed(seed: number): Promise<string[]> {
     const at = tag.split("#")[1] ?? "";
     if (tag === "empty") {
       if (followedAt(e.landed) === e.pair && !writes.slice(e.landed).some((w) => name(w) !== e.pair)) broke.push(`(d) board ${e.board} shows nothing, though its save for ${e.pair} landed while that pair was followed`);
-    } else if (at.startsWith("w") ? Number(at.slice(1)) < i : Number(at) <= e.after) {
+    } else if (at.startsWith("w") ? edits[Number(at.slice(1))]!.order < e.order : Number(at) <= e.after) {
       broke.push(`(d) board ${e.board} holds ${tag}, from before its save for ${e.pair} (edit ${i}, after read ${e.after})`);
     }
   }
@@ -1208,6 +1212,17 @@ for (const third of ["fails", "lands late"] as const) {
     let r3: Pending | undefined;
     frames = [];
     recording = true;
+    // Every broadcast is a frame here. The controller drops one whose state
+    // equals the last sent, and the state carries lastRefreshedAt to the
+    // millisecond, so whether a load's closing frame was dropped depended on
+    // the wall clock: on CI it was sent, locally mostly not.
+    const own = stageController as unknown as { broadcast: () => void };
+    const send = own.broadcast;
+    own.broadcast = function () {
+      ctl.lastBroadcastSig = null;
+      send.call(stageController);
+    };
+    try {
     await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
       // 2002 picked again: its read of display-1 lands, its read of Stage left (R1) is held.
       const first = start("pick 2002").catch(() => null);
@@ -1256,17 +1271,25 @@ for (const third of ["fails", "lands late"] as const) {
       await drain();
       await within(Promise.all([first, away, back]), "the picks");
     });
-    recording = false;
+    } finally {
+      delete (stageController as unknown as Record<string, unknown>).broadcast;
+      recording = false;
+    }
     assert.equal(followedNow(), "1:2002");
-    const saw = frames.map((f) => f.rows[column()]);
+    const saw = frames.map((f) => f.rows[column()]!);
     assert.equal(r1Read, 5, "R1 is not read 5; renumber F2_EXPECT");
+    // R1 (read 5) read the file before the save: in no frame, and not at the end.
+    assert.ok(!saw.includes("1:2002#5"), `a frame showed R1's rows: ${JSON.stringify(saw)}`);
     assert.deepEqual({ end: tagOf(ctl.rawSlotsByBoard.get(left)), frames: saw }, F2_EXPECT[third]);
   });
 }
-// Stage left, at the end and in every frame sent. R1 is read 5, 2003's read
-// back after the save read 7, 2002's new read (R3) read 9: read 5, from before
-// the save, is in none of them.
+// Stage left, at the end and in every frame sent. R1 is read 5; read 7 is
+// plan 2003's rows the save read back, sent by the save. When R3 fails, 2002
+// again sends nothing for Stage left, then R1's load closes with a frame that
+// leaves Stage left as it is. When R3 lands late, R1's load closes first
+// (Stage left still read 7), then R3's frame: read 9. Read 5, from before the
+// save, is in none of them.
 const F2_EXPECT: Record<string, { end: string; frames: string[] }> = {
-  fails: { end: "empty", frames: ["1:2003#7", "empty"] },
-  "lands late": { end: "1:2002#9", frames: ["1:2003#7", "1:2003#7"] },
+  fails: { end: "empty", frames: ["1:2003#7", "empty", "empty"] },
+  "lands late": { end: "1:2002#9", frames: ["1:2003#7", "1:2003#7", "1:2002#9"] },
 };
