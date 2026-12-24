@@ -71,11 +71,15 @@ const ROWS: { type: string; config?: object; uses: Source[] }[] = [
   { type: "wireless-channel", uses: ["wirelessChannels"] },
   { type: "pvp-layers", uses: ["pvp"] },
   { type: "pvp-now", uses: ["pvp"] },
+  { type: "home-pvp-now", uses: ["pvp"] },
   { type: "people-counter", uses: ["peopleCount"] },
   { type: "osc-button", uses: ["oscTargets"] },
   { type: "service-order", uses: ["planItems"] },
   { type: "integration-status", uses: ["integrations"] },
-  // A ProPresenter widget, and the Timer only while its source is ProPresenter.
+  // A ProPresenter widget readConfig leaves alone, so the registry arm of the gate
+  // is held on its own: pp-timer below reaches the gate as a Timer.
+  { type: "slide-progress", uses: ["propInstances"] },
+  // The legacy pp-timer, read as a Timer, and the Timer only while its source is ProPresenter.
   { type: "pp-timer", uses: ["propInstances"] },
   { type: "timer", config: { source: "propresenter" }, uses: ["propInstances"] },
   { type: "timer", uses: [] },
