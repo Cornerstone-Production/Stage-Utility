@@ -10,7 +10,8 @@
 // only a step's `run:` does. A command is one line of the script, a line's `&&` chain split into
 // its parts, after the step's `env:` as KEY=value: the wrangler check with its
 // SERVICECUE_REQUIRE_WRANGLER unset skips instead of failing, so the flag is part of what it is.
-// A multi-line script (a loop, an if) is one entry, its lines joined with "; ".
+// A multi-line script (a loop, an if) is one entry, its lines joined with "; ". Every ci.yml job
+// is read, the scope and verdict jobs included, so a step added to any of them shows here.
 //
 // The gate is the jobs a release waits on that a beta-verified tree skips (the
 // `needs.target.outputs.verified != 'true'` condition verified-tree.test.ts reads too). A gate
@@ -60,19 +61,11 @@ function commands(step: Step): string[] {
 
 const unique = (list: string[]) => [...new Set(list)].sort();
 
-/** ci.yml's jobs that run no check of the code: they decide what runs, or read the others' results. */
-const CI_JOBS_WITHOUT_CHECKS = [
-  "build", // the one verdict: reads the other jobs' results
-  "scope", // decides which jobs a pull request needs
-];
-
 const ci = load("ci.yml");
 const release = load("release.yml");
 
 const ciCommands = unique(
-  Object.entries(ci.jobs)
-    .filter(([id]) => !CI_JOBS_WITHOUT_CHECKS.includes(id))
-    .flatMap(([, job]) => (job.steps ?? []).flatMap(commands)),
+  Object.values(ci.jobs).flatMap((job) => (job.steps ?? []).flatMap(commands)),
 );
 
 const gateJobs = Object.entries(release.jobs)
@@ -101,6 +94,14 @@ const RUN_BY_BOTH = [
 
 /** What ci.yml runs that the release gate deliberately does not, and why. */
 const NOT_RUN_BY_THE_GATE: [command: string, reason: string][] = [
+  [
+    "ALL=${{ steps.files.outputs.all }} FILES=${{ steps.files.outputs.file }} node scripts/ci-scope.ts",
+    "decides which of ci.yml's jobs a pull request needs; the gate runs all of them",
+  ],
+  [
+    'CHECKS=${{ needs.checks.result }} CHECKS_WANTED=${{ needs.scope.outputs.checks }} KIND=${{ needs.scope.outputs.kind }} SCOPE=${{ needs.scope.result }} TESTS=${{ needs.test.result }} TESTS_WANTED=${{ needs.scope.outputs.test }} WORKER=${{ needs.worker.result }} WORKER_WANTED=${{ needs.scope.outputs.worker }} echo "scope: $SCOPE ${KIND:-}"; failed=0; verdict() {; if [ "$2" = success ]; then echo "$1: passed"; elif [ "$2" = skipped ] && [ "$SCOPE" = success ] && [ "$3" = false ]; then echo "$1: skipped, not needed for a $KIND change"; else echo "::error::$1: $2"; failed=1; fi; }; verdict "lint, type-check, build" "$CHECKS" "$CHECKS_WANTED"; verdict "tests" "$TESTS" "$TESTS_WANTED"; verdict "worker" "$WORKER" "$WORKER_WANTED"; exit "$failed"',
+    "ci.yml's verdict over its own jobs; the release job's needs and if are the gate's",
+  ],
   [
     "UPDATE_REQUIRE_PWSH=1 node --import tsx --test scripts/update-scripts.test.ts",
     "the gate's npm test runs this file in a shard; ubuntu-latest ships pwsh, so its PowerShell rows run there too",
@@ -138,8 +139,7 @@ describe("the release gate runs what a pull request's CI runs", () => {
     );
   });
 
-  it("lists every ci.yml job, so a new one is read or named here", () => {
-    for (const id of CI_JOBS_WITHOUT_CHECKS) assert.ok(id in ci.jobs, `ci.yml has no job ${id}`);
-    assert.ok(ciCommands.length > 0, "found no command in ci.yml: this test no longer reads it");
+  it("reads every ci.yml job: each one runs steps, none calls another workflow this cannot see into", () => {
+    for (const [id, job] of Object.entries(ci.jobs)) assert.ok(Array.isArray(job.steps) && job.steps.length > 0, `ci.yml job ${id} has no steps to read`);
   });
 });
