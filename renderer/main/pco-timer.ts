@@ -35,7 +35,11 @@ export function computePcoTimer(pcoLive: PcoLiveDTO | null, serverNow: number): 
     // timer on every surface. No timer is the honest answer for an unreadable start.
     const startedAt = Date.parse(pcoLive.liveStartAt);
     if (!Number.isFinite(startedAt)) return null;
-    const elapsed = (serverNow - startedAt) / 1000;
+    // Never negative: the frame that starts an item is drawn with the last
+    // tick's `now`, which can fall before the start it carries, and an item
+    // that has run for less than nothing would count down from more than its
+    // length (or count up from "−0:01").
+    const elapsed = Math.max(0, (serverNow - startedAt) / 1000);
     if (pcoLive.lengthSec == null) {
       // Live item with no set length (e.g. a pre-service item) — count UP elapsed so
       // it still reads as live instead of reverting to the service-start countdown.

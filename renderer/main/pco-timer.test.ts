@@ -33,6 +33,14 @@ describe("computePcoTimer", () => {
     assert.equal(computePcoTimer(ITEM, NOW)?.seconds, 60);
   });
 
+  test("A FRAME NEVER ADDS TIME: an item drawn with a `now` from before its start reads its length", () => {
+    // The frame that starts an item is drawn with the last tick's `now`, up to
+    // a second before liveStartAt. It read 2:01 (and a count-up −0:01).
+    const start = Date.parse(ITEM.liveStartAt!);
+    assert.equal(computePcoTimer(ITEM, start - 600)?.seconds, 120);
+    assert.equal(computePcoTimer({ ...ITEM, lengthSec: null }, start - 600)?.seconds, 0);
+  });
+
   test("an item parked past SERVICE END has nothing to count", () => {
     // Every surface that draws this timer (the bar, the dashboards, the layout
     // Timer, ServiceCue) went on counting the trailing buffer item, and into

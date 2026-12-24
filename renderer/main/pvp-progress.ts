@@ -44,8 +44,11 @@ export function computePvpProgress(
 
   // The server's clock, not this browser's — see renderer/lib/server-clock.ts. A
   // kiosk whose clock is a minute out would otherwise draw a minute of phantom
-  // progress on every frame.
-  const sinceAnchorSec = (serverNow - anchorMs) / 1000;
+  // progress on every frame. Never negative: a frame is drawn with the last
+  // tick's `now`, up to a second before the frame's own stamp, and running the
+  // clip backwards to that instant would hand the countdown back time it had
+  // already spent. A frame can never add time.
+  const sinceAnchorSec = Math.max(0, (serverNow - anchorMs) / 1000);
 
   // playbackRate is the multiplier PVP is actually running at, so a paused clip
   // (rate 0) holds where it was rather than creeping forward.
