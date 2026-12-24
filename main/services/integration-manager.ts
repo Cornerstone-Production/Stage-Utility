@@ -1154,7 +1154,8 @@ class IntegrationManager {
       }
 
       if (id === "scores") {
-        return this.reportTest("scores", await scoresService.test());
+        // The saved teams, as applyScores reads them: the poller's own list can be older than the store.
+        return this.reportTest("scores", await scoresService.test((await scoresFavourites.load()).favourites));
       }
 
       if (id === "resi") {
