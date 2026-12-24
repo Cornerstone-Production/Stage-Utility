@@ -659,16 +659,17 @@ import stopped at its deadline left with raw files unwritten: their records were
 either, and they too are in none of the four lists.
 `readersNotTold` lists, as `"<folder> (<source>)"`, readers that could not be told of rows recorded while the import held a service's folder and written when it let go, an empty list when every reader was told: the import itself succeeded, and a page showing such a service may be out of date until it is reloaded.
 `rawFilesFailed` names archive members it could not write, each `{file, reason}`, with `stopped: true` for one an import stopped at its deadline left out and `keptHere: true` for a failed write over a file this server already had, which keeps its own copy (one without it is missing here, and the next import brings it in); and
-`itemTimeEditsDropped` names per service, as `{serviceKey, runs, corrections}` with each correction `{run, item, startedAt?, endedAt?}` (as the History merge reply carries them), any item time corrections that should
-have applied and did not: their run was gone after the merge, the correction
-did not fit the run it would land on, or this box has its own, different
-correction for it; and this box's own corrections the merged record no longer
-takes (no run, or outside its window once an open record is closed). The archive's correction of a run both recorded comes
+`itemTimeEditsDropped` names per service, as `{serviceKey, runs, corrections}` with each correction `{run, item, startedAt?, endedAt?}` (as the History merge reply carries them), the archive's item time corrections the import did not keep, in any mode: their run was gone after the merge, the correction did not fit the run it would land on (a new or replaced record's included), or this box has its own, different
+correction for it. `ownItemTimeEditsDropped`, the same shape, names this box's own
+corrections the imported record no longer takes (no run in it, or outside its
+window once an open record is closed). The archive's correction of a run both recorded comes
 across when this box has none, by the rule History's merge uses (see
 [Editing a recording in History](../data-archive.md#editing-a-recording-in-history)).
 A correction this box already carries (the same times, whenever each was
 made), and one a later correction for the same run superseded, are not
-dropped. Both are empty on a clean import. `gapsRepaired`
+dropped. `itemTimeEditsCheckFailed` is why the check of a record's corrections
+after the import closed it could not run or save, else `null`. The lists and
+the rest above are empty on a clean import. `gapsRepaired`
 names imported services whose records a boot-time close had left half-closed,
 repaired by the boot repair's rule (see
 [What gets recorded](../features/attendance-and-history.md#what-gets-recorded)),

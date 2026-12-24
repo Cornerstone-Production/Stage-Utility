@@ -17,6 +17,8 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-history-merge-corrections-", { home: true });
 
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
+const { attendanceStore } = await import("./attendance-store.js");
+const { correctionFits, correctionInWindow } = await import("./archive/merge-records.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
 const { overlaidTimeline } = await import("./history-item-times.js");
 const { clockOf, setAppTimeZone } = await import("./app-timezone.js");
@@ -457,5 +459,33 @@ describe("a History merge and the counted setting it does not keep", () => {
     await mergeServiceRecords(SRC, TGT);
 
     assert.deepEqual(countedLines(lines), []);
+  });
+});
+
+// The one way a History merge writes corrections without the final check: a
+// source that only the source has a timeline for is MOVED, not merged
+// (adoptIdentity copies the target's identity onto it). Its window and runs are
+// its own, unchanged, so the corrections it held were valid for it and still are.
+describe("a History merge that moves a source-only timeline", () => {
+  it("keeps the source's corrections as they were, each one the edit route takes on the moved record", async () => {
+    await attendanceStore.delete(TGT);
+    await attendanceStore.upsert({
+      ...timeline(TGT, []), samples: [{ t: iso(120), attendance: 5, occupancy: 50 }], attendanceBaseline: 0,
+      totalAttendance: 5, peakAttendance: 5, peakOccupancy: 50, minOccupancy: 50, lastAttendance: 5, lastOccupancy: 50,
+    } as never);
+    const edits = [edit("song", 0, { startedAt: iso(620) }), edit("outro", 1, { endedAt: iso(1150) })];
+    await serviceTimelineStore.upsert(source(edits));
+
+    const outcome = await mergeServiceRecords(SRC, TGT);
+
+    assert.ok(outcome.moved.includes("timeline"), "precondition: the timeline was moved, not merged");
+    const moved = (await serviceTimelineStore.get(TGT))!;
+    assert.deepEqual(moved.itemTimeEdits, edits, "the corrections are the source's, unchanged");
+    assert.deepEqual([moved.startedAt, moved.endedAt], [source().startedAt, source().endedAt], "its window is its own");
+    for (const e of moved.itemTimeEdits!) {
+      const r = moved.items.find((i) => i.itemId === e.itemId && i.sequence === e.sequence)!;
+      assert.ok(correctionFits(r, e) && correctionInWindow(moved, r, e), JSON.stringify(e));
+    }
+    await attendanceStore.delete(TGT);
   });
 });

@@ -263,7 +263,8 @@ test("a correction whose run is on neither side is reported, on each side", () =
     { items: [], itemTimeEdits: [fix(END2, "b", 3)] },
   );
   assert.equal(r.record.itemTimeEdits, undefined);
-  assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#9", "song#3"]);
+  assert.deepEqual(labels(r.droppedItemTimeEdits), ["song#3"], "the archive's");
+  assert.deepEqual(labels(r.ownItemTimeEditsDropped), ["song#9"], "this box's own, apart");
 });
 
 test("no corrections: nothing kept, nothing dropped, no key written", () => {
@@ -375,7 +376,8 @@ test("an import never keeps this box's own correction that no longer fits once i
   );
   assert.equal(r.record.endedAt, atMin(30), "precondition: the record now ends at 30");
   assert.equal(r.record.itemTimeEdits, undefined, "an end past the record's own end is not written");
-  assert.deepEqual(labels(r.droppedItemTimeEdits), ["a#0"]);
+  assert.deepEqual(labels(r.ownItemTimeEditsDropped), ["a#0"], "named as this box's own");
+  assert.deepEqual(r.droppedItemTimeEdits, []);
 });
 
 test("a run left open in a closed record ran at most until the record closed", () => {

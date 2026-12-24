@@ -283,8 +283,11 @@ a run this machine also recorded is kept when this machine has none, by the
 rule History's **Merge** uses (see
 [Editing a recording in History](#editing-a-recording-in-history)); when both
 have one, the same times are kept once and different ones keep this machine's.
-The import names each correction it did not apply in its result and on an
-`[archive]` line.
+In any mode, every record the import writes keeps only the corrections the edit
+route would take on it, and is checked again once the import has closed a
+record that arrived open. It names each correction it left out, item and times,
+in its result and on an `[archive]` line, the archive's apart from this
+machine's own; the rest of the service is written as it would have been.
 
 Merge deliberately does not combine per-item sound levels where both sides recorded
 the same item — those combine correctly only across disjoint time, and two machines

@@ -173,7 +173,7 @@ function sameStamp(a: unknown, b: unknown): boolean {
 }
 
 /** Two corrections that set the same times. When each was made is not part of it. */
-function sameCorrection(a: RunStamps, b: RunStamps): boolean {
+export function sameCorrection(a: RunStamps, b: RunStamps): boolean {
   return sameStamp(a.startedAt, b.startedAt) && sameStamp(a.endedAt, b.endedAt);
 }
 
@@ -656,10 +656,13 @@ interface TimelineRecord {
 /** What a timeline merge produced, and what it could not keep. */
 export interface MergedTimelineRecord {
   record: TimelineRecord;
-  /** Corrections that should have applied and did not (MergedRuns.notApplied).
-   *  Returned rather than dropped in silence — they are the operator's work, and
-   *  the import reports them. */
+  /** The archive's corrections that should have applied and did not
+   *  (MergedRuns.notApplied). Returned rather than dropped in silence — they are
+   *  the operator's work, and the import reports them. */
   droppedItemTimeEdits: TimelineItemTimeEdit[];
+  /** This box's own corrections the merged record does not take: one naming no
+   *  run in it, or one that no longer fits it. Reported apart from the archive's. */
+  ownItemTimeEditsDropped: TimelineItemTimeEdit[];
 }
 
 /**
@@ -682,7 +685,7 @@ export function mergeTimelineRecord(theMine: TimelineRecord, theTheirs: Timeline
   const record: TimelineRecord = { ...filled, items: merged.items };
   if (merged.edits.length) record.itemTimeEdits = merged.edits;
   else delete record.itemTimeEdits;
-  return { record, droppedItemTimeEdits: [...merged.orphaned, ...merged.ownRemoved, ...merged.notApplied] };
+  return { record, droppedItemTimeEdits: merged.notApplied, ownItemTimeEditsDropped: [...merged.orphaned, ...merged.ownRemoved] };
 }
 
 /**

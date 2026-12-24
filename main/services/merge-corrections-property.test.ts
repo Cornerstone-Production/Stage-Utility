@@ -214,7 +214,7 @@ describe("a merge writes only corrections the edit route would take, and reports
       const result = mergeTimelineRecord(target as never, source as never);
       const got = result.record as unknown as ServiceTimeline;
       const ref = mergeTimelineRecord(target as never, withoutCarry(target, source) as never).record as unknown as ServiceTimeline;
-      const dropped = result.droppedItemTimeEdits;
+      const dropped = [...result.droppedItemTimeEdits, ...result.ownItemTimeEditsDropped];
       seen[judge(n, target, source, got, ref, (_, e) => dropped.some((d) => isDeepStrictEqual(d, e)))] += 1;
     }
     assert.ok(seen.same > 1000 && seen.carried > 100, JSON.stringify(seen));
