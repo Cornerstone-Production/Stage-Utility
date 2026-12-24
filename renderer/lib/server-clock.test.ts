@@ -443,17 +443,21 @@ describe("ServerClock — slew and step", () => {
     assert.match(w.logs[0], /7h 2m fast/);
   });
 
-  test("each line carries the reading behind it: a late frame is old by a right host clock, a real lead is not", () => {
+  test("each line carries the reading that arrived: a late frame is pushed after a gap, a real lead has a short round trip", () => {
     const held = new World(); // 40 s of nothing, then a frame stamped 40 s ago
     held.syncUnpaired();
     held.deliver(40_000);
-    assert.deepEqual(held.readings, ["pushed, 40.0s old here, 40.0s after the last"]);
+    held.advance(1500);
+    held.deliver(0); // and the next one on time
+    assert.deepEqual(held.logs.map((l) => l.split(" ")[0]), ["holding", "stepped"]);
+    assert.deepEqual(held.readings, ["pushed, 40.0s old here, 40.0s after the last", "pushed, 0.0s old here, 1.5s after the last"]);
 
     const led = new World(); // a prompt reply once the server's clock is set back 40 s
     led.deliverPaired(400);
     led.serverMs -= 40_000;
+    led.hostErrorMs += 40_000; // the browser's own clock stays right
     led.advance(31_000);
     led.deliverPaired(400);
-    assert.deepEqual(led.readings, ["0.4s round trip, 0.2s old here, 31.4s after the last"]);
+    assert.deepEqual(led.readings, ["0.4s round trip, 40.2s old here, 31.4s after the last"]);
   });
 });

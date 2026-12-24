@@ -156,7 +156,7 @@ export interface ServerClockSources {
   /** Monotonic elapsed milliseconds. Must not move when the host clock does. */
   mono: () => number;
   /** One line for an operator, for a correction big enough to be worth reading,
-   *  and the reading that caused it: a late frame and a clock really out differ there. */
+   *  and the reading that arrived as it moved: a late frame and a clock really out differ there. */
   log: (message: string, reading: string) => void;
 }
 
