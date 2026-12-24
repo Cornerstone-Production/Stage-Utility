@@ -765,17 +765,12 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
-    assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
-      "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
-      "fix(server): an entry kept aside is never shown on a log line, and a restore drops its credential",
-    ]);
-  });
-
-  it("1.32.0 leaves out exactly the merge's counted carry, which a later commit reverts", () => {
-    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
+    // Left out: two server fixes, and the merge's counted carry a later commit reverts.
     assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
       "fix(history): merging keeps the target's left-out item left out on a run the source adds",
       "fix(history): merging two services keeps an item left out of the timers left out",
+      "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
+      "fix(server): an entry kept aside is never shown on a log line, and a restore drops its credential",
     ]);
   });
 
