@@ -23,5 +23,10 @@
     "commit": "03162f9fd",
     "betaOnly": false,
     "reason": "Its isCheckout part fixes v1.31.x too: a git failure other than \"not a git repository\" read the checkout as a packaged install. The rest of the commit is to this cycle's fail-closed schedule; the commit carries the trailer by mistake."
+  },
+  {
+    "commit": "e9f96ec3d",
+    "betaOnly": true,
+    "reason": "Fixes what 03162f9fd did in this cycle (a git failure on a packaged install refusing its updates); main answered such an install as not a checkout all along. The commit lacks the trailer by mistake."
   }
 ]
