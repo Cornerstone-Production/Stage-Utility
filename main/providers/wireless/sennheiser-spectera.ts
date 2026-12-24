@@ -240,8 +240,13 @@ export class SennheiserSpectera extends DeviceProviderBase implements DeviceProv
           this.armStreamWatchdog();
           this.onSse(chunk);
         });
-        res.on("end", () => this.onStreamClosed());
-        res.on("close", () => this.onStreamClosed());
+        // Only the current stream's response: an aborted one still delivers its
+        // close, after connect() or trustPresented() has opened the replacement.
+        const closed = () => {
+          if (this.req === req) this.onStreamClosed();
+        };
+        res.on("end", closed);
+        res.on("close", closed);
       },
     );
     this.req = req;
