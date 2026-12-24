@@ -145,7 +145,10 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
     // close checks current(run) because an old socket can close after restart.
     const run = this.run;
     const sock = net.connect({ host: t.host, port: t.port });
+    sock.unref(); // an idle output socket must not hold the process open
     this.socket = sock;
+    // TSL is send-only. Drain any incoming bytes: unread, they stall the peer and hide its close.
+    sock.on("data", () => {});
     sock.on("connect", () => {
       this.connected = true;
       this.reachable(`Sending to ${t.host}:${t.port}`);
@@ -179,6 +182,10 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
   /** Use a fixed ceiling because TSL is an output with no SSE subscribers. */
   protected override get reconnectCeilingMs(): number {
     return OUTPUT_RECONNECT_CEILING_MS;
+  }
+
+  protected override get unrefReconnect(): boolean {
+    return true;
   }
 }
 
