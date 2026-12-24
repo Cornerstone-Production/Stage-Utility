@@ -873,7 +873,14 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
   // its own from the archive's when the check after the close removes one.
   const ownEditsOf = new Map<string, readonly ImportedEdit[]>();
   /** Name what the import left out, item and times, in the report and on a line. */
-  const reportDropped = (rec: ImportedTimeline, archive: readonly ImportedEdit[], own: readonly ImportedEdit[], items: readonly ImportedItem[]) => {
+  const reportDropped = (
+    rec: ImportedTimeline,
+    archive: readonly ImportedEdit[],
+    own: readonly ImportedEdit[],
+    items: readonly ImportedItem[],
+    /** True where two records were merged: the merge's reasons are the true ones there. */
+    merged: boolean,
+  ) => {
     const add = (list: typeof itemTimeEditsDropped, edits: readonly ImportedEdit[]) => {
       const corrections = removedCorrections(edits, items);
       const entry = list.find((d) => d.serviceKey === rec.serviceKey);
@@ -888,7 +895,8 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       console.warn(
         `[archive] import into ${scrub(rec.serviceKey)}: ` +
           `${scrub(archive.length)} item time correction(s) were not applied ` +
-          `(${scrub(describeRemoved(corrections, rec.serviceDate), REMOVED_LINE_MAX)}): ${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.`,
+          `(${scrub(describeRemoved(corrections, rec.serviceDate), REMOVED_LINE_MAX)}): ` +
+          (merged ? `${scrub(NOT_APPLIED_BECAUSE)} this machine has its own correction for it.` : "the correction does not fit the record as it was imported."),
       );
     }
     if (own.length) {
@@ -920,7 +928,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
     if (taken.length) out.itemTimeEdits = taken;
     else delete out.itemTimeEdits;
     const { own, archive } = ownOf(rec.serviceKey, refused);
-    reportDropped(rec, archive, own, rec.items ?? []);
+    reportDropped(rec, archive, own, rec.items ?? [], mine != null);
     return out;
   };
   const recordsWritten = new Set<string>();
@@ -990,7 +998,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       (a, b) => {
         const { record, droppedItemTimeEdits, ownItemTimeEditsDropped: ownDropped } = mergeTimelineRecord(a as never, b as never);
         // With the item and the times, so each can be entered again.
-        reportDropped(a as ImportedTimeline, droppedItemTimeEdits, ownDropped, [...(a.items ?? []), ...(b.items ?? [])]);
+        reportDropped(a as ImportedTimeline, droppedItemTimeEdits, ownDropped, [...(a.items ?? []), ...(b.items ?? [])], true);
         return record as never;
       },
       finishTimeline,
@@ -1207,7 +1215,7 @@ async function importBundle(bundle: Bundle, mode: ServiceDisposition): Promise<I
       else delete rec.itemTimeEdits;
       await serviceTimelineStore.upsert(rec);
       const { own, archive } = ownOf(key, refused);
-      reportDropped(rec as unknown as ImportedTimeline, archive, own, rec.items);
+      reportDropped(rec as unknown as ImportedTimeline, archive, own, rec.items, false);
     } catch (err) {
       itemTimeEditsCheckFailed = errorMessage(err);
       console.warn(`[archive] import into ${scrub(key)}: could not check its item time corrections against its closed window: ${scrubCause(itemTimeEditsCheckFailed)}`);

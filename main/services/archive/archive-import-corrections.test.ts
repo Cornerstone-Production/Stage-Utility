@@ -96,7 +96,11 @@ for (const mode of ["merge", "replace"] as const) {
       serviceKey: key, runs: ["song#0", "ghost#9"],
       corrections: [{ run: "song#0", item: "Great Are You Lord", endedAt: at("09:05") }, { run: "ghost#9", item: "ghost", endedAt: at("09:40") }],
     }]);
-    assert.equal(archiveLines(lines).length, 1, lines.join("\n"));
+    // Its own reason: nothing was merged, so the merge's reasons would not be true.
+    assert.deepEqual(archiveLines(lines), [
+      `[archive] import into ${key}: 2 item time correction(s) were not applied ("Great Are You Lord" song#0: end ${clockOf(Date.parse(at("09:05")))}; ` +
+        `"ghost" ghost#9: end ${clockOf(Date.parse(at("09:40")))}): the correction does not fit the record as it was imported.`,
+    ]);
   });
 }
 
