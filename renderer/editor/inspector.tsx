@@ -4,7 +4,7 @@
 // type is added. It has nothing to do with the canvas beside it: it reads the
 // selection and writes config and style back.
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useLatestRef } from "../lib/use-latest-ref";
 import {
   Trash2Icon,
@@ -888,12 +888,16 @@ export function Inspector({
   // An object saved as one of the four widgets the Timer replaced is edited as the
   // Timer, and the first edit writes it as one.
   const c = readConfig(o.config);
-  const chargerBays = useChargerBays().bays;
-  const spl = useSplState();
-  const { data: wirelessChannels = [] } = useWirelessChannels();
-  const pvp = usePvpState();
-  const peopleCount = usePeopleCountState();
-  const oscTargets = useOscTargets();
+  // Each live source below is opened only for the object types whose block draws
+  // it: unconditional, selecting a text box held Smaart, ProVideoPlayer, the
+  // charger and OSC channels open and read the plan, wireless channels and
+  // integration list. Hooks cannot be conditional, so the flag is the argument.
+  const chargerBays = useChargerBays(undefined, c.type === "charger-battery").bays;
+  const spl = useSplState(c.type === "spl-meter");
+  const { data: wirelessChannels = [] } = useWirelessChannels(c.type === "wireless-channel");
+  const pvp = usePvpState(c.type === "pvp-layers" || c.type === "pvp-now" || c.type === "home-pvp-now");
+  const peopleCount = usePeopleCountState(c.type === "people-counter");
+  const oscTargets = useOscTargets(c.type === "osc-button");
   // The cue manifest, for the cue-button picker. Gated on the object type like
   // the scores query below — unconditional, selecting a text box would open the
   // cues:all channel and start the server's Companion read. Hooks cannot be
@@ -913,9 +917,10 @@ export function Inspector({
     enabled: c.type === "scores" || c.type === "home-scores",
     retry: 1,
   });
-  const planItems = usePlanItems();
-  const propInstances = usePropInstances();
-  const integrationsSnap = useIntegrations();
+  const planItems = usePlanItems(c.type === "service-order");
+  const needsPropInstances = usesPropInstance(c.type) || (c.type === "timer" && timerSource(c) === "propresenter");
+  const propInstances = usePropInstances(needsPropInstances);
+  const integrationsSnap = useIntegrations(c.type === "integration-status");
   // ONE read of the state, shared by everything below that needs it. The hook
   // fetches and subscribes per call, so the two separate calls this replaced
   // were two `stage:getState` requests and two state streams for one panel.
@@ -928,8 +933,10 @@ export function Inspector({
   const isTranscriptStrip = c.type === "transcript-strip";
   const prodcomChannels = useProdcomChannels(isTranscriptStrip);
   const transcriptLines = useTranscript(isTranscriptStrip);
-  const captionChannels = mergeChannels(prodcomChannels, transcriptLines, stageState?.captionChannelColors ?? {}).map(
-    (row) => row.label,
+  const captionColors = stageState?.captionChannelColors;
+  const captionChannels = useMemo(
+    () => mergeChannels(prodcomChannels, transcriptLines, captionColors ?? {}).map((row) => row.label),
+    [prodcomChannels, transcriptLines, captionColors],
   );
   // Home excluded: its stored geometry is meaningless (it is a card list, not a
   // canvas), so embedding it would draw four cards stacked at whatever filler
@@ -970,7 +977,7 @@ export function Inspector({
 
       {/* ProPresenter instance picker — only when >1 instance is configured
           (two-auditorium setups); otherwise everything reads the primary. */}
-      {(usesPropInstance(c.type) || (c.type === "timer" && timerSource(c) === "propresenter")) && propInstances && propInstances.list.length > 1 && (
+      {needsPropInstances && propInstances && propInstances.list.length > 1 && (
         <RowSelect
           label="ProPresenter"
           hint="Which ProPresenter machine this object reads from — for multi-auditorium setups. Defaults to the primary instance; pick another to point this object at a second room's ProPresenter."
