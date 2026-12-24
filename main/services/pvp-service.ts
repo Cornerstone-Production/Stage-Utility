@@ -8,7 +8,7 @@ import { pinToOrigin } from "./pinned-origin.js";
 import { scrub, scrubCause } from "./scrub.js";
 import {
   cueSuccessors, driftedLayers, hasUnknownCue, isPlaylistsResponse, isWorkspaceResponse,
-  layerSignature, parseWorkspace, updateMediaSince, withMediaSinceAt, withNextCues,
+  layerSignature, parseWorkspace, updateMediaSince, withHeldClips, withMediaSinceAt, withNextCues,
 } from "./pvp-parse.js";
 import type { MediaSinceEntry } from "./pvp-parse.js";
 import {
@@ -131,6 +131,8 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
   private playlistsReadAtMs = 0;
   private playlistErrorLogged = false;
   private loggedDuplicateNames = "";
+  /** Layers whose clip withHeldClips holds, so the line is said on the change, not every poll. */
+  private heldClips = new Set<string>();
 
   constructor() {
     super("pvp", "pvp:status", PVP_OFFLINE);
@@ -157,6 +159,7 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.playlistsReadAtMs = 0;
     this.playlistErrorLogged = false;
     this.loggedDuplicateNames = "";
+    this.heldClips = new Set();
   }
 
   /** The token is never logged, here or anywhere. */
@@ -375,14 +378,33 @@ class PvpService extends StatusIntegration<PvpStatusDTO, PvpTarget> {
     this.mediaSince = updateMediaSince(layers, this.mediaSince, readAtMs);
     // Decorated here, not per call site: verify reads fold layers in too and must not blank the next-cue line.
     this.noteDuplicateNames(layers);
-    const withCues = this.successors ? withNextCues(layers, this.successors) : layers;
+    const sampledAtMs = Date.now();
+    const held = withHeldClips(this.last, layers, sampledAtMs, POLL_MS);
+    this.noteHeldClips(layers, held);
+    const withCues = this.successors ? withNextCues(held, this.successors) : held;
     const decorated = withMediaSinceAt(withCues, this.mediaSince);
     this.emitIfChanged({
       connected: true,
       layers: decorated,
-      sampledAt: new Date().toISOString(),
+      sampledAt: new Date(sampledAtMs).toISOString(),
       imageDurationSec: this.imageDurationSec,
     });
+  }
+
+  /** Say when a clip starts or stops being held: its countdown stops on the display, and only this line says why. */
+  private noteHeldClips(read: readonly PvpLayerDTO[], published: readonly PvpLayerDTO[]): void {
+    const now = new Set(published.filter((l, i) => l !== read[i]).map((l) => l.uuid));
+    for (const l of published) {
+      if (!now.has(l.uuid) || this.heldClips.has(l.uuid)) continue;
+      console.log(
+        `[pvp] layer "${scrub(l.name)}": ${scrub(l.mediaName ?? "its clip")} has not moved from ${l.anchorElapsedSec} s of ${l.durationSec} s ` +
+          `though PVP reports it playing — its countdown holds there`,
+      );
+    }
+    for (const l of read) {
+      if (this.heldClips.has(l.uuid) && !now.has(l.uuid)) console.log(`[pvp] layer "${scrub(l.name)}" is no longer holding a stopped clip`);
+    }
+    this.heldClips = now;
   }
 
   /** Say when two or more layers share a name, and again when it changes: lookups by name pick none of them, so rules go silent without this line. */

@@ -728,6 +728,50 @@ describe("a stale read cannot broadcast backwards over a newer one", () => {
   });
 });
 
+describe("a clip that stops advancing while PVP reports it playing", () => {
+  // Raw PVP output for a clip held 0.04 s from its end: isPlaying true, rate 1,
+  // elapsed frozen. Folded in through the real emitFresh, one read every 1.04 s
+  // (POLL_MS after the previous read returned), for 60 s: four keepalive windows
+  // and more.
+  const held = JSON.stringify({
+    data: [{
+      transportState: {
+        isPlaying: true, isScrubbing: false, playbackRate: 1, timeElapsed: 179.96, timeRemaining: 0.04,
+        playingItem: { name: "VIDEO CUE", uuid: "cue-1" },
+        playingMedia: { name: "video.mp4", uuid: "m-1" },
+        layer: { name: "Graphics", uuid: "L1", isHidden: false, isMuted: false, opacity: 1 },
+      },
+    }],
+  });
+
+  test("THE GUARD: it is held at rate 0, said once, and broadcast on change and keepalive only", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T15:30:00.000Z") });
+    const lines = captureConsole(t, "log");
+    frames = [];
+    const svc = new PvpService();
+    started.push(svc);
+    const fold = svc as unknown as { emitFresh(l: PvpLayerDTO[], at: number): void };
+    const t0 = Date.now();
+    const sentAt: number[] = [];
+    for (let i = 0; i * 1040 <= 60_000; i++) {
+      t.mock.timers.setTime(t0 + i * 1040);
+      const before = frames.length;
+      fold.emitFresh(parseWorkspace(JSON.parse(held)), Date.now());
+      if (frames.length > before) sentAt.push(i);
+    }
+    // Read 0 connects; read 1 is the first that can see the clip has not moved;
+    // the rest are the 15 s keepalive. It was a frame on every read.
+    assert.deepEqual(sentAt, [0, 1, 16, 31, 46]);
+    const last = frames[frames.length - 1].layers[0];
+    assert.equal(last.playbackRate, 0, "a held clip is published at rate 0, so every display holds it");
+    assert.equal(last.state, "video");
+    assert.equal(last.anchorElapsedSec, 179.96);
+    assert.deepEqual(lines.filter((l) => l.startsWith("[pvp]")), [
+      '[pvp] layer "Graphics": video.mp4 has not moved from 179.96 s of 180 s though PVP reports it playing — its countdown holds there',
+    ]);
+  });
+});
+
 // ── When the playlist tree is read again ────────────────────────────────────
 //
 // The tree is a SECOND request that exists to name one line, so every reason to

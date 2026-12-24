@@ -162,6 +162,43 @@ export function withMediaSinceAt(
   });
 }
 
+/**
+ * The layers with every clip that has stopped advancing published at rate 0.
+ *
+ * PVP can report a clip as running (rate 1) while its elapsed time stands still:
+ * a clip holding on its last frame was the case found. Published as reported,
+ * every display counts it down between frames and every poll "drifts" a second
+ * from the prediction, so the server re-anchors and broadcasts each poll and the
+ * countdown flips between two values. At rate 0 it holds where PVP says it is,
+ * which is right whether the clip is held or paused, and predicts no drift.
+ *
+ * Judged on the same media reading the same elapsed time twice, at least
+ * `minSpanMs` apart: command()'s verify reads come 150 ms apart, closer than
+ * PVP's own clock can be trusted to move. A clip already held stays held across
+ * a closer read. `prev` is the last read's published snapshot.
+ */
+export function withHeldClips(
+  prev: PvpStatusDTO,
+  layers: readonly PvpLayerDTO[],
+  atMs: number,
+  minSpanMs: number,
+): PvpLayerDTO[] {
+  const spanMs = atMs - Date.parse(prev.sampledAt ?? "");
+  const before = new Map(prev.layers.map((l) => [l.uuid, l]));
+  return layers.map((l) => {
+    if (l.state !== "video" || !(l.playbackRate > 0)) return l;
+    const b = before.get(l.uuid);
+    if (
+      !b || b.state !== "video" || b.mediaUuid !== l.mediaUuid || b.mediaName !== l.mediaName ||
+      b.anchorElapsedSec !== l.anchorElapsedSec
+    ) {
+      return l;
+    }
+    const wasHeld = b.playbackRate === 0;
+    return wasHeld || spanMs >= minSpanMs ? { ...l, playbackRate: 0 } : l;
+  });
+}
+
 export function anchorDriftSec(
   prevElapsedSec: number | null,
   prevAtMs: number,

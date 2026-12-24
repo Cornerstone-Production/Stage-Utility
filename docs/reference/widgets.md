@@ -344,7 +344,8 @@ how much of it is left. A layer with nothing on it reads **empty**.
 
 The word after the time says what is unusual — **still** for a graphic, which has
 no duration to count and so shows no time at all; **paused** for a clip that has
-stopped where it was; **ended** for a clip that ran out and is holding its last
+stopped where it was, including one PVP still reports as playing whose time has
+stopped moving; **ended** for a clip that ran out and is holding its last
 frame; **hidden** or **muted** for live content nobody can see or hear; and a
 percentage for a layer that has been faded. A still also reads **on screen
 m:ss**, counting UP from when its current file first appeared — there is no

@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import {
   parseWorkspace, layerSignature, anchorDriftSec, driftedLayers,
   cueSuccessors, hasUnknownCue, isPlaylistsResponse, isWorkspaceResponse, withNextCues,
-  updateMediaSince, withMediaSinceAt,
+  updateMediaSince, withHeldClips, withMediaSinceAt,
 } from "./pvp-parse.js";
 import type { MediaSinceEntry } from "./pvp-parse.js";
 import type { PvpLayerDTO, PvpStatusDTO } from "../types/pvp.js";
@@ -326,6 +326,33 @@ describe("anchorDriftSec", () => {
 
   test("time running backwards is no drift, not a frame every poll", () => {
     assert.equal(anchorDriftSec(10, 5000, 0.2, 0, 1), 0);
+  });
+});
+
+describe("withHeldClips", () => {
+  // The fixture's rolling "Graphics" layer, read twice with the same elapsed.
+  const rolling = parseWorkspace(FIXTURE).filter((l) => l.name === "Graphics");
+  const T0 = Date.parse("2026-08-30T12:00:00.000Z");
+  const prev = (layers: PvpLayerDTO[]): PvpStatusDTO => ({
+    connected: true, layers, sampledAt: new Date(T0).toISOString(), imageDurationSec: 20,
+  });
+
+  test("a read closer than the span does not judge a playing clip held", () => {
+    // command()'s verify reads come 150 ms apart.
+    assert.equal(withHeldClips(prev(rolling), rolling, T0 + 150, 1000)[0].playbackRate, 1);
+    assert.equal(withHeldClips(prev(rolling), rolling, T0 + 1000, 1000)[0].playbackRate, 0);
+  });
+
+  test("a held clip stays held across a close read, and is released once it moves", () => {
+    const heldBefore = rolling.map((l) => ({ ...l, playbackRate: 0 }));
+    assert.equal(withHeldClips(prev(heldBefore), rolling, T0 + 150, 1000)[0].playbackRate, 0);
+    const moved = rolling.map((l) => ({ ...l, anchorElapsedSec: 10.6 }));
+    assert.equal(withHeldClips(prev(heldBefore), moved, T0 + 1000, 1000)[0].playbackRate, 1);
+  });
+
+  test("a new clip on the layer is never held on the old one's reading", () => {
+    const other = rolling.map((l) => ({ ...l, mediaUuid: "media-other" }));
+    assert.equal(withHeldClips(prev(rolling), other, T0 + 5000, 1000)[0].playbackRate, 1);
   });
 });
 

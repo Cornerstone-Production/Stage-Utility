@@ -34,6 +34,11 @@ its **Network API** over HTTP:
   values the app already had. It snaps instead of sliding whenever the change is
   not a tick — a cue change, a scrub, a restart, or a display that has been
   asleep — and holds still while a clip is paused.
+- A clip PVP reports as playing whose elapsed time has not moved between two
+  reads a second or more apart (one held on its last frame, for one) is published
+  as stopped: every display holds its countdown where PVP says it is, it reads
+  **paused**, and **A ProVideoPlayer clip stops rolling** fires. `/log` says so
+  once, on a `[pvp]` line naming the layer, and again when the layer moves on.
 - The API token, if you use one, is stored encrypted with the other secrets and
   never appears in a log line. **Test connection** and the poll send it the same
   way, trimmed of spaces and line breaks either side.
