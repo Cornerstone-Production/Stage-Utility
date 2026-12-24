@@ -127,6 +127,8 @@ async function sendUnderLock<T>(send: (override: boolean) => Promise<T>, consequ
   }
 }
 
+/** Where an update restarts the server itself, there is no restart to hold for the operator. */
+const RESTARTS_ON_INSTALL = "An update restarts the server when it installs.";
 const SWITCH_INTERRUPTS = "Switching tracks reinstalls, rebuilds, and restarts the server, interrupting:";
 const RESTORE_INTERRUPTS = "Restoring restarts the server and would interrupt:";
 
@@ -306,6 +308,7 @@ export function UpdatesPanel({
   children?: ReactNode;
 }) {
   const s = updateStatus;
+  const holdsRestart = s?.canDeferRestart !== false;
   const updating = s?.phase === "updating";
   const behind = s?.behind ?? 0;
   // What the banner counts. `behind` includes the release workflow's own version
@@ -780,12 +783,14 @@ export function UpdatesPanel({
               onChange={(mode) => handlers.handleSetAutoUpdate({ mode })}
               options={[
                 { value: "manual", label: "Manual", hint: "Manual — I check and apply." },
-                { value: "auto-install", label: "Install", hint: "Install automatically, restart when I say." },
+                ...(holdsRestart ? [{ value: "auto-install" as const, label: "Install", hint: "Install automatically, restart when I say." }] : []),
                 { value: "auto-full", label: "Install + restart", hint: "Install and restart automatically." },
               ]}
             />
           </Field>
         )}
+
+        {show("update-mode") && !holdsRestart ? <p className="px-4 py-2 text-caption1 text-fg-muted">{RESTARTS_ON_INSTALL}</p> : null}
 
         {show("update-mode") && autoUpdate.mode === "auto-install" ? (
           <p className="px-4 py-2 text-caption1 text-fg-muted">

@@ -119,7 +119,7 @@ import { serviceCueLayoutsStore } from "./servicecue-layouts-store.js";
 import { readableConfig, serviceCueConfigStore } from "./servicecue-config-store.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { autoApplyDecision, migrateAutoUpdate, scheduledTimesThisWeek, type AutoApplyDecision } from "./auto-apply-gate.js";
-import { updater } from "./updater.js";
+import { CANNOT_DEFER_RESTART, updater } from "./updater.js";
 import { announceIfNew } from "./update/announce.js";
 import { validateSlug } from "./reserved-slugs.js";
 import { WriteQueue } from "./write-queue.js";
@@ -946,7 +946,7 @@ export class StageController {
       iconGlyphs: settings.iconGlyphs ?? {},
       captionChannelColors: readCaptionColors(settings.captionChannelColors),
       followProdcomColors: settings.followProdcomColors ?? false,
-      autoUpdate: migrateAutoUpdate(settings.autoUpdate),
+      autoUpdate: this.migrateAutoUpdateHere(settings.autoUpdate),
       reconnectSchedule: settings.reconnectSchedule ?? { ...DEFAULT_RECONNECT_SCHEDULE },
       taperWindow: settings.taperWindow ?? { ...DEFAULT_TAPER_WINDOW },
       timezone: settings.timezone ?? null,
@@ -4026,7 +4026,18 @@ export class StageController {
 
   // ── Self-update (auto-update schedule) ────────────────────────────────
 
+  /** The saved schedule, with a held restart read as the install it is where the update restarts the server itself. */
+  private migrateAutoUpdateHere(saved: unknown): AutoUpdateSettings {
+    const can = updater.canDeferRestart();
+    const read = migrateAutoUpdate(saved, can);
+    if (!can && migrateAutoUpdate(saved).mode === "auto-install") {
+      logUpdateEvent("the saved update mode waits for a restart, which this install cannot do: its updates restart the server when they install, so it runs as Install + restart");
+    }
+    return read;
+  }
+
   async setAutoUpdate(partial: Partial<AutoUpdateSettings>): Promise<StageState> {
+    if (partial.mode === "auto-install" && !updater.canDeferRestart()) throw new Refused(CANNOT_DEFER_RESTART);
     const next: AutoUpdateSettings = { ...this.state.autoUpdate, ...partial };
     // Clamp hour to 0–23; dayOfWeek to 0–6 or null.
     next.hour = clampAutoUpdateHour(next.hour);

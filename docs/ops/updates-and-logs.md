@@ -444,7 +444,9 @@ and a result both deleted by hand read the same way, as a fresh install.
 
 Settings → Advanced → Updates can install a new release on its own: **Install**
 applies it and leaves the restart to the operator, **Install + restart** does
-both. Either runs only at the chosen hour (and day, if one is set) in the app's
+both. (A Homebrew install has no **Install**: an update there restarts the server
+when it installs, [as brew requires](homebrew.md#upgrading-from-the-terminal).)
+Either runs only at the chosen hour (and day, if one is set) in the app's
 time zone, never while a service is under way, as [the update lock](#the-update-lock)
 decides it, and never inside a service window: the time around a rehearsal or
 service worked out from the plans it last read ([Winding down between services](reliability.md#winding-down-between-services)),
