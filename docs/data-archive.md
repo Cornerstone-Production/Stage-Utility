@@ -414,7 +414,10 @@ an archive, and it treats the raw layer differently in each direction:
   correction out of what they write and name it, item and times. The one
   write that keeps a record's corrections unchecked is a merge that only moves
   the source's record onto the target, which changes neither its items nor its
-  window.
+  window. Two writes at start-up do not check either: closing a record a crash left
+  open, at the last moment its own stamps or a people count show, and the
+  once-per-install repair of a record an older version closed. Either can end
+  a run or the record before a correction made on it, which then stays stored.
 - **Correcting one item's times never touches the raw rows.** An item's start
   and end are an observation the raw `events.csv` also holds, so a correction is
   stored beside the items as an overlay (`itemTimeEdits`) and applied on every

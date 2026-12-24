@@ -198,7 +198,11 @@ export function sameCorrection(a: RunStamps, b: RunStamps): boolean {
  * one write that does not is a merge's source-only MOVE (adoptIdentity, in
  * history-edit.ts): it copies the target's identity onto the source's record
  * and changes neither its runs nor its window, so its corrections, valid for
- * that record, still are.
+ * that record, still are. Two writes at start-up do not check either: closing
+ * a record a crash left open, at the last moment its own stamps or a people
+ * count show (closeOpenRecords), and the once-per-install repair of a record an
+ * older version closed (repairBootCloseGaps). Either can end a run or the
+ * record before a correction made on it, which then stays stored.
  */
 export function correctionsTheRecordTakes<E extends RunCorrection>(
   record: RunStamps & { items?: unknown[] },
