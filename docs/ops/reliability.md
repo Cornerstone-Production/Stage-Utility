@@ -445,7 +445,10 @@ In `automation-rules.json`, `bar-config.json`, `history-milestones.json`,
 `settings.json`, `video-feeds.json`, `views.json` and
 `wireless-connections.json`, every line and reply about an entry no reader can
 use, at a start, on a save, in a backup and on a restore, shows its place, id
-and name and nothing else of it. Other files are not yet held to that. Not all
+and name and nothing else of it. That covers an entry, not a single setting: in
+`settings.json` and `servicecue-layouts.json` a setting or layout field that
+holds the wrong kind of value is still shown on the restore line that leaves it
+out. Other files are not yet held to that. Not all
 of them keep such an entry through a save: `messaging.json` drops it on its next
 save, and a context bar set you save replaces whatever the file held for it.
 
