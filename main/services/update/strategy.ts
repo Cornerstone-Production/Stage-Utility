@@ -39,6 +39,9 @@ export interface ApplyOptions {
 
 export interface UpdateStrategy {
   readonly kind: InstallKind;
+  /** Whether its script asks the server to stop through POST /api/update/exit-for-update.
+   *  Only such a run is handed the token to ask with (updater.ts launch). */
+  readonly asksToStop: boolean;
   /** False where the update restarts the server itself, so no restart can be held for the operator. */
   readonly canDeferRestart: boolean;
   /** Check before spawning because the child is detached with stdio ignored. */

@@ -24,7 +24,6 @@ final class BrowserEvents {
     Unmanaged<BrowserEvents>.fromOpaque(context!).takeUnretainedValue()
   }
 
-  /// The table for the host, pointing back at this object.
   var table: su_browser_events {
     su_browser_events(
       context: Unmanaged.passUnretained(self).toOpaque(),

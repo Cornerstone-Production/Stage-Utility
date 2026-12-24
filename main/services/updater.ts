@@ -44,6 +44,9 @@ import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
 import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
+import { answerExitForUpdate, EXIT_ACCEPTED, ExitTicket } from "./update/exit-for-update.js";
+import { COMEBACK_WAIT_SEC, EXIT_WAIT_SEC } from "./exit-bound.js";
+import type http from "node:http";
 import { UPDATE_SCRIPT_SPAWN } from "./update/spawn-options.js";
 
 import { broadcast } from "./broadcaster.js";
@@ -207,6 +210,9 @@ export class Updater {
 
   /** The running update script, from spawn to exit. */
   private readonly monitor: RunMonitor;
+
+  /** The token the running update script asks this server to stop with (exit-for-update.ts). */
+  private readonly exitTicket = new ExitTicket();
 
   /** The check on a packaged install, which keeps the tap's outage log. */
   private readonly packaged: PackagedCheck;
@@ -1136,6 +1142,25 @@ export class Updater {
     return { ...this.getStatus(), ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}) };
   }
 
+  /**
+   * The update script asking this server to stop for its restart
+   * (POST /api/update/exit-for-update; exit-for-update.ts says who may). An
+   * accepted request leaves through exitForRestart, the full way out, after the
+   * reply has gone; the caller sends the reply this returns.
+   */
+  exitForUpdate(req: http.IncomingMessage, lock: { active: boolean; reasons: string[] }): { status: number; body: object } {
+    const answer = answerExitForUpdate({ req, runInProgress: this.status.phase === "updating", lock, ticket: this.exitTicket });
+    if (!answer.ok) {
+      console.warn(`[updater] refused a request to stop the server for an update: ${scrub(answer.reason)}`);
+      return { status: answer.status, body: { error: `Not stopping for an update: ${answer.reason}.`, reason: answer.code } };
+    }
+    logUpdateEvent("the update script asked the server to stop for its restart; leaving through the way out");
+    this.status = { ...this.status, phase: "updating", step: "restarting" };
+    this.broadcast();
+    exitForRestart(600);
+    return { status: 200, body: EXIT_ACCEPTED };
+  }
+
   /** Spawn the detached update/switch script and enter the "updating" phase.
    *  `stepDown` is the one older release this run may install: switchTrack's
    *  target, null from every other caller. It is an argument, never state, so
@@ -1217,6 +1242,18 @@ export class Updater {
       // under way (GET /api/update/may-restart). Loopback: the server listens on
       // every interface, and this never leaves the machine.
       STAGE_UPDATE_SERVER_URL: `http://127.0.0.1:${serverPort()}`,
+      // How the script asks this server to stop for its restart (exit-for-update.ts),
+      // how long it then waits for the exit before forcing it, and on Windows how long
+      // it waits for a new server before starting the task. Only for a script that
+      // asks (UpdateStrategy.asksToStop): any other run has no token at all, so the
+      // route refuses it. The token is in this environment only: the script unsets it.
+      ...(strategy.asksToStop
+        ? {
+            STAGE_UPDATE_EXIT_TOKEN: this.exitTicket.issue(),
+            STAGE_UPDATE_EXIT_WAIT_SEC: String(EXIT_WAIT_SEC),
+            STAGE_UPDATE_COMEBACK_WAIT_SEC: String(COMEBACK_WAIT_SEC),
+          }
+        : {}),
       STAGE_UPDATE_LOG: updateLogPath(),
     };
 

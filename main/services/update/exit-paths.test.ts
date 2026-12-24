@@ -170,6 +170,9 @@ const RESTART_CALLS = [
   "main/services/stage-controller.ts:updateCheckTick Updater.applyUpdate",
   // uncaughtException: a fatal exit, not a choice. server.ts registers it (checked above).
   "main/services/update/relaunch.ts:exitOnCrash exitForRestart",
+  // The update script asking to stop for its restart: exit-for-update.ts checks
+  // restartLock itself (a held restart is a 409 the script leaves pending).
+  "main/services/updater.ts:exitForUpdate exitForRestart",
   // Inside the restart the route gated.
   "main/services/updater.ts:restart exitForRestart",
   // Switching to the track already followed is an update, gated by the track route.

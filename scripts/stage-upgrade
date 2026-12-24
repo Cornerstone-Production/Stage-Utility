@@ -59,10 +59,12 @@ restart_service() {
     if [ "$(uname -s)" = "Darwin" ]; then
       # "Bootstrap failed: 5" means the old label is still registered, and launchd
       # refuses to load a label twice. Clearing it is what lets the start succeed.
-      # bootout is asynchronous, so wait for the label to actually go.
+      # bootout is asynchronous, so wait for the label to actually go: up to 22 s,
+      # since the server leaves through its way out first (EXIT_WAIT_SEC in
+      # main/services/exit-bound.ts; scripts/stage-upgrade.test.ts holds the two together).
       echo "==> Restart refused; clearing the stale launchd registration"
       launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1
-      for _ in $(seq 1 20); do
+      for _ in $(seq 1 110); do
         launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || break
         sleep 0.2
       done

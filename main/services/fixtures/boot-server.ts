@@ -9,36 +9,17 @@ import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tcpPort } from "./free-port.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const HELD_PORT = path.join(path.dirname(fileURLToPath(import.meta.url)), "held-port.ts");
 
 export interface Booted {
   /** "listening" once /api/state answered, else how the process ended. */
   ended: number | "listening" | "timeout";
   /** The status /api/state answered with, or null when it was never asked. */
   stateStatus: number | null;
-  /** Everything it printed, stdout and stderr together, over every attempt. */
+  /** Everything it printed, stdout and stderr together. */
   output: string;
-}
-
-/** Start server.ts on `dir` and stop it once /api/state has answered (or the
- *  process ended, or `timeoutMs` passed). With `settled`, it is stopped only
- *  once `settled(output)` is true as well, for up to SETTLE_MS more: a store
- *  read after the server listens says so after /api/state answers. */
-export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (output: string) => boolean, opts: BootOptions = {}): Promise<Booted> {
-  // A free port is free when asked, not when the server binds it: under a full
-  // suite another boot can take it in between. Only that is tried again; any
-  // other way a start ends is the test's answer. An attempt that lost its port
-  // still read the stores (the server retries the port for a minute first), so
-  // a file it moved aside is on disk with its line in that attempt's output:
-  // the output is carried into the next attempt, not dropped.
-  let earlier = "";
-  for (let attempt = 1; ; attempt++) {
-    const booted = await bootOnce(dir, timeoutMs, settled, earlier, opts);
-    if (attempt === 3 || booted.ended === "listening" || !booted.output.slice(earlier.length).includes("EADDRINUSE")) return booted;
-    earlier = booted.output;
-  }
 }
 
 export interface BootOptions {
@@ -48,27 +29,35 @@ export interface BootOptions {
   /** A module loaded before server.ts (`--import`), to put a fault into one
    *  part of the real start. */
   preload?: string;
+  /** More environment for the server (a key it is to be started with). */
+  env?: Record<string, string>;
 }
 
 const SETTLE_MS = 15_000;
 const QUIET_MS = 1_000;
 
-async function bootOnce(
+/** Start server.ts once on `dir` and stop it once /api/state has answered (or
+ *  the process ended, or `timeoutMs` passed). With `settled`, it is stopped only
+ *  once `settled(output)` is true as well, for up to SETTLE_MS more: a store
+ *  read after the server listens says so after /api/state answers.
+ *
+ *  The port cannot be lost (held-port.ts), so a start that did not listen is
+ *  the test's answer: it is never started again on the same dir, where a second
+ *  start would read what the first one wrote. */
+export async function bootServer(
   dir: string,
-  timeoutMs: number,
-  settled: ((output: string) => boolean) | undefined,
-  earlier: string,
-  { whileUp, preload }: BootOptions,
+  timeoutMs = 60_000,
+  settled?: (output: string) => boolean,
+  { whileUp, preload, env }: BootOptions = {},
 ): Promise<Booted> {
-  const port = await tcpPort();
-  const child = spawn(process.execPath, ["--import", "tsx", ...(preload ? ["--import", preload] : []), path.join(ROOT, "server.ts")], {
+  const child = spawn(process.execPath, ["--import", "tsx", "--import", HELD_PORT, ...(preload ? ["--import", preload] : []), path.join(ROOT, "server.ts")], {
     cwd: ROOT,
     env: {
       ...process.env,
       STAGE_UTILITY_DATA: dir,
       HOME: path.join(dir, "home"),
-      STAGE_UTILITY_PORT: String(port),
       STAGE_UTILITY_FRIENDLY_PORT: "0",
+      ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -76,14 +65,16 @@ async function bootOnce(
   // just before it is not lost. Listened for from the start: a process that
   // ended on its own may have closed before the kill.
   const closed = new Promise((r) => child.once("close", r));
-  let output = earlier;
+  let output = "";
+  let port = 0;
   let stateStatus: number | null = null;
   const ended = await new Promise<Booted["ended"]>((resolve) => {
     let asked = false;
     const timer = setTimeout(() => resolve("timeout"), timeoutMs);
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
-      if (asked || !output.includes(`[remote-server] listening on 0.0.0.0:${port}`)) return;
+      port ||= heldPortIn(output);
+      if (asked || !port || !output.includes(`[remote-server] listening on 0.0.0.0:${port} `)) return;
       asked = true;
       fetch(`http://127.0.0.1:${port}/api/state`).then(
         (r) => {
@@ -122,6 +113,12 @@ async function bootOnce(
   await closed;
   if (failed) throw (failed as { err: unknown }).err;
   return { ended, stateStatus, output };
+}
+
+/** The port held-port.ts named in `output`, or 0 before its whole line is in:
+ *  a chunk can end mid-number. */
+export function heldPortIn(output: string): number {
+  return Number(/^\[held-port\] (\d+)\n/m.exec(output)?.[1] ?? 0);
 }
 
 /** Every file directly in `dir` with its bytes, to compare before and after a

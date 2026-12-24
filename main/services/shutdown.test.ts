@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 
 import { exitLimits, sampleArchive } from "./archive/sample-archive.js";
 import { EXIT_BOUND_MS, wayLimits } from "./shutdown.js";
+import { launchctlStub } from "./fixtures/launchctl-stub.js";
+import { DAEMON_LABEL } from "./update/launchd-label.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TSX = path.resolve(HERE, "..", "..", "node_modules", "tsx", "dist", "loader.mjs");
@@ -180,6 +182,47 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
     assert.match(r.out, /STOP CALLED/, `a restart did not stop the services:\n${r.out}`);
     assert.match(r.out, /\[archive\] on the way out: wrote 3 row\(s\) recorded while a merge or import held 1 folder\(s\)/, r.out);
     assert.equal(r.code, 0, r.out);
+  });
+
+  // On launchd a restart is kicked back up by a helper it spawns. The kick once
+  // fired 2 s after the restart began, while this slow way out still ran, and
+  // `kickstart -p` leaves a running job alone: the respawn fell to KeepAlive,
+  // which launchd can park. A one-line macOS install, with a stand-in launchctl.
+  test("a restart on launchd is kicked once, after its slow way out has ended", { skip: process.platform === "darwin" ? false : "launchd is macOS's" }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-after-exit-"));
+    const stub = launchctlStub(dir);
+    const helperPid = path.join(dir, "helper-pid");
+    // Registered first, so it runs first: it waits for the kick before it removes the stand-in.
+    t.after(() => {
+      if (fs.existsSync(helperPid)) stub.helper(Number(fs.readFileSync(helperPid, "utf8")));
+      return stub.dispose();
+    });
+    const env = stub.env({ ...process.env, STAGE_UTILITY_INSTALL_KIND: "tarball", XPC_SERVICE_NAME: DAEMON_LABEL });
+    const r = await sigterm(
+      t,
+      {
+        CHILD_HOLD: "open",
+        CHILD_APPEND_MS: "2500",
+        CHILD_EXIT: "restart",
+        CHILD_HOLD_WAIT_MS: "200",
+        PATH: env.PATH!,
+        STAGE_UTILITY_INSTALL_KIND: "tarball",
+        XPC_SERVICE_NAME: DAEMON_LABEL,
+        CHILD_LAUNCHCTL: stub.launchctl,
+        CHILD_HELPER_PID_FILE: helperPid,
+      },
+      "SIGUSR2",
+    );
+    const exitedAt = Date.now();
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.ms > 5_000, `the way out took ${r.ms} ms, too short to tell a kick on a clock from one after the exit:\n${r.out}`);
+    const [call] = await stub.waitForCalls(1, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(stub.calls().length, 1, JSON.stringify(stub.calls()));
+    assert.ok(call.at >= exitedAt + 1_500, `kicked ${exitedAt - call.at} ms before the server's exit was seen, not after it and the 2 s pause:\n${r.out}`);
+    assert.equal(call.alive, false);
+    assert.equal(call.args, `kickstart -p gui/${process.getuid!()}/${DAEMON_LABEL}`);
+    assert.match(fs.readFileSync(path.join(r.data, "server.log"), "utf8"), /\t\[relaunch\] the server \(pid \d+\) exited within \d+ s; kickstarting job /);
   });
 
   // A throw in the archive's own way out once skipped keeping the rows, and a

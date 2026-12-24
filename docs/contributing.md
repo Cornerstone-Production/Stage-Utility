@@ -365,8 +365,14 @@ type-check, audit, and a test that runs the Worker in workerd. A PR shows each, 
 one `build` check that passes only when every job the change needs did: a job passes
 it when it succeeded, or when it was skipped because the change did not need it, and
 any job that failed or was cancelled fails it. The release workflow
-verifies a push with the same split, minus the audit, the action-pin check and the
-Worker package's job. Coverage is not part of the PR gate: `coverage.yml` reports it
+verifies a push with the same split, minus the audits and the action-pin check. Of
+the Worker package's job it runs the bundle-against-wrangler test (a dry run, with no
+account). The update-script tests run in its test shards with
+`UPDATE_REQUIRE_PWSH=1`, so a runner without pwsh fails the gate rather than skipping
+their PowerShell rows. The package's own type-check and workerd test stay in CI. Its first job also runs the display-bundle
+check on the build. `scripts/release-gate-workflow.test.ts` holds the two workflows to
+one list: every command CI runs is run by the gate too, or named there with the reason
+it is not. Coverage is not part of the PR gate: `coverage.yml` reports it
 for `beta` weekly, and on demand from the Actions tab once the workflow is on `main`.
 
 When a change touches `publish/servicecue/`, run that job's three commands too. The
@@ -742,11 +748,14 @@ code: the module exists and exports every name in its Call column.
 | `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields); the copies of a store's file set aside as corrupt | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn`, `setAsideCopies` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
+| `main/services/exit-bound.ts` | How long does this server take to exit, and how long does anything waiting for it wait before ending it? | `EXIT_BOUND_MS`, `EXIT_WAIT_SEC` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
 | `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, each subclass hands a base constructor, with every other reference listed, and every reference to a function or method, wherever it is called from) | `scanSource`, `SourceProgram`, `sourceFiles` |
+| `main/services/fixtures/boot-server.ts` | Starting the real server.ts in a test, once, on a data dir it seeded, and stopping it (an API call while it is up, a fault loaded ahead of it, its own environment) | `bootServer`, `snapshotDir` |
+| `main/services/fixtures/held-port.ts` | A port for the app's own server in a test, bound from the moment it is chosen and handed to the server's listen (bootServer loads it into the child; an in-process RemoteServer test imports it first) | `port` |
 | `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
 | `main/services/history-edit.ts` | Is a service's recording open, so nothing may write over its records or raw files (an open record, the attendance taper, a baptism session not finished)? | `recordingOpen` |
 | `main/services/history-item-times.ts` | An item time correction as the record is read, and carried through a rebuild; a correction a merge or an import did not keep, as its reply carries it and its log line names it | `overlaidTimeline`, `carryItemTimeEdits` (a rebuild), `removedCorrections`, `describeRemoved` |
@@ -874,7 +883,7 @@ alone has no height. A page that owns the screen takes `su-h-viewport`
 (`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
 of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
 before it. Not two declarations in one rule: the build's minifier keeps only the
-last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+last. `scripts/check-display-bundle.ts` fails CI, and the release gate, on a lookbehind in the build, and
 on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
 It may have no `ResizeObserver` either, and `new ResizeObserver` in a layout
 effect throws at mount and blanks the layout around it: observe a box through

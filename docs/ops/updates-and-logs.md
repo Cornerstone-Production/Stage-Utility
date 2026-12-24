@@ -272,6 +272,53 @@ scripts that restart a server this way all ask, and read the answer the same way
 one-line installers `install.sh` and `install.ps1`. A Homebrew update cannot: `brew
 upgrade` stops the service itself before it finishes.
 
+To restart it, the script asks the server to stop (`POST /api/update/exit-for-update`,
+on the loopback address, with a token made for this update), so the server leaves
+the way a stop does ([Stopping and restarting](reliability.md#stopping-and-restarting))
+and writes what it holds. The server says `[updater] the update script asked the
+server to stop for its restart; leaving through the way out`, or, for a request it
+refuses, `[updater] refused a request to stop the server for an update: <why>`, where
+why is `it did not come from this machine`, `no update is running`, `its token is
+missing, not this update's, or already used`, or `a restart is held (…)`.
+
+The script asks, waits, and only then forces, and says which on `[update]` lines in
+`update.log` and on `/log`:
+
+- `asked the server (pid N) to stop for the restart; waiting up to 22 s for it to exit`,
+  then `the server (pid N) exited within S s of being asked to stop`, or `the server
+  (pid N) was still running 22 s after it was asked to stop; forced it to stop, and
+  anything it had not written is lost` (`forced it to stop (SIGKILL), …` from the
+  shell scripts). The 22 s is the server's own (`EXIT_WAIT_SEC`), handed to the script
+  as `STAGE_UPDATE_EXIT_WAIT_SEC`.
+- A server that could not be asked is stopped at once, without the wait: `<why>;
+  signalled it to stop (SIGTERM) instead` on Linux and macOS, where a signal runs the
+  same way out, and `<why>; forced it to stop at once, and anything it had not written
+  is lost` on Windows, where nothing does. Why is `the server is too old to be asked to
+  stop (HTTP 404)`, `this server gave the update no way to ask it to stop` (an older
+  server, or a script run by hand), `the server did not answer the request to stop (…)`,
+  `the server says it is not running this update (HTTP 409)`, `the server refused the
+  request to stop (HTTP N)` or `the server answered the request to stop without agreeing
+  (HTTP N)`.
+- A server that holds the restart is not stopped, and the restart is left pending:
+  `restart held: the server would not stop for the update while a restart is held (HTTP
+  409); the new build is installed and waits for a restart from Settings`.
+- The pid is checked again just before a forced stop. One that names another process by
+  then is left alone: `the server (pid N) was asked to stop, and 22 s later that pid is
+  not the server this update started beside; not forcing it`.
+- On Windows, once the old server has gone, the script waits up to 75 seconds
+  (`COMEBACK_WAIT_SEC`, handed over as `STAGE_UPDATE_COMEBACK_WAIT_SEC`) for a new one to
+  answer `/api/version` on the loopback address with another pid, and starts the
+  scheduled task only if none does, so it never starts a second instance: `the server
+  came back by itself (pid N) within S s of the old one stopping`, `the server did not
+  come back within 75 s; started the scheduled task StageUtility`, or `the server did
+  not come back within 75 s, and the scheduled task StageUtility could not be started:
+  <reason>. Start it with: Start-ScheduledTask -TaskName StageUtility`, which also ends
+  the script with exit status 1.
+
+On Linux the success line may be missing: systemd stops the service's whole control
+group once the server exits, the update script with it, so the asking line is the last
+one written.
+
 An update that writes nothing at all (no step, no log line, no result) for 10 minutes
 is marked **stalled**: the page leaves "updating", the result says the update stopped
 responding, and `[updater]` says `update STALLED at step <step> … still watching it`.
@@ -876,7 +923,7 @@ a path or a credential. If you see one, report it.
 | `[reaper]` | Polling state, and transport command results: [Reaper](../integrations/reaper.md) |
 | `[reconcile]` | Orphaned open recordings (attendance, SPL, service timeline) closed at boot, and a rundown whose last item is closed with no length because no in-service people count came after it. Once, on the first start of a version with the repair (and for the records an archive import or a Rebuild from raw brings in): each record a boot-time close left with an item running or the item on air with no length, named as `repaired` (what was filled, and that the file as it was is kept as `*.before-repair`), `left as it is` (nothing measured it, more than one item with the gap, or an item with no length that was not on air at the end), or `could not repair` (at boot, tried again next boot), then a count of each at boot. `not repaired while an attendance record cannot be read` means no end could be measured, so nothing was written; `runs again next boot` means a history record could not be read; `failed, and runs again next boot` means the repair itself threw (the orphan close still runs): [What gets recorded](../features/attendance-and-history.md#what-gets-recorded) |
 | `[reconnect]` | The switch into or out of service-window-aware backoff, and a window or run of overlapping windows longer than four days cut back to its last four, naming the early part dropped (once each): [Winding down between services](reliability.md#winding-down-between-services) |
-| `[relaunch]` | The server exiting on purpose and expecting its service manager to bring it back: the Restart button, a config import, a snapshot recall, a crash. On macOS (Homebrew and one-line installs) launchd can park the automatic respawn, so each of those exits is paired with a `launchctl kickstart`, and one line names the job being kicked (`com.stageutility.server`, or `com.cornerstone.stage-utility` on an install made before that name; `homebrew.mxcl.<formula>` on Homebrew). `cannot kick this server back up through launchd: …` means the job could not be identified: either none of the known jobs is loaded, or `launchctl` could not be run (the reason says which). Nothing was kicked, so launchd may leave the server stopped until `sudo launchctl kickstart system/<label>` is run by hand; the restart, import and recall replies carry the same reason. `the relaunch could not be arranged (…); exiting anyway` means the kick itself could not be started: the server still exits, and the replies carry that reason too. `exiting without the way out: shutdown.ts never registered it, …` means the exit skipped the way out ([Stopping and restarting](reliability.md#stopping-and-restarting)), so rows the archive still held were not written; it should never appear. Also the warning when nothing will start the server again. A crash within 60 s of starting extends a streak kept in `crash-streak.json` in the data dir, and each kick after it waits longer, 2, 4, 8, 16, 32 then 60 s (`crashed N times in a row within 60 s of starting; kickstarting again in 8 s instead of 2 s`), so a server that crashes at every boot is not restarted every 2 s forever; a crash after longer uptime, or more than 5 minutes after the last one, is kicked after the ordinary 2 s, and a streak that cannot be kept is said once (`could not keep the crash count`). launchd's own `KeepAlive` respawn, when it is not parked, keeps its own pace. An update does not use this path: on a one-line install the installer signals the server and launchd relaunches it, and a Homebrew update kickstarts the service itself |
+| `[relaunch]` | The server exiting on purpose and expecting its service manager to bring it back: the Restart button, a config import, a snapshot recall, a crash. On macOS (Homebrew and one-line installs) launchd can park the automatic respawn, so each of those exits starts a helper that waits for the process to be gone and then runs `launchctl kickstart -p`, and one line names the job being kicked (`com.stageutility.server`, or `com.cornerstone.stage-utility` on an install made before that name; `homebrew.mxcl.<formula>` on Homebrew): `kickstarting launchd job <job> once this process (pid N) has exited; one still running after 22 s is ended with -k`. The helper writes one more line to `server.log` just before it kicks, which `/log` shows after the next start that reads the file (a server launchd has already respawned read it before the line was there): `the server (pid N) exited within S s; kickstarting job <job> 2 s later` (the pause is the crash backoff below). A process still running 22 s on has hung, since the way out is bounded well inside that, and rows it would have kept for the next start may not have been ([Stopping and restarting](reliability.md#stopping-and-restarting)). It is ended only when it is the job: launchd started this process as `<job>` and `launchctl print` names this pid as the job's (`the server (pid N) was still running 22 s after it began to exit; kickstarting job <job> with -k, which ends it`). Otherwise it is left running, and the job is kicked only if it is not running: `the server (pid N) was still running 22 s after it began to exit, and it is not launchd's job <job>; not ending it, and kickstarting job <job> only if it is not running` (a server started by hand, or under another job), or `…, and launchd's job <job> is not that process; …`. `the kick cannot write to server.log (…); it still runs, and says nothing after this process exits` means the data dir could not be resolved: the kick happens, without its line. `cannot kick this server back up through launchd: …` means the job could not be identified: either none of the known jobs is loaded, or `launchctl` could not be run (the reason says which). Nothing was kicked, so launchd may leave the server stopped until `sudo launchctl kickstart system/<label>` is run by hand; the restart, import and recall replies carry the same reason. `the relaunch could not be arranged (…); exiting anyway` means the kick itself could not be started: the server still exits, and the replies carry that reason too. `exiting without the way out: shutdown.ts never registered it, …` means the exit skipped the way out ([Stopping and restarting](reliability.md#stopping-and-restarting)), so rows the archive still held were not written; it should never appear. Also the warning when nothing will start the server again. A crash within 60 s of starting extends a streak kept in `crash-streak.json` in the data dir, and each kick after it waits longer, 2, 4, 8, 16, 32 then 60 s (`crashed N times in a row within 60 s of starting; kickstarting again in 8 s instead of 2 s`; the wait is counted from the exit), so a server that crashes at every boot is not restarted every 2 s forever; a crash after longer uptime, or more than 5 minutes after the last one, is kicked 2 s after its exit, and a streak that cannot be kept is said once (`could not keep the crash count`). launchd's own `KeepAlive` respawn, when it is not parked, keeps its own pace. An update does not use this path: on a one-line install the installer signals the server and launchd relaunches it, and a Homebrew update kickstarts the service itself |
 | `[remote-server]` | The HTTP/SSE server listening, a port conflict and its retries, kiosk discovery failing to start, the server id being made when discovery first starts, a request that failed (`handler error`, with its path and the full cause), a reply whose text named a file on the server (shortened for the caller, logged whole), a cross-origin write refused, a file of the app's build it could not read (`could not read the app's <file> (<code>)`, once per file; the request is answered `500`), and (under `STAGE_UTILITY_DEBUG`) every request |
 | `[resi]` | Encoder status polling and its outages ([Connection outages](#connection-outages)), broadcast-list availability for encoder names, and under `RESI_DEBUG` one encoder record per connection: [Resi](../integrations/resi.md) |
 | `[rosstalk]` | A `rosstalk-targets.json` entry with no id or config, named with its place and left out of the targets, kept in the file by every save ([An entry a store cannot use](reliability.md#an-entry-a-store-cannot-use)); connection state to a Carbonite or Ultrix device, and an unreachable one once per outage ([Connection outages](#connection-outages)), and a target removed or switched off, or simulate turned on, whose save failed, and a removal or switch-off saved later or still not saved ([When a target or rule will not save](reliability.md#when-a-target-or-rule-will-not-save)): [RossTalk](../integrations/rosstalk.md); browser-side, a RossTalk button that did not send |
@@ -978,7 +1025,10 @@ none, shows at the time of the line before it.
 
 Inside it, the update script's own narration is prefixed `[update]`, and a
 Homebrew run writes `[brew] run starting <time>` before the output of `brew` and
-`launchctl`. Only the `[update]` lines are copied into `/log` while the update
+`launchctl`. A Homebrew run boots the service out and waits up to 22 seconds for
+it to finish its way out before it restarts it; one still loaded then is said,
+and the restart goes ahead: `[brew] homebrew.mxcl.<formula> was still loaded 22 s
+after bootout; going on`. Only the `[update]` lines are copied into `/log` while the update
 runs; the rest stays in the file.
 
 `update.log` is **hard-capped at 128 KB** — once over it, trimmed to the last 96 KB (three quarters) on an
