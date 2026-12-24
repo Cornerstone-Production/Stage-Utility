@@ -29,12 +29,12 @@ import { confirm, toast } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
 import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
-import { logFailure } from "../../lib/report-failure";
+import { logFailure, unreadBoardsSentence } from "../../lib/report-failure";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
 import { useWirelessTelemetryStatus } from "../../main/use-wireless-telemetry";
 import { useChargerBays } from "../../main/use-charger-bays";
-import type { ChargerBayDTO } from "@main/types/state";
+import type { ChargerBayDTO, UnreadBoard } from "@main/types/state";
 import type { DeviceStatus } from "@main/types/devices";
 import { useEditingTarget, registerTargetGuard, requestEditingTarget } from "../../settings/sections/editing-target";
 import { boardTargetsKey, confirmDiscardSlotEdits, namedType, useSlotsTarget, type SlotsTargetSide } from "../../settings/sections/slots-target-pill";
@@ -389,9 +389,14 @@ export function useMicSlots() {
   useLayoutEffect(() => {
     for (const v of state?.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
   }, [state]);
+  /** Every write here: install the state it answers with, and, when it was
+   *  made but a board could not be read back (`unreadBoards`), say what that
+   *  board shows instead. */
   async function sendState(channel: IpcChannel, params: Record<string, unknown>): Promise<StageState> {
-    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState>(channel, params));
+    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState & { unreadBoards?: UnreadBoard[] }>(channel, params));
     for (const v of next.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
+    const unread = unreadBoardsSentence(next.unreadBoards);
+    if (unread) toast.error(unread);
     return next;
   }
 

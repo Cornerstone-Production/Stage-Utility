@@ -4,7 +4,7 @@
 
 import { type RouteCtx, json, error, pcoReadFailed, readJsonObject, requiredField } from "./context.js";
 import type { PatchFile, ServiceCueLayout, Slot } from "../../types/stage.js";
-import { stageController } from "../stage-controller.js";
+import { stageController, withUnreadBoards } from "../stage-controller.js";
 import { PatchLinksNotUpdated, PatchNameTaken, PatchStale, patchStore } from "../patch-store.js";
 import { patchShapeProblem } from "../patch-shape.js";
 import { parseXlsx } from "../patch-xlsx.js";
@@ -255,22 +255,19 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/service-type") {
       const body = await readJsonObject(req);
       const id = requiredField(body, "id", "string");
-      const state = await stageController.setServiceType(id);
-      json(res, state);
+      json(res, await withUnreadBoards(() => stageController.setServiceType(id)));
       return;
     }
 
     if (method === "POST" && pathname === "/api/plan") {
       const body = await readJsonObject(req);
       const id = requiredField(body, "id", "string");
-      const state = await stageController.setPlan(id);
-      json(res, state);
+      json(res, await withUnreadBoards(() => stageController.setPlan(id)));
       return;
     }
 
     if (method === "POST" && pathname === "/api/plan/next") {
-      const state = await stageController.selectNextPlan();
-      json(res, state);
+      json(res, await withUnreadBoards(() => stageController.selectNextPlan()));
       return;
     }
 
@@ -286,8 +283,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "POST" && pathname === "/api/refresh") {
-      const state = await stageController.refresh();
-      json(res, state);
+      json(res, await withUnreadBoards(() => stageController.refresh()));
       return;
     }
 

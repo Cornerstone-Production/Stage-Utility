@@ -590,7 +590,7 @@ describe("a service running past its planned end", () => {
 
     /** A rollover from p-held, which ended and is not live, with the scan's read of
      *  the service types held while `meanwhile` runs. */
-    async function rolloverWhile(meanwhile: () => void): Promise<void> {
+    async function rolloverWhile(meanwhile: () => void | Promise<void>): Promise<void> {
       let release: (() => void) | null = null;
       const types = [{ id: "1", name: "Sunday" }, { id: "2", name: "Wednesday" }];
       pco.listServiceTypes = () => new Promise((resolve) => (release = () => resolve(types)));
@@ -598,7 +598,7 @@ describe("a service running past its planned end", () => {
       const tick = stageController.maybeAutoAdvance();
       for (let i = 0; i < 50 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
       assert.ok(release, "the rollover never read the service types, so this proves nothing");
-      meanwhile();
+      await meanwhile();
       (release as () => void)();
       await tick;
       pco.listServiceTypes = async () => types;
@@ -606,8 +606,15 @@ describe("a service running past its planned end", () => {
 
     it("leaves a plan the operator picks while the scan reads Planning Center", async (t) => {
       captureConsole(t, "log", "warn", "error");
-      await rolloverWhile(() => {
-        ctl.state = { ...ctl.state, planId: "p-new", planTitle: "New plan", planDates: "Nov 23" };
+      // Picked as the operator picks: through setPlan, which takes its turn.
+      await rolloverWhile(async () => {
+        const recent = pco.listRecentPlans;
+        pco.listRecentPlans = async () => [{ id: "p-new", title: "New plan", seriesTitle: null, sortDate: "2026-11-23T15:00:00Z", dates: "Nov 23" }];
+        try {
+          await stageController.setPlan("p-new");
+        } finally {
+          pco.listRecentPlans = recent;
+        }
       });
       assert.equal(ctl.state.planId, "p-new", "the rollover overwrote the plan the operator picked while it read");
     });

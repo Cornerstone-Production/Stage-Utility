@@ -18,12 +18,13 @@
 import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
 import type { Rotation, VideoMode } from "@main/types/output-format";
+import type { UnreadBoard } from "@main/types/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
-import { logFailure } from "../lib/report-failure";
+import { logFailure, unreadBoardsSentence } from "../lib/report-failure";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { changeViewRole } from "../settings/view-role-change";
 import { askDuplicateView } from "../settings/sections/screen-confirms";
@@ -211,8 +212,25 @@ export function useStageSettings(pinnedViewId?: string) {
   // so a swipe on a phone still scrolls (see usePointerSensors).
   const sensors = usePointerSensors();
 
+  /** A plan or service type change, or a refresh: made, and, when the server
+   *  could not read some boards for it (`unreadBoards`), one toast saying what
+   *  each shows instead. */
+  async function writePlanChange(
+    channel: IpcChannel,
+    payload: Record<string, unknown> | undefined,
+    opts: { fail: string; ok?: string; made: string },
+  ): Promise<boolean> {
+    const reply = await writeTo<StageState & { unreadBoards?: UnreadBoard[] }>(QUERY_KEYS.stageState, channel, payload, {
+      fail: opts.fail,
+    });
+    const unread = unreadBoardsSentence(reply?.unreadBoards);
+    if (unread) toast.error(`${opts.made} ${unread}`);
+    else if (reply != null && opts.ok) toast.success(opts.ok);
+    return reply != null;
+  }
+
   async function handleServiceTypeChange(id: string) {
-    if (await writeState("stage:setServiceType", { id }, { fail: "Failed to set service type" })) {
+    if (await writePlanChange("stage:setServiceType", { id }, { fail: "Failed to set service type", made: "The service type changed." })) {
       queryClient.invalidateQueries({ queryKey: ["stage:listPlans"] });
     }
   }
@@ -222,17 +240,17 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   async function handlePlanChange(id: string) {
-    await writeState("stage:setPlan", { id }, { fail: "Failed to set plan" });
+    await writePlanChange("stage:setPlan", { id }, { fail: "Failed to set plan", made: "The plan changed." });
   }
 
   async function handleNextPlan() {
-    await writeState("stage:selectNextPlan", undefined, { fail: "Failed to select next plan" });
+    await writePlanChange("stage:selectNextPlan", undefined, { fail: "Failed to select next plan", made: "The plan changed." });
   }
 
   async function handleRefresh() {
     setIsRefreshing(true);
     try {
-      await writeState("stage:refresh", undefined, { fail: "Refresh failed", ok: "Refreshed from Planning Center." });
+      await writePlanChange("stage:refresh", undefined, { fail: "Refresh failed", ok: "Refreshed from Planning Center.", made: "Refreshed from Planning Center." });
     } finally {
       setIsRefreshing(false);
     }

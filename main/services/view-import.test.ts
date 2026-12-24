@@ -445,6 +445,7 @@ describe("a bundle carrying two ServiceCue presets with one id", () => {
 const { slotsStore } = await import("./slots-store.js");
 const { patchStore } = await import("./patch-store.js");
 const { presetsStore } = await import("./presets-store.js");
+const { readablePresets, resetSkippedSlotLog } = await import("./slot-shape.js");
 
 const slotRow = (id: string) => ({ id, link: { kind: "static" as const, label: id, color: "#334455" } });
 const slotsView = (id: string, name: string) => ({ id, name, kind: "slots", createdAt: 0, layout: null });
@@ -991,6 +992,20 @@ describe("presets", () => {
     const report = await applyViewBundle(withPresets());
     assert.deepEqual(report.presets, { added: 0, kept: 1, replaced: 0 });
     assert.equal((await presetsStore.load())[0]!.name, "Mine");
+  });
+
+  test("an entry here that is not a saved layout is kept in its place, said once, and does not fail the import", async (t) => {
+    // A hand edit's null: the merge read `.id` off it and failed the presets.
+    resetSkippedSlotLog();
+    const lines = captureConsole(t, "warn");
+    await presetsStore.save([p("p0", "Mine"), null] as never);
+    const report = await applyViewBundle(withPresets());
+    assert.deepEqual(report.presets, { added: 1, kept: 0, replaced: 0 });
+    const stored = await presetsStore.load();
+    assert.deepEqual(stored.map((x) => (x === null ? null : x.id)), ["p0", null, "p1"]);
+    // The list's read after the import does not say it again.
+    readablePresets(stored);
+    assert.equal(lines.filter((l) => l.includes("presets.json entry")).length, 1, JSON.stringify(lines));
   });
 
   test("Replace overwrites it, and does not duplicate the id", async () => {
