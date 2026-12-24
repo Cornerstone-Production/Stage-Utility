@@ -372,40 +372,31 @@ async function loadNormalised(): Promise<SlotsFile> {
 }
 
 /**
- * What one write changed, asked per pair: the rows a service type and plan
- * resolve to on a board once the write landed, or null when the write left
- * them as they were. Worked out on the file in the write's own turn, so it is
- * true for whichever pair the caller follows by the time it asks.
+ * The file one write left, asked per pair: the rows a service type and plan
+ * resolve to on a board once the write landed. Taken in the write's own turn,
+ * so it is what that write left whatever lands after it: what a board shows
+ * when its read after the write fails.
  */
 export interface SlotsWritten {
-  rowsFor(boardId: string, serviceTypeId: string | null, planId: string | null): Slot[] | null;
-}
-
-function writtenBetween(before: SlotsFile, after: SlotsFile): SlotsWritten {
-  return {
-    rowsFor(boardId, serviceTypeId, planId) {
-      const now = resolveIn(after, boardId, serviceTypeId, planId);
-      return JSON.stringify(now) === JSON.stringify(resolveIn(before, boardId, serviceTypeId, planId)) ? null : now;
-    },
-  };
+  rowsFor(boardId: string, serviceTypeId: string | null, planId: string | null): Slot[];
 }
 
 /** Read-modify-write against the normalised file, serialised by the store's
  *  queue. Return `null` from `mutate` for "nothing to do" and no write happens.
- *  `written`, when given, is told what the write changed (SlotsWritten), once
- *  it is on disk. */
+ *  `written`, when given, is handed the file the write left (SlotsWritten),
+ *  once it is on disk. */
 async function mutate(fn: (file: SlotsFile) => SlotsFile | null, written?: (w: SlotsWritten) => void): Promise<void> {
-  let changed: SlotsWritten | null = null;
+  let left: SlotsFile | null = null;
   await store.update((current) => {
-    const before = written ? normaliseSlotsFile(current).file : null;
     const { file } = normaliseSlotsFile(current);
     const next = fn(file);
     if (!next) return current;
     const out = serialiseSlotsFile(next);
-    if (before) changed = writtenBetween(before, normaliseSlotsFile(out).file);
+    if (written) left = normaliseSlotsFile(out).file;
     return out;
   });
-  if (changed) written?.(changed);
+  const file: SlotsFile | null = left;
+  if (file) written?.({ rowsFor: (boardId, serviceTypeId, planId) => resolveIn(file, boardId, serviceTypeId, planId) });
 }
 
 /** The one resolution rule (slotsStore.resolve), on a file in hand. */

@@ -34,11 +34,12 @@
 //   (c) the last frame sent is it; no frame showed a plan, names or rows under
 //       another service type;
 //   (d) a board is EITHER empty OR holds rows read for that pair, never
-//       another plan's; after a save for that pair it holds a read begun
-//       after the save, or what the save (or a later one) left it with, never
-//       an older read, and never nothing while the pair has been followed
-//       since the save landed; the roster, when a read for the pair landed
-//       since it was last written, is that pair's, else never another plan's;
+//       another plan's; once a save for that pair has landed it holds
+//       exactly the saved rows or a read begun after that save, and is empty
+//       only where its rows belonged to another plan AND no save for the pair
+//       has landed since it was followed; the roster, when a read for the
+//       pair landed since it was last written, is that pair's, else never
+//       another plan's;
 //   (e) every pair is written in the same synchronous run as the turn check
 //       that let it through, and never without one;
 //   (f) a save of several boards puts each board that names no plan under the
@@ -49,7 +50,7 @@
 // has no plans); mode Auto (possibly twice: pressed again while its scan is
 // out, the scan runs again) and Manual; a change of the allowed service types
 // (its scan, in Auto, is as old as the change); the hourly refresh, Refresh now and the
-// rollover (scans in Auto); a slot edit; a save of several boards, one board
+// rollover (scans in Auto); a slot edit, and the same layout saved again; a save of several boards, one board
 // naming a plan Planning Center is asked about first. Planning Center reads,
 // roster and board reads and a settings save may fail; in some schedules no
 // type has any plans, so a scan clears to no plan. Below the seeded run, the
@@ -238,12 +239,14 @@ before(async () => {
   };
   slots.resolve = (b: string, t: string | null, p: string | null) => board(b, t, p);
   slots.adoptDefaultInto = (b: string, t: string | null, p: string | null) => board(b, t, p);
-  // A save lands on release, and tells the controller what it changed: a
-  // board's rows for the pair it was saved under (the slots written, tagged
-  // `<pair>#w<edit>`). No store is modelled, so a save changes no other pair's.
+  // A save lands on release, and hands the controller the file it left: a
+  // board's rows for the pair it was saved under are the slots written, tagged
+  // `<pair>#w<edit>`; for any other pair, what a read of that file gives,
+  // numbered as a read made then. No store is modelled, so a save changes no
+  // other pair's rows.
   slots.saveMany = (
     ws: { boardId: string; target: { kind: string; serviceTypeId: string; planId?: string }; slots: unknown[] }[],
-    written?: (w: { rowsFor: (b: string, t: string | null, p: string | null) => unknown[] | null }) => void,
+    written?: (w: { rowsFor: (b: string, t: string | null, p: string | null) => unknown[] }) => void,
   ) => {
     const op = opOf.getStore() ?? -1;
     const mine = ws.map((w) => {
@@ -258,7 +261,11 @@ before(async () => {
       written?.({
         rowsFor: (b, t, p) => {
           const hit = mine.filter(({ e }) => e.board === b && e.pair === `${t}:${p}`).at(-1);
-          if (!hit) return null;
+          if (!hit) {
+            const read: unknown[] = [];
+            readFor.set(read, `${t}:${p}#${++readSeq}`);
+            return read;
+          }
           const rows: unknown[] = structuredClone(hit.slots);
           readFor.set(rows, `${hit.e.pair}#w${hit.i}`);
           return rows;
@@ -349,6 +356,9 @@ const OPS: Record<string, () => Promise<unknown>> = {
     return stageController.maybeAutoAdvance();
   },
   "slot edit": () => stageController.setViewSlots(slotsView(), [LEAD] as never),
+  // The same layout saved again, as it is: onto a board a failed read left
+  // blank, it is what brings the layout back.
+  "slot edit again": () => stageController.setViewSlots(slotsView(), [LEAD] as never),
   "save boards": () => {
     // One board names plan 2003, which is checked with Planning Center first;
     // the rest name no plan, and go under the pair followed when the save arrived.
@@ -623,7 +633,9 @@ async function runSeed(seed: number): Promise<string[]> {
   // an earlier one did would otherwise send nothing.
   ctl.lastBroadcastSig = null;
   const names = Object.keys(OPS);
-  const count = 2 + Math.floor(random() * 3);
+  // Up to five, so a plan left and followed again across a save (a pick, a
+  // save, a pick back) is one schedule among many.
+  const count = 2 + Math.floor(random() * 4);
   const toStart: string[] = [];
   while (toStart.length < count) {
     const n = names[Math.floor(random() * names.length)]!;
@@ -698,10 +710,10 @@ async function runSeed(seed: number): Promise<string[]> {
   }
   const roster = ctl.teamMembers.map((m) => m.id);
   if (goodFor("roster") ? roster.join() !== `m${name(pair)}` : roster.some((n) => n !== `m${name(pair)}`)) broke.push(`(d) the roster held is [${roster.join(", ")}] while ${name(pair)} is followed`);
-  // After a save for the pair: a read begun after it, or what it or a later
-  // save left; nothing only when it landed while another pair was followed,
-  // or another pair was followed after it (that pair's rows in between, then
-  // a failed read for this one).
+  // Once a save for the pair has landed: exactly what it (or a later save of
+  // that board) left, or a read begun after it. Empty only where no save for
+  // the pair has landed since it was followed, here: the save landed while
+  // another pair was followed, or another pair was followed after it.
   const followedAt = (n: number): string => (n === 0 ? `1:${HELD.id}` : name(writes[n - 1]!));
   for (const [i, e] of edits.entries()) {
     if (e.pair !== name(pair) || e.landed === null) continue;
@@ -919,7 +931,7 @@ it("on paper (R7-2a): a pick in Manual whose every board read fails shows those 
   assert.ok(said.some((l) => l.includes('"Stage left"') && l.includes("1:2002")), said[0]);
 });
 
-it("on paper (seed 463530561): an edit saved for 1:2002 still shows when plan 2002 is followed again and its board cannot be read", async () => {
+it("on paper (seed 463530561): an edit saved for 1:2002, then 2003 and 2002 followed again with its board unread, never brings back plan 2001's rows", async () => {
   scripted("manual");
   const left = boardNamed("Stage left");
   const ops: Promise<unknown>[] = [];
@@ -955,9 +967,10 @@ it("on paper (seed 463530561): an edit saved for 1:2002 still shows when plan 20
   });
   assert.equal(followedNow(), "1:2002");
   assert.ok(failed, "the schedule did not reach the failed read");
-  // The edit, as saved: not plan 2001's rows from before it, and not nothing.
-  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0");
-  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+  // Plan 2002 was followed again after the save, and its read failed while
+  // the board held plan 2001's rows (the edit's read back was dropped when
+  // 2003 was followed): nothing, until it is read again. Never 2001's rows.
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "empty");
 });
 it("a service type picked in Manual reads no plans, and lands while Planning Center does not answer them", async () => {
   scripted("manual");
@@ -993,6 +1006,8 @@ const { boardRoutes } = await import("./routes/board-routes.js");
 type Reply = { status: number | null; json: unknown };
 const answered = (p: Promise<Reply>): Promise<Reply> => p.catch((err: unknown) => ({ status: 500, json: String(err) }));
 
+/** R8-3: plan 2002's rows of Stage left as the file the save left holds them (read 4); read 5, the read back, failed. */
+const R83_LEFT = "1:2002#4";
 const START: Record<string, string> = { "display-1": "1:2002#1", "Stage left": "1:2002#2", "Stage right": "1:2002#3" };
 /** What the last frame sent must show, board by board in the order it sends them. */
 const framed = (byName: Record<string, string>): string[] => [...ctl.rawSlotsByBoard.keys()].map((b) => byName[stageController.describeBoard(b)]!);
@@ -1092,7 +1107,7 @@ it("R8-2: a save of two boards, the first read back failing, shows what it saved
   assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [{ name: "Stage left", why: "Planning Center answered 503", shows: "saved" }]);
 });
 
-it("R8-3: an edit of another plan's layout leaves the board shown as it was, reads nothing, and answers 200", async () => {
+it("R8-3: an edit of another plan's layout reads back the board shown, and, that read failing, shows plan 2002's layout as the file holds it", async () => {
   await follow2002();
   failing.add("boards 1:2002");
   let boardReads = 0;
@@ -1109,10 +1124,11 @@ it("R8-3: an edit of another plan's layout leaves the board shown as it was, rea
     reply = await within(r, "the edit's reply");
   });
   assert.equal(followedNow(), "1:2002");
-  assert.equal(boardReads, 0, "a save to plan 2003 read the board plan 2002 shows");
-  assert.deepEqual(rowsByName(), START);
+  assert.equal(boardReads, 1, "the board a screen shows was not read back after the save");
+  // Plan 2002's rows as the file the save left holds them, never plan 2003's.
+  assert.deepEqual(rowsByName(), { ...START, "Stage left": R83_LEFT });
   assert.equal(reply.status, 200, `the edit was saved and answered as a failure: ${JSON.stringify(reply.json)}`);
-  assert.equal((reply.json as { unreadBoards?: unknown }).unreadBoards, undefined);
+  assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [{ name: "Stage left", why: "Planning Center answered 503", shows: "saved" }]);
   assert.equal((reply.json as { planId?: string }).planId, "2002");
 });
 
@@ -1136,7 +1152,7 @@ it("Refresh now in Auto that moves the plan but cannot read a board answers 200 
   ]);
 });
 
-it("R8-4: a save for plan 2001 that lands while 2002 is followed is what Stage left shows when 2001 is followed again and its read fails", async () => {
+it("R8-4: a board saved for plan 2001 while 2002 is followed shows nothing, never 2001's rows from before the save, when 2001 is followed again and its read fails", async () => {
   scripted("manual");
   const left = boardNamed("Stage left");
   let reads = 0;
@@ -1144,8 +1160,8 @@ it("R8-4: a save for plan 2001 that lands while 2002 is followed is what Stage l
   await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
     const edit = start("slot edit").catch(() => null); // saved under 1:2001, followed now
     await settle();
-    while (!pool.some((p) => p.label === "slots save")) {
-      pool.shift()!.go();
+    for (let i = 0; i < 20 && !pool.some((p) => p.label === "slots save"); i++) {
+      pool.shift()?.go();
       await settle();
     }
     const away = start("pick 2002").catch(() => null);
@@ -1153,7 +1169,8 @@ it("R8-4: a save for plan 2001 that lands while 2002 is followed is what Stage l
     await release("upcoming 1", "pick 2002"); // 1:2002 is followed; its board reads are held
     await release("save", "pick 2002");
     await release("slots save", "slot edit"); // the edit lands, for 2001
-    await edit;
+    await release("boards 1:2002", "slot edit"); // read back for the plan followed, 2002
+    await within(edit, "the slot edit");
     const back = start("pick 2001").catch(() => null);
     await settle();
     // Plan 2001 again: its boards are read in order (display-1, Stage left,
@@ -1165,11 +1182,91 @@ it("R8-4: a save for plan 2001 that lands while 2002 is followed is what Stage l
       next.go();
       await settle();
     }
-    await Promise.all([away, back]);
+    await within(Promise.all([away, back]), "the picks");
   });
   assert.equal(followedNow(), "1:2001");
   assert.ok(failed, "the schedule did not reach the failed read");
-  // What the edit saved for 2001, never 2001's rows from before it.
-  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2001#w0");
-  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+  // It held plan 2002's rows when 2001's read failed: nothing, until it is
+  // read again. Never 2001's rows from before the edit (`1:2001#0`).
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "empty");
 });
+
+// ── A read begun before a save, for a plan left and followed again (review 9)
+//
+// Plan 2002's read of Stage left (R1) is out and slow; 2003 is followed; a
+// save for 2002 lands; 2002 is followed again. R1 read the file before the
+// save, so it must never reach the screen, whether 2002's new read fails or
+// lands after R1.
+
+for (const third of ["fails", "lands late"] as const) {
+  it(`F2: a read of plan 2002 begun before its save never shows, when 2002 is followed again and its new read ${third}`, async () => {
+    await follow2002();
+    const left = boardNamed("Stage left");
+    const column = (): number => [...ctl.rawSlotsByBoard.keys()].indexOf(left);
+    let r1: Pending | undefined;
+    let r1Read = 0;
+    let r3: Pending | undefined;
+    frames = [];
+    recording = true;
+    await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+      // 2002 picked again: its read of display-1 lands, its read of Stage left (R1) is held.
+      const first = start("pick 2002").catch(() => null);
+      await settle();
+      await release("upcoming 1", "pick 2002");
+      await release("save", "pick 2002");
+      await release("roster 1:2002", "pick 2002");
+      await release("boards 1:2002", "pick 2002");
+      r1 = pool.splice(pool.findIndex((p) => p.label === "boards 1:2002"), 1)[0];
+      r1Read = readSeq; // R1 is the last read begun
+      // 2003 is followed; its board reads are held.
+      const away = start("pick 2003").catch(() => null);
+      await settle();
+      await release("upcoming 1", "pick 2003");
+      await release("save", "pick 2003");
+      // The save for 2002 lands while 2003 is followed, and is read back for 2003.
+      const op = opNames.push("edit 2002") - 1;
+      events.push({ kind: "start", op });
+      const edit = opOf.run(op, () => stageController.setViewSlots(slotsView(), [LEAD] as never, { kind: "plan", planId: "2002", serviceTypeId: "1" } as never)).catch(() => null);
+      await settle();
+      for (let i = 0; i < 20 && pool.some((p) => opNames[p.op] === "edit 2002"); i++) {
+        pool.splice(pool.findIndex((p) => opNames[p.op] === "edit 2002"), 1)[0]!.go();
+        await settle();
+      }
+      await within(edit, "the save");
+      // 2002 again: display-1 lands, its read of Stage left (R3) fails or is held.
+      const back = opOf.run(opNames.push("pick 2002 again") - 1, () => stageController.setPlan("2002")).catch(() => null);
+      await settle();
+      for (let i = 0; i < 20 && !pool.some((p) => opNames[p.op] === "pick 2002 again" && p.label === "boards 1:2002"); i++) {
+        pool.splice(pool.findIndex((p) => opNames[p.op] === "pick 2002 again"), 1)[0]!.go();
+        await settle();
+      }
+      await release("boards 1:2002", "pick 2002 again"); // display-1
+      r3 = pool.splice(pool.findIndex((p) => opNames[p.op] === "pick 2002 again" && p.label === "boards 1:2002"), 1)[0];
+      if (third === "fails") {
+        r3!.fails = true;
+        r3!.go();
+        await settle();
+      }
+      r1!.go(); // R1, begun before the save, lands
+      await settle();
+      if (third === "lands late") {
+        r3!.go();
+        await settle();
+      }
+      await drain();
+      await within(Promise.all([first, away, back]), "the picks");
+    });
+    recording = false;
+    assert.equal(followedNow(), "1:2002");
+    const saw = frames.map((f) => f.rows[column()]);
+    assert.equal(r1Read, 5, "R1 is not read 5; renumber F2_EXPECT");
+    assert.deepEqual({ end: tagOf(ctl.rawSlotsByBoard.get(left)), frames: saw }, F2_EXPECT[third]);
+  });
+}
+// Stage left, at the end and in every frame sent. R1 is read 5, 2003's read
+// back after the save read 7, 2002's new read (R3) read 9: read 5, from before
+// the save, is in none of them.
+const F2_EXPECT: Record<string, { end: string; frames: string[] }> = {
+  fails: { end: "empty", frames: ["1:2003#7", "empty"] },
+  "lands late": { end: "1:2002#9", frames: ["1:2003#7", "1:2003#7"] },
+};

@@ -209,8 +209,8 @@ default), a plan or service type change (`/api/plan`, `/api/plan/next`,
 first. `shows` is what the board shows instead: `saved`, the layout the write
 left it with; `kept`, the rows it already had for the plan followed; or
 `nothing` until it is read again, because what it had was another plan's.
-`why` is the read's error, with no paths. A write to a layout the followed
-plan does not show (another plan's) reads no board. Each is logged on
+`why` is the read's error, with no paths. A write reads back every board it
+wrote that a screen shows. Each is logged on
 `[slots]` ([Updates and logs](../ops/updates-and-logs.md)).
 
 | Method | Path | Does |

@@ -17,7 +17,7 @@
 // every override this build writes carries.
 
 import assert from "node:assert/strict";
-import { describe, it, before, beforeEach, after } from "node:test";
+import { describe, it, before, beforeEach, after, afterEach } from "node:test";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
@@ -626,12 +626,12 @@ describe("a write whose board cannot be read back", () => {
     assert.deepEqual(unread(reply), SAVED);
   });
 
-  it("a save of the default under the plan's own layout reads nothing and changes nothing on screen", async () => {
+  it("a save of the default under the plan's own layout is read back, and failing, shows the plan's layout still", async () => {
     await stageController.setViewSlots(VIEW, [slot("week", "02")]);
     const { reply, reads } = await withFailedReadBack(() => stageController.setViewSlots(VIEW, [slot("standing", "01")], { kind: "default", serviceTypeId: TYPE }));
-    assert.equal(reads, 0);
+    assert.equal(reads, 1);
     assert.deepEqual(shown(), ["week"]);
-    assert.equal(unread(reply), undefined);
+    assert.deepEqual(unread(reply), SAVED);
   });
 
   it("a revert shows the default it went back to", async () => {
@@ -643,13 +643,13 @@ describe("a write whose board cannot be read back", () => {
     assert.deepEqual(unread(reply), SAVED);
   });
 
-  it("Set as default of the plan followed leaves the same rows on screen, so it reads nothing", async () => {
+  it("Set as default of the plan followed is read back, and failing, shows the same layout", async () => {
     await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
     await stageController.setViewSlots(VIEW, [slot("week", "02")]);
     const { reply, reads } = await withFailedReadBack(() => stageController.promoteSlotsOverride("view", VIEW, PLAN_A));
-    assert.equal(reads, 0);
+    assert.equal(reads, 1);
     assert.deepEqual(shown(), ["week"]);
-    assert.equal(unread(reply), undefined);
+    assert.deepEqual(unread(reply), SAVED);
   });
 
   it("Set as default of another plan shows the new default when the plan followed has none of its own", async () => {
@@ -663,3 +663,174 @@ describe("a write whose board cannot be read back", () => {
     assert.deepEqual(unread(reply), SAVED);
   });
 });
+
+// Review 9: what a write reads and sends, on the real store.
+const F2_REAL: Record<string, { afterR1: string; end: string; frames: string[] }> = {
+  fails: { afterR1: "empty", end: "empty", frames: ["bee"] },
+  "lands late": { afterR1: "bee", end: "week", frames: ["bee"] },
+};
+describe("a write reads back what a screen shows", () => {
+  // Every failure here is on purpose, and each says so on [slots].
+  let realWarn: typeof console.warn;
+  beforeEach(() => {
+    realWarn = console.warn;
+    console.warn = () => {};
+  });
+  afterEach(() => {
+    console.warn = realWarn;
+  });
+  /** Count every board read while `run` runs. */
+  async function counting<T>(run: () => Promise<T>): Promise<{ result: T; reads: number }> {
+    const real = slotsStore.resolve;
+    let reads = 0;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = (...args) => {
+      reads++;
+      return real.apply(slotsStore, args);
+    };
+    try {
+      return { result: await run(), reads };
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+    }
+  }
+  const shown = (): string[] => (ctl.rawSlotsByBoard.get(VIEW) ?? []).map((s) => s.id);
+
+  it("F1: a board left blank by a failed read shows the layout when it is saved again unchanged", async () => {
+    await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
+    await ctl.loadAllViewRawSlots(TYPE, PLAN_A);
+    assert.deepEqual(shown(), ["standing"]);
+    // Plan B is followed and its read fails: the board held plan A's rows, so it shows nothing.
+    ctl.state = { ...ctl.state, planId: PLAN_B };
+    const real = slotsStore.resolve;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = () => Promise.reject(new Error("slots.json could not be read"));
+    try {
+      await ctl.loadAllViewRawSlots(TYPE, PLAN_B).catch(() => {});
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+    }
+    assert.deepEqual(shown(), []);
+    // The same layout, saved again as it is.
+    const { result, reads } = await counting(() => stageController.setViewSlots(VIEW, [slot("standing", "01")], { kind: "default", serviceTypeId: TYPE }));
+    assert.equal(reads, 1, "the save did not read back the board a screen shows");
+    assert.deepEqual(shown(), ["standing"], "a save that answered 200 left the board blank");
+    assert.equal((result as { unreadBoards?: unknown }).unreadBoards, undefined);
+  });
+
+  it("one slot edit reads its board once and sends one frame, before it answers", async () => {
+    const order: string[] = [];
+    const quiet = ctl.broadcast;
+    ctl.broadcast = () => void order.push("broadcast");
+    try {
+      const { reads } = await counting(() => stageController.setViewSlots(VIEW, [slot("e", "01")]).then((v) => (order.push("reply"), v)));
+      assert.equal(reads, 1);
+    } finally {
+      ctl.broadcast = quiet;
+    }
+    assert.deepEqual(order, ["broadcast", "reply"]);
+  });
+
+  it("a save whose read back fails sends the rows it saved before it answers", async () => {
+    const order: string[] = [];
+    const quiet = ctl.broadcast;
+    ctl.broadcast = () => void order.push(`broadcast ${shown().join(",")}`);
+    const real = slotsStore.resolve;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = () => Promise.reject(new Error("slots.json could not be read"));
+    try {
+      await stageController.setViewSlots(VIEW, [slot("e", "01")]).then(() => order.push("reply"));
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+      ctl.broadcast = quiet;
+    }
+    assert.deepEqual(order, ["broadcast e", "reply"]);
+  });
+
+  it("a save of 12 boards, 4 of them shown, reads back the 4, for the plan followed and for another plan", async () => {
+    const boards = (ctl as unknown as { boards: Map<string, unknown> }).boards;
+    const ids = Array.from({ length: 12 }, (_, i) => `count-${i}`);
+    for (const [i, id] of ids.entries()) boards.set(id, { id, name: `Board ${i}`, columnWidthIn: null, createdAt: "" });
+    ctl.state = {
+      ...ctl.state,
+      views: [
+        ...(ctl.state.views as unknown[]),
+        ...ids.slice(0, 4).map((id, i) => ({ id: `count-view-${i}`, name: `Wall ${i}`, kind: "slots", ndiSource: null, createdAt: "", surface: "display", boardId: id })),
+      ],
+    };
+    try {
+      const counts: Record<string, number> = {};
+      for (const [what, target] of [["followed", undefined], ["another plan", { kind: "plan" as const, planId: PLAN_B, serviceTypeId: TYPE }]] as const) {
+        const { reads } = await counting(() =>
+          stageController.saveBoards(ids.map((boardId) => ({ boardId, slots: [slot(`${boardId}-${what}`, "01")], ...(target ? { target } : {}) }))),
+        );
+        counts[what] = reads;
+      }
+      assert.deepEqual(counts, { followed: 4, "another plan": 4 });
+    } finally {
+      for (const id of ids) boards.delete(id);
+    }
+  });
+
+  // F2: plan A's read of the board (R1) reads the file and is slow; plan B is
+  // followed; a save for A lands while B's read is out; A is followed again.
+  // R1 read the file before the save, so nothing it read may reach a screen.
+  for (const third of ["fails", "lands late"] as const) {
+    it(`F2: a read begun before a save for the plan, landing when it is followed again, never shows (its new read ${third})`, async () => {
+      await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
+      await slotsStore.setOverride(VIEW, PLAN_B, TYPE, [slot("bee", "03")], "2026-09-20T14:00:00Z");
+      await ctl.loadAllViewRawSlots(TYPE, PLAN_A);
+      assert.deepEqual(shown(), ["standing"]);
+      const frames: string[] = [];
+      const quiet = ctl.broadcast;
+      ctl.broadcast = () => void frames.push(shown().join(",") || "empty");
+      const real = slotsStore.resolve;
+      let phase: "R1" | "R2" | "save" | "R3" = "R1";
+      let afterR1: string | undefined;
+      let releaseR1!: () => void;
+      const r1Held = new Promise<void>((r) => (releaseR1 = r));
+      let releaseR3!: () => void;
+      const r3Held = new Promise<void>((r) => (releaseR3 = r));
+      (slotsStore as unknown as { resolve: typeof real }).resolve = async (board, type, plan) => {
+        if (phase === "R1") {
+          const rows = await real.call(slotsStore, board, type, plan); // the file as it is now
+          if (board === VIEW) await r1Held;
+          return rows;
+        }
+        if (phase === "R2") return new Promise<Slot[]>(() => {}); // plan B's read never lands
+        if (phase === "R3" && board === VIEW) {
+          if (third === "fails") throw new Error("slots.json could not be read");
+          await r3Held;
+        }
+        return real.call(slotsStore, board, type, plan);
+      };
+      try {
+        const r1 = ctl.loadAllViewRawSlots(TYPE, PLAN_A).catch(() => {});
+        await new Promise((r) => setTimeout(r, 10));
+        phase = "R2";
+        ctl.state = { ...ctl.state, planId: PLAN_B };
+        void ctl.loadAllViewRawSlots(TYPE, PLAN_B).catch(() => {});
+        await new Promise((r) => setTimeout(r, 10));
+        phase = "save";
+        await stageController.setViewSlots(VIEW, [slot("week", "02")], { kind: "plan", planId: PLAN_A, serviceTypeId: TYPE });
+        phase = "R3";
+        ctl.state = { ...ctl.state, planId: PLAN_A };
+        const r3 = ctl.loadAllViewRawSlots(TYPE, PLAN_A).catch(() => {});
+        if (third === "fails") await r3;
+        releaseR1();
+        await r1;
+        // What the next frame would carry once R1 has landed (a pick's load
+        // broadcasts when it lands; this one is called bare).
+        afterR1 = shown().join(",") || "empty";
+        releaseR3();
+        await r3;
+      } finally {
+        (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+        ctl.broadcast = quiet;
+      }
+      assert.deepEqual((await slotsStore.resolve(VIEW, TYPE, PLAN_A)).map((s) => s.id), ["week"]);
+      // Plan A's rows from before the save ("standing") show in no frame and
+      // not at the end; "bee" is plan B's, read back by the save while B was
+      // followed.
+      assert.deepEqual({ afterR1, end: shown().join(",") || "empty", frames }, F2_REAL[third]);
+    });
+  }
+});
+

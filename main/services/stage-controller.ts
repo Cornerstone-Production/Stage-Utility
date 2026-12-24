@@ -3336,9 +3336,9 @@ export class StageController {
   }
 
   /**
-   * The tail of every slot save, revert and promote: re-read the boards the
-   * write changed for the pair followed (loadBoards), re-resolve and broadcast,
-   * then answer. The write is made, so a board that could not be read back is
+   * The tail of every slot save, revert and promote: re-read the boards it
+   * wrote that a screen shows (loadBoards), re-resolve and broadcast, then
+   * answer. The write is made, so a board that could not be read back is
    * named in the reply (`unreadBoards`), never a failure, and shows the
    * layout the write left it with. `then` is more loading in the same tail.
    */
@@ -3721,8 +3721,8 @@ export class StageController {
     await slotsStore.saveMany(writes.map((w) => ({ ...w, target: this.datedTarget(w.target) })), (w) => (written = w));
     const saved = writes.map((w) => [this.describeBoard(w.boardId), describeSlotsTarget(w.target)].join(" ")).join(", ");
     console.log(`[boards] saved ${scrub(writes.length)} board layout(s): ${scrub(saved)}`);
-    // Every board the save changed for the plan followed is read again, in one
-    // load, as a slot edit's is (showSaved).
+    // Every board saved that a screen shows is read again, in one load, as a
+    // slot edit's is (showSaved).
     return this.showSaved(written, [...new Set(writes.map((w) => w.boardId))], () => this.loadShownBoards());
   }
 
@@ -6904,10 +6904,7 @@ export class StageController {
     this.currentPlanSortDate = plan?.sortDate ?? null;
     if (typeChanged || !plan) this.teamMembers = [];
     if (typeChanged) {
-      // Blank, and read for no pair: what a load keeps or a save updates is
-      // only ever rows some pair's read put there.
       this.rawSlotsByBoard = new Map([...this.shownBoardIds()].map((id) => [id, []]));
-      for (const key of [...this.loadedFor.keys()]) if (key.startsWith("board:")) this.loadedFor.delete(key);
       this.recomputeResolved();
     }
     return this.followed();
@@ -7006,12 +7003,12 @@ export class StageController {
    * [slots] and thrown, once the rest are applied, as BoardsNotRead. Resolves
    * to whether the pair held.
    *
-   * `saved` holds keys a write just changed for `pair`, which is followed as
-   * this is called, with the rows the write left them resolving to. Those rows
-   * are known good, so each key shows them at once, read for `pair` and
-   * stamped as this load's: every load begun before this one read the key as
-   * it was, and none of those may put it back. This read then confirms them,
-   * or, failing, leaves them.
+   * `saved` holds keys just written, each with the rows the write left
+   * `pair` resolving to. Every load begun before this one read the key as it
+   * was, whatever pair it read for, so the key is stamped as this load's now:
+   * none of those may apply it after this, and the rows it holds are no
+   * longer known to be any pair's. If this read fails, the key shows the
+   * rows the write left, under that same stamp.
    */
   private async whileFollowed<T>(
     pair: FollowedPair,
@@ -7027,10 +7024,9 @@ export class StageController {
   ): Promise<boolean> {
     const began = ++this.loadsBegun;
     const followed = `${pair.serviceTypeId}:${pair.planId}`;
-    for (const [key, rows] of opts.saved ?? []) {
+    for (const key of opts.saved?.keys() ?? []) {
       this.loadedBy.set(`${domain}:${key}`, began);
-      this.loadedFor.set(`${domain}:${key}`, followed);
-      apply(key, rows);
+      this.loadedFor.delete(`${domain}:${key}`);
     }
     const reads = await load();
     if (!isReadFor(pair, this.state)) {
@@ -7047,14 +7043,12 @@ export class StageController {
           opts.failed(key, read.err);
           continue;
         }
-        // Saved rows are already shown (above), and stay.
-        const shows: UnreadBoard["shows"] = opts.saved?.has(key)
-          ? "saved"
-          : this.loadedFor.get(stamp) === followed
-            ? "kept"
-            : "nothing";
-        if (shows === "nothing" && opts.empty !== undefined) {
-          apply(key, opts.empty);
+        const savedRows = opts.saved?.get(key);
+        const shows: UnreadBoard["shows"] =
+          savedRows !== undefined ? "saved" : this.loadedFor.get(stamp) === followed ? "kept" : "nothing";
+        const instead = shows === "saved" ? savedRows : shows === "nothing" ? opts.empty : undefined;
+        if (instead !== undefined) {
+          apply(key, instead);
           this.loadedFor.set(stamp, followed);
         }
         const which = `"${this.describeBoard(key)}" (${key}) ${followed}`;
@@ -7085,37 +7079,21 @@ export class StageController {
   /**
    * These boards' rows for the pair followed now, in one load.
    *
-   * `written`: they were just written to disk. Only the boards the write
-   * changed for the pair followed are read; a write to another plan's layout
-   * touches nothing on screen. Each of those is marked so no read begun before
-   * this one puts its old rows back, and if this read fails it shows the rows
-   * the write left it with (whileFollowed `saved`). Asked for the pair followed
-   * NOW, not when the write began: the pair can move while it is written.
-   *
-   * A board still holding rows of the pair followed before (its read for the
-   * pair followed now has not landed) whose rows the write changed takes what
-   * the write left for that pair, read for it as before. Nothing is stamped,
-   * so the pair followed now still wins; and that pair followed again with its
-   * read failing keeps the rows saved, not the ones from before the write.
+   * `written`: they were just written to disk. Every one a screen shows is
+   * read again, whether or not the write changed it, and none other: a board
+   * nothing shows is read when something does (loadShownBoards). Each is
+   * stamped so no read begun before this one puts its old rows back, and if
+   * this read fails it shows the rows the write left for the pair followed
+   * (whileFollowed `saved`). Asked for the pair followed NOW, not when the
+   * write began: the pair can move while it is written.
    */
   private loadBoards(boardIds: string[], opts: { written?: SlotsWritten } = {}): Promise<boolean> {
     const pair = this.followed();
-    const followed = `${pair.serviceTypeId}:${pair.planId}`;
-    const saved = new Map<string, Slot[]>();
-    for (const id of opts.written ? boardIds : []) {
-      const rows = opts.written!.rowsFor(id, pair.serviceTypeId, pair.planId);
-      if (rows) {
-        saved.set(id, rows);
-        continue;
-      }
-      const heldFor = this.loadedFor.get(`board:${id}`);
-      if (heldFor === undefined || heldFor === followed) continue;
-      const [t, p] = heldFor.split(":").map((x) => (x === "null" ? null : x));
-      const theirs = opts.written!.rowsFor(id, t ?? null, p ?? null);
-      if (theirs) this.rawSlotsByBoard.set(id, theirs);
-    }
-    const ids = opts.written ? [...saved.keys()] : boardIds;
+    const written = opts.written;
+    const shown = written ? this.shownBoardIds() : null;
+    const ids = shown ? [...new Set(boardIds)].filter((id) => shown.has(id)) : boardIds;
     if (ids.length === 0) return Promise.resolve(true);
+    const saved = written ? new Map(ids.map((id) => [id, written.rowsFor(id, pair.serviceTypeId, pair.planId)])) : undefined;
     return this.whileFollowed(
       pair,
       "board",
