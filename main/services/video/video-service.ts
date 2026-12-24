@@ -300,6 +300,60 @@ function sourceCodecKey(feed: VideoFeed): string {
   return `${audioConversion}\n${audioSourceUrl ?? ""}`;
 }
 
+/** What is known of one relay process. Replaced whole, never reset field by
+ *  field, on every supervisor status change and every detach (newRelayProcess()):
+ *  a fact added here is forgotten with the rest. */
+class RelayProcessMemory {
+  /** Set by reportPollFailure() (only for a failure pollFailureIsNews() lets
+   *  through); cleared by reportPollSuccess(). Overrides the supervisor's
+   *  "running": a hung process is running and not answering. */
+  notAnswering = false;
+  /** Whether a poll has succeeded since the supervisor last became "running".
+   *  Until then a missing path reads standby, not offline. */
+  polledSinceRunning = false;
+  /** Whether this process's API has answered anything yet, a poll or a reconcile. */
+  answered = false;
+  /** Feed ids this process was handed by a successful reconcile. A fresh process
+   *  has no paths and answers WHEP 400, which a screen reads as the encoder being
+   *  refused, so relayTarget() 503s any feed not here. */
+  reconciledFeedIds = new Set<string>();
+  /** The `<id>-listen` paths the last reconcile named as failed: the feed keeps
+   *  its picture, and only that path's WHEP is refused until a retry sets it up. */
+  failedListenPaths = new Set<string>();
+  /** Epoch ms a WHEP/HLS request last named a feed (markRequested()). */
+  readonly requestedAt = new Map<string, number>();
+  /** Epoch ms of the first request not answered with a ready path; deleted when
+   *  a poll sees it ready. Tells a failed dial from a session that ended. */
+  readonly unansweredSince = new Map<string, number>();
+
+  forgetFeed(id: string): void {
+    this.requestedAt.delete(id);
+    this.unansweredSince.delete(id);
+  }
+}
+
+/** What is known of one attached relay, on top of its processes'. Replaced whole
+ *  by detachInternal(), which forgets sparseOutage beside it: a B-frames mark
+ *  outlives a crash and respawn of the same relay, never a detach. */
+class AttachmentMemory {
+  /** Whether the connection row has been told this attachment's version. */
+  versionAnnounced = false;
+  readonly bframesMarks = new Map<string, BFramesMark>();
+  /** Feeds whose B-frames close was logged before their path was ready, and
+   *  when each first went pending (see PENDING_MARK_TTL_MS): resolved by the
+   *  next ready poll in settleFeeds(). */
+  readonly pendingBFrames = new Map<string, number>();
+  /** The readyTime a mark was last announced at, per feed, so one open session
+   *  logs once. */
+  readonly bframesAnnouncedAt = new Map<string, string | null>();
+
+  forgetFeed(id: string): void {
+    this.bframesMarks.delete(id);
+    this.pendingBFrames.delete(id);
+    this.bframesAnnouncedAt.delete(id);
+  }
+}
+
 class VideoService {
   private rev = 0;
 
@@ -380,9 +434,6 @@ class VideoService {
   /** When the finder was last reset because a converter could not launch, so a
    *  broken ffmpeg is looked for again at most once a minute, not every restart. */
   private lastLaunchRecheckAt = 0;
-  /** Whether the connection row has been told this attachment's version; reset
-   *  on every attach and detach. */
-  private versionAnnounced = false;
   private lineListener: ((text: string) => void) | null = null;
   /** The one supervisor-lifecycle listener, so a "not answering" verdict
    *  earned against a dead process cannot survive into its replacement. */
@@ -402,33 +453,15 @@ class VideoService {
    *  await the real thing. A stale generation's poll can still be running
    *  beside a newer one's. */
   private readonly polls = new InFlight();
-  /** Set by reportPollFailure() (only for a failure pollFailureIsNews() lets
-   *  through); cleared by reportPollSuccess() and every status change.
-   *  Overrides the supervisor's "running": a hung process is running and not
-   *  answering. */
-  private relayNotAnswering = false;
-  /** Whether a poll has succeeded since the supervisor last became "running";
-   *  reset on every status change. Until then a missing path reads standby, not
-   *  offline. */
-  private polledSinceRunning = false;
+  private relayProcess = new RelayProcessMemory();
+  private attachment = new AttachmentMemory();
 
   // ── The last poll's answer, and what is derived from it ─────────────────
   private lastPaths = new Map<string, RelayPath>();
-  private readonly bframesMarks = new Map<string, BFramesMark>();
-  /** Feeds whose B-frames close was logged before their path was ready, and
-   *  when each first went pending (see PENDING_MARK_TTL_MS): resolved by the
-   *  next ready poll in settleFeeds(). */
-  private readonly pendingBFrames = new Map<string, number>();
-  /** The readyTime a mark was last announced at, per feed, so one open session
-   *  logs once. */
-  private readonly bframesAnnouncedAt = new Map<string, string | null>();
-  /** Epoch ms a WHEP/HLS request last named a feed (markRequested()); about one
-   *  process, so cleared on every status change and detach. */
-  private readonly requestedAt = new Map<string, number>();
-  /** Epoch ms of the first request not answered with a ready path; deleted when
-   *  a poll sees it ready. Tells a failed dial from a session that ended.
-   *  Cleared with requestedAt. */
-  private readonly unansweredSince = new Map<string, number>();
+  /** The current process's requests; the playback-proxy route tests read it by this name. */
+  private get requestedAt(): Map<string, number> {
+    return this.relayProcess.requestedAt;
+  }
   /** The last FeedState logged for each feed, so "is live"/"is delayed"/
    *  "went offline" fire on the transition only. */
   private readonly lastLoggedState = new Map<string, FeedState | null>();
@@ -478,19 +511,6 @@ class VideoService {
    *  per outage per screen, and once when it records again. The default
    *  settle window suits a heartbeat every 10 s. */
   private readonly playbackRecordOutage = new OutageLog();
-  /** Whether this relay process's API has answered anything yet — a poll or
-   *  a reconcile. Reset with polledSinceRunning, on every status change. */
-  private relayAnswered = false;
-  /** Feed ids the current process was handed by a successful reconcile. A fresh
-   *  process has no paths and answers WHEP 400, which a screen reads as the
-   *  encoder being refused, so relayTarget() 503s any feed not here. Emptied
-   *  with relayAnswered. */
-  private reconciledFeedIds = new Set<string>();
-
-  /** The `<id>-listen` paths the last reconcile named as failed: the feed keeps its picture, and only that path's
-   *  WHEP is refused until a retry sets it up. Emptied with reconciledFeedIds. */
-  private failedListenPaths = new Set<string>();
-
   private pollTimer: NodeJS.Timeout | null = null;
 
   allowedKinds(): ReadonlySet<VideoSourceKind> {
@@ -526,7 +546,7 @@ class VideoService {
       case "starting":
         return { state: "starting", version: this.supervisor.version() };
       case "running":
-        if (this.relayNotAnswering) {
+        if (this.relayProcess.notAnswering) {
           return { state: "failing", reason: "The relay is not answering", kind: "not-answering", retryAt: null };
         }
         // attachRelay() sets attachedPorts with the supervisor, so non-null here.
@@ -547,13 +567,13 @@ class VideoService {
     // feedState() reads standby rather than offline.
     const relay = this.relayStatus();
     const relayUp =
-      (relay.state === "running" && this.polledSinceRunning) ||
+      (relay.state === "running" && this.relayProcess.polledSinceRunning) ||
       (relay.state === "failing" && (relay.kind === "crash-loop" || relay.kind === "not-answering"));
     return feedState({
       kind,
       relayUp,
       path: this.lastPaths.get(feedId),
-      bframesMark: this.bframesMarks.get(feedId),
+      bframesMark: this.attachment.bframesMarks.get(feedId),
       recentlyRequested: this.dialRanOut(feedId),
       lastSeenAt: lastSeenAt(feedId),
     });
@@ -565,7 +585,7 @@ class VideoService {
    *  request, so a player retrying every couple of seconds cannot hold a
    *  failing dial on standby for ever. */
   private dialRanOut(feedId: string): boolean {
-    const since = this.unansweredSince.get(feedId);
+    const since = this.relayProcess.unansweredSince.get(feedId);
     const last = this.requestedAt.get(feedId);
     if (since === undefined || last === undefined) return false;
     const now = Date.now();
@@ -833,7 +853,7 @@ class VideoService {
     // attachment explicitly, from the unconditional publish() at the end of
     // this method; version() already being non-null here just means
     // handleLine() has nothing further to do for it.
-    this.versionAnnounced = supervisor.version() !== null;
+    this.attachment.versionAnnounced = supervisor.version() !== null;
     this.lineListener = (text: string) => this.handleLine(text);
     // Starting and failing-with-retry must reach video:state as soon as the
     // supervisor itself knows them, not only on the next poll tick — a poll
@@ -869,42 +889,29 @@ class VideoService {
   private detachInternal(): void {
     if (this.supervisor && this.lineListener) this.supervisor.off("line", this.lineListener);
     if (this.supervisor && this.statusListener) this.supervisor.off("status", this.statusListener);
-    this.relayGeneration++;
     this.relay = null;
     this.supervisor = null;
     this.attachedPorts = null;
     this.attachedRtsp = RTSP_OFF;
-    // Nothing about a feed's audio is known of a relay that is not there, and a
-    // converter of the old process is gone with it.
-    this.audio.relayGone();
+    // "No path" is exactly how feedState() reads a relay it cannot ask, and
+    // nothing about a feed's audio is known of a relay that is not there.
+    this.newRelayProcess(false);
+    // A mark, pending or bound, describes a relationship to THIS relay's
+    // paths. A pending one surviving a detach is exactly how it binds to a
+    // later, unrelated session once some other relay (or this one
+    // reconfigured) makes the same feed id ready again.
+    this.attachment = new AttachmentMemory();
     // A caller that just detached is telling relay-lifecycle.ts's own
     // sequence to report from scratch (setPreAttachStatus, next) — never
     // whatever a previous run last set.
     this.preAttachStatus = null;
     this.lineListener = null;
     this.statusListener = null;
-    this.relayNotAnswering = false;
-    this.polledSinceRunning = false;
-    this.relayAnswered = false;
-    this.reconciledFeedIds = new Set();
-    this.failedListenPaths = new Set();
-    this.requestedAt.clear();
-    this.unansweredSince.clear();
-    this.versionAnnounced = false;
     // A reconcile or kick outage was about the relay just let go of; carried
     // into the next one it would swallow that relay's first failure as a
     // repeat, and close with a recovery line counting the old one's attempts.
     this.sparseOutage.forget();
     this.stopPolling();
-    // "No path" is exactly how feedState() reads a relay it cannot ask.
-    this.lastPaths = new Map();
-    // A mark — pending or bound — describes a relationship to THIS relay's
-    // paths. A pending one surviving a detach is exactly how it binds to a
-    // later, unrelated session once some other relay (or this one
-    // reconfigured) makes the same feed id ready again.
-    this.pendingBFrames.clear();
-    this.bframesMarks.clear();
-    this.bframesAnnouncedAt.clear();
   }
 
   /**
@@ -929,29 +936,30 @@ class VideoService {
    * relay object (a crash-and-respawn never detaches anything).
    */
   private handleStatusChange(status: SupervisorStatus): void {
-    this.relayGeneration++;
-    this.relayNotAnswering = false;
     // A status change is always a different process's moment (even a
-    // crash-and-respawn on the same object) — nothing has polled this one
-    // yet, whatever the previous one answered.
-    this.polledSinceRunning = false;
-    this.relayAnswered = false;
-    this.reconciledFeedIds = new Set();
-    this.failedListenPaths = new Set();
-    // A request made to the previous process says nothing about whether
-    // this one could dial the source.
-    this.requestedAt.clear();
-    this.unansweredSince.clear();
-    if (status.state !== "running") {
-      this.lastPaths = new Map();
-      // The converters and codecs were the dead process's; the next one's first
-      // listen-started is a new session, not a repeat.
-      this.audio.relayGone();
-    }
+    // crash-and-respawn on the same object): nothing has polled this one yet,
+    // whatever the previous one answered, and a request made to the previous
+    // one says nothing about whether this one could dial the source.
+    this.newRelayProcess(status.state === "running");
     void this.background.track(this.settleFeeds());
     // Last: a reconcile the readiness poll starts from here captures the
     // generation just bumped, so its success counts for this process.
     this.relayProcessListener?.(status);
+  }
+
+  /** The one place a relay process ends, for a status change and a detach: the
+   *  generation moves on, so a poll in flight against the old process changes
+   *  nothing when it lands, and its facts are replaced whole. The last paths and
+   *  the audio converters survive only into "running" (a respawn): otherwise
+   *  nothing here can tell a live feed from one the relay stopped reporting, and
+   *  the converters and codecs were the dead process's, so the next one's first
+   *  listen-started is a new session, not a repeat. */
+  private newRelayProcess(running: boolean): void {
+    this.relayGeneration++;
+    this.relayProcess = new RelayProcessMemory();
+    if (running) return;
+    this.lastPaths = new Map();
+    this.audio.relayGone();
   }
 
   /**
@@ -1036,9 +1044,9 @@ class VideoService {
       }
       if (this.relayGeneration !== generation) return; // generation check, as above
       this.reportPollSuccess();
-      this.relayAnswered = true;
+      this.relayProcess.answered = true;
       // This generation has now heard from the relay once.
-      this.polledSinceRunning = true;
+      this.relayProcess.polledSinceRunning = true;
       this.lastPaths = new Map(paths.map((p) => [p.name, p]));
       await this.settleFeeds();
     } finally {
@@ -1064,22 +1072,22 @@ class VideoService {
 
       if (this.observeSourceCodec(feed, this.lastPaths.get(listenPathName(feed.id)))) audioChanged = true;
 
-      const pendingSince = this.pendingBFrames.get(feed.id);
+      const pendingSince = this.attachment.pendingBFrames.get(feed.id);
       if (pendingSince !== undefined) {
         if (now - pendingSince >= PENDING_MARK_TTL_MS) {
           // 30 s with no ready poll — forgotten, not left to bind whenever
           // this feed next happens to become ready, possibly long after the
           // actual B-frames report stopped meaning anything.
-          this.pendingBFrames.delete(feed.id);
+          this.attachment.pendingBFrames.delete(feed.id);
         } else if (path?.ready) {
-          this.pendingBFrames.delete(feed.id);
+          this.attachment.pendingBFrames.delete(feed.id);
           this.bindBFramesMark(feed, path.readyTime);
         }
       }
 
       const status = this.relayFeedStatus(feed.id, kind);
       if (path?.ready) {
-        this.unansweredSince.delete(feed.id);
+        this.relayProcess.unansweredSince.delete(feed.id);
         await this.recordSeen(feed.id, now);
       }
       if (feed.source.kind === "pull") this.reportDial(feed, feed.source.url, path?.ready === true, now);
@@ -1115,17 +1123,17 @@ class VideoService {
    *  never for the first attempts of a start, which land before MediaMTX has
    *  opened its API. */
   private reconcileFailureIsNews(): boolean {
-    return this.relayAnswered || this.pollFailureIsNews();
+    return this.relayProcess.answered || this.pollFailureIsNews();
   }
 
   private reportPollFailure(err: unknown): void {
-    this.relayNotAnswering = true;
+    this.relayProcess.notAnswering = true;
     const message = errorMessage(err);
     this.pollOutage.fail("relay-status", message, Date.now(), (note) => console.warn(`[video] the relay is not answering: ${scrubCause(message)}${scrub(note)}`));
   }
 
   private reportPollSuccess(): void {
-    this.relayNotAnswering = false;
+    this.relayProcess.notAnswering = false;
     this.pollOutage.ok("relay-status", Date.now(), (note) => console.log(`[video] the relay is answering again${scrub(note)}`));
   }
 
@@ -1312,8 +1320,8 @@ class VideoService {
     // again, which could be minutes away or never with nobody watching the
     // Video feeds page: current() (the SSE hello burst) genuinely never
     // updates it otherwise.
-    if (!this.versionAnnounced && this.supervisor?.version()) {
-      this.versionAnnounced = true;
+    if (!this.attachment.versionAnnounced && this.supervisor?.version()) {
+      this.attachment.versionAnnounced = true;
       void this.publish();
     }
   }
@@ -1345,14 +1353,14 @@ class VideoService {
       // to find out.
       await this.publish();
     } else {
-      if (!this.pendingBFrames.has(feedId)) this.pendingBFrames.set(feedId, Date.now());
+      if (!this.attachment.pendingBFrames.has(feedId)) this.attachment.pendingBFrames.set(feedId, Date.now());
     }
   }
 
   private bindBFramesMark(feed: VideoFeed, readyTime: string | null): void {
-    this.bframesMarks.set(feed.id, { readyTime });
-    if (this.bframesAnnouncedAt.get(feed.id) === readyTime) return; // already said, for this same session
-    this.bframesAnnouncedAt.set(feed.id, readyTime);
+    this.attachment.bframesMarks.set(feed.id, { readyTime });
+    if (this.attachment.bframesAnnouncedAt.get(feed.id) === readyTime) return; // already said, for this same session
+    this.attachment.bframesAnnouncedAt.set(feed.id, readyTime);
     console.log(
       `[video] ${scrub(feed.name)} sends B-frames, so screens play it over HLS, 2 to 6 s behind. ` +
         `Turn B-frames off on the device for under a second.`,
@@ -1372,7 +1380,7 @@ class VideoService {
     // A viewer joining a ready feed is not a dial; one after a lapse starts a fresh dial.
     if (this.lastPaths.get(feedId)?.ready) return;
     const lapsed = previous === undefined || now - previous >= RECENT_REQUEST_MS;
-    if (lapsed || !this.unansweredSince.has(feedId)) this.unansweredSince.set(feedId, now);
+    if (lapsed || !this.relayProcess.unansweredSince.has(feedId)) this.relayProcess.unansweredSince.set(feedId, now);
   }
 
   /**
@@ -1400,7 +1408,7 @@ class VideoService {
     }
     if (kind === "whip" && !(feed.source.kind === "push" && feed.source.protocol === "whip")) return { refuse: 404 };
     if (this.snapshot.relay.state !== "running") return { refuse: 503, error: RELAY_NOT_RUNNING };
-    if (!this.reconciledFeedIds.has(owner) || (isListen && this.failedListenPaths.has(feedId))) return { refuse: 503, error: RELAY_NOT_GIVEN_FEED };
+    if (!this.relayProcess.reconciledFeedIds.has(owner) || (isListen && this.relayProcess.failedListenPaths.has(feedId))) return { refuse: 503, error: RELAY_NOT_GIVEN_FEED };
     const { ports } = this.snapshot.relay;
     return kind === "hls"
       ? { host: "127.0.0.1", port: ports.hls, owner, path: `/${feedId}` }
@@ -1662,9 +1670,9 @@ class VideoService {
       // started; a respawn in between gets its own reconcile from the
       // readiness poll.
       if (generation === this.relayGeneration) {
-        this.reconciledFeedIds = new Set(feeds.map((f) => f.id));
-        this.failedListenPaths = new Set();
-        this.relayAnswered = true;
+        this.relayProcess.reconciledFeedIds = new Set(feeds.map((f) => f.id));
+        this.relayProcess.failedListenPaths = new Set();
+        this.relayProcess.answered = true;
       }
       this.sparseOutage.ok("reconcile", Date.now(), (note) => console.log(`[video] reconciling the relay is working again${scrub(note)}`));
       // Poll now rather than at the next tick: the paths this just set up
@@ -1681,9 +1689,9 @@ class VideoService {
       // The failure is still returned below, so the readiness poll retries.
       if (err instanceof RelayReconcileError && generation === this.relayGeneration) {
         const failed = new Set(err.failedPaths);
-        this.reconciledFeedIds = new Set(feeds.filter((f) => !failed.has(f.id)).map((f) => f.id));
-        this.failedListenPaths = new Set(err.failedPaths.filter(isReservedFeedId));
-        this.relayAnswered = true;
+        this.relayProcess.reconciledFeedIds = new Set(feeds.filter((f) => !failed.has(f.id)).map((f) => f.id));
+        this.relayProcess.failedListenPaths = new Set(err.failedPaths.filter(isReservedFeedId));
+        this.relayProcess.answered = true;
         void this.pollOnce();
       }
       // Returned either way: the caller (the readiness poll) retries.
@@ -1929,11 +1937,8 @@ class VideoService {
     // A re-added feed mints the same id, so every per-feed Map, outage and
     // episode log is dropped: nothing remembered describes the new feed.
     this.lastPaths.delete(id);
-    this.bframesMarks.delete(id);
-    this.bframesAnnouncedAt.delete(id);
-    this.pendingBFrames.delete(id);
-    this.requestedAt.delete(id);
-    this.unansweredSince.delete(id);
+    this.relayProcess.forgetFeed(id);
+    this.attachment.forgetFeed(id);
     this.lastLoggedState.delete(id);
     this.audio.forget(id);
     // An open outage would swallow the new feed's first failure.
