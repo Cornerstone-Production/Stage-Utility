@@ -1238,7 +1238,7 @@ class IntegrationManager {
   private recordTest(id: string, connection: IntegrationState["connection"], message: string | null): void {
     if (!this.states.get(id)?.enabled) {
       console.log(
-        `[integration-manager] test ${scrub(id)} ${connection === "connected" ? "passed" : "failed"}; the row is left as it was because the integration is switched off`,
+        `[integration-manager] test ${scrub(id)} ${scrub(connection === "connected" ? "passed" : "failed")}; the row is left as it was because the integration is switched off`,
       );
       return;
     }
