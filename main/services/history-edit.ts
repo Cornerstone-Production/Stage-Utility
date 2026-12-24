@@ -13,7 +13,7 @@ import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
-import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
+import { HoldStoppedError, holdLimits, MERGE_STOPPED, MergeStoppedPartWayError, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
 import { canonicalInstant } from "./field-rules.js";
 import { Refused } from "./refused.js";
@@ -43,6 +43,7 @@ import {
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { mergeStoppedSentence } from "./merge-stopped-words.js";
 import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
@@ -177,8 +178,9 @@ export function stillRecording(): { state: StillRecordingState; text: string } {
  * rows split across two folders. It clears when a tick closes the record. A
  * restart also lifts it: a fresh process holds no record open, so nothing is
  * left to refuse. An attendance taper or a baptism session still running does
- * not refuse: forget() ends the taper without a write after the edit, and a
- * merge moves the session (mergeHeld).
+ * not refuse: an edit hands the taper's record back to the recorder once it has
+ * written (resumeTaper), a delete or a merge ends the taper, and a merge moves
+ * the session (mergeHeld).
  */
 export function assertNotLive(serviceKey: string, action: string): void {
   if (isServiceLive(serviceKey)) throw new ServiceIsLiveError(action);
@@ -206,23 +208,98 @@ async function assertEditable(action: string, ...serviceKeys: string[]): Promise
   }
 }
 
+/** A service in its attendance taper, as an edit found it: the whole minutes left and when it stops (ISO). */
+interface Taper {
+  serviceKey: string;
+  left: number;
+  until: string;
+}
+
 /** Release every recorder's copy of these keys. Called BEFORE the first awaited
  *  write, never after: a debounce that fires mid-await writes the pre-edit
  *  record back over the one just saved. Checks again, with no await between the
  *  checks and the forget, that none is live or open and none is held unsaved:
  *  the awaits of assertEditable let a service come back or a split hold one, and
  *  forget() would drop the only current copy, or an open record the recorder
- *  then writes over the edit. */
-function forgetAll(action: string, ...serviceKeys: string[]): void {
+ *  then writes over the edit.
+ *
+ *  Returns the services whose attendance taper this released, read before the
+ *  forget: a delete or a merge logs them (logTaperEnded), an edit calls
+ *  forgetForEdit and oneEditAtATime hands them back once it has finished. */
+function forgetAll(action: string, ...serviceKeys: string[]): Taper[] {
   for (const k of serviceKeys) assertNotLive(k, action);
   assertSaved(action, ...serviceKeys);
-  for (const k of serviceKeys) {
-    const left = attendanceRecorder.taperMinutesLeft(k);
-    if (left !== null) {
-      console.log(`[attendance-recorder] ${scrub(k)}: a History edit ended the taper with ${scrub(left)} min left`);
+  const tapers = serviceKeys.flatMap((serviceKey) => {
+    const left = attendanceRecorder.taperMinutesLeft(serviceKey);
+    const taper = attendanceRecorder.taper();
+    return left === null || !taper ? [] : [{ serviceKey, left, until: taper.until }];
+  });
+  for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
+  return tapers;
+}
+
+/** The tapers the edit now running released, for oneEditAtATime to hand back. Edits run one at a time, so one slot is enough. */
+let released: Taper[] = [];
+
+/** forgetAll for an edit: notes the taper it releases, to be picked back up when the edit is over. */
+function forgetForEdit(action: string, serviceKey: string): void {
+  released = forgetAll(action, serviceKey);
+}
+
+/** What a delete or a merge did to a taper: nothing picks it up again. */
+function logTaperEnded(what: "delete" | "merge", tapers: Taper[]): void {
+  for (const t of tapers) {
+    console.log(`[attendance-recorder] ${scrub(t.serviceKey)}: a History ${scrub(what)} ended the taper with ${scrub(t.left)} min left`);
+  }
+}
+
+/** Added to an edit's reply when the edit saved but the attendance recorder could not pick its taper back up. */
+export interface TaperNote {
+  /** Why the people count is no longer sampled for the rest of the post-service window; the log has the cause. */
+  taperNotResumed?: string;
+}
+
+const TAPER_UNREAD = "The change was saved, but the record could not be read back, so the people count is not sampled for the rest of the post-service window.";
+const TAPER_GONE = "The change was saved, but no attendance record was found to pick the people count back up on for the rest of the post-service window.";
+
+/**
+ * Hand an edited record back to the attendance recorder for the rest of its
+ * taper, to the end the taper had when the edit began. Called when the edit is
+ * over, whether it saved or was refused or failed, on the edits' queue: the
+ * record is read from the store here, so it holds the edit (or the record as it
+ * was, when the edit changed nothing), and adopted with no await between the
+ * read and the adoption (adoptEditedForTaper decides and takes it in one
+ * synchronous call). A taper that is over by now, or a recorder that holds
+ * something again, is said on the log and is no failure. A record that cannot
+ * be read back, or is gone, is: the log has the cause, and the reason comes
+ * back for the edit's reply (the edit itself has saved).
+ */
+async function resumeTaper(tapers: Taper[]): Promise<string | null> {
+  let notResumed: string | null = null;
+  for (const { serviceKey, until } of tapers) {
+    let record: ServiceAttendance | null;
+    try {
+      record = await attendanceStore.get(serviceKey);
+    } catch (err) {
+      console.warn(`[attendance-recorder] ${scrub(serviceKey)}: could not read the record back after a History edit, so its taper is not sampled any more: ${scrubCause(errorMessage(err))}`);
+      notResumed = TAPER_UNREAD;
+      continue;
+    }
+    if (!record) {
+      console.warn(`[attendance-recorder] ${scrub(serviceKey)}: no attendance record to pick the taper back up after a History edit, so it is not sampled any more`);
+      notResumed = TAPER_GONE;
+      continue;
+    }
+    const outcome = attendanceRecorder.adoptEditedForTaper(record, until);
+    if (outcome === "resumed") {
+      console.log(`[attendance-recorder] ${scrub(serviceKey)}: the taper carries on after a History edit, with ${scrub(attendanceRecorder.taperMinutesLeft(serviceKey))} min left`);
+    } else if (outcome === "holding") {
+      console.log(`[attendance-recorder] ${scrub(serviceKey)}: the taper was not picked back up after a History edit: the recorder holds another record`);
+    } else {
+      console.log(`[attendance-recorder] ${scrub(serviceKey)}: the taper was not picked back up after a History edit: it is over`);
     }
   }
-  for (const r of RECORDERS) for (const k of serviceKeys) r.forget(k);
+  return notResumed;
 }
 
 /**
@@ -234,10 +311,23 @@ function forgetAll(action: string, ...serviceKeys: string[]): void {
  * record back after it.
  */
 const edits = new WriteQueue();
-function oneEditAtATime<A extends unknown[], R>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+function oneEditAtATime<A extends unknown[], R extends object>(edit: (...args: A) => Promise<R>): (...args: A) => Promise<R & TaperNote> {
   return async (...args) => {
     refuseWhileImporting();
-    return edits.enqueue(() => edit(...args));
+    return edits.enqueue(async () => {
+      released = [];
+      let result: R;
+      try {
+        result = await edit(...args);
+      } catch (err) {
+        // The edit's own failure is the one its caller gets. resumeTaper has
+        // already logged why it could not pick the taper back up.
+        await resumeTaper(released.splice(0)).catch(() => undefined);
+        throw err;
+      }
+      const taperNotResumed = await resumeTaper(released.splice(0));
+      return taperNotResumed ? { ...result, taperNotResumed } : result;
+    });
   };
 }
 
@@ -280,7 +370,7 @@ export const deleteServiceRecords = oneEditAtATime(async function deleteServiceR
   serviceKey: string,
 ): Promise<{ deleted: boolean; records: string[] }> {
   await assertEditable("deleted", serviceKey);
-  forgetAll("deleted", serviceKey);
+  logTaperEnded("delete", forgetAll("deleted", serviceKey));
   // Each one gone is announced, so an open History page on another screen drops
   // the row (this one's page already has). SPL has no live list to drop it from.
   const stores = [
@@ -468,7 +558,7 @@ export const editServiceWindow = oneEditAtATime(async function editServiceWindow
   }
 
   // After every refusal, before the first write (see forgetAll).
-  forgetAll("re-windowed", serviceKey);
+  forgetForEdit("re-windowed", serviceKey);
   // After forgetAll's check too: a record a recorder holds unsaved is not in the stores yet.
   if (!tl && !att && !spl) throw noRecord(serviceKey);
 
@@ -495,9 +585,9 @@ function noRecord(serviceKey: string, what = ""): Refused {
 }
 
 /** Overrides whether every run of this plan item counts toward the service timers. */
-export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<void> {
+export const setItemCounted = oneEditAtATime(async function setItemCounted(serviceKey: string, itemId: string, counted: boolean): Promise<object> {
   await assertEditable("edited", serviceKey);
-  forgetAll("edited", serviceKey); // see editServiceWindow
+  forgetForEdit("edited", serviceKey); // see editServiceWindow
   const tl = await serviceTimelineStore.get(serviceKey);
   if (!tl) throw noRecord(serviceKey);
   const hits = tl.items.filter((x) => x.itemId === itemId);
@@ -509,6 +599,7 @@ export const setItemCounted = oneEditAtATime(async function setItemCounted(servi
   }
   await serviceTimelineStore.upsert(tl);
   broadcastTimeline(tl);
+  return {};
 });
 
 /** A correction the record itself refuses. 400, not 500: the request was
@@ -605,7 +696,7 @@ export const setItemTimes = oneEditAtATime(async function setItemTimes(
   }
 
   // After every refusal above, so a refused edit changes nothing; before the record is touched. See editServiceWindow.
-  forgetAll("edited", serviceKey);
+  forgetForEdit("edited", serviceKey);
   const rest = (tl.itemTimeEdits ?? []).filter((e) => !(e.itemId === itemId && e.sequence === sequence));
   const cleared = startedAt === undefined && endedAt === undefined;
   if (!cleared) {
@@ -649,15 +740,16 @@ function sayNotRebased(serviceKey: string, action: string, skipped: RebaseSkippe
 
 /** Re-derive attendance aggregates from the current samples (no window change) —
  *  for when the stored peak/min look stale but the samples are fine. */
-export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<void> {
+export const recalcAttendance = oneEditAtATime(async function recalcAttendance(serviceKey: string): Promise<object> {
   await assertEditable("recalculated", serviceKey);
-  forgetAll("recalculated", serviceKey); // see editServiceWindow
+  forgetForEdit("recalculated", serviceKey); // see editServiceWindow
   const att = await attendanceStore.get(serviceKey);
   if (!att) throw noRecord(serviceKey, "attendance ");
   const skipped = recomputeAttendance(att);
   await attendanceStore.upsert(att);
   broadcast("attendance:history", att);
   sayNotRebased(serviceKey, "Recalculate", skipped);
+  return {};
 });
 
 export interface RebuiltRecord {
@@ -733,7 +825,7 @@ export class RebuildFailedError extends Error {
 /** Rebuilds timeline from events.csv, SPL from spl.csv, and attendance from stored samples, and merges baptisms. Counted overrides survive, hand time edits are lost, and it throws when nothing lands. */
 export const rebuildServiceRecords = oneEditAtATime(async function rebuildServiceRecords(serviceKey: string): Promise<RebuildOutcome> {
   await assertEditable("rebuilt", serviceKey);
-  forgetAll("rebuilt", serviceKey); // see editServiceWindow
+  forgetForEdit("rebuilt", serviceKey); // see editServiceWindow
 
   const outcome: RebuildOutcome = {
     timeline: { ...NO_RECORD },
@@ -1435,10 +1527,15 @@ async function mergeLeg(
   }
 }
 
+/** What became of the raw archive in a merge: moved; nothing left to move (a
+ *  stopped merge run again after every row had moved), the source's folder
+ *  removed; or left alone, a date missing on one side. */
+type ArchiveMove = "moved" | "nothing left to move" | "left in place";
+
 /** Move the source's raw rows into the target's archive, and say what moved.
  *  Logged rather than silent: this rewrites the source of truth and deletes a
  *  directory, and the operator's only other evidence is the merged record. */
-async function mergeArchives(sourceKey: string, targetKey: string): Promise<boolean> {
+async function mergeArchives(sourceKey: string, targetKey: string): Promise<ArchiveMove> {
   const [sourceDate, targetDate] = await Promise.all([
     serviceDateOf(sourceKey),
     serviceDateOf(targetKey),
@@ -1448,12 +1545,20 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
       `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: no service date on one side, ` +
         "leaving the raw archive alone. The merged record will not survive a rebuild.",
     );
-    return false;
+    return "left in place";
   }
-  const moved = await sampleArchive.mergeInto(
-    { serviceKey: sourceKey, serviceDate: sourceDate },
-    { serviceKey: targetKey, serviceDate: targetDate },
-  );
+  const moved = await sampleArchive
+    .mergeInto({ serviceKey: sourceKey, serviceDate: sourceDate }, { serviceKey: targetKey, serviceDate: targetDate })
+    .catch((err: unknown) => {
+      if (!(err instanceof MergeStoppedPartWayError)) throw err;
+      const stop = new MergeStoppedPartWay(sourceKey, targetKey, err);
+      const list = (kinds: string[]) => kinds.join(", ") || "none";
+      console.error(
+        `[history] merge of ${scrub(sourceKey)} into ${scrub(targetKey)} stopped part-way through the raw samples: ` +
+          `moved [${scrub(list(stop.moved))}], in both folders [${scrub(list(stop.inBoth))}], not moved [${scrub(list(stop.notMoved))}]: ${scrubCause(errorMessage(err))}`,
+      );
+      throw stop;
+    });
   const summary = Object.entries(moved)
     .map(([base, n]) => `${n} ${base}`)
     .join(", ");
@@ -1461,7 +1566,34 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<bool
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: moved ${scrub(summary || "no rows")} ` +
       `into ${scrub(targetDate)}; removed the source archive.`,
   );
-  return true;
+  return summary !== "" ? "moved" : "nothing left to move";
+}
+
+/** The `code` the merge route answers a MergeStoppedPartWay with. */
+export const MERGE_STOPPED_PART_WAY = "merge-stopped-part-way";
+
+/**
+ * A merge that stopped after some of the source's raw rows had moved (500,
+ * MERGE_STOPPED_PART_WAY): the kinds moved, in both folders and not moved,
+ * the cause as a reply may say it, and its message: mergeStoppedSentence
+ * with the two keys, then the cause. A stop before anything moved is not one
+ * of these: it answers as the cause does.
+ */
+export class MergeStoppedPartWay extends Error {
+  readonly moved: string[];
+  readonly inBoth: string[];
+  readonly notMoved: string[];
+  /** The failure itself, as replyMessage tells it: the page shows it after its own sentence. */
+  readonly causeText: string;
+  constructor(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError) {
+    const kinds = { moved: stop.moved, inBoth: stop.inBoth ? [stop.inBoth] : [], notMoved: stop.notMoved };
+    const causeText = replyMessage(stop.cause);
+    // mergeInto names only the sources it moves, so the sentence is never null here.
+    const said = mergeStoppedSentence(scrub(sourceKey), scrub(targetKey), kinds) ?? "The merge stopped part-way.";
+    super(`${said} ${causeText}`, { cause: stop });
+    this.name = "MergeStoppedPartWay";
+    [this.moved, this.inBoth, this.notMoved, this.causeText] = [kinds.moved, kinds.inBoth, kinds.notMoved, causeText];
+  }
 }
 
 /**
@@ -1518,7 +1650,7 @@ const mergeQueued = oneEditAtATime(async function mergeServiceRecords(sourceKey:
     throw new HoldStoppedError(MERGE_STOPPED);
   }
   // Release both keys before the first write (see forgetAll).
-  forgetAll("merged", sourceKey, targetKey);
+  logTaperEnded("merge", forgetAll("merged", sourceKey, targetKey));
   // Both folders are held for the whole merge, so a row recorded for either
   // while it runs waits, and lands (the source's in the target) once it ends.
   // And no recorder resumes either while it runs: one that did saved the
@@ -1537,7 +1669,8 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
 
   // ── Raw samples ──
   // Move the archive first because rebuilds read it and a failure here touches no record.
-  outcome.archivesMoved = await mergeArchives(sourceKey, targetKey);
+  const archive = await mergeArchives(sourceKey, targetKey);
+  outcome.archivesMoved = archive === "moved";
   // The raw files are done with, moved or left alone: rows recorded from here
   // on are written at once. Throws if a recording stopped the merge before it
   // got here, so no record is touched.
@@ -1714,7 +1847,7 @@ async function mergeHeld(sourceKey: string, targetKey: string, targetIdentity: O
     `[history-edit] merge ${scrub(sourceKey)} -> ${scrub(targetKey)}: ` +
       `merged [${scrub(outcome.merged.join(", ") || "none")}], ` +
       `re-keyed [${scrub(outcome.moved.join(", ") || "none")}], ` +
-      `archive ${scrub(outcome.archivesMoved ? "moved" : "left in place")}.`,
+      `archive ${scrub(archive)}.`,
   );
   return outcome;
 }

@@ -165,6 +165,9 @@ const CANNOT_CHECK: Record<NonNullable<UpdateStatus["checkIncomplete"]>["cause"]
   check: "the update check failed; nothing new is offered until one completes",
 };
 
+/** What a write that asks to hold the restart is told where the update restarts the server itself. */
+export const CANNOT_DEFER_RESTART = "An update on this install restarts the server when it installs, so it cannot wait for you to restart.";
+
 export class Updater {
   /** How this copy was installed, and the strategy that updates it: fixed for
    *  the life of the process, so resolved once. */
@@ -372,6 +375,11 @@ export class Updater {
     return ok.ok ? { strategy: this.strategy, reason: null } : { strategy: null, reason: ok.reason };
   }
 
+  /** False where the update restarts the server itself (Homebrew): "restart when I say" cannot be kept there. */
+  canDeferRestart(): boolean {
+    return this.strategy?.canDeferRestart ?? true;
+  }
+
   /** Cached status (no network). Refreshes the local bits (sha, result file). */
   getStatus(): UpdateStatus {
     const ready = this.ready();
@@ -385,6 +393,7 @@ export class Updater {
       // action that exits, not after — by then the server is gone and there is
       // nothing left to deliver a message with.
       selfRecovers: selfRecovers(this.kind),
+      ...(this.canDeferRestart() ? {} : { canDeferRestart: false }),
       version: this.version(),
       step: this.status.phase === "updating" ? this.status.step : null,
       restartPending: this.isRestartPending(),
@@ -912,7 +921,7 @@ export class Updater {
     if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
     const previous = await this.recordAttempt(tag, new Date().toISOString(), checkout);
     // Never a step down: only an operator's track switch may install an older release.
-    const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null));
+    const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true && this.canDeferRestart(), tag, tagCommit, null));
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
     await this.captureJustUpdated(tag);
     return started;

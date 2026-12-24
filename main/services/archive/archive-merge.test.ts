@@ -158,10 +158,12 @@ describe("sampleArchive.mergeInto", () => {
     assert.equal(rows?.length, 3, "all three rows, once each");
   });
 
-  it("doubles nothing when a file in the target cannot be removed, nor on a retry", async () => {
-    // A rolled file the merge folded in and then could not delete (EBUSY) was
-    // read back on top of the union, and a retry added the source's rows again.
+  it("doubles nothing when the source's folder cannot be removed, nor on a retry", async () => {
+    // The source's spl.csv went once its rows were in the target, so the
+    // folder left behind holds none of them, and a retry has nothing to add.
+    // The target's rolled file is read and left as it is throughout.
     const dir = serviceDirPath(TGT.serviceKey, TGT.serviceDate);
+    const srcDir = serviceDirPath(SRC.serviceKey, SRC.serviceDate);
     await writeSpl(TGT, "at,itemId,item,dbA", ["2026-07-26T11:30:00.000Z,item-b,Sermon,80", "2026-07-26T11:30:01.000Z,item-b,Sermon,81"]);
     await fs.writeFile(
       path.join(dir, "spl.2.csv"),
@@ -171,17 +173,18 @@ describe("sampleArchive.mergeInto", () => {
     await writeSpl(SRC, "at,itemId,item,dbA", ["2026-07-26T11:00:00.000Z,item-a,Worship,70"]);
     const realRm = fsDefault.rm;
     const busy = mock.method(fsDefault, "rm", (async (p: unknown, ...rest: unknown[]) => {
-      if (String(p).endsWith(`${path.sep}spl.2.csv`)) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      if (String(p) === srcDir) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
       return (realRm as (...a: unknown[]) => Promise<void>)(p, ...rest);
     }) as never);
     syncBuiltinESMExports();
     try {
-      await sampleArchive.mergeInto(SRC, TGT).catch(() => undefined);
+      await assert.rejects(sampleArchive.mergeInto(SRC, TGT), (err: Error) => err.name === "MergeStoppedPartWayError");
     } finally {
       busy.mock.restore();
       syncBuiltinESMExports();
     }
     assert.equal((await readArchiveRows(dir, "spl"))?.length, 5, "the target's rows were doubled, or the source's lost");
+    assert.equal(await readArchiveRows(srcDir, "spl"), null, "the source's moved rows are still in its folder");
     await sampleArchive.mergeInto(SRC, TGT);
     assert.equal((await readArchiveRows(dir, "spl"))?.length, 5, "a second merge doubled rows");
   });
