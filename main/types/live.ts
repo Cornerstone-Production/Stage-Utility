@@ -69,7 +69,10 @@ export type LiveReadFor = Pick<PlanLive, "serviceTypeId" | "planId">;
 
 /** Whether `followed` (the plan a stage state follows) is the plan a reading was read for. A reading of any
  *  other plan is not this one's live state: not to show for it, file under it, or publish under it. */
-export function isReadFor(readFor: LiveReadFor, followed: { serviceTypeId: string | null; planId: string | null }): boolean {
+export function isReadFor(
+  readFor: LiveReadFor | { serviceTypeId: string | null; planId: string | null },
+  followed: { serviceTypeId: string | null; planId: string | null },
+): boolean {
   return readFor.serviceTypeId === followed.serviceTypeId && readFor.planId === followed.planId;
 }
 

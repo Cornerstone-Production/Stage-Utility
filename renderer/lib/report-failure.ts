@@ -12,6 +12,7 @@
 
 import { errorMessage } from "@main/services/errors";
 import type { RecordingOpenError, ServiceIsLiveError } from "@main/services/history-edit";
+import type { UnreadBoard } from "@main/types/state";
 import { toast } from "../components/ui";
 import type { ApiError } from "./api";
 import { logToServer } from "./client-log";
@@ -62,4 +63,24 @@ export function reportEditFailure(tag: string, what: string, err: unknown, toast
   toast.error(`${toastPrefix}: ${errorMessage(err)}`);
   logFailure(tag, what, err, detail);
   return false;
+}
+
+/**
+ * What a change that was made says about the boards it could not read (a
+ * reply's `unreadBoards`): one sentence for each thing they show instead, or
+ * null when every board was read. public/control.html carries the same
+ * sentences; it is a plain page that imports nothing.
+ */
+export function unreadBoardsSentence(unread: readonly Pick<UnreadBoard, "name" | "shows">[] | undefined): string | null {
+  const said: string[] = [];
+  for (const shows of ["saved", "kept", "nothing"] as const) {
+    const boards = (unread ?? []).filter((b) => b.shows === shows);
+    if (boards.length === 0) continue;
+    const one = boards.length === 1;
+    const names = boards.map((b) => `"${b.name}"`).join(", ");
+    if (shows === "saved") said.push(`${names} could not be read back, so ${one ? "it shows the layout this change left it" : "they show the layouts this change left them"} with.`);
+    else if (shows === "kept") said.push(`${names} could not be read again, so ${one ? "it keeps the layout it" : "they keep the layouts they"} had.`);
+    else said.push(`${names} could not be read, so ${one ? "it shows nothing until it is" : "they show nothing until they are"} read again.`);
+  }
+  return said.length > 0 ? said.join(" ") : null;
 }
