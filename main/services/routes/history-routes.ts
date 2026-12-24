@@ -5,7 +5,7 @@
 
 import { oneOf } from "../field-rules.js";
 import { BAPTISM_MODES } from "../../types/baptism.js";
-import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, requiredField } from "./context.js";
+import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, replyShown, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -19,6 +19,8 @@ import {
   deleteServiceRecords,
   editServiceWindow,
   isServiceLive,
+  MERGE_STOPPED_PART_WAY,
+  MergeStoppedPartWay,
   mergeServiceRecords,
   rebuildServiceBaptisms,
   rebuildServiceRecords,
@@ -201,7 +203,16 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.sourceKey + body.targetKey (strings) required");
         return;
       }
-      const outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      let outcome;
+      try {
+        outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      } catch (err) {
+        if (!(err instanceof MergeStoppedPartWay)) throw err;
+        // Which kinds of raw sample are where, beside the sentence: the page keeps this one up until dismissed.
+        const { moved, inBoth, notMoved } = err;
+        json(res, { error: replyShown(err.message), code: MERGE_STOPPED_PART_WAY, moved, inBoth, notMoved, cause: replyShown(err.causeText) }, 500);
+        return;
+      }
       json(res, { ok: true, ...outcome });
       return;
     }

@@ -207,6 +207,24 @@ export class HoldStoppedError extends Error {
   }
 }
 
+/**
+ * A merge that stopped after some of the source's rows had moved (mergeInto):
+ * `moved` are in the target alone, `inBoth` is in the target and still in the
+ * source, `notMoved` are in the source alone. Its message is the cause's; the
+ * caller tells the operator.
+ */
+export class MergeStoppedPartWayError extends Error {
+  constructor(
+    readonly moved: string[],
+    readonly inBoth: string | null,
+    readonly notMoved: string[],
+    cause: unknown,
+  ) {
+    super(errorMessage(cause), { cause });
+    this.name = "MergeStoppedPartWayError";
+  }
+}
+
 /** What a stopped merge says to the operator, and the [archive] line with it. */
 export const MERGE_STOPPED =
   "The merge was stopped: the disk was too slow to answer, and the merge could not start in time. " +
@@ -1156,32 +1174,52 @@ class SampleArchive {
    * is read before the first write. Both folders are held throughout; rows
    * recorded for the source meanwhile are written into the target. Returns rows
    * moved per source. Throws to the operator.
+   *
+   * The source's files for a source are removed as soon as the target's file
+   * holding their rows is in place and synced, before the next source is
+   * written. A merge stopped part-way and run again then finds only what had
+   * not moved. Only the files it read: one written beside them on the way out
+   * (settleForExit) holds rows it never read, and stays for that next run.
    */
   async mergeInto(source: ServiceCtx, target: ServiceCtx): Promise<Record<string, number>> {
     const srcDir = serviceDirPath(source.serviceKey, source.serviceDate);
     const tgtDir = serviceDirPath(target.serviceKey, target.serviceDate);
     if (srcDir === tgtDir) return {};
     const srcFolder = path.basename(srcDir);
+    const moved: Record<string, number> = {};
+    // A source whose rows are in the target and still in the source: a retry would add them again.
+    let inBoth: string | null = null;
+    const plan: { base: string; srcFiles: string[]; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
     return this.withHold([srcFolder, path.basename(tgtDir)], async () => {
-      const plan: { base: string; srcRows: ArchiveRow[]; tgtRows: ArchiveRow[] }[] = [];
       for (const base of ARCHIVE_SOURCES) {
-        const srcRows = await readArchiveRows(srcDir, base);
+        const srcFiles = await rolledFiles(srcDir, base);
+        const srcRows = await readArchiveRows(srcDir, base, (name) => srcFiles.includes(name));
         if (!srcRows || srcRows.length === 0) continue;
         // Every target file reads, or nothing is written; base.csv is the one it rewrites.
         const tgtRows = (await readArchiveRows(tgtDir, base, (name) => name === `${base}.csv`)) ?? [];
-        plan.push({ base, srcRows, tgtRows });
+        plan.push({ base, srcFiles, srcRows, tgtRows });
       }
 
-      const moved: Record<string, number> = {};
-      for (const { base, srcRows, tgtRows } of plan) {
+      for (const { base, srcFiles, srcRows, tgtRows } of plan) {
         const all = rowsByTime([...tgtRows, ...srcRows]);
         const header = unionHeader(all);
         await fs.mkdir(tgtDir, { recursive: true });
         const body = [encodeRow(header), ...all.map((r) => encodeRow(header.map((h) => r[h] ?? "")))].join("");
+        const file = path.join(tgtDir, `${base}.csv`);
         // The last point it can stop with nothing written (see HoldPhase).
-        this.beginWrite(path.join(tgtDir, `${base}.csv`));
-        await atomicWrite(path.join(tgtDir, `${base}.csv`), body);
+        this.beginWrite(file);
+        await atomicWrite(file, body).catch(async (err: unknown) => {
+          // Renamed into place and the sync after it failed: in the target, not known to be on disk.
+          // A target that cannot be read back may hold them too: said so, never "not moved".
+          const now = await fs.readFile(file, "utf8").catch((e: unknown) => (isNotFound(e) ? "" : null));
+          if (now === null || now === body) inBoth = base;
+          throw err;
+        });
         moved[base] = srcRows.length;
+        // Its rows are in the target for good: the source's copy goes now.
+        inBoth = base;
+        for (const name of srcFiles) await fs.rm(path.join(srcDir, name), { force: true });
+        inBoth = null;
       }
 
       this.beginRemove(srcFolder, target);
@@ -1191,6 +1229,10 @@ class SampleArchive {
       if (src) src.movedTo = target;
       await this.rewriteManifest(target, tgtDir);
       return moved;
+    }).catch((err: unknown) => {
+      const done = Object.keys(moved).filter((b) => b !== inBoth);
+      if ((done.length === 0 && !inBoth) || err instanceof HoldStoppedError) throw err;
+      throw new MergeStoppedPartWayError(done, inBoth, plan.map((p) => p.base).filter((b) => !(b in moved) && b !== inBoth), err);
     });
   }
 
