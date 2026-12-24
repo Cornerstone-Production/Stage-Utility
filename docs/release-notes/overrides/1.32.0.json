@@ -98,5 +98,10 @@
     "commit": "d9ef964fe",
     "betaOnly": false,
     "reason": "On v1.31.1 a slot save, revert or Set as default whose read of the board afterwards failed also answered 500 after the write had landed, and sent nothing to the screens; the commit carries the trailer by mistake. The blank board it also fixes was this cycle's."
+  },
+  {
+    "commit": "d786108f4",
+    "betaOnly": false,
+    "reason": "On v1.31.1 a Homebrew update waited for the old service to leave in the gui domain only, so a root service still leaving was not waited for; the commit carries the trailer for its launchd-job check, which is this cycle's."
   }
 ]

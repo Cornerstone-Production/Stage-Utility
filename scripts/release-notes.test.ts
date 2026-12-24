@@ -766,6 +766,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
       "fix(plan): the rollover's scan follows the newest-wins rule like every other scan",
       "fix(server): a backup of a server holding entries it keeps aside restores, with them as they are",
+      "fix(server): end a hung server only when it is launchd's job, and never let a test reach the real launchctl",
       "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
       "fix(slots): a save of several boards stays on screen when a plan's boards were being read",
       "fix(slots): a save whose board cannot be read back shows the rows it saved, and answers that it saved",
