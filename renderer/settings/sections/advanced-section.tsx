@@ -153,7 +153,7 @@ const SHOW_ALL: ShowRow = () => true;
 /** What a call that restarts the server answers: why it could not arrange its own relaunch, if it could not. */
 /** `leftOut`: a restore's sentence naming the views it left out whole; `credentialsCleared`:
  *  the stored credentials it cleared that can be entered again, each with why (restartResponse). */
-type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] };
+type RestartAnswer = { relaunchFailure?: string; leftOut?: string[]; kept?: string[]; credentialsCleared?: ClearedCredential[] };
 
 const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ANY_DAY = "any";
@@ -1064,12 +1064,15 @@ function ConfigSnapshotPanel({ ownServerId }: { ownServerId: string | null }) {
   /** Say a restore was accepted: as an error when the server could not arrange its own
    *  relaunch. What it left out, and the credentials it cleared, each on an error toast
    *  of its own that stays until dismissed: the server restarts under it, and it must
-   *  not be missed. */
+   *  not be missed. Entries it restored as they are that nothing reads, on a notice
+   *  that stays too, since they were not left out. */
   function toastRestored(answer: RestartAnswer | undefined) {
     const message = restartOutcome(selfRecovers, "Restored.", answer?.relaunchFailure);
     if (answer?.relaunchFailure) toast.error(message);
     else toast.success(message);
     if (answer?.leftOut?.length) toast.error(answer.leftOut.join(" "), { sticky: true });
+    // Restored as they are, not left out: a notice that stays until read, not an error.
+    if (answer?.kept?.length) toast.info(answer.kept.join(" "), { sticky: true });
     if (answer?.credentialsCleared?.length) toast.error(clearedCredentialsMessage(answer.credentialsCleared), { sticky: true });
   }
 

@@ -38,14 +38,14 @@ function lockAllows(c: RouteCtx, body: Record<string, unknown>, action: string):
 }
 
 /** What a landed restore tells the operator, filled by configSnapshot.apply (RestoreOptions). */
-type RestoreReport = Required<Pick<RestoreOptions, "leftOut" | "credentialsCleared">>;
-const restoreReport = (): RestoreReport => ({ leftOut: [], credentialsCleared: [] });
+type RestoreReport = Required<Pick<RestoreOptions, "leftOut" | "kept" | "credentialsCleared">>;
+const restoreReport = (): RestoreReport => ({ leftOut: [], kept: [], credentialsCleared: [] });
 
 export function restartResponse(
   applied: unknown,
   relaunch: RelaunchPrep,
-  { leftOut = [], credentialsCleared = [] }: Partial<RestoreReport> = {},
-): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[]; credentialsCleared?: ClearedCredential[] } {
+  { leftOut = [], kept = [], credentialsCleared = [] }: Partial<RestoreReport> = {},
+): { ok: true; applied: unknown; restarting: true; relaunchFailure?: string; leftOut?: string[]; kept?: string[]; credentialsCleared?: ClearedCredential[] } {
   return {
     ok: true,
     applied,
@@ -53,6 +53,8 @@ export function restartResponse(
     ...(relaunch.failure ? { relaunchFailure: relaunch.failure } : {}),
     // What a restore left out whole, a sentence per store (RestoreOptions.leftOut).
     ...(leftOut.length > 0 ? { leftOut: [...leftOut] } : {}),
+    // What it restored as it is that nothing reads, a sentence per store (RestoreOptions.kept).
+    ...(kept.length > 0 ? { kept: [...kept] } : {}),
     // The stored credentials it cleared that the operator can enter again: a name and why, never a value.
     ...(credentialsCleared.length > 0 ? { credentialsCleared: credentialsCleared.map(({ name, reason }) => ({ name, reason })) } : {}),
   };

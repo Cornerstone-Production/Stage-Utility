@@ -170,7 +170,8 @@ function draftFrom(feed: VideoFeedView | null, kinds: readonly VideoSourceKind[]
     name: feed?.name ?? "",
     kind: feed?.source.kind ?? kinds[0] ?? "embed",
     pullUrl: feed?.source.kind === "pull" ? feed.source.url : "",
-    pullUsername: feed?.source.kind === "pull" ? feed.source.username : "",
+    // A feed stored without one (a hand edit) has none, not undefined to trim.
+    pullUsername: feed?.source.kind === "pull" ? (feed.source.username ?? "") : "",
     pullPassword: "",
     pushProtocol: feed?.source.kind === "push" ? feed.source.protocol : "srt",
     embedPlayer: feed?.source.kind === "embed" ? feed.source.player : "youtube-channel",

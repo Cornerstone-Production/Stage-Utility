@@ -7,13 +7,14 @@
 import type { View } from "../types/stage.js";
 import { isSelectionList } from "../types/calendar.js";
 import { isDisplayKind, isLayoutRev, isLayoutShape, isSlotsLayoutValue, layoutRevOf, MAX_NDI_SOURCE } from "../types/views.js";
-import { DataStore, type KeepAside } from "./data-store.js";
-import { fitOneLine, isOneLine, isRecord } from "../types/is-record.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
+import { fitOneLine, isOneLine } from "../types/is-record.js";
 import { scrub } from "./scrub.js";
-import { asArray, checked, fitRestoredName, restoredAround, type RestoreSay } from "./restore-check.js";
+import { asArray, checked, fitRestoredName, NOT_SHOWN, restoredAround, type RestoreSay } from "./restore-check.js";
 import { adoptLegacyViewFields } from "./servicecue-legacy-names.js";
 import { isSafeKey } from "./safe-key.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
+import { idProblem, whichEntry } from "./kept-entries.js";
 
 /**
  * A restored views.json, read through the legacy-field adoption a load applies,
@@ -40,7 +41,8 @@ export function restoreViews(raw: unknown, say: RestoreSay, leaveOut: (sentence:
   // store (isViewEntry), as a load of the same file keeps it: one never refuses
   // a whole backup.
   views.forEach((v, i) => {
-    if (!isViewEntry(v)) say(`views.json entry ${i + 1}`, v, "kept as it is; it is not a view, and nothing reads it");
+    // Named, never shown: it may hold anything.
+    if (!isViewEntry(v)) say(whichEntry("views.json", i, v), NOT_SHOWN, `kept as it is; it is not a view (${viewProblem(v)}), and nothing reads it`);
   });
   // Every other field a save would refuse is restored as a load reads it: a
   // field the reader cannot use is dropped back to its default, and an entry no
@@ -155,23 +157,20 @@ export function checkViewFields(raw: Record<string, unknown>, bad: ViewFieldProb
 
 /** An entry of views.json a reader can take as a view: an object with a text id. */
 function isViewEntry(v: unknown): boolean {
-  return isRecord(v) && typeof v.id === "string";
+  return viewProblem(v) === null;
+}
+
+/** Why an entry of views.json is not one a reader can take as a view, or null. */
+function viewProblem(v: unknown): string | null {
+  return idProblem(v);
 }
 
 /**
- * Entries of views.json that are not views (a hand edit, a restore), held aside
- * and written back after the views on every save: the list every reader and
- * every migration sees holds views only, and no save drops what it never read.
+ * Entries of views.json that are not views (a hand edit, a restore). Held aside and written back in place on every save, so
+ * the list every reader and every migration sees holds views only, and no save
+ * drops what it never read.
  */
-const keep: KeepAside<View[]> = {
-  split(parsed) {
-    const kept = parsed.filter((v) => !isViewEntry(v));
-    if (kept.length === 0) return { value: parsed, kept: undefined };
-    console.warn(`[stage-controller] views.json holds ${scrub(kept.length)} entry or entries that are not views; left out of every screen and kept in the file as they are`);
-    return { value: parsed.filter(isViewEntry), kept };
-  },
-  join: (views, kept) => [...views, ...(kept as unknown[])],
-};
+const keep = keepUnreadableEntries<View>("views.json", "stage-controller", viewProblem);
 
 /**
  * Each view's layoutRev as the number layoutRevOf reads it ("3" is 3, else 0),

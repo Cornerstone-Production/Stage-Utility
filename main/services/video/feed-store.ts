@@ -1,13 +1,29 @@
 // main/services/video/feed-store.ts — the operator's feeds. Config: backed up.
 
-import { DataStore } from "../data-store.js";
-import { asArray, asObject, checked, refuse, restoredAround } from "../restore-check.js";
+import { DataStore, keepUnreadableEntriesIn } from "../data-store.js";
+import { isRecord } from "../../types/is-record.js";
+import { asArray, asObject, checked, refuse, restoreKept, restoredAround } from "../restore-check.js";
 import { DEFAULT_VIDEO_PORTS, type VideoFeedsFile } from "../../types/video.js";
 import { audioFieldsOf } from "./audio-input.js";
 import { FEED_ID_PATTERN } from "./feed-id.js";
 import { feedUrlOf, MAX_FEEDS, MAX_URL_LENGTH, OFFERED_KINDS, parseFeedInput } from "./feed-input.js";
 import { parsePorts } from "./ports.js";
 import { urlWithoutCredentials } from "./redact-url.js";
+import { idProblem } from "../kept-entries.js";
+
+/** Why a stored feed is not one a reader can use, or null: a feed is found by its
+ *  id and read by its source's kind, and the page's player is built from an
+ *  embed's player and reference (a Resi one an address) and an external feed's
+ *  address (video-service play()); its store keeps one without them aside. */
+function feedProblem(f: unknown): string | null {
+  const noId = idProblem(f);
+  if (noId !== null) return noId;
+  const s = (f as Record<string, unknown>).source;
+  if (!isRecord(s)) return "no source";
+  if (s.kind === "embed" && (typeof s.player !== "string" || typeof s.ref !== "string" || (s.player === "resi" && !URL.canParse(s.ref)))) return "an embed with no usable player or reference";
+  if (s.kind === "external" && (typeof s.url !== "string" || !URL.canParse(s.url))) return "an external feed with no usable address";
+  return null;
+}
 
 /**
  * A restored video-feeds.json, held to what adding or editing a feed takes:
@@ -17,10 +33,11 @@ import { urlWithoutCredentials } from "./redact-url.js";
  * in this file (it lives in the secrets store, which a restore cannot write),
  * so one found here is dropped.
  */
-const restoreCheck = checked((raw) => {
+const restoreCheck = checked((raw, leaveOut, kept) => {
   const file = asObject(raw, "the video feeds");
   const seen = new Set<string>();
-  const feeds = asArray(file.feeds ?? [], "the video feeds").map((entry, i) => {
+  // A feed the store keeps aside (feedProblem) is restored as it is: see restoreKept.
+  const feeds = restoreKept(asArray(file.feeds ?? [], "the video feeds"), "video-feeds.json's feeds", "video", feedProblem, kept, (entry, i) => {
     const feed = asObject(entry, `video feed ${i + 1}`);
     const id = feed.id;
     if (typeof id !== "string" || !FEED_ID_PATTERN.test(id)) refuse(`video feed ${i + 1} has an id this server cannot use`);
@@ -37,7 +54,7 @@ const restoreCheck = checked((raw) => {
     // kind that takes none left out): the address becomes part of a command line.
     const { audioConversion: _conversion, audioSourceUrl: _audioUrl, ...rest } = stored;
     return { ...rest, name: parsed.name, source: parsed.source, ...audioFieldsOf(parsed) };
-  });
+  }, leaveOut);
   if (feeds.length > MAX_FEEDS) restoredAround("video", "the video feeds", `${feeds.length} feeds`, `more than ${MAX_FEEDS}; all kept, and no feed can be added until some are removed`);
   if (file.ports === undefined) return { ...file, feeds };
   const ports = parsePorts({ ...DEFAULT_VIDEO_PORTS, ...asObject(file.ports, "the relay ports") });
@@ -49,7 +66,12 @@ export const videoFeedsStore = new DataStore<VideoFeedsFile>(
   "video-feeds.json",
   { feeds: [], ports: DEFAULT_VIDEO_PORTS },
   "config",
-  { restoreCheck },
+  {
+    restoreCheck,
+    // A feed is found by its id and read by its source's kind unguarded: a null
+    // one made every boot exit.
+    keep: keepUnreadableEntriesIn("video-feeds.json", "video", { feeds: feedProblem }),
+  },
 );
 
 /** The file with every missing field defaulted. A file written by an older build

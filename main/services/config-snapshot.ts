@@ -33,7 +33,7 @@ import {
   readStagePlotOriginal,
   storedOriginalProblem,
 } from "./stageplots-files.js";
-import { configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
+import { configFilenames, keptInFile, renamedStores, restoreCheckFor, storesOfClass } from "./stores.js";
 import { idNumberTooLarge, initialFloor, isUsableFloor, MAX_ID_NUMBER, type IdKind } from "./id-allocator.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { plural } from "./plural.js";
@@ -355,6 +355,8 @@ interface CheckedBundle {
   originals: RestoredImage[];
   /** What the stores' checks left out whole: RestoreResult's `leftOut`. */
   leftOut: string[];
+  /** What they restored as it is that nothing reads: RestoreResult's `kept`. */
+  kept: string[];
 }
 
 /** The most images a restore takes. Deliberately a cap no real install meets:
@@ -618,6 +620,17 @@ function sayViewsARestoreChanges(views: unknown): void {
   console.warn(`[config-snapshot] backup carries views.json as it is; a restore of it would clean or leave out: ${scrub(notes.join(" | "), 2000)}`);
 }
 
+/**
+ * Say, on one [config-snapshot] line per backup, the entries it carries that this
+ * server's stores keep aside (an OSC target with no config, a null rule): a
+ * restore takes them as they are, and they are as unread there as here.
+ */
+function sayKeptEntries(files: Record<string, unknown>): void {
+  const named = Object.entries(files).flatMap(([file, contents]) => keptInFile(file, contents) ?? []);
+  if (named.length === 0) return;
+  console.warn(`[config-snapshot] this backup carries entries nothing reads, as they are, and a restore of it keeps them so: ${scrub(named.join(" | "), 2000)}`);
+}
+
 /** What the operator chose about the server the config was saved on. */
 export interface RestoreOptions {
   /** This box replaces that server: take its server id, and with it its screens
@@ -626,6 +639,9 @@ export interface RestoreOptions {
   /** Filled, once the restore lands, with a sentence naming the entries it left
    *  out whole (views of a kind this build does not have), for the reply to show. */
   leftOut?: string[];
+  /** Filled, once the restore lands, with a sentence per store naming the entries
+   *  it restored as they are that nothing reads (restoreKept): not left out. */
+  kept?: string[];
   /** Filled, once the restore lands, with the name of each stored credential it
    *  cleared that the operator can enter again, and why (credentialsToReenter).
    *  Names and reasons only. */
@@ -962,6 +978,7 @@ class ConfigSnapshotService {
       if (v !== undefined) files[f] = redactForExport(f, v);
     }
     sayViewsARestoreChanges(files["views.json"]);
+    sayKeptEntries(files);
     const images = await this.readFiles(IMAGE_SOURCES);
     const originals = await this.readFiles(ORIGINAL_SOURCES);
     const snapshot: ConfigSnapshot = {
@@ -1067,6 +1084,7 @@ class ConfigSnapshotService {
       const applied = await this.writeSnapshot(bundle, checked, opts);
       console.log(`[config-snapshot] restore accepted: ${scrub(applied.join(", "), 600)}`);
       opts.leftOut?.push(...checked.leftOut);
+      opts.kept?.push(...checked.kept);
       return applied;
     } catch (err) {
       // Only on the failure path. A successful restore does not resume anything
@@ -1123,18 +1141,20 @@ class ConfigSnapshotService {
     const failures: string[] = [];
     const files = new Map<string, NonNullable<unknown>>();
     const leftOut: string[] = [];
+    const kept: string[] = [];
     for (const [name, contents] of toCheck) {
       const result = await this.runCheck(name, contents);
       if (!result.ok) failures.push(`${name}: ${result.reason}`);
       else {
         files.set(name, result.value);
         leftOut.push(...(result.leftOut ?? []));
+        kept.push(...(result.kept ?? []));
       }
     }
     const images = this.checkFiles(bundle.images, IMAGES, failures);
     const originals = this.checkFiles(bundle.originals, ORIGINALS, failures);
     if (failures.length > 0) return this.refuse(failures);
-    return { files, images, originals, leftOut };
+    return { files, images, originals, leftOut, kept };
   }
 
   /**
@@ -1142,13 +1162,13 @@ class ConfigSnapshotService {
    * (the type checker does not let one be built), or a check that answers with
    * nothing to write, is a refusal rather than a file written unchecked.
    */
-  private async runCheck(name: string, contents: unknown): Promise<{ ok: true; value: NonNullable<unknown>; leftOut?: string[] } | { ok: false; reason: string }> {
+  private async runCheck(name: string, contents: unknown): Promise<{ ok: true; value: NonNullable<unknown>; leftOut?: string[]; kept?: string[] } | { ok: false; reason: string }> {
     const check = restoreCheckFor(name);
     if (!check) return { ok: false, reason: "this build has no check for it" };
     const result = await check(contents);
     if (!result.ok) return result;
     if (result.value === undefined || result.value === null) return { ok: false, reason: "its check returned nothing to write" };
-    return { ok: true, value: result.value, leftOut: result.leftOut };
+    return { ok: true, value: result.value, leftOut: result.leftOut, kept: result.kept };
   }
 
   /**
@@ -1228,7 +1248,7 @@ class ConfigSnapshotService {
       const result = await checkingStoredFile(() => this.runCheck(name, value));
       if (result.ok) continue;
       const failure = `${name}: ${result.reason}`;
-      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a save would refuse this; left on disk as it is, and the store's own line says how it is used`);
+      console.warn(`[config-snapshot] ${scrub(failure, 400)} -- a restore of this file would be refused; left on disk as it is, and the store's own line says how it is used`);
       failures.push(failure);
     }
     return failures;

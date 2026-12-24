@@ -534,6 +534,11 @@ function readCaptionColors(stored: unknown): Record<string, string> {
   return Object.fromEntries(good);
 }
 
+/** Said when the once-only passes over views are recorded as done without running. */
+const ONCE_ONLY_SKIPPED =
+  "[layout-defaults] settings.json was lost beside views.json's views, so the once-only passes (card grounds, the 8% card border, screen roles from views) " +
+  "are recorded as done without running: they would rewrite what was chosen since";
+
 export class StageController {
   constructor() {
     pcoHttp.onConfigure((changed) => this.pcoAccountSet(changed));
@@ -921,7 +926,8 @@ export class StageController {
           kioskDiscovery: this.state.kioskDiscovery,
           views: views.length,
           outputs: outputs.length,
-          allowedServiceTypeIds: this.state.allowedServiceTypeIds,
+          // How many, not which: a stored list can hold anything.
+          allowedServiceTypeIds: this.state.allowedServiceTypeIds.length,
         },
         600,
       ),
@@ -1015,25 +1021,50 @@ export class StageController {
     const storedViews = await viewsStore.load();
     const storedOutputs = settings.outputs;
 
-    // Either file unreadable is served as its defaults, which every pass below
-    // reads as a first run: it would rebuild the screens from the legacy
-    // displays and patch them over the real ones in settings.json. Show what
-    // could be read and change nothing; the passes run on the next start that
-    // reads both.
-    const unreadable = viewsStore.refusingSaves() ?? settingsStore.refusingSaves();
+    // Start-up never replaces screens or views it did not create. Only a server
+    // holding neither (views.json with no views and none kept aside, and
+    // settings.json with no screens and none kept aside) is a first run, which
+    // writes both. In every other state nothing in views.json or
+    // settings.json's screens is written here, and one line says what was found.
+    //
+    // A file that cannot be read, or that was set aside as corrupt, is served as
+    // its defaults, which would read as a first run: the passes are skipped.
+    const unreadable =
+      viewsStore.refusingSaves()?.message ??
+      settingsStore.refusingSaves()?.message ??
+      (viewsStore.loadedFromCorrupt ? "views.json was set aside as corrupt" : settingsStore.loadedFromCorrupt() ? "settings.json was set aside as corrupt" : null);
     if (unreadable) {
       console.error(
-        `[stage-controller] ${scrubCause(unreadable.message)}; start-up migrations of views and screens skipped until a restart reads it`,
+        `[stage-controller] ${scrubCause(unreadable)}; start-up migrations of views and screens skipped, and neither file is written by them. ` +
+          "To bring back what it held, restore a backup, or the copy its [data-store] line names",
       );
+      // The once-only passes' flags went with a settings.json set aside, and the
+      // next start reads one rebuilt from defaults: they are recorded as done now,
+      // beside views that exist, so that start does not run them over them.
+      if (settingsStore.loadedFromCorrupt() && !settingsStore.refusingSaves() && (storedViews.length > 0 || viewsStore.keepsAside())) {
+        await this.recordOnceOnlyPassesDone();
+      }
       return { views: storedViews, outputs: storedOutputs ?? [] };
     }
 
-    if (storedOutputs && storedOutputs.length > 0 && storedViews.length > 0) {
+    if (storedViews.length > 0 || viewsStore.keepsAside()) {
       const views = await viewsStore.update((current) => {
         const retuned = retuneEmbedFontSize(current);
         return retuned.changed > 0 ? retuned.views : current;
       });
-      return this.applySurfaceMigration(views, storedOutputs);
+      // No settings.json beside the operator's views (one set aside as corrupt on
+      // an earlier start, say): the once-only passes' flags went with it, and
+      // running them again would rewrite what the operator chose since.
+      return this.applySurfaceMigration(views, storedOutputs ?? [], { flagsLost: settingsStore.foundNoFile() });
+    }
+
+    if ((storedOutputs?.length ?? 0) > 0 || settingsStore.keepsAside()) {
+      const held = (storedOutputs?.length ?? 0) > 0 ? `${storedOutputs?.length ?? 0} screen(s)` : "only screens it cannot read";
+      console.warn(
+        `[stage-controller] settings.json holds ${scrub(held)} but views.json holds no views; nothing is written at start-up. ` +
+          "To bring the views back, restore a backup, or a views.json.corrupt- copy if one is beside it",
+      );
+      return { views: storedViews, outputs: storedOutputs ?? [] };
     }
 
     // First run: migrate from the legacy `displays` array (or the default).
@@ -1080,9 +1111,18 @@ export class StageController {
    * decides once rather than on every boot; the decision is then the operator's
    * to change.
    */
+  /** The once-only passes recorded as done without running (see ONCE_ONLY_SKIPPED). */
+  private async recordOnceOnlyPassesDone(): Promise<void> {
+    console.warn(scrub(ONCE_ONLY_SKIPPED, 400));
+    await settingsStore.patch({ layoutDefaultsCleaned: true, cardHairlineRaised: true, screenRolesFromView: true }).catch((err: unknown) => {
+      console.error(`[layout-defaults] the once-only passes could not be recorded as done, so the next start may run them: ${scrubCause(errorMessage(err))}`);
+    });
+  }
+
   private async applySurfaceMigration(
     views: View[],
     outputs: Output[],
+    { flagsLost = false } = {},
   ): Promise<{ views: View[]; outputs: Output[] }> {
     // Home is seeded here rather than in its own pass: both run on load, both
     // may write views, and two writers racing over the same file is how one of
@@ -1099,14 +1139,17 @@ export class StageController {
     // That half is gone (see never-chosen-defaults.ts); this half stops after
     // its one pass.
     const done = await settingsStore.get();
-    const alreadyCleaned = done.layoutDefaultsCleaned === true;
+    // Recorded as done without running when their flags were lost beside views
+    // that exist: start-up never rewrites what it did not create.
+    if (flagsLost) console.warn(scrub(ONCE_ONLY_SKIPPED, 400));
+    const alreadyCleaned = flagsLost || done.layoutDefaultsCleaned === true;
     const cleaned = alreadyCleaned ? (seeded as View[]) : migrateNeverChosenDefaults(seeded as View[]);
     const cleanedCount = alreadyCleaned ? 0 : countNeverChosen(seeded as View[]);
     // The 8% card hairline raised to the registry's, once, with its own flag:
     // installs that ran the pass above before it folded to the right border
     // still need this one.
-    const alreadyRaised = done.cardHairlineRaised === true;
-    const rolesAlreadyFromView = done.screenRolesFromView === true;
+    const alreadyRaised = flagsLost || done.cardHairlineRaised === true;
+    const rolesAlreadyFromView = flagsLost || done.screenRolesFromView === true;
     const raised = alreadyRaised ? cleaned : migrateCardHairline(cleaned);
     const raisedCount = alreadyRaised ? 0 : countFaintHairlines(cleaned);
     // Recorded even when they found nothing: a fresh install has nothing to
@@ -1114,7 +1157,7 @@ export class StageController {
     // see needsFlagPatch below — a crash between this and viewsStore.save()
     // left settings.json saying the pass ran while views.json still carried
     // the pre-migration data, and it never got another chance to.
-    const needsFlagPatch = !alreadyCleaned || !alreadyRaised || !rolesAlreadyFromView;
+    const needsFlagPatch = flagsLost || !alreadyCleaned || !alreadyRaised || !rolesAlreadyFromView;
     if (cleanedCount > 0) {
       console.log(
         `[layout-defaults] ${scrub(plural(cleanedCount, "object"))} carried a card ground written by ` +

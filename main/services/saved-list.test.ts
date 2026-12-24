@@ -20,6 +20,7 @@ function harness(failSave = false) {
   const list = new SavedList<Entry>({
     tag: "test",
     noun: "rule",
+    file: "rules.json",
     read: () => memory,
     write: (next) => {
       memory = next;
