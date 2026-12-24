@@ -87,6 +87,13 @@ describe("start() when messaging.json did not read cleanly leaves every screen's
     });
   }
 
+  test("a group the file keeps aside is not unknown: its screens keep it, and nothing is said", async () => {
+    await bootWith(config([{ id: GREEN, name: "Green room" }, { id: STAGE, name: "x".repeat(41) }]), [[GREEN], [GREEN, STAGE], []]);
+    assert.deepEqual(held(), [["screen-0", [GREEN]], ["screen-1", [GREEN, STAGE]], ["screen-2", undefined]], "a screen lost its groups");
+    assert.deepEqual(logged(skip), []);
+    assert.deepEqual(logged("[messages] group"), [], "something was taken off a screen");
+  });
+
   test("a clean read earlier in the process does not carry over to the file read next", async () => {
     await bootWith(config([{ id: GREEN, name: "Green room" }]), [[GREEN]]);
     lines.length = 0;
