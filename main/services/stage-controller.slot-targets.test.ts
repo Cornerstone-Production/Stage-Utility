@@ -584,3 +584,82 @@ describe("the prune timers", () => {
     assert.equal(c.slotsPruneTimer, null);
   });
 });
+
+// The store's own account of what a write changed (SlotsWritten), on the real
+// file: a board whose read back fails shows exactly what a good read would.
+describe("a write whose board cannot be read back", () => {
+  /** The next read of a board fails; every one after it is real. */
+  async function withFailedReadBack<T>(write: () => Promise<T>): Promise<{ reply: T; reads: number; warns: string[] }> {
+    const real = slotsStore.resolve;
+    let reads = 0;
+    (slotsStore as unknown as { resolve: typeof real }).resolve = (...args) => {
+      reads++;
+      if (reads === 1) return Promise.reject(new Error("slots.json could not be read"));
+      return real.apply(slotsStore, args);
+    };
+    const warns: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
+    try {
+      return { reply: await write(), reads, warns };
+    } finally {
+      (slotsStore as unknown as { resolve: typeof real }).resolve = real;
+      console.warn = realWarn;
+    }
+  }
+  const unread = (reply: unknown) => (reply as { unreadBoards?: { name: string; why: string; shows: string }[] }).unreadBoards;
+  const shown = (): string[] => (ctl.rawSlotsByBoard.get(VIEW) ?? []).map((s) => s.id);
+  const SAVED = [{ name: stageController.describeBoard(VIEW), why: "slots.json could not be read", shows: "saved" }];
+
+  it("a save of the plan's layout shows what was saved, as a good read would", async () => {
+    const { reply, reads } = await withFailedReadBack(() => stageController.setViewSlots(VIEW, [slot("week", "02")]));
+    assert.equal(reads, 1);
+    assert.deepEqual(shown(), ["week"]);
+    assert.deepEqual(ctl.rawSlotsByBoard.get(VIEW), await slotsStore.resolve(VIEW, TYPE, PLAN_A));
+    assert.deepEqual(unread(reply), SAVED);
+  });
+
+  it("a save of the default, the plan having no layout of its own, shows the default saved", async () => {
+    const { reply } = await withFailedReadBack(() => stageController.setViewSlots(VIEW, [slot("standing", "01")], { kind: "default", serviceTypeId: TYPE }));
+    assert.deepEqual(shown(), ["standing"]);
+    assert.deepEqual(ctl.rawSlotsByBoard.get(VIEW), await slotsStore.resolve(VIEW, TYPE, PLAN_A));
+    assert.deepEqual(unread(reply), SAVED);
+  });
+
+  it("a save of the default under the plan's own layout reads nothing and changes nothing on screen", async () => {
+    await stageController.setViewSlots(VIEW, [slot("week", "02")]);
+    const { reply, reads } = await withFailedReadBack(() => stageController.setViewSlots(VIEW, [slot("standing", "01")], { kind: "default", serviceTypeId: TYPE }));
+    assert.equal(reads, 0);
+    assert.deepEqual(shown(), ["week"]);
+    assert.equal(unread(reply), undefined);
+  });
+
+  it("a revert shows the default it went back to", async () => {
+    await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
+    await stageController.setViewSlots(VIEW, [slot("week", "02")]);
+    const { reply } = await withFailedReadBack(() => stageController.clearSlotsOverride("view", VIEW, PLAN_A));
+    assert.deepEqual(shown(), ["standing"]);
+    assert.deepEqual(ctl.rawSlotsByBoard.get(VIEW), await slotsStore.resolve(VIEW, TYPE, PLAN_A));
+    assert.deepEqual(unread(reply), SAVED);
+  });
+
+  it("Set as default of the plan followed leaves the same rows on screen, so it reads nothing", async () => {
+    await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
+    await stageController.setViewSlots(VIEW, [slot("week", "02")]);
+    const { reply, reads } = await withFailedReadBack(() => stageController.promoteSlotsOverride("view", VIEW, PLAN_A));
+    assert.equal(reads, 0);
+    assert.deepEqual(shown(), ["week"]);
+    assert.equal(unread(reply), undefined);
+  });
+
+  it("Set as default of another plan shows the new default when the plan followed has none of its own", async () => {
+    await slotsStore.setDefault(VIEW, TYPE, [slot("standing", "01")]);
+    await ctl.loadAllViewRawSlots(TYPE, PLAN_A);
+    await stageController.setViewSlots(VIEW, [slot("next", "03")], { kind: "plan", planId: PLAN_B, serviceTypeId: TYPE });
+    assert.deepEqual(shown(), ["standing"]);
+    const { reply } = await withFailedReadBack(() => stageController.promoteSlotsOverride("view", VIEW, PLAN_B));
+    assert.deepEqual(shown(), ["next"]);
+    assert.deepEqual(ctl.rawSlotsByBoard.get(VIEW), await slotsStore.resolve(VIEW, TYPE, PLAN_A));
+    assert.deepEqual(unread(reply), SAVED);
+  });
+});

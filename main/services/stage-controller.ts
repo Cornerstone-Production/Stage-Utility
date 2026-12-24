@@ -6904,7 +6904,10 @@ export class StageController {
     this.currentPlanSortDate = plan?.sortDate ?? null;
     if (typeChanged || !plan) this.teamMembers = [];
     if (typeChanged) {
+      // Blank, and read for no pair: what a load keeps or a save updates is
+      // only ever rows some pair's read put there.
       this.rawSlotsByBoard = new Map([...this.shownBoardIds()].map((id) => [id, []]));
+      for (const key of [...this.loadedFor.keys()]) if (key.startsWith("board:")) this.loadedFor.delete(key);
       this.recomputeResolved();
     }
     return this.followed();
@@ -7088,13 +7091,28 @@ export class StageController {
    * this one puts its old rows back, and if this read fails it shows the rows
    * the write left it with (whileFollowed `saved`). Asked for the pair followed
    * NOW, not when the write began: the pair can move while it is written.
+   *
+   * A board still holding rows of the pair followed before (its read for the
+   * pair followed now has not landed) whose rows the write changed takes what
+   * the write left for that pair, read for it as before. Nothing is stamped,
+   * so the pair followed now still wins; and that pair followed again with its
+   * read failing keeps the rows saved, not the ones from before the write.
    */
   private loadBoards(boardIds: string[], opts: { written?: SlotsWritten } = {}): Promise<boolean> {
     const pair = this.followed();
+    const followed = `${pair.serviceTypeId}:${pair.planId}`;
     const saved = new Map<string, Slot[]>();
     for (const id of opts.written ? boardIds : []) {
       const rows = opts.written!.rowsFor(id, pair.serviceTypeId, pair.planId);
-      if (rows) saved.set(id, rows);
+      if (rows) {
+        saved.set(id, rows);
+        continue;
+      }
+      const heldFor = this.loadedFor.get(`board:${id}`);
+      if (heldFor === undefined || heldFor === followed) continue;
+      const [t, p] = heldFor.split(":").map((x) => (x === "null" ? null : x));
+      const theirs = opts.written!.rowsFor(id, t ?? null, p ?? null);
+      if (theirs) this.rawSlotsByBoard.set(id, theirs);
     }
     const ids = opts.written ? [...saved.keys()] : boardIds;
     if (ids.length === 0) return Promise.resolve(true);

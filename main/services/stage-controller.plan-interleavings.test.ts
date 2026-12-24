@@ -1135,3 +1135,41 @@ it("Refresh now in Auto that moves the plan but cannot read a board answers 200 
     { name: "Stage right", why: "Planning Center answered 503", shows: "nothing" },
   ]);
 });
+
+it("R8-4: a save for plan 2001 that lands while 2002 is followed is what Stage left shows when 2001 is followed again and its read fails", async () => {
+  scripted("manual");
+  const left = boardNamed("Stage left");
+  let reads = 0;
+  let failed = false;
+  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
+    const edit = start("slot edit").catch(() => null); // saved under 1:2001, followed now
+    await settle();
+    while (!pool.some((p) => p.label === "slots save")) {
+      pool.shift()!.go();
+      await settle();
+    }
+    const away = start("pick 2002").catch(() => null);
+    await settle();
+    await release("upcoming 1", "pick 2002"); // 1:2002 is followed; its board reads are held
+    await release("save", "pick 2002");
+    await release("slots save", "slot edit"); // the edit lands, for 2001
+    await edit;
+    const back = start("pick 2001").catch(() => null);
+    await settle();
+    // Plan 2001 again: its boards are read in order (display-1, Stage left,
+    // Stage right), and its read of Stage left, the second, fails.
+    for (let i = 0; i < 300 && pool.length > 0; i++) {
+      const at = pool.findIndex((p) => opNames[p.op] !== "pick 2002");
+      const next = pool.splice(at >= 0 ? at : 0, 1)[0]!;
+      if (opNames[next.op] === "pick 2001" && next.label === "boards 1:2001" && ++reads === 2) failed = next.fails = true;
+      next.go();
+      await settle();
+    }
+    await Promise.all([away, back]);
+  });
+  assert.equal(followedNow(), "1:2001");
+  assert.ok(failed, "the schedule did not reach the failed read");
+  // What the edit saved for 2001, never 2001's rows from before it.
+  assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2001#w0");
+  assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
+});
