@@ -745,7 +745,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
 | `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
-| `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields) | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn` |
+| `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields); the copies of a store's file set aside as corrupt | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn`, `setAsideCopies` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
 | `main/services/exit-bound.ts` | How long does this server take to exit, and how long does anything waiting for it wait before ending it? | `EXIT_BOUND_MS`, `EXIT_WAIT_SEC` |

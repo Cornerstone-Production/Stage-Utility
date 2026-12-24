@@ -235,12 +235,14 @@ function Confirm-ServerBack([string]$TaskName) {
 $script:ServerId = Get-ServerIdentity
 
 # `Write-Result $true -unchanged`: finished, and nothing was moved, installed or restarted.
-function Write-Result($ok, [switch]$unchanged) {
+function Write-Result($ok, [switch]$unchanged, [switch]$untried) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
   if ($logText -and $logText.Length -gt 4000) { $logText = $logText.Substring($logText.Length - 4000) }
   $r = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText }
   if ($unchanged) { $r.unchanged = $true }
+  # A read that failed before anything changed (the fetch): tried again at the next scheduled time.
+  if ($untried) { $r.untried = $true }
   # No byte-order mark: Windows PowerShell 5.1's -Encoding utf8 writes one, and the server's JSON.parse rejects it.
   [IO.File]::WriteAllText($result, ($r | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding $false))
   Persist-Run $(if (-not $ok) { "FAILED" } elseif ($unchanged) { "nothing to do" } else { "success" })
@@ -263,7 +265,7 @@ try {
   # Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
-  git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+  git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { $script:untried = $true; throw "git fetch failed" }
 
   # The one commit this run decides on, resolved once, as in update.sh: every check
   # below is of this commit, and the move goes to it by sha, never by name, which a
@@ -478,7 +480,7 @@ try {
   }
 } catch {
   $_ | Out-File -Append $log
-  Write-Result $false
+  Write-Result $false -untried:$script:untried
   exit 1
 }
 

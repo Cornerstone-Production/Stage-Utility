@@ -53,6 +53,9 @@ else C_INFO=""; C_WARN=""; C_ERR=""; C_OFF=""; fi
 say()  { printf '%s==>%s %s\n' "$C_INFO" "$C_OFF" "$*"; }
 warn() { printf '%s warn%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
 die()  { printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; write_result false "$*"; exit 1; }
+# A read or download that failed before anything was changed: the release was not tried,
+# and the app tries it again at its next scheduled time ("untried" in the result).
+die_untried() { printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; write_result false "$*" untried; exit 1; }
 
 # ── Update protocol (optional) ────────────────────────────────────────────────
 # When the app drives this script it passes these paths and reads them back to
@@ -83,7 +86,7 @@ _json_escape() {
 }
 write_result() {
   [ -n "${STAGE_UPDATE_RESULT:-}" ] || return 0
-  printf '{"ok":%s,"finishedAt":"%s","log":"%s"}' "$1" "$(_now)" "$(_json_escape "${2:-}")" \
+  printf '{"ok":%s,"finishedAt":"%s","log":"%s"%s}' "$1" "$(_now)" "$(_json_escape "${2:-}")" "${3:+,\"untried\":true}" \
     >"$STAGE_UPDATE_RESULT" 2>/dev/null || true
 }
 # Any unexpected failure reports too, so the UI can never wait forever on a run
@@ -371,9 +374,9 @@ else
   say "Finding the newest ${TRACK} release"
   # `beta` takes prereleases and releases both; `main` takes only full releases.
   if [ "$TRACK" = beta ]; then
-    RELEASE_JSON=$(api "releases?per_page=20")
+    RELEASE_JSON=$(api "releases?per_page=20") || die_untried "Could not read the ${TRACK} releases. Is the repository reachable?"
   else
-    RELEASE_JSON=$(api "releases/latest")
+    RELEASE_JSON=$(api "releases/latest") || die_untried "Could not read the ${TRACK} releases. Is the repository reachable?"
   fi
   # A here-string, not `printf … |`: the beta response is ~275 KB, far past the
   # 64 KB pipe buffer, and `head -1` stops reading after the first match. The
@@ -381,7 +384,7 @@ else
   # install. A here-string is backed by a temp file, so nothing can SIGPIPE.
   TAG=$(grep -o '"tag_name": *"[^"]*"' <<<"$RELEASE_JSON" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 fi
-[ -n "${TAG:-}" ] || die "Could not determine a release to install. Is the repository reachable?"
+[ -n "${TAG:-}" ] || die_untried "Could not determine a release to install. Is the repository reachable?"
 VERSION="${TAG#v}"
 ARCHIVE="stage-utility-${VERSION}-${PLATFORM}.tar.gz"
 BASE="https://github.com/${REPO}/releases/download/${TAG}"
@@ -399,7 +402,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 log "downloading to $WORK/$ARCHIVE"
 curl -fsSL --retry 3 -o "$WORK/$ARCHIVE" "$BASE/$ARCHIVE" \
-  || die "No build for ${PLATFORM} in ${TAG}. Check that the release publishes ${ARCHIVE}."
+  || die_untried "No build for ${PLATFORM} in ${TAG}. Check that the release publishes ${ARCHIVE}."
 log "downloaded $(wc -c < "$WORK/$ARCHIVE" | tr -d " ") bytes"
 
 # The expected hash comes from the releases API, not from anything inside the
@@ -410,7 +413,7 @@ log "downloaded $(wc -c < "$WORK/$ARCHIVE" | tr -d " ") bytes"
 # fetched above is then the wrong one (or absent).
 if [ -z "${RELEASE_JSON:-}" ]; then
   RELEASE_JSON=$(api "releases/tags/${TAG}") \
-    || die "Could not read release ${TAG} to verify the download."
+    || die_untried "Could not read release ${TAG} to verify the download."
 fi
 
 write_progress install
@@ -459,7 +462,7 @@ release_digest() {
 WANT=$(release_digest "$ARCHIVE" "$RELEASE_JSON")
 
 [ -n "${WANT:-}" ] \
-  || die "Release ${TAG} publishes no checksum for ${ARCHIVE}; refusing to install unverified."
+  || die_untried "Release ${TAG} publishes no checksum for ${ARCHIVE}; refusing to install unverified."
 
 GOT=$(cd "$WORK" && $SHASUM "$ARCHIVE" | cut -d" " -f1)
 log "checksum expected=${WANT}"
