@@ -394,8 +394,8 @@ a key made for the run must verify with the check a git install runs
 (`scripts/verify-release.ts check`), and a tampered one, another key, another tag and
 another commit must each be refused. The same job runs lint, type-check and the build,
 then checks the display bundle for what an old panel browser cannot parse and holds the
-ServiceCue Worker bundle to `wrangler deploy --dry-run` (no account, nothing sent); the
-test suite runs in four shards beside it.
+ServiceCue Worker bundle to `wrangler deploy --dry-run` (no account, nothing sent); the test suite runs in four shards beside it, failing rather
+than skipping the PowerShell update-script tests if the runner has no pwsh.
 
 Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in

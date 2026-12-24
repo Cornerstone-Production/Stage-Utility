@@ -88,8 +88,16 @@ const RUN_BY_BOTH = [
   "npm run lint",
   "npm run servicecue:bundle",
   "npm run type-check",
-  "npm test -- --test-shard=${{ matrix.shard }}/4",
   "npx vite build",
+];
+
+/** What ci.yml runs that the release gate runs in a stricter form: [ci.yml's, the gate's, why]. */
+const RUN_STRICTER_BY_THE_GATE: [ci: string, gate: string, reason: string][] = [
+  [
+    "npm test -- --test-shard=${{ matrix.shard }}/4",
+    "UPDATE_REQUIRE_PWSH=1 npm test -- --test-shard=${{ matrix.shard }}/4",
+    "a runner without pwsh fails the update-script and installer tests' PowerShell rows instead of skipping them",
+  ],
 ];
 
 /** What ci.yml runs that the release gate deliberately does not, and why. */
@@ -104,13 +112,16 @@ const NOT_RUN_BY_THE_GATE: [command: string, reason: string][] = [
   ],
   [
     "UPDATE_REQUIRE_PWSH=1 node --import tsx --test scripts/update-scripts.test.ts",
-    "the gate's npm test runs this file in a shard; ubuntu-latest ships pwsh, so its PowerShell rows run there too",
+    "the gate's npm test runs this file in a shard, under the same UPDATE_REQUIRE_PWSH=1 (RUN_STRICTER_BY_THE_GATE)",
   ],
   [
     'bad=$(grep -rnE "uses: [^ ]+@(v[0-9]+|main|master)([^0-9a-f]|$)" .github/workflows/ || true); if [ -n "$bad" ]; then; echo "::error::a mutable action reference can be repointed at new code — pin it to a commit SHA"; echo "$bad"; exit 1; fi; echo "all actions pinned"',
     "reads only the workflow files, which reach beta through a pull request that ran it",
   ],
-  ["node scripts/ci-scope.ts --worker-tests | xargs node scripts/run-tests.ts", "a subset of npm test, which the gate's shards run whole"],
+  [
+    "node scripts/ci-scope.ts --worker-tests | xargs node scripts/run-tests.ts",
+    "a subset of npm test, which the gate's shards run whole, without the Worker's dependencies: the wrangler test is a verify-checks step for that, and servicecue-bundle-deploy.test.ts's wrangler's-hash tests skip (they look for blake3-wasm, which wrangler no longer installs)",
+  ],
   ["npm --prefix publish/servicecue audit --audit-level=high", "an audit answers for the advisories of the day, not the merged tree"],
   ["npm --prefix publish/servicecue run typecheck", "the Worker package's own checks are ci.yml's: the gate has not taken them on"],
   ["npm --prefix publish/servicecue test", "the Worker package's own checks are ci.yml's: the gate has not taken them on (it starts workerd)"],
@@ -132,8 +143,14 @@ describe("the release gate runs what a pull request's CI runs", () => {
       RUN_BY_BOTH,
       "ci.yml and the release gate share a different set of commands: a check left the gate, or a new one reached both",
     );
+    const stricter = (c: string) => RUN_STRICTER_BY_THE_GATE.some(([ci, gate]) => ci === c && gateCommands.has(gate));
     assert.deepEqual(
-      ciCommands.filter((c) => !gateCommands.has(c)),
+      ciCommands.filter((c) => !gateCommands.has(c) && stricter(c)),
+      RUN_STRICTER_BY_THE_GATE.map(([ci]) => ci),
+      "the gate no longer runs a ci.yml command in the stricter form RUN_STRICTER_BY_THE_GATE names",
+    );
+    assert.deepEqual(
+      ciCommands.filter((c) => !gateCommands.has(c) && !stricter(c)),
       NOT_RUN_BY_THE_GATE.map(([command]) => command),
       "ci.yml runs a command the release gate does not: add it to the gate, or to NOT_RUN_BY_THE_GATE with the reason",
     );

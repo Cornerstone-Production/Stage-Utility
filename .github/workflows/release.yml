@@ -175,6 +175,11 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --include=dev && npm test -- --test-shard=${{ matrix.shard }}/4
+        # The update-script and installer tests run their PowerShell rows under pwsh, which
+        # ubuntu-latest ships (image ubuntu-26.04, 20261214.36.1). With this set, a runner
+        # without pwsh fails the gate instead of skipping those rows.
+        env:
+          UPDATE_REQUIRE_PWSH: "1"
 
   # A red gate is a red checkmark, not a missing one. ci.yml does not run on the
   # push, so without this a merged tree that fails here would carry no `build`

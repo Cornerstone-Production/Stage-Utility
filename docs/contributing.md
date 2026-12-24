@@ -367,8 +367,9 @@ it when it succeeded, or when it was skipped because the change did not need it,
 any job that failed or was cancelled fails it. The release workflow
 verifies a push with the same split, minus the audits and the action-pin check. Of
 the Worker package's job it runs the bundle-against-wrangler test (a dry run, with no
-account), and the update-script tests run in its test shards; the package's own
-type-check and workerd test stay in CI. Its first job also runs the display-bundle
+account). The update-script tests run in its test shards with
+`UPDATE_REQUIRE_PWSH=1`, so a runner without pwsh fails the gate rather than skipping
+their PowerShell rows. The package's own type-check and workerd test stay in CI. Its first job also runs the display-bundle
 check on the build. `scripts/release-gate-workflow.test.ts` holds the two workflows to
 one list: every command CI runs is run by the gate too, or named there with the reason
 it is not. Coverage is not part of the PR gate: `coverage.yml` reports it
