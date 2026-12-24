@@ -486,6 +486,7 @@ export class Updater {
       const own = notices.lastAttempt?.tag === target ? this.ownResult(notices.lastAttempt, notices.lastRunAt, result) : null;
       // A run that failed before trying the release (untried) is no failure of it: tried again.
       if (!own || (!own.ok && !own.untried)) return { why: "failed", tag: target };
+      if (own.untried) this.sayUntried(target, own);
       // Installed by its own run and waiting for the restart: not failed, and not to be rebuilt.
       if (own.ok && status.restartPending) return { why: "restart", tag: target };
       // Its run reported success, yet this process neither runs it nor waits to restart into
@@ -498,6 +499,17 @@ export class Updater {
     const movedPast = this.installedAt !== null && Date.parse(result?.finishedAt ?? "") < this.installedAt;
     if (result && !result.ok && !notices.lastAttempt && !movedPast) return { why: "orphan" };
     return undefined;
+  }
+
+  /** The untried result last said on [updater], by when it finished, so each is said once. */
+  private untriedSaid: string | null = null;
+
+  /** Say why a release whose last run failed before trying it is applied again. */
+  private sayUntried(tag: string, own: NonNullable<UpdateStatus["lastResult"]>): void {
+    if (this.untriedSaid === own.finishedAt) return;
+    this.untriedSaid = own.finishedAt;
+    const why = (own.log ?? "").split("\n").filter((l) => l.trim()).pop() ?? "no reason given";
+    logUpdateEvent(`the last update to ${tag} failed before it tried anything (${scrubCause(why).slice(0, 300)}); not held: the schedule tries it again`);
   }
 
   /** A release tried here leaves the list once it, or a newer release, runs here built

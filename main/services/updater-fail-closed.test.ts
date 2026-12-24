@@ -63,7 +63,7 @@ const NOTICES = path.join(TMP, "update-notices.json");
 interface World {
   head: string;
   /** What the next run's script does: fails after moving HEAD, fails before, installs, or dies writing nothing. */
-  outcome: "fail" | "fail-before-move" | "ok" | "dies";
+  outcome: "fail" | "fail-before-move" | "ok" | "dies" | "fetch-fails";
   /** When the next run says it finished, once; the clock otherwise. */
   finishAt: string | null;
   tagsFail: boolean;
@@ -122,7 +122,9 @@ function boot(version = OLD) {
           // A deferred restart: the script leaves the marker and this process running.
           if (outcome === "ok" && o.env.STAGE_UPDATE_DEFER_RESTART) fs.writeFileSync(o.env.STAGE_UPDATE_RESTART_PENDING, "");
           const ok = outcome === "ok";
-          fs.writeFileSync(o.env.STAGE_UPDATE_RESULT, JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build failed" }));
+          // A fetch that failed changed nothing, and update.sh says so (untried).
+          if (outcome === "fetch-fails") fs.writeFileSync(o.env.STAGE_UPDATE_RESULT, JSON.stringify({ ok: false, finishedAt, log: "[update] git fetch failed (offline?)", untried: true }));
+          else fs.writeFileSync(o.env.STAGE_UPDATE_RESULT, JSON.stringify({ ok, finishedAt, log: ok ? "" : "[update] npm run build failed" }));
         }, 20);
       }
       return { unref() {}, on() {}, once() {} };
@@ -222,6 +224,7 @@ const ROWS: Row[] = [
   { name: "show-toplevel fails after a failed release", arrange: async () => { const u = await failedNew(); w.toplevelFails = true; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "failed", log: /^\[updater\] cannot check for updates: the update check failed; nothing new is offered until one completes — Could not tell whether this install is a git checkout/, works: /Could not tell whether this install is a git checkout \(git rev-parse --show-toplevel\): fatal: detected dubious ownership/ },
   { name: "stale .prev present, a tagless run since", arrange: async () => { const at = new Date(Date.now() - 60_000).toISOString(); fs.writeFileSync(PREV, JSON.stringify({ ok: true, finishedAt: new Date(Date.now() - 3_600_000).toISOString(), log: "" })); fs.writeFileSync(RESULT, JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: "[update] no tags" })); await updateNoticesStore.update((c) => ({ ...c, lastAttempt: { tag: NEW, at, from: OLD, dismissed: false }, attempted: [NEW], lastRunAt: new Date(Date.now() - 30_000).toISOString() })); const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "unfinished", log: null, works: true },
   { name: "tag listing fails", arrange: async () => { w.tagsFail = true; const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: /, works: true },
+  { name: "tagged run fails at the fetch (offline, untried): not held, the schedule tries it again", arrange: async () => { w.outcome = "fetch-fails"; const u = await failedNew(); w.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: /^\[updater\] the last update to v1\.10\.0-beta\.31 failed before it tried anything \(\[update\] git fetch failed \(offline\?\)\); not held: the schedule tries it again$/, works: true },
   { name: "tagged run fails before the move", arrange: async () => { w.outcome = "fail-before-move"; const u = await failedNew(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
 ];
 
@@ -460,6 +463,9 @@ fs.writeFileSync(
     'case "$STUB_OUTCOME" in',
     '  ok) [ -n "$STAGE_UPDATE_DEFER_RESTART" ] && : > "$STAGE_UPDATE_RESTART_PENDING"; printf \'{"ok":true,"finishedAt":"%s","log":""}\' "$now" > "$STAGE_UPDATE_RESULT"; exit 0 ;;',
     '  fail) printf \'{"ok":false,"finishedAt":"%s","log":"%s"}\' "$now" "$STUB_REASON" > "$STAGE_UPDATE_RESULT"; exit "$STUB_EXIT" ;;',
+    // What install.sh writes when its archive download fails (die_untried).
+    '  download-fails) printf \'{"ok":false,"finishedAt":"%s","log":"%s","untried":true}\' "$now" "No build for this platform in v1.10.0-beta.31" > "$STAGE_UPDATE_RESULT"; exit 1 ;;',
+    '  mismatch) printf \'{"ok":false,"finishedAt":"%s","log":"%s"}\' "$now" "Checksum mismatch - the download does not match the published release. Nothing installed." > "$STAGE_UPDATE_RESULT"; exit 1 ;;',
     "  hang) exec sleep 30 ;;",
     "esac",
     "exit 98",
@@ -501,7 +507,7 @@ const REASON: Record<PackagedKind, { log: string; exit: string }> = {
 
 interface PackagedWorld {
   kind: PackagedKind;
-  outcome: "ok" | "fail" | "hang" | "plan";
+  outcome: "ok" | "fail" | "hang" | "plan" | "download-fails" | "mismatch";
   /** For `plan`: what the stub brew does with `update`. */
   brew: "update-fails" | "nothing-newer";
   tags: string[];
@@ -624,12 +630,14 @@ const shownReason = (s: UpdateStatus) => {
 
 // prettier-ignore
 const PACKAGED_ROWS: PackagedRow[] = [
+  { name: "a checksum mismatch: held", kinds: ["tarball"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "mismatch"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
   { name: "a failed result from before this install, no attempt record (moved forward outside the app): not held", arrange: async () => { fs.writeFileSync(RESULT, JSON.stringify({ ok: false, finishedAt: "2026-08-01T00:00:00Z", log: "[install] could not reach GitHub" })); const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "a failed result newer than this install, no attempt record: held", arrange: async () => { await new Promise((r) => setTimeout(r, 50)); fs.writeFileSync(RESULT, JSON.stringify({ ok: false, finishedAt: new Date().toISOString(), log: "[install] could not reach GitHub" })); const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "orphan" }, panel: "none", log: null, works: true },
   { name: "a healthy install with no attempt record: the schedule applies, Update now works", arrange: async () => { const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "brew has no newer build yet (nothing tried): not held, the panel says why", kinds: ["homebrew"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; pw.brew = "nothing-newer"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /^brew has no newer build yet/); } },
   { name: "brew update fails (nothing tried): not held, the panel says why", kinds: ["homebrew"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; pw.brew = "update-fails"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /^brew update failed/); } },
   { name: "install version (VERSION) unreadable: updates go ahead, and it is said", arrange: async () => { fs.rmSync(VERSION_FILE, { force: true }); fs.mkdirSync(VERSION_FILE); const u = bootPackaged(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: /^\[updater\] could not read which release this install folder holds \(VERSION\): .*; updates go ahead as if it holds the release running$/, works: true },
+  { name: "install.sh's archive download fails (untried): not held, and it is said", kinds: ["tarball"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "download-fails"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; await u.checkForUpdate(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: /^\[updater\] the last update to v1\.10\.0-beta\.31 failed before it tried anything \(No build for this platform in v1\.10\.0-beta\.31\); not held: the schedule tries it again$/, works: true },
   { name: "installer download fails (nothing tried): not held, the panel says why", kinds: ["tarball"], arrange: async () => { const u = bootPackaged(); await u.checkForUpdate(); pw.outcome = "plan"; await u.applyUpdate(); await settlePackaged(u); pw.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true, check: (s) => { assert.equal(s.lastResult?.ok, false); assert.match(s.lastResult?.log ?? "", /could not download the installer from .*Could not resolve host/); } },
   { name: "newer release appears after a failure", arrange: async () => { const u = await failedPackaged(); pw.tags = [NEWER, NEW, OLD]; return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "failed", log: null, works: true, check: (s) => assert.equal(s.targetTag, NEWER) },
   { name: "operator presses Try again and it fails again: still held", arrange: async () => { const u = await failedPackaged(); await u.applyUpdate(); await settlePackaged(u); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: /^\[updater\] trying v1\.10\.0-beta\.31 again by hand; it failed at /, works: true },
