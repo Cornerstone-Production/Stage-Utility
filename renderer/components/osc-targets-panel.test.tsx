@@ -10,14 +10,14 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("./ui/index.js");
+const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 
@@ -30,6 +30,10 @@ const TARGET = {
   message: null,
 };
 
+/** When set, the server refuses a feedback-port save with this sentence. */
+let refusal: string | null = null;
+/** When set, answers a feedback-port save for this port: it resolves with the reply to give. */
+let held: { port: number; answer: Promise<unknown> } | null = null;
 /** Every write the panel sent, as method, path and parsed body. */
 const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
 const stub = stubFetchWithLog((url, init) => {
@@ -40,7 +44,9 @@ const stub = stubFetchWithLog((url, init) => {
   // The shared event stream reports its subscriptions whenever it settles; that is not the panel's write.
   if (path.startsWith("/api/events/")) return ok({});
   writes.push({ method, path, body });
-  if (path === "/api/osc/feedback-port") return ok({ port: body.port });
+  const stalled = held;
+  if (path === "/api/osc/feedback-port" && stalled !== null && stalled.port === body.port) return stalled.answer;
+  if (path === "/api/osc/feedback-port") return refusal ? reply(400, { error: refusal }) : ok({ port: body.port });
   return ok([TARGET]);
 });
 
@@ -52,11 +58,13 @@ afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
   writes.length = 0;
+  refusal = null;
+  held = null;
 });
 
 async function mount(): Promise<void> {
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  render(React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(OscTargetsPanel))));
+  render(React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(OscTargetsPanel), React.createElement(Toaster))));
   await eventually(() => screen.getByLabelText("Port"));
 }
 
@@ -71,6 +79,46 @@ function increase(label: string): void {
     fireEvent.pointerUp(plus, { pointerId: 1 });
   });
 }
+
+describe("a refused feedback port save", () => {
+  test("says why, logs it, and puts the saved port back in the field", async () => {
+    refusal = "The port could not be opened";
+    await mount();
+    const field = (await eventually(() => screen.getByLabelText("OSC feedback port"))) as HTMLInputElement;
+    await eventually(() => assert.equal(field.value, "9000"));
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "9100" } });
+    fireEvent.blur(field);
+    await eventually(() => assert.ok(screen.getByText(/Failed to set port: The port could not be opened/)));
+    assert.deepEqual(writes.map((w) => w.body), [{ port: 9100 }]);
+    assert.equal(field.value, "9000", "the field kept a port the server refused");
+    assert.ok(stub.logs.some((l) => l.tag === "osc" && /The port could not be opened/.test(l.message)), "the refusal never reached /log");
+  });
+});
+
+describe("two feedback port saves out at once", () => {
+  test("a save that fails after a later one landed shows the port that one stored", async () => {
+    // Deferred replies, no sleeps: 9100 is out and stalls, 9200 saves and is stored, then 9100 fails.
+    let failFirst: (r: unknown) => void = () => {};
+    held = { port: 9100, answer: new Promise((r) => (failFirst = r)) };
+    await mount();
+    const field = (await eventually(() => screen.getByLabelText("OSC feedback port"))) as HTMLInputElement;
+    await eventually(() => assert.equal(field.value, "9000"));
+    const save = (v: string) => {
+      fireEvent.focus(field);
+      fireEvent.change(field, { target: { value: v } });
+      fireEvent.blur(field);
+    };
+    save("9100");
+    await settle({ turns: 3 });
+    save("9200");
+    await eventually(() => assert.equal(screen.getAllByText(/OSC feedback port set to 9200/).length > 0, true));
+    failFirst(reply(500, { error: "timed out" }));
+    await eventually(() => assert.ok(screen.getByText(/Failed to set port: timed out/)));
+    await settle({ turns: 3 });
+    assert.equal(field.value, "9200", "the field went back to the port from before the later save");
+  });
+});
 
 describe("an OSC number field stepped once", () => {
   test("saves the stepped feedback port", async () => {

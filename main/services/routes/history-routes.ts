@@ -5,7 +5,7 @@
 
 import { oneOf } from "../field-rules.js";
 import { BAPTISM_MODES } from "../../types/baptism.js";
-import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, requiredField } from "./context.js";
+import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, replyShown, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -19,6 +19,8 @@ import {
   deleteServiceRecords,
   editServiceWindow,
   isServiceLive,
+  MERGE_STOPPED_PART_WAY,
+  MergeStoppedPartWay,
   mergeServiceRecords,
   rebuildServiceBaptisms,
   rebuildServiceRecords,
@@ -141,20 +143,19 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/history/window") {
       const body = await readJsonObject(req);
       const serviceKey = requiredField(body, "serviceKey", "string");
-      await editServiceWindow(serviceKey, {
+      const edited = await editServiceWindow(serviceKey, {
         startedAt: typeof body.startedAt === "string" ? body.startedAt : undefined,
         endedAt: typeof body.endedAt === "string" ? body.endedAt : undefined,
         // Allow trimming recorded data only on literal true.
         trim: body.trim === true,
       });
-      json(res, { ok: true });
+      json(res, { ok: true, taperNotResumed: edited.taperNotResumed });
       return;
     }
     if (method === "POST" && pathname === "/api/history/recalc") {
       const body = await readJsonObject(req);
       const serviceKey = requiredField(body, "serviceKey", "string");
-      await recalcAttendance(serviceKey);
-      json(res, { ok: true });
+      json(res, { ok: true, ...(await recalcAttendance(serviceKey)) });
       return;
     }
     if (method === "POST" && pathname === "/api/history/rebuild") {
@@ -169,8 +170,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.serviceKey, body.itemId (strings) + body.counted (boolean) required");
         return;
       }
-      await setItemCounted(body.serviceKey, body.itemId, body.counted);
-      json(res, { ok: true });
+      json(res, { ok: true, ...(await setItemCounted(body.serviceKey, body.itemId, body.counted)) });
       return;
     }
     // Key the timing by item sequence as well as id because an item can run twice.
@@ -203,7 +203,16 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.sourceKey + body.targetKey (strings) required");
         return;
       }
-      const outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      let outcome;
+      try {
+        outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      } catch (err) {
+        if (!(err instanceof MergeStoppedPartWay)) throw err;
+        // Which kinds of raw sample are where, beside the sentence: the page keeps this one up until dismissed.
+        const { moved, inBoth, notMoved } = err;
+        json(res, { error: replyShown(err.message), code: MERGE_STOPPED_PART_WAY, moved, inBoth, notMoved, cause: replyShown(err.causeText) }, 500);
+        return;
+      }
       json(res, { ok: true, ...outcome });
       return;
     }

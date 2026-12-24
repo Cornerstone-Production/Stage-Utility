@@ -94,8 +94,8 @@ What happens then depends on where the merge or import has got:
 
 - **Still reading, or between files**: it stops there, its rows are written, and
   it answers `503`, that it was stopped because the disk was too slow to answer
-  and nothing recorded was lost. A stopped merge has changed nothing; run it
-  again. A stopped import lists each raw file it did not write, and the Data
+  and nothing recorded was lost. A merge stopped here has written nothing; run
+  it again. A stopped import lists each raw file it did not write, and the Data
   archive panel says they were left out, not that they failed. The `[archive]`
   line says the same. A service with any raw file left out keeps its records
   as they were too (`stoppedServices`), so import the archive again with the
@@ -243,6 +243,20 @@ into; with **Merge**, that service's raw rows are added again. Deleting the
 returned service in History removes it from History and trends, but its raw
 samples stay in the archive and nothing in the app removes them. Export a fresh
 archive after merging.
+
+A History merge moves the raw samples one kind at a time (sound levels,
+attendance counts, item timings, baptism timings), and removes each kind's
+files from the merged-away service's folder as soon as the merged file holding
+them is written and synced; the records merge after all four. A merge that
+stops part-way says, in its reply and on a `[history]` line, which kinds had
+moved and which had not; the History page keeps that notice up until it is
+dismissed. Pressing **Merge** again moves the rest and merges the records.
+
+Two stops leave a kind in both folders: its merged file was written but could
+not be confirmed on disk (or could not be read back to tell), or its files could
+not be removed from the merged-away service's folder. The notice names that kind under "In both", and
+pressing **Merge** again counts some or all of its rows twice. This is a known
+limit, and a fix is planned.
 
 Finish a stopped merge (press **Merge** again) before importing an archive. Importing an older archive in
 between can bring the merged-away service's raw samples back, and the merge then counts them twice.
@@ -465,8 +479,9 @@ an archive, and it treats the raw layer differently in each direction:
   deleting one that is still running is split again. The server log has a
   `[history]` line for each refusal, naming which of the four states it was.
   Neither the people count still sampling the room after the service ended nor a
-  baptism session still running refuses an edit. Editing a service during its
-  taper ends the taper's sampling; the log says so with an `[attendance-recorder]`
+  baptism session still running refuses an edit. After an edit during its
+  taper the recorder keeps sampling the edited record to the taper's end; a
+  delete or a merge ends it. The log says which with an `[attendance-recorder]`
   line.
 - **Nor can one whose record could not be read.** Every edit rewrites the
   record from what it read, so History refuses until the file reads and the

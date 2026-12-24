@@ -10,6 +10,11 @@
     "reason": "Its change is reverted in this release (53d12c18b), with the commit it extended."
   },
   {
+    "commit": "48b25a39e",
+    "betaOnly": true,
+    "reason": "On v1.31.1 an import never cleared a password left under a new feed's id, so there was nothing to name; the clear it reports is this release's own, and the commit lacks the trailer by mistake."
+  },
+  {
     "commit": "4ec4e9d93",
     "betaOnly": true,
     "reason": "Rewords not-applied lines new in this cycle: the import's from #1461 and History merge's from this branch. The line on main is unchanged."

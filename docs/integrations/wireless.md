@@ -94,7 +94,7 @@ failed: <reason>`.
 
 The global
 meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, runs
-from 100 ms to 60 000 ms (one minute), and changing it reconnects every connection. A
+from 100 ms to 60 000 ms (one minute; the field holds to that range and the server refuses a number outside it), and changing it reconnects every connection. A
 rate saved past a minute before that ceiling existed is left in the settings and run at
 one minute, with a `[wireless]` line on `/log` at start-up, until it is set again.
 A Sennheiser EW-DX receiver is the exception to what the rate means: its telemetry is

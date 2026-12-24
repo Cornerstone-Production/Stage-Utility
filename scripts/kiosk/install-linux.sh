@@ -169,6 +169,9 @@ BAD_PORTS="$BAD_PORTS"
 BOUND_FILE="\$STATE_DIR/bound-to"
 TOKEN_FILE="\$STATE_DIR/token"
 
+# systemd's journal already takes stderr, so unlike install-macos.sh's say() this does not log it twice.
+say() { echo "\$1" >&2; }
+
 # Only these characters reach the probe's JSON, so nothing read off this machine
 # can end a string in it. Byte by byte (LC_ALL=C), as install-macos.sh's launcher,
 # whose text this is too.
@@ -230,6 +233,21 @@ mode() {
   done
 }
 
+# The replies in one probe's answer that are a server's shape, one per line. The
+# rest are dropped and said, so they can be neither picked nor remembered.
+valid() {
+  local r out=""
+  while IFS= read -r r; do
+    [ -n "\$r" ] || continue
+    if [ -n "\$(server_url "\$(field url "\$r")")" ] && server_id "\$(field serverId "\$r")"; then
+      out="\$out\$r"\$'\\n'
+    else
+      say "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's"
+    fi
+  done < <(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')
+  printf '%s' "\${out%\$'\\n'}"
+}
+
 # One probe, and whatever answers within two seconds. The server replies unicast,
 # so this hears its own answer without needing anything open on this machine.
 discover() {
@@ -241,26 +259,16 @@ discover() {
   [ -n "\$bound" ] && probe="\$probe,\"boundTo\":\"\$bound\""
   [ "\$unreachable" = "1" ] && probe="\$probe,\"unreachable\":true"
   probe="\$probe}"
-  printf '%s' "\$probe" | socat -T2 - UDP-DATAGRAM:255.255.255.255:\$PORT,broadcast,bind=:0 2>/dev/null | head -c 2048
+  valid "\$(printf '%s' "\$probe" | socat -T2 - UDP-DATAGRAM:255.255.255.255:\$PORT,broadcast,bind=:0 2>/dev/null | head -c 2048)"
 }
 
 # More than one server can answer in the two seconds. The answer kept is the one
 # from the server this screen remembers, else one from a server that says it is
-# set up there, else the first, as the Windows launcher does. A reply whose url or
-# serverId is not a server's shape is dropped first, so it can be neither picked
-# nor remembered, nor be "the first".
+# set up there, else the first. discover() has already dropped any reply that is
+# not a server's.
 pick() {
   bound="\$(bound)"
-  replies=""
-  while IFS= read -r r; do
-    [ -n "\$r" ] || continue
-    if [ -n "\$(server_url "\$(field url "\$r")")" ] && server_id "\$(field serverId "\$r")"; then
-      replies="\$replies\$r"\$'\\n'
-    else
-      echo "[kiosk] ignored a discovery reply whose url or serverId is not a Stage Utility server's" >&2
-    fi
-  done < <(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')
-  replies="\${replies%\$'\\n'}"
+  replies="\$(printf '%s' "\$1" | awk '{ gsub(/\\}\\{"stageUtility"/, "}\\n{\\"stageUtility\\""); print }')"
   mine=""
   [ -n "\$bound" ] && mine="\$(printf '%s\\n' "\$replies" | grep -F "\\"serverId\\":\\"\$bound\\"" | head -n 1)"
   claimed="\$(printf '%s\\n' "\$replies" | grep '"claimed":true' | head -n 1)"
@@ -283,7 +291,7 @@ remember() {
   if [ "\$claimed" != "false" ]; then
     printf '%s' "\$srv" > "\$BOUND_FILE"
   elif [ "\$srv" = "\$(cat "\$BOUND_FILE" 2>/dev/null)" ] && rm -f "\$BOUND_FILE"; then
-    echo "[kiosk] server \$srv no longer has this screen set up; forgot it, so any server can set it up" >&2
+    say "[kiosk] server \$srv no longer has this screen set up; forgot it, so any server can set it up"
     return 1
   fi
 }
