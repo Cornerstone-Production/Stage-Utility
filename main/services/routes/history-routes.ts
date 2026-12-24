@@ -210,7 +210,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         if (!(err instanceof MergeStoppedPartWay)) throw err;
         // Which kinds of raw sample are where, beside the sentence: the page keeps this one up until dismissed.
         const { moved, inBoth, notMoved } = err;
-        json(res, { error: replyShown(err.message), code: MERGE_STOPPED_PART_WAY, moved, inBoth, notMoved }, 500);
+        json(res, { error: replyShown(err.message), code: MERGE_STOPPED_PART_WAY, moved, inBoth, notMoved, cause: replyShown(err.causeText) }, 500);
         return;
       }
       json(res, { ok: true, ...outcome });

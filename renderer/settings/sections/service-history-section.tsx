@@ -29,7 +29,8 @@ import { SplDetail, usePlot } from "./spl-history-section";
 import { usePlotPrefs, type PlotPrefs } from "./sound-plot";
 import { effectiveSoundMetric, peakOn, soundMetricOptions } from "./history-trends/sound-metric";
 import { useTrendsPrefs } from "./history-trends/use-trends-prefs";
-import { AllServicesLink, RecordingDot, RecordingPill, ServiceHeader, SERVICE_SECTIONS, markSoundUnavailable, overrunStats, serviceRowFigures } from "./history-service-header";
+import { AllServicesLink, RecordingDot, RecordingPill, ServiceHeader, SERVICE_SECTIONS, markSoundUnavailable, overrunStats, recordingName, serviceRowFigures } from "./history-service-header";
+import { mergeStoppedSentence } from "@main/services/merge-stopped-words";
 import { StatStrip, type StatFigure } from "./history-chart";
 import { HistorySessionChart } from "./baptisms/session-chart";
 import { sessionWindow, clipToSession, planLaneItems } from "./baptisms/session-lane";
@@ -54,6 +55,31 @@ import { formatDate } from "../../lib/clock-format";
 
 /** The `code` of a merge that stopped part-way (history-edit.ts); typed from it, so a rename there breaks this. */
 const MERGE_STOPPED_PART_WAY: typeof MergeStoppedPartWayCode = "merge-stopped-part-way";
+
+/** When a recording was planned to start, as the merge picker shows it beside its name. */
+function startsAt(tl: Pick<ServiceTimeline, "serviceTimeStartsAt" | "startedAt">): string {
+  return fmtTime(tl.serviceTimeStartsAt ?? tl.startedAt);
+}
+
+const isKindList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === "string");
+
+/**
+ * A merge stopped part-way, told with the names this page shows for the two
+ * recordings (the merge picker's, its time added when both have one name), in
+ * the server's own words (mergeStoppedSentence), then the reply's cause. The
+ * server's sentence, keys and all, when either recording is not in `list` or
+ * the reply is not one this page can read.
+ */
+export function mergeStoppedNotice(err: ApiError, list: readonly ServiceTimeline[] | null, from: string, into: string): string {
+  const body = err.body ?? {};
+  const [a, t] = [from, into].map((key) => list?.find((s) => s.serviceKey === key));
+  const { moved, inBoth, notMoved, cause } = body;
+  if (!a || !t || !isKindList(moved) || !isKindList(inBoth) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
+  let [aName, tName] = [recordingName(a), recordingName(t)];
+  if (aName === tName && startsAt(a) && startsAt(t)) [aName, tName] = [`${aName} · ${startsAt(a)}`, `${tName} · ${startsAt(t)}`];
+  const said = mergeStoppedSentence(aName, tName, { moved, inBoth, notMoved });
+  return said ? `${said} ${cause}` : errorMessage(err);
+}
 
 /** An instant's date, on the app's calendar: it sits beside fmtTime's reading of the same instant. */
 function fmtDate(iso: string): string {
@@ -1488,7 +1514,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // A merge stopped part-way says what had moved and what Merge again
         // does: kept up until dismissed, as it is read before acting.
         if ((e as ApiError).code === MERGE_STOPPED_PART_WAY) {
-          toast.error(`Merge failed: ${errorMessage(e)}`, { sticky: true });
+          toast.error(`Merge failed: ${mergeStoppedNotice(e as ApiError, list, source, tgt.serviceKey)}`, { sticky: true });
           logFailure("history", "merge services", e);
         } else reportEditFailure("history", "merge services", e, "Merge failed");
       }
@@ -1683,7 +1709,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   <SelectItem value="">Select a service…</SelectItem>
                   {mergeCandidates.map((s) => (
                     <SelectItem key={s.serviceKey} value={s.serviceKey}>
-                      {(s.planTitle ?? s.serviceKey)}{fmtTime(s.serviceTimeStartsAt ?? s.startedAt) ? ` · ${fmtTime(s.serviceTimeStartsAt ?? s.startedAt)}` : ""} · {s.items.length} items
+                      {recordingName(s)}{startsAt(s) ? ` · ${startsAt(s)}` : ""} · {s.items.length} items
                     </SelectItem>
                   ))}
                 </SelectContent>

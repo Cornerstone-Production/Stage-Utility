@@ -42,7 +42,8 @@ import {
 } from "./history-item-times.js";
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
-import { joinWithAnd, plural } from "./plural.js";
+import { plural } from "./plural.js";
+import { mergeStoppedSentence } from "./merge-stopped-words.js";
 import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
@@ -1571,42 +1572,27 @@ async function mergeArchives(sourceKey: string, targetKey: string): Promise<Arch
 /** The `code` the merge route answers a MergeStoppedPartWay with. */
 export const MERGE_STOPPED_PART_WAY = "merge-stopped-part-way";
 
-/** Each raw source as the operator knows it, for what a stopped merge says. */
-const RAW_SAMPLE_NAMES: ReadonlyMap<string, string> = new Map([
-  ["spl", "the sound levels"],
-  ["attendance", "the attendance counts"],
-  ["events", "the item timings"],
-  ["baptism", "the baptism timings"],
-]);
-
 /**
  * A merge that stopped after some of the source's raw rows had moved (500,
- * MERGE_STOPPED_PART_WAY): the sources moved, in both folders and not moved,
- * and its message, which is every sentence the operator is told about it.
- * A stop before anything moved is not one of these: it answers as the cause does.
+ * MERGE_STOPPED_PART_WAY): the kinds moved, in both folders and not moved,
+ * the cause as a reply may say it, and its message: mergeStoppedSentence
+ * with the two keys, then the cause. A stop before anything moved is not one
+ * of these: it answers as the cause does.
  */
 export class MergeStoppedPartWay extends Error {
   readonly moved: string[];
   readonly inBoth: string[];
   readonly notMoved: string[];
+  /** The failure itself, as replyMessage tells it: the page shows it after its own sentence. */
+  readonly causeText: string;
   constructor(sourceKey: string, targetKey: string, stop: MergeStoppedPartWayError) {
-    const [moved, inBoth, notMoved] = [stop.moved, stop.inBoth ? [stop.inBoth] : [], stop.notMoved];
-    const names = (bases: string[]) => joinWithAnd(bases.map((b) => RAW_SAMPLE_NAMES.get(b) ?? b));
-    const [from, into] = [`"${scrub(sourceKey)}"`, `"${scrub(targetKey)}"`];
-    const cause = replyMessage(stop.cause);
-    const parts =
-      inBoth.length === 0 && notMoved.length === 0
-        ? [`The merge of ${from} into ${into} stopped before it finished: everything recorded had moved to ${into}.`, "Press Merge again to finish it."]
-        : [
-            `The merge of ${from} into ${into} stopped part-way.`,
-            moved.length > 0 && `Moved to ${into}: ${names(moved)}.`,
-            inBoth.length > 0 && `In both: ${names(inBoth)}.`,
-            notMoved.length > 0 && `Not moved yet: ${names(notMoved)}.`,
-            inBoth.length > 0 ? `Pressing Merge again finishes it but counts some or all of ${names(inBoth)} twice.` : "Press Merge again to finish it.",
-          ];
-    super([...parts.filter(Boolean), cause].join(" "), { cause: stop });
+    const kinds = { moved: stop.moved, inBoth: stop.inBoth ? [stop.inBoth] : [], notMoved: stop.notMoved };
+    const causeText = replyMessage(stop.cause);
+    // mergeInto names only the sources it moves, so the sentence is never null here.
+    const said = mergeStoppedSentence(scrub(sourceKey), scrub(targetKey), kinds) ?? "The merge stopped part-way.";
+    super(`${said} ${causeText}`, { cause: stop });
     this.name = "MergeStoppedPartWay";
-    [this.moved, this.inBoth, this.notMoved] = [moved, inBoth, notMoved];
+    [this.moved, this.inBoth, this.notMoved, this.causeText] = [kinds.moved, kinds.inBoth, kinds.notMoved, causeText];
   }
 }
 
