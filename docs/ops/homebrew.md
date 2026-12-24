@@ -141,8 +141,8 @@ For the same reason a Homebrew install does not offer **Install** (apply the
 update, restart when told) under Settings → Advanced → Updates: an update restarts
 the server when it installs, so only **Manual** and **Install + restart** are
 there, and the page says so. A saved **Install** reads as **Install + restart**
-(logged once on `[updater]`, the saved file left as it is), and a request to set it
-is refused.
+(logged once on `[updater]`; the saved file keeps **Install** until the update
+schedule is next changed), and a request to set it is refused.
 
 Switching tracks swaps which formula is installed, because brew has no notion of
 a channel within one formula:
