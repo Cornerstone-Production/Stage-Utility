@@ -38,11 +38,4 @@ final class GlobalHotKey {
     }
     return status
   }
-
-  func unregister() {
-    if let hotKey { UnregisterEventHotKey(hotKey) }
-    if let handler { RemoveEventHandler(handler) }
-    hotKey = nil
-    handler = nil
-  }
 }

@@ -57,7 +57,6 @@ public final class DeckLinkOutputPort: CardSink, @unchecked Sendable {
 
   public enum State: Equatable {
     case closed
-    /// Playing out in this mode, in these frames.
     case running(mode: String, frames: Frames)
     /// The screen's mode cannot be played on this port. Not retried.
     case refused(String)
