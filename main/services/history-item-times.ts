@@ -302,12 +302,13 @@ export function logOwnRemovedByMerge(sourceKey: string, targetKey: string, remov
   );
 }
 
-/** Report the corrections a Rebuild from raw left out of the rebuilt record. */
+/** Report the corrections a Rebuild from raw left out of the rebuilt record:
+ *  one whose run the rows no longer produce, or one that no longer fits it. */
 export function logRemovedByRebuild(serviceKey: string, removed: readonly RemovedCorrection[], serviceDate: string): void {
   if (removed.length === 0) return;
   console.warn(
-    `[history] ${scrub(serviceKey)}: a rebuild from raw removed ${scrub(removed.length)} item time correction(s) that no longer fit ` +
-      `the rebuilt record (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); re-enter them in Edit times if they still apply.`,
+    `[history] ${scrub(serviceKey)}: a rebuild from raw removed ${scrub(removed.length)} item time correction(s) whose run is gone ` +
+      `or that no longer fit the rebuilt record (${scrub(describeRemoved(removed, serviceDate), REMOVED_LINE_MAX)}); re-enter them in Edit times if they still apply.`,
   );
 }
 

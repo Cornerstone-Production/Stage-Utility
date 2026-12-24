@@ -11,7 +11,7 @@ import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
 import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
-import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
+import { rebuildSplRecord, rebuildTimeline } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
 import { errorMessage } from "./errors.js";
@@ -764,17 +764,17 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
         // not read it, and an edit like that is named by its position.
         const stored = (tl.itemTimeEdits ?? []) as unknown[];
         const notCorrections = stored.flatMap((e, position) => (isRecord(e) ? [] : [notACorrection(position)]));
-        const next = rebuildTimelineRecord(
-          { ...tl, items: (tl.items as unknown[]).filter(isRecord) as unknown as ServiceTimeline["items"], itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] },
-          rows,
-        );
+        const readable = { ...tl, items: (tl.items as unknown[]).filter(isRecord) as unknown as ServiceTimeline["items"], itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] };
+        // A correction whose run the rows no longer produce is named with the rest, on one line.
+        const { record: next, orphaned } = rebuildTimeline(readable, rows);
         // The rebuilt runs can start later than the stored ones (a raw row is
         // stamped when the sound-level recorder saw the change), so a carried
         // correction is judged again on the record as it will be written.
         const { taken, refused } = correctionsTheRecordTakes(next, next.itemTimeEdits ?? []);
         if (taken.length) next.itemTimeEdits = taken;
         else delete next.itemTimeEdits;
-        const removed = removedCorrections([...notCorrections, ...refused], next.items);
+        // Titles from the stored runs too: an orphan's run is not in the rebuilt record.
+        const removed = removedCorrections([...notCorrections, ...orphaned, ...refused], [...next.items, ...readable.items]);
         outcome.timeline = { rebuilt: true, items: next.items.length, missing: false };
         pending.push({
           name: "timeline",

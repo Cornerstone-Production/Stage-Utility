@@ -7,6 +7,7 @@
 // nothing to rebuild from.
 
 import type {
+  ServiceItemTimeEdit,
   ServiceSplHistory,
   ServiceTimeline,
   ServiceTimelineItem,
@@ -200,6 +201,18 @@ export function titleSlug(title: string, run = 0): string {
  * the next rebuild. Pass the STORED record as `prior`.
  */
 export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]): ServiceTimeline {
+  const { record, orphaned } = rebuildTimeline(prior, rows);
+  logOrphanedItemTimeEdits(prior.serviceKey, "rebuild from raw", orphaned);
+  return record;
+}
+
+/**
+ * rebuildTimelineRecord without its log line: the rebuilt record and the
+ * corrections whose run the rows no longer produce, for a caller that names
+ * them itself (History's rebuild names them with their times, on one line with
+ * the rest it leaves out).
+ */
+export function rebuildTimeline(prior: ServiceTimeline, rows: EventRow[]): { record: ServiceTimeline; orphaned: ServiceItemTimeEdit[] } {
   const items: ServiceTimelineItem[] = [];
   /** Messages already warned about. */
   const warned = new Set<string>();
@@ -350,9 +363,8 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   // Corrections are keyed by (itemId, sequence) and the sequences were just
   // renumbered, so they are paired by RUN, the Nth-to-Nth rule `counted` uses.
   const carried = carryItemTimeEdits(prior, items);
-  logOrphanedItemTimeEdits(prior.serviceKey, "rebuild from raw", carried.orphaned);
   const out: ServiceTimeline = { ...prior, items };
   if (carried.edits.length) out.itemTimeEdits = carried.edits;
   else delete out.itemTimeEdits;
-  return out;
+  return { record: out, orphaned: carried.orphaned };
 }

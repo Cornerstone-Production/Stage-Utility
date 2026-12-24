@@ -509,7 +509,8 @@ of an item to the nth run, the same way it carries the recorder's own
 include/exclude observation, so a rebuild that finds items the stored record
 never had moves every correction along with the run it was made about rather
 than leaving it on whichever row inherited its number. A correction whose run the
-rebuild no longer produces at all is dropped, and the [history] log names it.
+rebuild no longer produces at all is left out, and named with its item and times
+on the rebuild's `[history]` line and in its reply, with the rest it left out.
 
 Rows written before the item id and planned length were archived carry only a
 title. Those are matched to the stored record by title; a title the record never

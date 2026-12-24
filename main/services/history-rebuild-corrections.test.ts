@@ -62,7 +62,7 @@ describe("Rebuild from raw and a correction set within seconds of go-live", () =
     assert.deepEqual(
       lines.filter((l) => l.includes("rebuild from raw removed")),
       [
-        `[history] ${KEY}: a rebuild from raw removed 1 item time correction(s) that no longer fit the rebuilt record ` +
+        `[history] ${KEY}: a rebuild from raw removed 1 item time correction(s) whose run is gone or that no longer fit the rebuilt record ` +
           `("Great Are You Lord" 912345670#0: end ${clockOf(Date.parse(at("09:13:03")))}); re-enter them in Edit times if they still apply.`,
       ],
       lines.join("\n"),
@@ -97,5 +97,41 @@ describe("Rebuild from raw and a record holding what is not an item or a correct
     assert.deepEqual(rec.itemTimeEdits?.map((e) => e.endedAt), [at("09:20:00")], "the real correction is carried");
     assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "(not a correction)#0", item: "(not a correction)" }], "the null one is named by its position");
     assert.ok(lines.some((l) => l.includes('"(not a correction)" (not a correction)#0: no times')), lines.join("\n"));
+  });
+});
+
+describe("Rebuild from raw and a correction whose run the raw rows no longer produce", () => {
+  it("names it with its item and times, in the reply and on the one line", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const key = "st1:plan-1:t-gone";
+    const dir = serviceDirPath(key, DATE);
+    await fs.mkdir(dir, { recursive: true });
+    // The rows hold the song once; the stored record had it twice, and the
+    // operator corrected the second run.
+    await fs.writeFile(
+      path.join(dir, "events.csv"),
+      ["at,source,kind,detail,itemId,plannedLengthSec,preService", `${at("09:13:00")},pco,item,Great Are You Lord,912345670,300,false`, `${at("09:30:00")},pco,item,Message,912345671,1800,false`, ""].join("\n"),
+      "utf8",
+    );
+    await serviceTimelineStore.upsert({
+      serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
+      serviceDate: DATE, serviceTimeId: "t-gone", serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
+      items: [
+        { itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 },
+        { itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("09:50:00"), actualDurationSec: 1200 },
+        { itemId: "912345670", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 300, startedAt: at("09:50:00"), endedAt: at("10:00:00"), actualDurationSec: 600 },
+      ],
+      itemTimeEdits: [{ itemId: "912345670", sequence: 2, startedAt: at("09:51:00"), endedAt: at("09:56:00"), editedAt: at("11:00:00") }],
+    });
+
+    const outcome = await rebuildServiceRecords(key);
+
+    assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined, "its run is gone, so it is not stored");
+    assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "912345670#2", item: "Great Are You Lord", startedAt: at("09:51:00"), endedAt: at("09:56:00") }]);
+    const said = lines.filter((l) => l.includes("912345670#2"));
+    assert.deepEqual(said, [
+      `[history] ${key}: a rebuild from raw removed 1 item time correction(s) whose run is gone or that no longer fit the rebuilt record ` +
+        `("Great Are You Lord" 912345670#2: start ${clockOf(Date.parse(at("09:51:00")))}, end ${clockOf(Date.parse(at("09:56:00")))}); re-enter them in Edit times if they still apply.`,
+    ], lines.join("\n"));
   });
 });
