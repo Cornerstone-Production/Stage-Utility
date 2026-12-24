@@ -809,9 +809,23 @@ export class Updater {
    * leave the previous release recorded, so its failure would be named as that
    * one and the schedule would hold the wrong release and retry this one. Returns
    * what it replaced, for launchRecorded.
+   *
+   * A scheduled run (`scheduled`, the release the schedule decided on) asks the hold
+   * again here, after the last await before its record and launch: what holds it may
+   * have arrived during any of them (the announcement, the dirty-tree check, the tag
+   * lookup, the probe of the record's folder). It applies only the release it decided
+   * on, only while that is still the one on offer, and only while nothing holds it.
    */
-  private async recordAttempt(tag: string | null, at: string): Promise<RecordedRun> {
+  private async recordAttempt(tag: string | null, at: string, scheduled: { tag: string | null } | null): Promise<RecordedRun> {
     await this.probeRecord();
+    if (scheduled) {
+      const status = this.getStatus();
+      const now = status.targetTag ?? null;
+      if (status.autoApplyBlocked || tag !== scheduled.tag || now !== tag) {
+        const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${now ?? "none"}`;
+        throw new Refused(scrub(`The scheduled update to ${scheduled.tag ?? "the newest commit"} was not applied: ${why}`, 600), 409);
+      }
+    }
     // A write that failed is tried again (the write is the only test of it); the rest
     // refuse before anything is written.
     const io = this.recordIoBlock();
@@ -932,20 +946,12 @@ export class Updater {
     }
     const tag = this.status.targetTag ?? null;
     const tagCommit = await this.tagCommitFor(tag);
-    // The schedule decided on a status read before the awaits since (its announcement,
-    // the dirty-tree check, the tag lookup): asked again here, after the last of them, it
-    // applies only the release it decided on, and only while nothing holds it. The hold is
-    // worked out for the release on offer now, so that must still be the one applied.
-    const status = this.getStatus();
-    const now = status.targetTag ?? null;
-    if (opts.scheduled && (status.autoApplyBlocked || tag !== opts.scheduled.tag || now !== tag)) {
-      const why = status.autoApplyBlocked ? autoApplyWaitSentence(status.autoApplyBlocked) : `the release on offer changed to ${now ?? "none"}`;
-      throw new Refused(scrub(`The scheduled update to ${opts.scheduled.tag ?? "the newest commit"} was not applied: ${why}`, 600), 409);
-    }
-    // The schedule never gets here with a release that failed (Updater.autoApplyRefusal), so this is the operator's Try again.
-    const failed = status.failedUpdate;
+    // The schedule decided on a status read before the awaits since: recordAttempt asks
+    // it again after the last of them. Never a release that failed, so this is the
+    // operator's Try again.
+    const failed = opts.scheduled ? undefined : this.getStatus().failedUpdate;
     if (tag && failed?.tag === tag) logUpdateEvent(`trying ${tag} again by hand; it failed at ${clockWithDayOf(Date.parse(failed.failedAt))}`);
-    const previous = await this.recordAttempt(tag, new Date().toISOString());
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), opts.scheduled ?? null);
     // Never a step down: only an operator's track switch may install an older release.
     const started = await this.launchRecorded(previous, () => this.launch(branch, false, opts.deferRestart === true, tag, tagCommit, null));
     // Queued in the notices store at once, so a take-back the run's result causes lands after it.
@@ -1046,7 +1052,7 @@ export class Updater {
     // the one installed (beta to stable). This run, and only this run, may install
     // it; its signed manifest must still verify (scripts/update-gate.ts).
     const tagCommit = await this.tagCommitFor(tag);
-    const previous = await this.recordAttempt(tag, new Date().toISOString());
+    const previous = await this.recordAttempt(tag, new Date().toISOString(), null);
     return this.launchRecorded(previous, () => this.launch(branch, true, false, tag, tagCommit, tag));
   }
 

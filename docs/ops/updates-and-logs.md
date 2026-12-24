@@ -422,10 +422,12 @@ line, above).
 | A failed result names no release (its record was deleted) | `Automatic updates wait: the last update's result names no release. The next update you start here resumes them.` | The next update started here |
 | Whether the last build finished (`git rev-parse HEAD`, or `build/.built-rev` unreadable; on a packaged install, its `VERSION` file) | `Automatic updates wait: whether the last build finished cannot be read. They resume once it can; an update you start here writes that record again when its install and build finish.` | A check that can read it |
 
-The schedule decides on the status its hourly check read, then announces the release
-and looks at the checkout before it starts. A scheduled run asks the hold again after
-the last of those steps, and is not applied if anything now holds it or the release on
-offer changed: `[updater] The scheduled update to v1.32.0 was not applied: <sentence>`.
+The schedule decides on the status its hourly check read, then announces the release,
+looks at the checkout and checks that the data folder takes the update record before it
+starts. A scheduled run asks the hold again after the last of those steps, just before
+it records the run and starts it, and is not applied if anything now holds it or the
+release on offer changed: `[updater] The scheduled update to v1.32.0 was not applied:
+<sentence>`.
 A record of past updates that is missing while a copy of it set aside as corrupt lies
 beside it is no fresh install (the copy was set aside and its "lost" mark could not be
 written, a full disk say): the schedule waits until an update started here records a

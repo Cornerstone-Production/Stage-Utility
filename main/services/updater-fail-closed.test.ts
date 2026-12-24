@@ -369,6 +369,40 @@ describe("a scheduled apply asks the hold again", () => {
     await settle(u);
   });
 
+  // The control for the rows around it: nothing arrives, and the scheduled run applies.
+  it("an undisturbed scheduled run applies", async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const u = boot();
+    await u.checkForUpdate();
+    await u.applyUpdate({ scheduled: { tag: NEW } });
+    assert.equal(w.spawns, 1, "the scheduled run did not start");
+    await settle(u);
+  });
+
+  // The last await before the record and the launch is the probe of the record's folder
+  // (recordAttempt). A hold that arrives during it stops the scheduled run too.
+  it("a hold that arrives while the record's folder is probed stops the scheduled run", async (t: TestContext) => {
+    captureConsole(t, "log", "warn", "error");
+    const u = boot();
+    assert.equal((await u.checkForUpdate()).autoApplyBlocked, undefined, "held before the hold appeared");
+    const access = fs.promises.access.bind(fs.promises);
+    let arrived = false;
+    t.mock.method(fs.promises, "access", async (...args: Parameters<typeof fs.promises.access>) => {
+      if (!arrived) {
+        arrived = true;
+        await updateNoticesStore.update((c) => ({ ...c, lastAttempt: { tag: NEW, at: new Date().toISOString(), from: OLD, dismissed: false }, attempted: [NEW], lastRunAt: new Date().toISOString() }));
+      }
+      return access(...args);
+    });
+    await assert.rejects(() => u.applyUpdate({ scheduled: { tag: NEW } }), /^Refused: The scheduled update to v1\.10\.0-beta\.31 was not applied: Automatic updates will not apply v1\.10\.0-beta\.31 again/);
+    assert.ok(arrived, "the probe was not reached");
+    assert.equal(w.spawns, 0, "the scheduled run went ahead on a release held during the probe");
+    t.mock.restoreAll();
+    await u.applyUpdate();
+    assert.equal(w.spawns, 1, "the operator's own Try again was stopped too");
+    await settle(u);
+  });
+
   // The hold is worked out for the release on offer when it is asked. A check that moves
   // the offer on to a newer release during the awaits must not let the scheduled run
   // apply the older one, held by then, on the strength of the newer one's answer.
