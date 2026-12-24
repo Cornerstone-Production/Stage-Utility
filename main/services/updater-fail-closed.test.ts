@@ -17,14 +17,14 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
-import { spawn as realSpawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn as realSpawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { until } from "./fixtures/within.js";
-import { killIfStillOurs, ownProcess } from "./fixtures/own-process.js";
+import { killIfStillOurs, ownProcess, pidOrThrow } from "./fixtures/own-process.js";
 
 const TMP = tempDataDir("stage-fail-closed-", { home: true });
 const ROOT = path.join(TMP, "app");
@@ -491,6 +491,16 @@ const pkgReleases = (tags: string[]) =>
     return { tag_name: tag, name: tag, draft: false, published_at: `2026-08-${String(20 - i).padStart(2, "0")}T00:00:00Z`, body: "## Fixed\n\n- **x** — a fix", assets: a ? [{ name: a }] : [] };
   }));
 
+/** End a hanging stub this row started, once it has exec'd `sleep`: its identity is
+ *  taken after the exec, since one read before it would never match after. */
+async function endStub(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const pid = pidOrThrow(child.pid as number);
+  const command = () => { try { return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }); } catch { return ""; } };
+  await until(() => child.exitCode !== null || child.signalCode !== null || /\bsleep 30\b/.test(command()), "the stub to exec sleep", 5000);
+  killIfStillOurs(ownProcess(pid));
+}
+
 /** A packaged server running `version`: a restart is a new one. */
 function bootPackaged(version = OLD) {
   return new Updater({
@@ -539,7 +549,7 @@ async function powerCut(): Promise<Box> {
   await u.applyUpdate();
   const { child, exited } = pw.children[pw.children.length - 1];
   assert.equal(u.getStatus().failedUpdate, undefined, "a run still under way was shown as failed");
-  killIfStillOurs(ownProcess(child.pid as number));
+  await endStub(child);
   await exited;
   pw.outcome = "fail";
   await restart();
@@ -600,7 +610,7 @@ for (const kind of ["homebrew", "tarball"] as const) {
     });
     afterEach(async () => {
       // Every stub this row started ends before anything else is touched.
-      for (const { child } of pw.children) if (child.exitCode === null && child.signalCode === null && child.pid) killIfStillOurs(ownProcess(child.pid));
+      for (const { child } of pw.children) await endStub(child);
       await Promise.all(pw.children.map((c) => c.exited));
       await updateNoticesStore.update((c) => c);
       process.env.STAGE_UTILITY_INSTALL_KIND = "git";
