@@ -61,11 +61,13 @@ describe("reading a hand-edited file", () => {
 
   test("names the rule each left-out entry broke, in the words a save would have refused it with", () => {
     const line = warned.find((l) => l.startsWith("[messages] messaging.json")) ?? "";
-    assert.match(line, /group green ROOM: two groups are named "green ROOM" \(names are not case-sensitive\)/);
-    assert.match(line, /group Bo\\noth: a group id is not one this app issued/);
-    assert.match(line, /group Everyone: "Everyone" is built in/);
+    // Each named by its place, id and name (whichEntry), never by what it holds.
+    assert.match(line, /group 2 \(id "g-0b0b0b0b", "green ROOM"\): two groups are named "green ROOM" \(names are not case-sensitive\)/);
+    assert.match(line, /group 3 \(id "not-an-id", "Bo\\noth"\): a group id is not one this app issued/);
+    assert.match(line, /group \d+ \(id "[^"]+", "Everyone"\): "Everyone" is built in/);
     assert.match(line, /a group name is at most 40 characters \(this one is 41\)/);
-    assert.match(line, /quick message : a quick message cannot be empty/);
+    // An entry is named by its place, never shown: what it holds may be anything.
+    assert.match(line, /a quick message: entry \d+: a quick message cannot be empty/);
     assert.match(line, /a quick message is at most 280 characters \(this one is 281\)/);
     assert.match(line, /a quick message must be text/);
   });
@@ -74,8 +76,20 @@ describe("reading a hand-edited file", () => {
     const lines = warned.filter((l) => l.startsWith("[messages] messaging.json"));
     assert.equal(lines.length, 1, `expected one line, got ${JSON.stringify(warned)}`);
     assert.match(lines[0], /left out 7 entries/);
-    assert.match(lines[0], /group green ROOM/);
-    assert.ok(lines[0].includes("group Bo\\noth"), `the newline in a name was not escaped: ${lines[0]}`);
+    assert.match(lines[0], /"green ROOM"/);
+    assert.ok(lines[0].includes('"Bo\\noth"'), `the newline in a name was not escaped: ${lines[0]}`);
     assert.ok(!lines[0].includes("\n"), "a newline in a stored name forged a log line");
+  });
+});
+
+// Last, as it reads a second file over the first.
+describe("the same bad entry twice", () => {
+  test("is named by each one's own place, not the first one's", async () => {
+    fs.writeFileSync(path.join(DATA, "messaging.json"), JSON.stringify({ quickMessages: ["", "Walk now", ""] }));
+    const lines = await captureConsoleDuringAsync(["warn"], async () => {
+      await messagingStore.reload();
+    });
+    const line = lines.find((l) => l.startsWith("[messages] messaging.json")) ?? "";
+    assert.match(line, /a quick message: entry 1: a quick message cannot be empty, a quick message: entry 3: a quick message cannot be empty/);
   });
 });

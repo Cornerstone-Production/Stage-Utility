@@ -44,6 +44,15 @@ const VALUES: [string, string][] = [
   ["null", "null"],
 ];
 
+/** Entries inside a file of the kind its store keeps, each booted only for the
+ *  files of that kind: an empty entry and one with nothing but an id and a name
+ *  (an OSC, RossTalk or wireless entry like that stopped every start, reading
+ *  `config` off it), and an empty or null value in an object. Sorted, one per line. */
+const ENTRY_VALUES: [string, string][] = [
+  ["a list of an empty entry and a bare one", "[{}, {\"id\": \"a\", \"name\": \"A\", \"enabled\": true}]"],
+  ["an object of an empty entry and a null one", "{\"a\": {}, \"b\": null}"],
+];
+
 /** Every file a store keeps, by the registry: a DataStore's file, and a keyed
  *  store's old single file (its per-service files are in INNER below). */
 const FILES = allStores()
@@ -106,14 +115,21 @@ const movesAside = (c: Case) => registered.get(c.file)?.kind === "file" && !keep
 const REWRITTEN = [
   "attendance-history.json holding an object it does not expect",
   "bar-config.json holding an object it does not expect",
+  "bar-config.json holding an object of an empty entry and a null one",
   "history-repairs.json holding an object it does not expect",
+  "history-repairs.json holding an object of an empty entry and a null one",
   "messages.json holding an object it does not expect",
+  "messages.json holding an object of an empty entry and a null one",
   "service-timeline.json holding an object it does not expect",
   "settings.json holding an object it does not expect",
+  "settings.json holding an object of an empty entry and a null one",
   "slots.json holding a list",
+  "slots.json holding a list of an empty entry and a bare one",
   "slots.json holding an object it does not expect",
+  "slots.json holding an object of an empty entry and a null one",
   "spl-history.json holding an object it does not expect",
   "views.json holding a list",
+  "views.json holding a list of an empty entry and a bare one",
 ];
 
 /** An empty dir after one start: a settled install, for INNER to copy. */
@@ -219,11 +235,19 @@ type Json = Record<string, any>;
 const customView = (objects: unknown[]) => ({ id: "pad", name: "Pad", kind: "custom", surface: "display", createdAt: "", layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects } });
 const INNER: [string, string, (j: Json) => unknown, number][] = [
   ["a sidebar that breaks its rules", "sidebar-config.json", () => ({ hidden: 5 }), 1],
+  ["a followed team that is null or empty", "scores-favourites.json", (j) => ({ ...j, favourites: [null, {}] }), 0],
+  ["a host name accepted or dismissed that is null or empty", "host-names.json", (j) => ({ ...j, accepted: [null, {}], dismissed: [null, {}] }), 0],
+  ["a message group that is null or empty", "messaging.json", (j) => ({ ...j, groups: [null, {}] }), 0],
+  ["a patch sheet that is null or empty", "patch.json", (j) => ({ ...j, sheets: [null, {}] }), 0],
   ["a per-service arrival record that is null", "attendance-history/100-200-0900.json", () => null, 0],
+  ["a screen that is null or empty", "settings.json", (j) => ({ ...j, outputs: [...(j.outputs ?? []), null, {}] }), 0],
   ["a per-service timeline that is null", "service-timeline/100-200-0900.json", () => null, 0],
   ["a slot list that is not a list", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": "x" }, b2: 5 }, overrides: { "display-1": { "200": 7 } } }), 0],
   ["a slot that is null, with a service type selected", "slots.json", (j) => ({ ...j, defaults: { ...j.defaults, "display-1": { "100": [null] } } }), 0],
   ["a view's layout object that is null", "views.json", (j) => [...(j as unknown as unknown[]), customView([null])], 0],
+  ["a stage plot venue, plot or background that is null or empty", "stageplots.json", (j) => ({ ...j, venues: [null, {}], plots: [null, {}], backgrounds: [null, {}] }), 0],
+  ["a video feed that is null or empty", "video-feeds.json", (j) => ({ ...j, feeds: [null, {}] }), 0],
+  ["a video feed whose player or address the page cannot build", "video-feeds.json", (j) => ({ ...j, feeds: [{ id: "e", name: "E", source: { kind: "embed" } }, { id: "r", name: "R", source: { kind: "embed", player: "resi", ref: "not an address" } }, { id: "x", name: "X", source: { kind: "external" } }] }), 0],
   ["a view's layout object with a null config", "views.json", (j) => [...(j as unknown as unknown[]), customView([{ id: "o", x: 0, y: 0, w: 1, h: 1, z: 0, config: null }])], 0],
 ];
 
@@ -249,6 +273,197 @@ describe("a shape inside a file that once stopped every start", { timeout: 300_0
   }
 });
 
+/**
+ * The screens and the views are rebuilt from the legacy displays on a first run,
+ * which writes both files whole. A list whose every entry is kept aside reads as
+ * empty, and must not be taken for a first run: the views (or the screens) the
+ * operator made would be replaced by the default Display 1. Each case boots a
+ * settled install holding the operator's three views and screens, with one of
+ * the two lists all unreadable.
+ */
+describe("a list all of whose entries are kept aside is not a first run", { timeout: 300_000 }, () => {
+  // Each view's layout holds an object each once-only pass would change: a legacy
+  // #191919 card (card grounds) and an 8% hairline (the card border).
+  const LAYOUT = {
+    version: 1,
+    canvas: { width: 1920, height: 1080 },
+    objects: [
+      { id: "card", x: 0, y: 0, w: 0.5, h: 0.5, z: 1, config: { type: "text" }, style: { background: "#191919", borderColor: "rgba(255,255,255,0.10)" } },
+      { id: "line", x: 0.5, y: 0, w: 0.5, h: 0.5, z: 1, config: { type: "text" }, style: { borderColor: "rgba(255,255,255,0.08)" } },
+    ],
+  };
+  const VIEWS = ["Left", "Centre", "Right"].map((name, i) => ({ id: `v${i + 1}`, name, kind: "custom", surface: "display", createdAt: "", layout: LAYOUT }));
+  const SCREENS = VIEWS.map((v, i) => ({ id: `${i + 1}`, name: v.name, viewId: v.id }));
+  const CASES: [string, unknown[], unknown[]][] = [
+    ["screens with no id", VIEWS, SCREENS.map(({ id: _id, ...s }) => s)],
+    ["views with no id", VIEWS.map(({ id: _id, ...v }) => v), SCREENS],
+  ];
+  for (const [what, views, outputs] of CASES) {
+    it(`every one of the ${what}: the operator's views and screens are left as they are`, { timeout: 300_000 }, async () => {
+      const from = await settledInstall();
+      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
+      dirs.push(dir);
+      for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
+      const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
+      writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ ...settings, outputs }, null, 2));
+      writeFileSync(path.join(dir, "views.json"), JSON.stringify(views, null, 2));
+      const booted = await bootServer(dir, 120_000);
+      assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
+      // Other start-up passes may add a view (Home): every one of these stays as it was.
+      const after = (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as unknown[]).map((v) => JSON.stringify(v));
+      for (const v of views) assert.ok(after.includes(JSON.stringify(v)), `views.json lost or changed ${JSON.stringify(v)}:\n${after.join("\n")}`);
+      assert.ok(!after.some((v) => v.includes('"Display 1"')), "the first-run Display 1 was written");
+      assert.deepEqual((JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json).outputs, outputs, "the screens were rewritten");
+      assert.ok(!booted.output.includes("legacy display(s)"), "the first-run migration ran");
+    });
+  }
+
+  /**
+   * Start-up never replaces screens or views it did not create. Every pair of a
+   * views.json state and a settings.json state, booted twice: a file set aside as
+   * corrupt on the first boot is missing on the second, which is where the
+   * screens used to be replaced. Sorted, one per line.
+   */
+  const SCREENS_HELD = VIEWS.slice(0, 2).map((v, i) => ({ id: `${i + 1}`, name: v.name, viewId: v.id }));
+  const KEPT_VIEW = { name: "No id", kind: "custom" };
+  const VIEWS_FILE: [string, string | null][] = [
+    ["corrupt", "[{ not json"],
+    ["empty, 0 bytes", ""],
+    ["holding no views, []", "[]"],
+    ["holding only a view kept aside", JSON.stringify([KEPT_VIEW])],
+    ["holding the operator's views", JSON.stringify(VIEWS)],
+    ["missing", null],
+  ];
+  const SETTINGS_FILE: [string, (settled: Json) => string | null][] = [
+    ["corrupt", () => "{ not json"],
+    ["from before views (displays only)", () => JSON.stringify({ displays: [{ id: "display-1", name: "Lobby", kind: "slots" }, { id: "display-2", name: "Stage", kind: "slots" }] })],
+    ["holding no outputs key", ({ outputs: _o, ...rest }) => JSON.stringify(rest)],
+    ["holding outputs: []", (j) => JSON.stringify({ ...j, outputs: [] })],
+    ["holding screens", (j) => JSON.stringify({ ...j, outputs: SCREENS_HELD })],
+    ["missing", () => null],
+  ];
+  for (const [views, viewsFile] of VIEWS_FILE) {
+    for (const [settingsWhat, settingsFile] of SETTINGS_FILE) {
+      it(`views.json ${views}, settings.json ${settingsWhat}: two starts replace nothing they did not create`, { timeout: 300_000 }, async () => {
+        const from = await settledInstall();
+        const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-pairs-"));
+        dirs.push(dir);
+        for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
+        const settled = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
+        const write = (file: string, body: string | null) => (body === null ? rmSync(path.join(dir, file), { force: true }) : writeFileSync(path.join(dir, file), body));
+        // The operator's views beside the Home a settled install has, so no pass has a reason to write.
+        const home = (JSON.parse(readFileSync(path.join(from, "views.json"), "utf8")) as Json[]).filter((x) => x.id === "home");
+        write("views.json", viewsFile === JSON.stringify(VIEWS) ? JSON.stringify([...VIEWS, ...home], null, 2) : viewsFile);
+        const viewsBytes = existsSync(path.join(dir, "views.json")) ? readFileSync(path.join(dir, "views.json"), "utf8") : null;
+        write("settings.json", settingsFile(settled));
+        const viewsNow = () => (existsSync(path.join(dir, "views.json")) ? (JSON.parse(readFileSync(path.join(dir, "views.json"), "utf8")) as Json[]) : null);
+        const outputsNow = () => {
+          try {
+            return (JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json).outputs as unknown;
+          } catch {
+            return "unreadable";
+          }
+        };
+        const copyHolds = (file: string, bytes: string) => copiesOf(dir, file).some((c) => c.includes(".corrupt-") && readFileSync(path.join(dir, c), "utf8") === bytes);
+        for (const boot of [1, 2]) {
+          const booted = await bootServer(dir, 120_000);
+          const at = `after start ${boot}`;
+          assert.equal(booted.ended, "listening", `${at}: did not start:\n${booted.output.slice(-3000)}`);
+          const v = viewsNow();
+          // A pre-views settings.json beside them is an old install whose once-only passes are
+          // owed: they restyle the views, so the views are checked by id and name there.
+          const owed = settingsWhat.startsWith("from before views");
+          if (viewsFile === JSON.stringify(VIEWS)) for (const view of VIEWS) assert.ok(v?.some((x) => (owed ? x.id === view.id && x.name === view.name : JSON.stringify(x) === JSON.stringify(view))), `${at}: views.json lost or changed ${view.name}: ${JSON.stringify(v)}`);
+          // Byte for byte where the operator's views existed, settings.json lost or not.
+          if (viewsFile === JSON.stringify(VIEWS) && !owed) {
+            assert.equal(readFileSync(path.join(dir, "views.json"), "utf8"), viewsBytes, `${at}: views.json was rewritten`);
+          }
+          if (viewsFile === JSON.stringify([KEPT_VIEW])) assert.ok(v?.some((x) => JSON.stringify(x) === JSON.stringify(KEPT_VIEW)), `${at}: the kept view is gone: ${JSON.stringify(v)}`);
+          if (settingsWhat === "holding screens") assert.deepEqual(outputsNow(), SCREENS_HELD, `${at}: the screens were replaced`);
+          if (settingsWhat === "corrupt") assert.ok(copyHolds("settings.json", "{ not json"), `${at}: no copy holds the corrupt settings.json`);
+          if (viewsFile === "[{ not json" || viewsFile === "") {
+            assert.ok(copyHolds("views.json", viewsFile), `${at}: no copy holds the corrupt views.json`);
+            // The first start skips (the copy is the operator's to recover), and says so.
+            if (boot === 1) {
+              assert.ok(!v?.some((x) => x.name === "Display 1"), `${at}: a first run wrote Display 1 beside a views.json set aside as corrupt`);
+              assert.ok(booted.output.includes("[stage-controller] views.json was set aside as corrupt; start-up migrations of views and screens skipped"), `${at}: the skip was not said`);
+            }
+          }
+        }
+        // A true first run (nothing stored on either side) still sets up.
+        const fresh = viewsFile === null || viewsFile === "[]" || viewsFile === "" || viewsFile === "[{ not json";
+        if (fresh && settingsWhat !== "holding screens") {
+          const names = (viewsNow() ?? []).map((x) => x.name);
+          assert.ok(settingsWhat.startsWith("from before views") ? names.includes("Lobby") && names.includes("Stage") : names.includes("Display 1"), `a first run did not set up: ${JSON.stringify(names)}`);
+        }
+      });
+    }
+  }
+});
+
+/**
+ * An entry its store cannot use, beside one it can, in a list read at boot. Each
+ * stopped every start (an OSC target, wireless connection or RossTalk target
+ * with no config), or was dropped by the next save (a null rule, a colour that
+ * is not text). The server must start with the good entry in use and the bad one
+ * not, name the bad one once on its store's line, and write it back where it
+ * was when the good one is edited through the API. Sorted, one per line: [what,
+ * file, entries, the list route and its ids, the edit, what the file holds
+ * after it].
+ */
+const G = "11111111-1111-4111-8111-111111111111";
+const B = "22222222-2222-4222-8222-222222222222";
+const RULE = { id: "r1", name: "Good", enabled: false, trigger: { id: "pco.item-change", params: {} }, action: { id: "companion.press", params: {} }, conditions: [], cooldownSec: 0, oncePerService: false };
+type Edit = { method: string; path: string; body: unknown };
+const KEPT_AT_BOOT: [string, string, unknown[], [string, (j: any) => string[]], Edit, (entries: any[]) => unknown[]][] = [
+  ["a RossTalk target with no config", "rosstalk-targets.json",
+    [{ id: G, name: "Good", enabled: false, config: { host: "192.0.2.10" } }, { id: B, name: "NoConfig", enabled: true }],
+    ["/api/rosstalk/targets", (j) => j.targets.map((t: Json) => t.id)], { method: "PATCH", path: `/api/rosstalk/targets/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["a colour that is not text", "saved-colors.json",
+    ["#112233", 42],
+    ["/api/state", (j) => j.savedColors], { method: "POST", path: "/api/saved-colors", body: { color: "#445566", keep: true } },
+    ([g, b]) => ["#445566", b, g]],
+  ["a rule that is null", "automation-rules.json",
+    [RULE, null],
+    ["/api/automation/rules", (j) => (j.rules ?? j).filter((r: Json) => !String(r.id).startsWith("builtin")).map((r: Json) => r.id)], { method: "PATCH", path: "/api/automation/rules/r1", body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["a wireless connection with no config", "wireless-connections.json",
+    [{ id: G, name: "Good", providerId: "none", enabled: false, config: { host: "192.0.2.10" } }, { id: B, name: "NoConfig", providerId: "none", enabled: false }],
+    ["/api/wireless/connections", (j) => j.map((c: Json) => c.id)], { method: "PATCH", path: `/api/wireless/connections/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+  ["an OSC target with no config", "osc-targets.json",
+    [{ id: G, name: "Good", enabled: false, offMeansOff: true, config: { host: "192.0.2.10", port: 53000 } }, { id: B, name: "NoConfig", enabled: false, offMeansOff: true }],
+    ["/api/osc/targets", (j) => j.map((t: Json) => t.id)], { method: "PATCH", path: `/api/osc/targets/${G}`, body: { name: "Renamed" } },
+    ([g, b]) => [{ ...g, name: "Renamed" }, b]],
+];
+
+describe("an entry its store cannot use, beside one it can, at boot", { timeout: 300_000 }, () => {
+  for (const [what, file, entries, [route, ids], edit, after] of KEPT_AT_BOOT) {
+    it(`${what} (${file}): starts, serves the good one only, names the bad one once, and a save keeps it in place`, { timeout: 300_000 }, async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-kept-"));
+      dirs.push(dir);
+      writeFileSync(path.join(dir, file), JSON.stringify(entries, null, 2));
+      let served: string[] = [];
+      let edited = 0;
+      const booted = await bootServer(dir, 120_000, undefined, { whileUp: async (port) => {
+        served = ids(await (await fetch(`http://127.0.0.1:${port}${route}`)).json());
+        const r = await fetch(`http://127.0.0.1:${port}${edit.path}`, { method: edit.method, headers: { "content-type": "application/json" }, body: JSON.stringify(edit.body) });
+        edited = r.status;
+        assert.ok(r.ok, `${edit.method} ${edit.path} answered ${r.status}: ${await r.text()}`);
+      } });
+      assert.equal(booted.ended, "listening", `did not start:\n${booted.output.slice(-3000)}`);
+      const good = entries[0] as Json | string;
+      assert.deepEqual(served, [typeof good === "string" ? good : good.id], `${route} served the wrong entries`);
+      assert.ok(edited >= 200 && edited < 300);
+      const lines = booted.output.split("\n").filter((l) => l.includes(`${file}: skipped 1 entry(s) no reader can use`));
+      assert.equal(lines.length, 1, `the skip was not said exactly once:\n${booted.output.slice(-3000)}`);
+      assert.match(lines[0]!, /entry 2/);
+      assert.deepEqual(JSON.parse(readFileSync(path.join(dir, file), "utf8")), after(entries), "the save did not write the bad entry back where it was");
+    });
+  }
+});
+
 describe("every store file, holding a shape no reader expects, at boot", { timeout: 900_000 }, () => {
   it("the registry is read: this is not an empty table", () => {
     // Floor only: the registry test owns the exact list of stores.
@@ -259,7 +474,10 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
   // Its own limit: the runner's per-test default (two minutes) is shorter than
   // this table takes under a full suite's load.
   it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
-    const cases: Case[] = FILES.flatMap((file) => VALUES.map(([what, json]) => ({ file, what, json })));
+    const cases: Case[] = FILES.flatMap((file) => [
+      ...VALUES.map(([what, json]) => ({ file, what, json })),
+      ...ENTRY_VALUES.filter(([, json]) => keeps(file, json)).map(([what, json]) => ({ file, what, json })),
+    ]);
     const outcomes = await pool(cases, 2, (c) => run(c));
     const failures: string[] = [];
     const rewritten: string[] = [];

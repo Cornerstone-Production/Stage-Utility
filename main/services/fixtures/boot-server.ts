@@ -26,7 +26,7 @@ export interface Booted {
  *  process ended, or `timeoutMs` passed). With `settled`, it is stopped only
  *  once `settled(output)` is true as well, for up to SETTLE_MS more: a store
  *  read after the server listens says so after /api/state answers. */
-export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (output: string) => boolean): Promise<Booted> {
+export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (output: string) => boolean, opts: BootOptions = {}): Promise<Booted> {
   // A free port is free when asked, not when the server binds it: under a full
   // suite another boot can take it in between. Only that is tried again; any
   // other way a start ends is the test's answer. An attempt that lost its port
@@ -35,18 +35,33 @@ export async function bootServer(dir: string, timeoutMs = 60_000, settled?: (out
   // the output is carried into the next attempt, not dropped.
   let earlier = "";
   for (let attempt = 1; ; attempt++) {
-    const booted = await bootOnce(dir, timeoutMs, settled, earlier);
+    const booted = await bootOnce(dir, timeoutMs, settled, earlier, opts);
     if (attempt === 3 || booted.ended === "listening" || !booted.output.slice(earlier.length).includes("EADDRINUSE")) return booted;
     earlier = booted.output;
   }
 }
 
+export interface BootOptions {
+  /** Run against the listening server's port before the stop (an edit through
+   *  the API); its throw is the boot's, after the stop. */
+  whileUp?: (port: number) => Promise<void>;
+  /** A module loaded before server.ts (`--import`), to put a fault into one
+   *  part of the real start. */
+  preload?: string;
+}
+
 const SETTLE_MS = 15_000;
 const QUIET_MS = 1_000;
 
-async function bootOnce(dir: string, timeoutMs: number, settled: ((output: string) => boolean) | undefined, earlier: string): Promise<Booted> {
+async function bootOnce(
+  dir: string,
+  timeoutMs: number,
+  settled: ((output: string) => boolean) | undefined,
+  earlier: string,
+  { whileUp, preload }: BootOptions,
+): Promise<Booted> {
   const port = await tcpPort();
-  const child = spawn(process.execPath, ["--import", "tsx", path.join(ROOT, "server.ts")], {
+  const child = spawn(process.execPath, ["--import", "tsx", ...(preload ? ["--import", preload] : []), path.join(ROOT, "server.ts")], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -101,8 +116,11 @@ async function bootOnce(dir: string, timeoutMs: number, settled: ((output: strin
       } else await pause(50);
     }
   }
+  let failed: { err: unknown } | null = null;
+  if (ended === "listening" && whileUp) await whileUp(port).catch((err: unknown) => (failed = { err }));
   child.kill("SIGKILL");
   await closed;
+  if (failed) throw (failed as { err: unknown }).err;
   return { ended, stateStatus, output };
 }
 
