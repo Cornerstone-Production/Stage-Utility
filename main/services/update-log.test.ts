@@ -108,8 +108,8 @@ describe("the replay of a run whose log was cut", () => {
 // the window's first line is the run's cut first line, with no header before it to say
 // so: the first line of the window is always read as possibly cut.
 describe("the replay window's first line", () => {
-  const SECRET = "S3CRET-pw0rd";
-  const URL = `https://er:${SECRET}@example.com/o/r.git/': The requested URL returned error: 403`;
+  const FAKE = "FAKE_PW_S3C";
+  const URL = `https://er:${FAKE}@example.com/o/r.git/': The requested URL returned error: 403`;
   for (const tailLines of [149, 150, 151]) {
     for (const offset of [9, 12, 16]) {
       test(`a run of ${tailLines} lines whose cut first line starts ${offset} characters into a URL leaks no piece of the secret`, () => {
@@ -119,8 +119,8 @@ describe("the replay window's first line", () => {
         const before = getLogLines().length;
         initUpdateLog();
         const replayed = getLogLines().slice(before).map((l) => l.msg);
-        for (let k = 0; k + 3 <= SECRET.length; k++) {
-          const piece = SECRET.slice(k, k + 3);
+        for (let k = 0; k + 3 <= FAKE.length; k++) {
+          const piece = FAKE.slice(k, k + 3);
           assert.ok(!replayed.some((m) => m.includes(piece)), `${piece} replayed: ${JSON.stringify(replayed.filter((m) => m.includes(piece)))}`);
         }
       });
