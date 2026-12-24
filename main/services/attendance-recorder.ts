@@ -209,6 +209,27 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
     return { serviceKey: c.serviceKey, endedAt: c.endedAt, until: new Date(Date.parse(c.endedAt) + this.postMs).toISOString() };
   }
 
+  /**
+   * Take back a record a History edit has just saved, so the rest of its taper
+   * is sampled into it. The edit released this recorder's copy first (forget),
+   * so a stale copy could not save over it; `record` is read from the store
+   * after the edit's write, so it carries the edit, and every later edit
+   * releases it again.
+   *
+   * Taken only while the recorder holds nothing: a record held now is a service
+   * running again or the next one's ramp, and the taper is over. The taper
+   * runs to the end the record now has (taper()), which is the original end
+   * unless the edit moved it. Synchronous, so a caller checks and adopts with
+   * no await between.
+   */
+  adoptEditedForTaper(record: ServiceAttendance): "resumed" | "holding" | "taper-over" {
+    if (this.current) return "holding";
+    if (!inTaper(record.endedAt, this.postMs)) return "taper-over";
+    this.current = record;
+    this.currentKey = record.serviceKey;
+    return "resumed";
+  }
+
   /** Called by the live-poller after each read, with the plan it was read for. */
   async onLiveTick(live: PcoLiveDTO | null, readFor: LiveReadFor): Promise<void> {
     if (!live || this.busy) return;

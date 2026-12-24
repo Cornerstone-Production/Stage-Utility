@@ -971,9 +971,17 @@ Where two services are close enough that one's taper overlaps the next one's
 ramp, the ramp wins — the room is filling for the next service, not emptying
 from the last.
 
-Editing a service in History during its taper ends the taper's sampling: the
-recorder lets go of its copy, and the log says how many minutes were left on an
-`[attendance-recorder]` line.
+Editing a service in History during its taper does not end it. The recorder lets
+go of its copy while the edit saves, so it cannot save an older one over the
+change, then takes the edited record back and keeps sampling into it until the
+taper's end, which is the record's end plus the taper window: an edit that moves
+the end moves the taper with it. Window, Recalculate, Rebuild from raw and the
+item edits all do this. A taper already over when the edit finishes, or a recorder
+that holds another recording by then, is not picked back up. Deleting the service
+or merging it ends the taper. Each says so on an `[attendance-recorder]` line,
+with the minutes left. If the edit saved but the record could not be read back, the
+edit says the change was saved and that the people count is not sampled for the
+rest of the window.
 
 A service shows up in History as soon as its attendance recording begins — up to
 60 minutes before the scheduled start by default (the arrival-ramp window above)

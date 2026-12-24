@@ -35,7 +35,7 @@ const { historyRoutes } = await import("./routes/history-routes.js");
 const { statusRoutes } = await import("./routes/status-routes.js");
 const { callRoute } = await import("./routes/route-harness.js");
 const { replyMessage, replyStatus } = await import("./reply-error.js");
-const { ServiceIsLiveError, STILL_RECORDING, recordingOpen } = await import("./history-edit.js");
+const { ServiceIsLiveError, STILL_RECORDING, TaperNotResumedError, recordingOpen } = await import("./history-edit.js");
 const { sensourceService } = await import("./sensource-service.js");
 const { sampleArchive, holdLimits } = await import("./archive/sample-archive.js");
 const { readArchiveRows } = await import("./archive/archive-rows.js");
@@ -399,44 +399,221 @@ test("after a restart, a merge of a service still running in Planning Center is 
   assert.equal(serviceTimelineRecorder.getOpenRecord()?.serviceKey, s.live, "a new recording did not start under the merged-away key");
 });
 
-// The taper is not refused: the edit's forget() drops the attendance
-// recorder's copy, and the taper only ever samples into the record it holds,
-// so nothing it does after the edit can write over it. The taper's remaining
-// samples are not taken, which the edit's own result already stands for.
-test("an edit in the attendance taper goes through, and the taper writes nothing over it", async (t) => {
-  useClock(t);
+// The taper is not refused, and an edit does not end it. The edit's forget()
+// drops the attendance recorder's copy, so the recorder's stale copy can never
+// save over the edit; once the edit has written, the recorder takes the edited
+// record back and keeps sampling it until the taper's end. Driven through the
+// real routes and the real recorder, on a clock the test moves; the recorder's
+// debounced save is stood in for by saveTaper, as an edit made seconds after
+// the last save would find it.
+
+/** What the people counter reads in the taper tests. */
+const COUNTS = { attendance: 300, occupancy: 250 };
+
+/** A service that has ended and is two samples into its (60 minute) taper. Call useClock first. */
+async function taperScene(t: TestContext) {
   const lines = captureConsole(t, "log", "warn", "error", "info");
-  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: 300, occupancy: 250 } }));
+  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: COUNTS }));
   const s = await scene(t);
   await tick(`pOpen${n}`); // a sample, so the record covered a service
-  await stoppedTick();
   advance(t, MIN);
-  await stoppedTick(); // a taper sample
+  await stoppedTick(); // the close
+  const endedAt = clock;
+  for (let i = 0; i < 2; i++) {
+    advance(t, MIN);
+    await stoppedTick(); // a taper sample
+  }
   assert.equal(recordingOpen(s.live), "taper");
+  await saveTaper();
+  return { s, lines, endedAt };
+}
 
-  const endedAt = new Date(Date.now() - 30_000).toISOString();
-  const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt } });
+/** The recorder's copy saved, as its debounced save does a few seconds after a sample. */
+async function saveTaper(): Promise<void> {
+  const held = attendanceRecorder.getCurrent();
+  if (held) await attendanceStore.upsert(structuredClone(held));
+}
+
+/** The attendance record as it stands once the recorder's copy is saved. */
+async function attendanceNow(key: string) {
+  await saveTaper();
+  return attendanceStore.get(key);
+}
+
+/** The taper samples a service's attendance record holds. */
+const postSamples = (r: { samples: { phase?: string }[] } | null) => (r?.samples ?? []).filter((x) => x.phase === "post").length;
+
+/** Tick the stopped feed at each offset from the service's end, one sample each while the taper runs. */
+async function taperTicks(t: TestContext, endedAt: number, minutes: number[]): Promise<void> {
+  for (const m of minutes) {
+    clock = endedAt + m * MIN;
+    t.mock.timers.setTime(clock);
+    await stoppedTick();
+  }
+}
+
+/** The edit kinds that re-save a service's records, each as an edit made now. */
+const EDITS = PATHS.filter((p) => ["window", "recalc", "rebuild from raw", "item counted", "item times"].includes(p.name));
+
+for (const edit of EDITS) {
+  test(`${edit.name} in the attendance taper: sampling carries on into the edited record to the taper's end`, async (t) => {
+    useClock(t);
+    const { s, lines, endedAt } = await taperScene(t);
+    const before = postSamples(await attendanceStore.get(s.live));
+    assert.equal(before, 2);
+
+    const a = await edit.call(s);
+    assert.equal(a.status, 200, `${a.status} ${a.error}`);
+    // Five more samples inside the taper, one on its last instant, and none after it.
+    await taperTicks(t, endedAt, [12, 22, 32, 42, 52, 60, 61, 90, 240]);
+    assert.equal(postSamples(await attendanceNow(s.live)), 2 + 6, "the taper did not sample to its end");
+    assert.equal((await attendanceStore.get(s.live))?.endedAt, new Date(endedAt).toISOString(), "the end moved");
+    assert.equal(attendanceRecorder.getCurrent()?.serviceKey, s.live, "the recorder did not hold the edited record");
+
+    const ours = lines.filter((l) => l.startsWith("[attendance-recorder]"));
+    assert.deepEqual(ours, [`[attendance-recorder] ${s.live}: the taper carries on after a History edit, with 58 min left`]);
+  });
+}
+
+test("an edit in the taper survives the next sample, and the taper runs from the end the edit gave", async (t) => {
+  useClock(t);
+  const { s, endedAt } = await taperScene(t);
+  const newEnd = new Date(endedAt + 90_000).toISOString(); // 30 s after the close, as the 2 minute old one
+  const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt: newEnd, trim: true } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
-  // The taper (60 minutes by default) closed a minute ago: the edit ends what is left of it.
-  assert.deepEqual(
-    lines.filter((l) => l.startsWith("[attendance-recorder]")),
-    [`[attendance-recorder] ${s.live}: a History edit ended the taper with 59 min left`],
-  );
-  const edited = canonicalJson(await attendanceStore.get(s.live));
+  const edited = await attendanceStore.get(s.live);
+  assert.equal(edited?.endedAt, newEnd);
 
-  advance(t, MIN);
-  await stoppedTick(); // the next taper tick
-  const held = attendanceRecorder as unknown as { getCurrent(): unknown; persistTimer: unknown };
-  assert.equal(held.getCurrent(), null, "the recorder still holds a copy of the edited record");
-  assert.equal(held.persistTimer, null, "a save is queued over the edit");
-  assert.equal(canonicalJson(await attendanceStore.get(s.live)), edited);
-  assert.equal((await attendanceStore.get(s.live))?.endedAt, endedAt);
+  await taperTicks(t, endedAt, [5]);
+  const after = await attendanceNow(s.live);
+  assert.equal(after?.endedAt, newEnd, "the sample wrote the recorder's older copy over the edit");
+  assert.equal(after?.startedAt, edited?.startedAt);
+  assert.equal(postSamples(after), postSamples(edited) + 1);
+
+  // The taper is the edited record's: 60 minutes from its new end, not from the old one.
+  await taperTicks(t, endedAt, [61]); // the new end plus 60 minutes is 61.5
+  assert.equal(postSamples(await attendanceNow(s.live)), postSamples(edited) + 2, "a sample inside the edited end's taper was not taken");
+  await taperTicks(t, endedAt, [63]);
+  assert.equal(postSamples(await attendanceNow(s.live)), postSamples(edited) + 2, "a sample after the edited end's taper");
 });
 
-test("an edit of a service whose taper is over, or never ran, logs no ended taper", async (t) => {
+test("two edits in a row in the taper both stick, and the taper samples between and after them", async (t) => {
+  useClock(t);
+  const { s, endedAt } = await taperScene(t);
+  const first = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt: new Date(endedAt - 120 * MIN).toISOString() } });
+  assert.equal(first.status, 200, `${first.status} ${first.error}`);
+  await taperTicks(t, endedAt, [10]);
+  await saveTaper();
+  const second = await send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
+  assert.equal(second.status, 200, `${second.status} ${second.error}`);
+  await taperTicks(t, endedAt, [20, 61]);
+  const after = await attendanceNow(s.live);
+  assert.equal(after?.startedAt, new Date(endedAt - 120 * MIN).toISOString(), "the second edit's save lost the first");
+  assert.equal(postSamples(after), 2 + 2);
+});
+
+test("a delete in the taper is not picked back up: nothing samples, and nothing is written", async (t) => {
+  useClock(t);
+  const { s, lines, endedAt } = await taperScene(t);
+  const a = await send(historyRoutes, `/api/attendance/history/${encodeURIComponent(s.live)}`, { method: "DELETE" });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  await taperTicks(t, endedAt, [10, 20]);
+  assert.equal(attendanceRecorder.getCurrent(), null);
+  assert.equal(await attendanceStore.get(s.live), null, "the taper wrote the deleted service back");
+  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History delete ended the taper with 58 min left`]);
+});
+
+for (const side of ["source", "target"] as const) {
+  test(`a merge in the taper, with the service as the ${side}, is not picked back up`, async (t) => {
+    useClock(t);
+    const { s, lines, endedAt } = await taperScene(t);
+    const body = side === "source" ? { sourceKey: s.live, targetKey: s.other } : { sourceKey: s.other, targetKey: s.live };
+    const a = await send(historyRoutes, "/api/history/merge", { method: "POST", body });
+    assert.equal(a.status, 200, `${a.status} ${a.error}`);
+    const merged = await attendanceStore.get(side === "source" ? s.other : s.live);
+    await taperTicks(t, endedAt, [10, 20]);
+    assert.equal(attendanceRecorder.getCurrent(), null, "the recorder took a merged record back");
+    assert.equal(canonicalJson(await attendanceStore.get(side === "source" ? s.other : s.live)), canonicalJson(merged), "the taper sampled into the merged record");
+    if (side === "source") assert.equal(await attendanceStore.get(s.live), null, "the merged-away service came back");
+    assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: a History merge ended the taper with 58 min left`]);
+  });
+}
+
+test("an edit after the taper has ended does not start sampling again", async (t) => {
+  useClock(t);
+  const { s, lines, endedAt } = await taperScene(t);
+  clock = endedAt + 2 * 60 * MIN;
+  t.mock.timers.setTime(clock);
+  assert.notEqual(recordingOpen(s.live), "taper");
+  const a = await send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  await stoppedTick();
+  assert.equal(attendanceRecorder.getCurrent(), null);
+  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), []);
+});
+
+test("an edit that finds the taper over by the time it has saved says so, and takes nothing back", async (t) => {
+  useClock(t);
+  const { s, lines, endedAt } = await taperScene(t);
+  // The edit's own write takes the clock past the taper's end.
+  const upsert = attendanceStore.upsert.bind(attendanceStore);
+  t.mock.method(attendanceStore, "upsert", async (r: Parameters<typeof upsert>[0]) => {
+    await upsert(r);
+    clock = endedAt + 61 * MIN;
+    t.mock.timers.setTime(clock);
+  });
+  const a = await send(historyRoutes, "/api/history/recalc", { method: "POST", body: { serviceKey: s.live } });
+  assert.equal(a.status, 200, `${a.status} ${a.error}`);
+  assert.equal(attendanceRecorder.getCurrent(), null);
+  assert.deepEqual(lines.filter((l) => l.startsWith("[attendance-recorder]")), [`[attendance-recorder] ${s.live}: the taper was not picked back up after a History edit: it is over`]);
+});
+
+test("a record the recorder already holds is not replaced by an edited one", async (t) => {
+  useClock(t);
+  captureConsole(t, "log", "warn", "error", "info");
+  const s = await scene(t); // open in every recorder
+  const held = attendanceRecorder.getCurrent();
+  const stored = (await attendanceStore.get(s.live))!;
+  const taperRecord = { ...structuredClone(stored), endedAt: new Date(Date.now() - MIN).toISOString() };
+  assert.equal(attendanceRecorder.adoptEditedForTaper(taperRecord as never), "holding");
+  assert.equal(attendanceRecorder.getCurrent(), held, "a live service's record was replaced");
+});
+
+test("an edit whose re-read of the record fails is saved, says so, and logs the cause", async (t) => {
+  useClock(t);
+  const { s, lines } = await taperScene(t);
+  const upsert = attendanceStore.upsert.bind(attendanceStore);
+  let written = false;
+  t.mock.method(attendanceStore, "upsert", async (r: Parameters<typeof upsert>[0]) => {
+    await upsert(r);
+    written = true;
+  });
+  const get = attendanceStore.get.bind(attendanceStore);
+  t.mock.method(attendanceStore, "get", async (k: string) => {
+    if (written) throw new Error("the disk went away");
+    return get(k);
+  });
+  const startedAt = new Date(Date.now() - 120 * MIN).toISOString();
+  // The failure is the caller's: the dispatcher answers a throw with no status as a 500 (remote-server.ts).
+  const failure = await callRoute(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, startedAt } }).then(
+    () => null,
+    (err: unknown) => err,
+  );
+  assert.ok(failure instanceof TaperNotResumedError, `the edit answered ${String(failure)}`);
+  assert.match(replyMessage(failure), /The change was saved, but/);
+  written = false;
+  assert.equal((await attendanceStore.get(s.live))?.startedAt, startedAt, "the edit was not saved");
+  assert.equal(attendanceRecorder.getCurrent(), null);
+  assert.deepEqual(
+    lines.filter((l) => l.startsWith("[attendance-recorder]")),
+    [`[attendance-recorder] ${s.live}: could not read the record back after a History edit, so its taper is not sampled any more: the disk went away`],
+  );
+});
+
+test("an edit of a service whose taper is over, or never ran, logs nothing about a taper", async (t) => {
   useClock(t);
   const lines = captureConsole(t, "log", "warn", "error", "info");
-  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: 300, occupancy: 250 } }));
+  t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: COUNTS }));
   const s = await scene(t);
   await tick(`pOpen${n}`);
   await stoppedTick();
@@ -444,5 +621,5 @@ test("an edit of a service whose taper is over, or never ran, logs no ended tape
   assert.notEqual(recordingOpen(s.live), "taper");
   const a = await send(historyRoutes, "/api/history/window", { method: "POST", body: { serviceKey: s.live, endedAt: new Date(Date.now() - 90 * MIN).toISOString() } });
   assert.equal(a.status, 200, `${a.status} ${a.error}`);
-  assert.deepEqual(lines.filter((l) => l.includes("ended the taper")), []);
+  assert.deepEqual(lines.filter((l) => l.includes("[attendance-recorder]")), []);
 });
