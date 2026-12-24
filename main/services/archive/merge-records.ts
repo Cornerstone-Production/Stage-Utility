@@ -9,6 +9,7 @@
 // sound twice. (The raw CSVs merge by whole row, so a rebuild can recompute it.)
 
 import { cellsUnder } from "../csv.js";
+import { isRecord } from "../../types/is-record.js";
 import type { AttendanceSample } from "../../types/history.js";
 import { alignAttendance, attendanceStats, finiteOrNull, frameOffset, inServiceSamples, type FrameShift } from "../attendance-aggregate.js";
 
@@ -31,8 +32,11 @@ export function mergeByKey<T>(mine: T[], theirs: T[], key: (v: T) => string | nu
  * runs it derives.
  */
 export function pairRuns<M extends { itemId: string }, T extends { itemId: string }>(mine: readonly M[], theirs: readonly T[]): Map<T, M> {
+  // A value that is not an object (a record an import stored as it came) is no
+  // run: never paired, so the union keeps it where it was.
   const mineRuns = new Map<string, M[]>();
   for (const m of mine) {
+    if (!isRecord(m)) continue;
     const list = mineRuns.get(m.itemId);
     if (list) list.push(m);
     else mineRuns.set(m.itemId, [m]);
@@ -40,6 +44,7 @@ export function pairRuns<M extends { itemId: string }, T extends { itemId: strin
   const seen = new Map<string, number>();
   const pairs = new Map<T, M>();
   for (const t of theirs) {
+    if (!isRecord(t)) continue;
     const n = seen.get(t.itemId) ?? 0;
     seen.set(t.itemId, n + 1);
     const m = mineRuns.get(t.itemId)?.[n];
@@ -79,13 +84,14 @@ export function mergeRunsInTimeOrder<T extends { itemId: string; startedAt?: unk
   theirs: T[],
 ): T[] {
   const keyed = mergeItemRuns(mine, theirs).map((run) => {
-    const t = typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
+    // One that is not an object has no start, so it sorts last, and keeps no number.
+    const t = isRecord(run) && typeof run.startedAt === "string" ? Date.parse(run.startedAt) : Number.NaN;
     return { run, t: Number.isFinite(t) ? t : Infinity };
   });
   // Compared, not subtracted: two unreadable starts are both Infinity.
   keyed.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
   return keyed.map(({ run }, i) => {
-    run.sequence = i;
+    if (isRecord(run)) run.sequence = i;
     return run;
   });
 }
@@ -195,17 +201,33 @@ export function sameCorrection(a: RunStamps, b: RunStamps): boolean {
  * that record, still are.
  */
 export function correctionsTheRecordTakes<E extends RunCorrection>(
-  record: RunStamps & { items?: ({ itemId: string; sequence?: number } & RunStamps)[] },
+  record: RunStamps & { items?: unknown[] },
   edits: readonly E[],
 ): { taken: E[]; refused: E[] } {
   const taken: E[] = [];
   const refused: E[] = [];
-  for (const edit of edits) {
-    const run = (record.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
+  // A record stored as it came (an import flags it) can hold an item or an edit
+  // that is not an object: an item like that is no run, and an edit like that
+  // is refused and named by its position, never read.
+  const runs = (record.items ?? []).filter(isRecord) as unknown as ({ itemId: string; sequence?: number } & RunStamps)[];
+  edits.forEach((value, position) => {
+    if (!isRecord(value as unknown)) {
+      refused.push(notACorrection(position) as E);
+      return;
+    }
+    const edit = value;
+    const run = runs.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
     if (run && correctionFits(run, edit) && correctionInWindow(record, run, edit)) taken.push(edit);
     else refused.push(edit);
-  }
+  });
   return { taken, refused };
+}
+
+/** What a merge or an import says of a value where a correction should be that
+ *  is not one: its position in the record's list, never its content. */
+export const NOT_A_CORRECTION = "(not a correction)";
+export function notACorrection(position: number): RunCorrection {
+  return { itemId: NOT_A_CORRECTION, sequence: position };
 }
 
 /** Two recordings' runs, unioned in time order, and the corrections that came through. */
@@ -259,15 +281,20 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
 ): MergedRuns<I, E> {
   const notApplied = new Set<E>();
   const orphaned = new Set<E>();
+  // In each record's order, what was not applied of it: a value that is not
+  // a correction (an import stores one as it came) named by its position.
+  const inOrder = (rec: RunsRecord<I, E>, set: Set<E>) =>
+    (rec.itemTimeEdits ?? []).flatMap((e, position) => (isRecord(e) ? (set.has(e) ? [e] : []) : [notACorrection(position) as E]));
   // Each record's corrections bound to the run objects they describe, before
   // anything renumbers them. Of two for one run the last wins, as overlaidTimeline applies it.
   const own = (rec: RunsRecord<I, E>, unbound: Set<E>) => {
     const byRun = new Map<I, E>();
-    for (const edit of rec.itemTimeEdits ?? []) {
-      const run = (rec.items ?? []).find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
+    (rec.itemTimeEdits ?? []).forEach((edit) => {
+      if (!isRecord(edit)) return; // named by inOrder
+      const run = (rec.items ?? []).find((x) => isRecord(x) && x.itemId === edit.itemId && x.sequence === edit.sequence);
       if (run) byRun.set(run, edit);
       else unbound.add(edit);
-    }
+    });
     return byRun;
   };
   const bound = own(mine, orphaned);
@@ -305,8 +332,8 @@ export function mergeRunsKeepingCorrections<I extends { itemId: string; sequence
   return {
     items,
     edits: taken,
-    notApplied: (theirs.itemTimeEdits ?? []).filter((e) => notApplied.has(e)),
-    orphaned: (mine.itemTimeEdits ?? []).filter((e) => orphaned.has(e)),
+    notApplied: inOrder(theirs, notApplied),
+    orphaned: inOrder(mine, orphaned),
     ownRemoved: (mine.itemTimeEdits ?? []).filter((e) => ownRemoved.has(e)),
   };
 }

@@ -254,7 +254,8 @@ describe("a merge writes only corrections the edit route would take, and reports
 async function storedAllTaken(key: string, what: string): Promise<number> {
   const rec = await serviceTimelineStore.get(key);
   for (const e of rec?.itemTimeEdits ?? []) {
-    const run = rec!.items.find((i) => i.itemId === e.itemId && i.sequence === e.sequence);
+    assert.ok(e !== null && typeof e === "object", `${what}: a stored correction is not one: ${JSON.stringify({ rec })}`);
+    const run = rec!.items.find((i) => i !== null && typeof i === "object" && i.itemId === e.itemId && i.sequence === e.sequence);
     assert.ok(run, `${what}: a stored correction names no run: ${JSON.stringify({ rec })}`);
     assert.ok(correctionFits(run, e), `${what}: a stored correction leaves no span: ${JSON.stringify({ rec })}`);
     assert.ok(correctionInWindow(rec!, run, e), `${what}: a stored correction lies outside the record's window: ${JSON.stringify({ rec })}`);
@@ -262,18 +263,39 @@ async function storedAllTaken(key: string, what: string): Promise<number> {
   return rec?.itemTimeEdits?.length ?? 0;
 }
 
+/** Now and then, a value that is not an item or not a correction, where an
+ *  import stores a record as it came (flagged): null, a string, a number. */
+function salted<T extends ServiceTimeline>(rec: T, rnd: (k: number) => number): T {
+  if (rnd(3) !== 0) return rec;
+  const junk = () => [null, "x", 7][rnd(3)];
+  const at = (list: unknown[]) => list.splice(rnd(list.length + 1), 0, junk());
+  const out = structuredClone(rec) as unknown as { items: unknown[]; itemTimeEdits?: unknown[] };
+  if (rnd(2)) at(out.items);
+  out.itemTimeEdits = [...(out.itemTimeEdits ?? [])];
+  at(out.itemTimeEdits);
+  return out as unknown as T;
+}
+
 // The other two writers, on the record each actually stores: an import in every
 // mode (a service this machine lacks, a merge, a replace; records open or
-// closed), and Rebuild from raw over raw rows stamped a few seconds after the
+// closed; some holding a value that is not an item or a correction, as an
+// import stores it), and Rebuild from raw over raw rows stamped a few seconds after the
 // recorded starts, as the sound-level recorder stamps them.
 describe("every writer stores only corrections the edit route would take (generated records)", () => {
   it("an archive import, in every mode", async (t) => {
     captureConsole(t, "log", "warn", "error");
     const next = generator(77, { openRecords: true, sameServiceOneIn: 2 });
+    let salt = 13;
+    const rnd = (k: number) => {
+      salt = (salt * 1103515245 + 12345) & 0x7fffffff;
+      return Math.floor((salt / 0x80000000) * k);
+    };
     const modes = ["new", "merge", "replace"] as const;
     let stored = 0;
     for (let n = 0; n < 18; n++) {
-      const { target, source } = next();
+      const pair = next();
+      const target = salted(pair.target, rnd);
+      const source = salted(pair.source, rnd);
       const mode = modes[n % 3]!;
       const key = target.serviceKey;
       for (const r of await serviceTimelineStore.list()) await serviceTimelineStore.delete(r.serviceKey);
@@ -309,7 +331,7 @@ describe("every writer stores only corrections the edit route would take (genera
       const itemTimeEdits = target.items
         .filter((i) => i.endedAt != null && rnd(2) === 0)
         .map((i) => ({ itemId: i.itemId, sequence: i.sequence, endedAt: new Date(Date.parse(i.startedAt) + (rnd(2) ? 1 + rnd(5) : 20) * 1000).toISOString(), editedAt: iso(9000) }));
-      await serviceTimelineStore.upsert({ ...target, serviceKey: key, serviceTimeId: key, ...(itemTimeEdits.length ? { itemTimeEdits } : { itemTimeEdits: undefined }) });
+      await serviceTimelineStore.upsert(salted({ ...target, serviceKey: key, serviceTimeId: key, ...(itemTimeEdits.length ? { itemTimeEdits } : { itemTimeEdits: undefined }) }, rnd));
       await rebuildServiceRecords(key);
       stored += await storedAllTaken(key, `rebuild ${n}`);
     }

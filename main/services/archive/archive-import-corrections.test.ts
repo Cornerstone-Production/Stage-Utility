@@ -151,3 +151,41 @@ test("this machine's own correction the import's record no longer takes is named
     own[0],
   );
 });
+
+// ── What an archive check lets through, flagged ──
+//
+// An item or a correction that is null is stored as it came and flagged
+// (archive-check). The check of corrections must not throw on it: the service
+// is written whole, flagged as before, and a correction that is not one is
+// named by its position.
+
+for (const mode of ["merge", "replace"] as const) {
+  test(`a flagged record with a null item and a null correction (${mode}, a service this machine lacks) imports whole`, async (t) => {
+    const lines = captureConsole(t, "log", "warn", "error");
+    const key = `st1:p1:flagged-${mode}`;
+    const res = await importOver(
+      { ...record(key, [null, run("song", 1, "09:10", "09:30")], [{ itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }]), itemTimeEdits: [null, { itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }] } as never,
+      null,
+      mode,
+    );
+    assert.deepEqual(res.added, [key], "the service is brought in");
+    assert.ok(res.recordsFlagged.length >= 1, "flagged as before");
+    const rec = (await serviceTimelineStore.get(key))!;
+    assert.deepEqual(rec.itemTimeEdits?.map((e) => e.endedAt), [at("09:20")], "the real correction is kept");
+    assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["(not a correction)#0"], corrections: [{ run: "(not a correction)#0", item: "(not a correction)" }] }]);
+    assert.equal(archiveLines(lines).length, 1, lines.join("\n"));
+  });
+}
+
+test("a replaced service whose archive record holds only a null correction imports, and names it", async (t) => {
+  captureConsole(t, "log", "warn", "error");
+  const key = "st1:p1:flagged-replace-over";
+  const res = await importOver(
+    { ...record(key, [run("song", 0, "09:10", "09:30")], []), itemTimeEdits: [null] } as never,
+    record(key, [run("song", 0, "09:11", "09:31")], [], at("10:00"), "Edited here"),
+    "replace",
+  );
+  assert.deepEqual(res.replaced, [key]);
+  assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined);
+  assert.deepEqual(res.itemTimeEditsDropped.map((d) => d.runs), [["(not a correction)#0"]]);
+});

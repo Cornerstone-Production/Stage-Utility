@@ -69,3 +69,33 @@ describe("Rebuild from raw and a correction set within seconds of go-live", () =
     );
   });
 });
+
+describe("Rebuild from raw and a record holding what is not an item or a correction", () => {
+  it("rebuilds, and names the correction that is not one by its position", async (t) => {
+    const lines = captureConsole(t, "log", "warn");
+    const key = "st1:plan-1:t-null";
+    const dir = serviceDirPath(key, DATE);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "events.csv"),
+      ["at,source,kind,detail,itemId,plannedLengthSec,preService", `${at("09:13:00")},pco,item,Great Are You Lord,912345670,300,false`, ""].join("\n"),
+      "utf8",
+    );
+    // What an import stores as it came when the archive held it (flagged).
+    await serviceTimelineStore.upsert({
+      serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
+      serviceDate: DATE, serviceTimeId: "t-null", serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
+      items: [null, { itemId: "912345670", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("10:00:00"), actualDurationSec: 2820 }],
+      itemTimeEdits: [null, { itemId: "912345670", sequence: 1, endedAt: at("09:20:00"), editedAt: at("11:00:00") }],
+    } as never);
+
+    const outcome = await rebuildServiceRecords(key);
+
+    assert.equal(outcome.timeline.rebuilt, true, "the rebuild ran");
+    const rec = (await serviceTimelineStore.get(key))!;
+    assert.deepEqual(rec.items.map((i) => i.itemId), ["912345670"]);
+    assert.deepEqual(rec.itemTimeEdits?.map((e) => e.endedAt), [at("09:20:00")], "the real correction is carried");
+    assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "(not a correction)#0", item: "(not a correction)" }], "the null one is named by its position");
+    assert.ok(lines.some((l) => l.includes('"(not a correction)" (not a correction)#0: no times')), lines.join("\n"));
+  });
+});

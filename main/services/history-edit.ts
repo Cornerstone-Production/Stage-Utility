@@ -10,7 +10,7 @@ import type { BaptismSession, ServiceAttendance, ServiceItemTimeEdit, ServiceTim
 import { serviceDirName, serviceDirPath } from "./archive/archive-paths.js";
 import { alignAttendance, recomputeAttendance, type RebaseSkipped } from "./attendance-aggregate.js";
 import { readArchiveRows } from "./archive/archive-rows.js";
-import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, pairRuns } from "./archive/merge-records.js";
+import { carryPrimaryReading, correctionFits, correctionInWindow, correctionsTheRecordTakes, mergeRunsInTimeOrder, mergeRunsKeepingCorrections, notACorrection, pairRuns } from "./archive/merge-records.js";
 import { rebuildSplRecord, rebuildTimelineRecord } from "./archive/rebuild.js";
 import { rebuildBaptismSessions, readBaptismRows, type BaptismRow } from "./archive/rebuild-baptism.js";
 import { HoldStoppedError, holdLimits, MERGE_STOPPED, sampleArchive } from "./archive/sample-archive.js";
@@ -43,6 +43,7 @@ import {
 import { clockOf } from "./app-timezone.js";
 import { repairArrivedRecords } from "./reconcile-records.js";
 import { plural } from "./plural.js";
+import { isRecord } from "../types/is-record.js";
 import { isCountedItem } from "./item-counted.js";
 import { WriteQueue } from "./write-queue.js";
 import { attendanceRecorder } from "./attendance-recorder.js";
@@ -758,14 +759,22 @@ export const rebuildServiceRecords = oneEditAtATime(async function rebuildServic
     if (tl) {
       const rows = await readArchiveRows(dir, "events");
       if (rows && rows.length > 0) {
-        const next = rebuildTimelineRecord(tl, rows);
+        // A record an import stored as it came can hold an item or an edit that
+        // is not an object: it is no run and no correction, so the rebuild does
+        // not read it, and an edit like that is named by its position.
+        const stored = (tl.itemTimeEdits ?? []) as unknown[];
+        const notCorrections = stored.flatMap((e, position) => (isRecord(e) ? [] : [notACorrection(position)]));
+        const next = rebuildTimelineRecord(
+          { ...tl, items: (tl.items as unknown[]).filter(isRecord) as unknown as ServiceTimeline["items"], itemTimeEdits: stored.filter(isRecord) as unknown as ServiceItemTimeEdit[] },
+          rows,
+        );
         // The rebuilt runs can start later than the stored ones (a raw row is
         // stamped when the sound-level recorder saw the change), so a carried
         // correction is judged again on the record as it will be written.
         const { taken, refused } = correctionsTheRecordTakes(next, next.itemTimeEdits ?? []);
         if (taken.length) next.itemTimeEdits = taken;
         else delete next.itemTimeEdits;
-        const removed = removedCorrections(refused, next.items);
+        const removed = removedCorrections([...notCorrections, ...refused], next.items);
         outcome.timeline = { rebuilt: true, items: next.items.length, missing: false };
         pending.push({
           name: "timeline",

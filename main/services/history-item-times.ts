@@ -19,6 +19,7 @@ import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
 import { clockOf, zonedDateKey } from "./app-timezone.js";
 import { scrub } from "./scrub.js";
+import { isRecord } from "../types/is-record.js";
 
 /** A run's identity as a map key. JSON rather than a joined string: an itemId is
  *  a Planning Center value, and any separator picked by hand is a separator two
@@ -233,10 +234,11 @@ export interface RemovedCorrection {
  *  both records, read for each item's title (the item id when none names it). */
 export function removedCorrections(
   edits: readonly { itemId: string; sequence: number; startedAt?: unknown; endedAt?: unknown }[],
-  items: readonly { itemId: string; title?: unknown }[],
+  items: readonly ({ itemId: string; title?: unknown } | null)[],
 ): RemovedCorrection[] {
   return edits.map((e) => {
-    const title = items.find((i) => i.itemId === e.itemId)?.title;
+    // A record stored as it came can hold an item that is not an object.
+    const title = items.find((i) => isRecord(i) && i.itemId === e.itemId)?.title;
     const out: RemovedCorrection = { run: `${e.itemId}#${e.sequence}`, item: typeof title === "string" && title ? title : e.itemId };
     if (typeof e.startedAt === "string") out.startedAt = e.startedAt;
     if (typeof e.endedAt === "string") out.endedAt = e.endedAt;
