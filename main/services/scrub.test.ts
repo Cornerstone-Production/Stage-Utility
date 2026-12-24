@@ -256,9 +256,9 @@ test("withoutCredentials takes every credential in a URL out, and leaves the res
   assert.equal(withoutCredentials(`https://u:p@${FAKE}@host/x`), "https://host/x", "the LAST @ before the host ends the userinfo");
   // An @ later in a URL's word takes everything through it: more is lost, never a piece of a password.
   assert.equal(withoutCredentials(`https://u:${FAKE}@host/p?x=a@b`), "https://b");
-  assert.equal(withoutCredentials("https://example.com/img/logo@2x.png"), "https://2x.png");
+  assert.equal(withoutCredentials("https://example.com/img/logo@2x.png"), "https://2x.png"); // hygiene-allow: an @ in a path, the cost
   // A later address on the line takes the URL before it: the cost of rule 2.
-  assert.equal(withoutCredentials("see https://host/ and admin@example.com"), "see https://example.com"); // hygiene-allow: an @ in a path, the cost
+  assert.equal(withoutCredentials("see https://host/ and admin@example.com"), "see https://example.com"); // hygiene-allow: a later address on the line, the cost
   assert.equal(withoutCredentials(`https://u:p?${FAKE}@host/o/r.git`), "https://host/o/r.git");
   for (const text of KEPT) assert.equal(withoutCredentials(text), text);
 });
