@@ -28,7 +28,8 @@ tile's source label — over a persistent TCP socket to the Ross device.
 - The socket auto-reconnects with exponential backoff (3s → 30s) if the Ross
   device drops. The 30 s ceiling is fixed: nothing subscribes to a tally output, so the
   service-window cap the other integrations use would read it as dormant and leave a
-  switcher powered on mid-week dark for half an hour.
+  switcher powered on mid-week dark for half an hour. Nothing is ever read back: any bytes
+  the device sends are drained and discarded.
 - While the socket is connected and a feed exists, SenSource keeps polling even with no
   browser watching, so the tile keeps moving.
 - `/log` carries `[tsl] connecting <host>:<port>` when it starts and `[tsl] write error:

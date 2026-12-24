@@ -1,23 +1,21 @@
 
 import { randomUUID } from "node:crypto";
-import * as net from "node:net";
 
 import type { RossTalkFamily, RossTalkTarget, RossTalkTargetConfig } from "../types/rosstalk.js";
 import { broadcast } from "./broadcaster.js";
-import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { dialTarget } from "./integration-base.js";
 import { ROSSTALK_COMMANDS, formatCommand, sanitiseRaw } from "./rosstalk-commands.js";
 import { rosstalkSettings, rosstalkTargets } from "./rosstalk-store.js";
 import { errorMessage } from "./errors.js";
 import { scrubCause } from "./scrub.js";
 import { SavedList } from "./saved-list.js";
+import { TcpLineLink, probeTcp } from "./tcp-line-link.js";
 import { configOf, idleTarget, newTargetName, requireTarget, withLiveState } from "./target-list.js";
 
 const DEFAULT_PORT = 7788;
 
 /** One target's socket. */
-export class RossTalkConnection extends ConnectionLifecycle<{ host: string; port: number }> {
-  private socket: net.Socket | null = null;
-
+export class RossTalkConnection extends TcpLineLink {
   constructor(
     targetId: string,
     private readonly onState: (state: "connected" | "error" | "disconnected", message: string | null) => void,
@@ -31,43 +29,8 @@ export class RossTalkConnection extends ConnectionLifecycle<{ host: string; port
     this.retarget(dialTarget(host, port > 0 ? port : DEFAULT_PORT));
   }
 
-  protected override teardown(): void {
-    this.socket?.destroy();
-    this.socket = null;
-  }
-
-  get isOpen(): boolean {
-    return !!this.socket && !this.socket.destroyed && this.socket.writable;
-  }
-
-  protected async connect(): Promise<void> {
-    const t = this.target;
-    if (!this.running || !t) return;
-    // close checks its captured run because a restart can begin before the old socket closes.
-    const run = this.run;
-    const sock = net.connect({ host: t.host, port: t.port });
-    sock.unref(); // an idle output socket must not hold the process open
-    this.socket = sock;
-    sock.on("connect", () => this.reachable(`Connected to ${t.host}:${t.port}`));
-    // RossTalk is send-only. Drain any incoming bytes.
-    sock.on("data", () => {});
-    sock.on("error", (err) => {
-      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
-    });
-    sock.on("close", () => {
-      if (this.socket === sock) this.socket = null;
-      this.scheduleReconnect(run);
-    });
-  }
-
-  /** Use a fixed 30-second ceiling because an output has no subscribers and the shared cap treats it as dormant. */
-  protected override get reconnectCeilingMs(): number {
-    return OUTPUT_RECONNECT_CEILING_MS;
-  }
-
-  protected override get unrefReconnect(): boolean {
-    return true;
+  protected opened(t: { host: string; port: number }): void {
+    this.reachable(`Connected to ${t.host}:${t.port}`);
   }
 
   write(line: string): void {
@@ -199,16 +162,7 @@ class RossTalkManager {
     const host = t.config.host?.trim();
     const port = Number(t.config.port) || DEFAULT_PORT;
     if (!host) return { ok: false, message: "No host set" };
-    return new Promise((resolve) => {
-      const sock = net.connect({ host, port, timeout: 4000 });
-      const done = (ok: boolean, message: string) => {
-        sock.destroy();
-        resolve({ ok, message });
-      };
-      sock.on("connect", () => done(true, `Reachable at ${host}:${port} (nothing sent)`));
-      sock.on("timeout", () => done(false, `Timed out reaching ${host}:${port}`));
-      sock.on("error", (e) => done(false, e.message));
-    });
+    return probeTcp(host, port, 4000, `Timed out reaching ${host}:${port}`);
   }
 
   prepare(

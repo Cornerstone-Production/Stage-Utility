@@ -7,12 +7,12 @@
 //   data    = exactly 16 chars in 0x20..0x7E, space-padded
 
 import { clamp } from "./clamp.js";
-import * as net from "node:net";
 
 import type { PeopleCountDTO } from "../types/stage.js";
-import { ConnectionLifecycle, dialTarget, OUTPUT_RECONNECT_CEILING_MS } from "./integration-base.js";
+import { dialTarget } from "./integration-base.js";
 import { sensourceService } from "./sensource-service.js";
 import { scrubCause } from "./scrub.js";
+import { TcpLineLink, probeTcp } from "./tcp-line-link.js";
 import { clearedInterval } from "./timers.js";
 
 
@@ -67,10 +67,9 @@ function labelFor(feed: TslFeed, value: number | null): string {
   return `${feed.prefix ?? ""}${n}${feed.suffix ?? ""}`;
 }
 
-class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
+class TslService extends TcpLineLink {
   private feeds: TslFeed[] = [];
 
-  private socket: net.Socket | null = null;
   private connected = false;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -112,8 +111,7 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
 
   protected override teardown(): void {
     this.refreshTimer = clearedInterval(this.refreshTimer);
-    this.socket?.destroy();
-    this.socket = null;
+    super.teardown();
     this.connected = false;
   }
 
@@ -124,46 +122,18 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
   }
 
   /** Test connects without sending because a write would repaint tile 0. */
-  async test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
-    return new Promise((resolve) => {
-      const sock = net.connect({ host, port }, () => {
-        sock.end();
-        resolve({ ok: true, message: `Reachable at ${host}:${port} (nothing sent)` });
-      });
-      sock.setTimeout(5000);
-      sock.on("timeout", () => {
-        sock.destroy();
-        resolve({ ok: false, message: `Timed out connecting to ${host}:${port}` });
-      });
-      sock.on("error", (err) => resolve({ ok: false, message: err.message }));
-    });
+  test(host: string, port: number): Promise<{ ok: boolean; message?: string }> {
+    return probeTcp(host, port, 5000, `Timed out connecting to ${host}:${port}`);
   }
 
-  protected async connect(): Promise<void> {
-    const t = this.target;
-    if (!this.running || !t) return;
-    // close checks current(run) because an old socket can close after restart.
-    const run = this.run;
-    const sock = net.connect({ host: t.host, port: t.port });
-    sock.unref(); // an idle output socket must not hold the process open
-    this.socket = sock;
-    // TSL is send-only. Drain any incoming bytes: unread, they stall the peer and hide its close.
-    sock.on("data", () => {});
-    sock.on("connect", () => {
-      this.connected = true;
-      this.reachable(`Sending to ${t.host}:${t.port}`);
-      this.sendAll(sensourceService.getLatest());
-    });
-    sock.on("error", (err) => {
-      this.noteOutage(`${t.host}:${t.port} unreachable (${err.message})`);
-      this.report("error", `Can't reach ${t.host}:${t.port} — ${err.message}`);
-    });
-    sock.on("close", () => {
-      if (this.socket === sock) this.socket = null;
-      if (!this.current(run)) return;
-      this.connected = false;
-      this.scheduleReconnect(run);
-    });
+  protected opened(t: { host: string; port: number }): void {
+    this.connected = true;
+    this.reachable(`Sending to ${t.host}:${t.port}`);
+    this.sendAll(sensourceService.getLatest());
+  }
+
+  protected override closed(): void {
+    this.connected = false;
   }
 
   private sendAll(people: PeopleCountDTO | null): void {
@@ -177,15 +147,6 @@ class TslService extends ConnectionLifecycle<{ host: string; port: number }> {
         console.error("[tsl] write error:", scrubCause(err));
       }
     }
-  }
-
-  /** Use a fixed ceiling because TSL is an output with no SSE subscribers. */
-  protected override get reconnectCeilingMs(): number {
-    return OUTPUT_RECONNECT_CEILING_MS;
-  }
-
-  protected override get unrefReconnect(): boolean {
-    return true;
   }
 }
 
