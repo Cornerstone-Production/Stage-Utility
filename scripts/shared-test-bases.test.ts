@@ -373,7 +373,6 @@ const BASES: Base[] = [
       "renderer/main/stage-view-script-text.test.tsx",
       "renderer/main/stageplots-plan.test.tsx",
       "renderer/main/stageplots-view.test.tsx",
-      "renderer/main/timer-config.test.ts",
       "renderer/main/use-service-timeline.test.ts",
       "renderer/main/use-stage-state.test.tsx",
       "renderer/main/use-status-channel.test.tsx",

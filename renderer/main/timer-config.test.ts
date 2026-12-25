@@ -9,6 +9,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views";
 import { LAYOUT_OBJECTS } from "./layout-objects.js";
 import {
@@ -22,6 +23,9 @@ import {
   timerSource,
   withTimerSource,
 } from "./timer-config.js";
+
+// A source this build does not know is said on /log; nothing else here touches the network.
+const net = fakeNetwork({});
 
 const cfg = (c: Record<string, unknown>) => c as unknown as LayoutObjectConfig;
 
@@ -176,20 +180,11 @@ describe("a Timer's source", () => {
   });
 
   test("an unknown source is said on /log once, not on every render", async () => {
-    const sent: { tag: string; message: string }[] = [];
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-      sent.push(JSON.parse(String(init?.body)) as { tag: string; message: string });
-      return new Response("{}");
-    }) as typeof fetch;
-    try {
-      for (let i = 0; i < 3; i++) timerSource(timer({ source: "a-source-from-elsewhere" }));
-      const lines = sent.filter((l) => l.message.includes("a-source-from-elsewhere"));
-      assert.equal(lines.length, 1, JSON.stringify(sent));
-      assert.equal(lines[0].tag, "layout");
-    } finally {
-      globalThis.fetch = real;
-    }
+    net.requests.length = 0;
+    for (let i = 0; i < 3; i++) timerSource(timer({ source: "a-source-from-elsewhere" }));
+    const lines = net.logs.filter((l) => l.message.includes("a-source-from-elsewhere"));
+    assert.equal(lines.length, 1, JSON.stringify(net.logs));
+    assert.equal(lines[0].tag, "layout");
   });
 
   test("the table agrees with itself: only the service lacks a default caption, only baptism does not warn", () => {
