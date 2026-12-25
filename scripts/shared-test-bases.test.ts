@@ -404,8 +404,6 @@ const BASES: Base[] = [
     byHand: [
       "renderer/app/automation-tab-routes.test.tsx",
       "renderer/app/home/button-press-sheet.test.tsx",
-      "renderer/app/home/home-route-drag.test.tsx",
-      "renderer/app/home/home-route-press.test.tsx",
       "renderer/app/home/home-route-saves.test.tsx",
       "renderer/app/mic-slots/board-dialogs.test.tsx",
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
