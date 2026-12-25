@@ -39,8 +39,7 @@ const TORN_IN = {
   spl: { key: "st1:p1:tornspl", file: path.join(TMP, "spl-history", "st1-p1-tornspl.json") },
 };
 
-/** The attendance record of a service on DATE: its times are this day's, so it has no samples
- *  (the builder's are of another day). */
+/** The attendance record of a service on DATE. No samples: the builder's are of another day. */
 const attendance = (key: string, startedAt: string) =>
   attendanceRecord({
     serviceKey: key,

@@ -44,14 +44,20 @@ function manifest(services: unknown = [{ serviceKey: KEY, serviceDate: DATE, dir
 /** What names the service KEY on DATE, whichever store holds it: the builders' record, moved to that day. */
 const ON_DATE = { serviceKey: KEY, planId: "pR", serviceDate: DATE, serviceTimeStartsAt: null, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z` };
 
+/** A record as an older install kept it, without the two fields added since. */
+function older(record: { serviceTypeName?: unknown; openingItemId?: unknown }): Record<string, unknown> {
+  const { serviceTypeName: _name, openingItemId: _opening, ...rest } = record;
+  return rest;
+}
+
 /** `over` is not typed, so a test can put a field in that is not what the store keeps. */
 function splRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { ...splHistoryRecord({ ...ON_DATE, meterId: null, metricKey: null, items: [] }), ...over };
+  return { ...older(splHistoryRecord({ ...ON_DATE, meterId: null, metricKey: null, items: [] })), ...over };
 }
 
 function attendanceRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    ...attendanceHistoryRecord({
+    ...older(attendanceHistoryRecord({
       ...ON_DATE,
       serviceStartedAt: `${DATE}T09:00:00.000Z`,
       samples: [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }],
@@ -62,7 +68,7 @@ function attendanceRecord(over: Record<string, unknown> = {}): Record<string, un
       minOccupancy: 9,
       lastAttendance: 10,
       lastOccupancy: 9,
-    }),
+    })),
     ...over,
   };
 }
