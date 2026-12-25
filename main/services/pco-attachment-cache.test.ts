@@ -3,7 +3,7 @@
 // file", no retry), and two surfaces missing the disk cache at the same instant
 // and writing the same file in place, so a third reader read truncated bytes.
 //
-// The download path is exercised for real — a stubbed global fetch, the real
+// The download path is exercised for real — a fake network, the real
 // cache dir under a temp STAGE_UTILITY_DATA, and the bytes read back off disk.
 
 import { strict as assert } from "node:assert";
@@ -11,8 +11,9 @@ import * as fs from "node:fs/promises";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { after, describe, mock, test, type TestContext } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { beforeEach, describe, mock, test, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, reply, type FakeRequest } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("attach-cache-");
@@ -21,32 +22,32 @@ const dataDir = tempDataDir("attach-cache-");
 const { attachmentEtag, attachmentVersion, etagMatches, getAttachmentFile, mimeForExt } = await import("./pco-attachment-cache.js");
 
 const cacheDir = path.join(dataDir, "cache", "attachments");
-const realFetch = globalThis.fetch;
 
-after(async () => {
-  globalThis.fetch = realFetch;
+/** What every download does: each test sets it. The default is the failure a cached file must never reach. */
+let handle: (req: FakeRequest) => unknown = () => {
+  throw new Error("a cached attachment must not hit the network");
+};
+/** Every link these tests open is this one. */
+const SIGNED = "GET https://example.invalid/signed";
+const net = fakeNetwork({ [SIGNED]: (req) => handle(req) });
+
+beforeEach(() => {
+  net.requests.length = 0;
 });
 
 /** A real Response: the cache reads the body as a stream, so a stand-in with only
  *  .arrayBuffer() would test something the code no longer does. */
 function resp(status: number, body?: Buffer): Response {
-  return new Response(status >= 200 && status < 300 ? new Uint8Array(body ?? Buffer.alloc(0)) : null, { status });
+  return new Response(new Uint8Array(body ?? Buffer.alloc(0)), { status });
 }
 
 describe("attachment cache", () => {
-  test("a link rejected as expired is re-opened once and the download retried", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
+  test("a link rejected as expired is re-opened once and the download retried", async () => {
     const payload = Buffer.from("%PDF-1.7 stale-link-recovery");
     const opened: (boolean | undefined)[] = [];
-    let calls = 0;
-    globalThis.fetch = (async () => {
-      calls += 1;
-      // Measured: the link works at +3 minutes and is rejected at +4, so one can
-      // die inside its cache window.
-      return calls === 1 ? resp(403) : resp(200, payload);
-    }) as typeof fetch;
+    // Measured: the link works at +3 minutes and is rejected at +4, so one can
+    // die inside its cache window.
+    handle = () => (net.requests.length === 1 ? reply(403, {}) : resp(200, payload));
 
     const file = await getAttachmentFile("stale-1", "application/pdf", "plot.pdf", async (opts) => {
       opened.push(opts?.fresh);
@@ -55,23 +56,18 @@ describe("attachment cache", () => {
 
     assert.ok(file, "a 403 on the cached link must re-open and retry, not give up");
     assert.deepEqual(opened, [undefined, true], "exactly one re-open, and it must ask for a fresh link");
-    assert.equal(calls, 2);
+    assert.equal(net.requests.length, 2);
     assert.deepEqual(await fs.readFile(file.path), payload);
   });
 
-  test("concurrent misses for one attachment download once and share the file", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
+  test("concurrent misses for one attachment download once and share the file", async () => {
     // The reported case: the layout editor and an open display both miss at once.
     const payload = Buffer.from("x".repeat(64 * 1024));
-    let fetches = 0;
     let opens = 0;
-    globalThis.fetch = (async () => {
-      fetches += 1;
+    handle = async () => {
       await new Promise((r) => setTimeout(r, 50));
       return resp(200, payload);
-    }) as typeof fetch;
+    };
 
     const results = await Promise.all(
       Array.from({ length: 6 }, () =>
@@ -83,7 +79,7 @@ describe("attachment cache", () => {
     );
 
     assert.equal(opens, 1, "six concurrent misses must share one open, not open six times");
-    assert.equal(fetches, 1, "six concurrent misses must share one download, not write the file six times");
+    assert.equal(net.requests.length, 1, "six concurrent misses must share one download, not write the file six times");
     const paths = new Set(results.map((r) => r?.path));
     assert.equal(paths.size, 1, "every caller must get the same cached path");
     for (const r of results) {
@@ -95,11 +91,8 @@ describe("attachment cache", () => {
   // The write is never reached here — the body tears before it — so this pins
   // only that a torn download reports failure and creates nothing at the final
   // path. Temp-file cleanup on a failed WRITE is atomicWrite's job (write-queue.ts).
-  test("a download that fails mid-body reports null and creates no file", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
-    globalThis.fetch = (async () =>
+  test("a download that fails mid-body reports null and creates no file", async () => {
+    handle = () =>
       new Response(
         new ReadableStream<Uint8Array>({
           pull(controller) {
@@ -107,7 +100,7 @@ describe("attachment cache", () => {
           },
         }),
         { status: 200 },
-      )) as typeof fetch;
+      );
 
     const file = await getAttachmentFile(
       "torn-1",
@@ -126,14 +119,11 @@ describe("attachment cache", () => {
   // and handed pdf.js a truncated PDF. Written to a temp file and renamed, the
   // final path is only ever whole — so poll it throughout a download and assert
   // it is never observed at any size but the payload's.
-  test("the final path is never observable half-written during a download", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
+  test("the final path is never observable half-written during a download", async () => {
     // Big enough that the write is not instantaneous; the open() alone exposes a
     // zero-byte file to any reader when the write is not atomic.
     const payload = Buffer.alloc(24 * 1024 * 1024, 7);
-    globalThis.fetch = (async () => resp(200, payload)) as typeof fetch;
+    handle = () => resp(200, payload);
 
     const filePath = path.join(cacheDir, "atomic-1.pdf");
     let done = false;
@@ -179,41 +169,34 @@ describe("attachment cache", () => {
       Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`${what} did not settle in ${ms} ms`)), ms).unref())]);
 
     test("a body that stalls mid-transfer times out, leaves no file, and the next request starts afresh", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      captureConsole(t, "error");
-      let fetches = 0;
-      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-        fetches += 1;
-        return new Response(
+      recordConsole(t);
+      handle = (req) =>
+        new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
               controller.enqueue(new Uint8Array(16));
-              init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+              req.signal?.addEventListener("abort", () => controller.error(req.signal?.reason));
             },
           }),
           { status: 200 },
         );
-      }) as typeof fetch;
 
       const file = await within(getAttachmentFile("stall-1", "application/pdf", "plot.pdf", open, "", LIMITS), 3_000, "a stalled download");
       assert.equal(file, null, "a stalled download must report failure");
       assert.deepEqual((await fs.readdir(cacheDir)).filter((n) => n.includes("stall-1")), [], "a stalled download must leave no file or part behind");
       await within(getAttachmentFile("stall-1", "application/pdf", "plot.pdf", open, "", LIMITS), 3_000, "the retry");
-      assert.equal(fetches, 2, "the hung request must not stay in flight for the next one to join");
+      assert.equal(net.requests.length, 2, "the hung request must not stay in flight for the next one to join");
     });
 
     test("a link that never answers times out too", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      captureConsole(t, "error");
-      globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
-        new Promise<Response>((_res, rej) => init?.signal?.addEventListener("abort", () => rej(init.signal?.reason)))) as typeof fetch;
+      recordConsole(t);
+      handle = () => new Promise<never>(() => {});
       const file = await within(getAttachmentFile("stall-2", "application/pdf", "plot.pdf", open, "", LIMITS), 3_000, "a link that never answers");
       assert.equal(file, null);
     });
 
     test("a PCO open that never answers times out too, and the next request starts afresh", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      captureConsole(t, "error");
+      recordConsole(t);
       let opens = 0;
       const hung = () => { opens += 1; return new Promise<string>(() => {}); };
       const file = await within(getAttachmentFile("stall-3", "application/pdf", "plot.pdf", hung, "", LIMITS), 3_000, "a hung open");
@@ -222,9 +205,8 @@ describe("attachment cache", () => {
       assert.equal(opens, 2, "the hung open stayed in flight");
     });
 
-    test("a slow body that keeps moving outlives the idle window", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      globalThis.fetch = (async () => {
+    test("a slow body that keeps moving outlives the idle window", async () => {
+      handle = () => {
         let sent = 0;
         return new Response(new ReadableStream<Uint8Array>({
           async pull(controller) {
@@ -233,41 +215,36 @@ describe("attachment cache", () => {
             if (++sent === 5) controller.close();
           },
         }), { status: 200 });
-      }) as typeof fetch;
+      };
       const file = await getAttachmentFile("slow-1", "application/pdf", "plot.pdf", open, "", { ...LIMITS, idleMs: 100 });
       assert.ok(file, "a download that keeps moving was abandoned for being quiet");
       assert.equal((await fs.stat(file.path)).size, 40);
     });
 
     test("a body past the size cap is refused, and nothing is written", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      const errors = captureConsole(t, "error");
-      globalThis.fetch = (async () => resp(200, Buffer.alloc(LIMITS.maxBytes + 1, 1))) as typeof fetch;
+      const said = recordConsole(t);
+      handle = () => resp(200, Buffer.alloc(LIMITS.maxBytes + 1, 1));
       const file = await getAttachmentFile("big-1", "application/pdf", "plot.pdf", open, "", LIMITS);
       assert.equal(file, null, "an over-cap attachment must be refused");
       assert.deepEqual((await fs.readdir(cacheDir)).filter((n) => n.includes("big-1")), [], "an over-cap attachment must leave nothing on disk");
-      assert.match(errors.join("\n"), /"plot\.pdf" \(attachment big-1\): .*larger than/);
+      assert.match(said.text("error").join("\n"), /"plot\.pdf" \(attachment big-1\): .*larger than/);
     });
 
-    test("a body exactly at the cap is kept", async (t) => {
-      t.after(() => { globalThis.fetch = realFetch; });
-      globalThis.fetch = (async () => resp(200, Buffer.alloc(LIMITS.maxBytes, 1))) as typeof fetch;
+    test("a body exactly at the cap is kept", async () => {
+      handle = () => resp(200, Buffer.alloc(LIMITS.maxBytes, 1));
       const file = await getAttachmentFile("big-2", "application/pdf", "plot.pdf", open, "", LIMITS);
       assert.ok(file);
       assert.equal((await fs.stat(file.path)).size, LIMITS.maxBytes);
     });
   });
 
-  test("a file already on disk is served without opening a link or fetching", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
+  test("a file already on disk is served without opening a link or fetching", async () => {
     const payload = Buffer.from("already-here");
     await fs.mkdir(cacheDir, { recursive: true });
     await fs.writeFile(path.join(cacheDir, "disk-1.pdf"), payload);
-    globalThis.fetch = (async () => {
+    handle = () => {
       throw new Error("a cached attachment must not hit the network");
-    }) as typeof fetch;
+    };
 
     const file = await getAttachmentFile("disk-1", "application/pdf", "plot.pdf", async () => {
       throw new Error("a cached attachment must not open a new link");
@@ -281,16 +258,9 @@ describe("attachment cache", () => {
   // Planning Center's stage-plot attachment id carries a suffix ("50001234-stage").
   // The cache names the file after the id, so the suffix has to survive the name
   // and the same id has to find the same file on the next request.
-  test("a suffixed id is stored under its own name and read back from disk", async (t) => {
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
+  test("a suffixed id is stored under its own name and read back from disk", async () => {
     const payload = Buffer.from("%PDF-1.7 stage plot");
-    let fetches = 0;
-    globalThis.fetch = (async () => {
-      fetches += 1;
-      return resp(200, payload);
-    }) as typeof fetch;
+    handle = () => resp(200, payload);
 
     const first = await getAttachmentFile("50001234-stage", "application/pdf", "2026.10.08 Stage Plot.pdf", async () => "https://example.invalid/signed");
     assert.ok(first);
@@ -301,7 +271,7 @@ describe("attachment cache", () => {
       throw new Error("a cached attachment must not open a new link");
     });
     assert.equal(again?.path, first.path);
-    assert.equal(fetches, 1, "the second request must be served from disk");
+    assert.equal(net.requests.length, 1, "the second request must be served from disk");
 
     // The digits-only id is a different file, not the same one with the suffix dropped.
     const plain = await getAttachmentFile("50001234", "application/pdf", "other.pdf", async () => "https://example.invalid/signed");
@@ -313,14 +283,20 @@ describe("attachment cache", () => {
 // wrote a line (with a stack, for a thrown error) per request per display. It is
 // now one line per distinct failure, naming the file and the reason.
 describe("attachment cache logging", () => {
+  /** What the code logged, read when the test asks. */
   function capture(t: TestContext) {
-    const errors = captureConsole(t, "error");
-    const logs = captureConsole(t, "log");
-    const warns = captureConsole(t, "warn");
-    t.after(() => {
-      globalThis.fetch = realFetch;
-    });
-    return { errors, logs, warns };
+    const said = recordConsole(t);
+    return {
+      get errors() {
+        return said.text("error");
+      },
+      get logs() {
+        return said.text("log");
+      },
+      get warns() {
+        return said.text("warn");
+      },
+    };
   }
 
   test("a refused id is one line naming the file and why, however many displays ask", async (t) => {
@@ -339,7 +315,7 @@ describe("attachment cache logging", () => {
 
   test("a different reason for the same file is a new line, the same HTTP failure is not", async (t) => {
     const out = capture(t);
-    globalThis.fetch = (async () => resp(500)) as typeof fetch;
+    handle = () => reply(500, {});
     const open = async () => "https://example.invalid/signed";
     for (let i = 0; i < 5; i++) await getAttachmentFile("log-http", "application/pdf", "plot.pdf", open);
     assert.equal(out.errors.length, 1);
@@ -352,7 +328,7 @@ describe("attachment cache logging", () => {
 
   test("a link that is dead every time says so once, not on every request", async (t) => {
     const out = capture(t);
-    globalThis.fetch = (async () => resp(403)) as typeof fetch;
+    handle = () => reply(403, {});
     for (let i = 0; i < 5; i++) {
       await getAttachmentFile("log-dead-link", "application/pdf", "plot.pdf", async () => "https://example.invalid/signed");
     }
@@ -362,7 +338,7 @@ describe("attachment cache logging", () => {
 
   test("an attachment id with a newline cannot forge a second line either", async (t) => {
     const out = capture(t);
-    globalThis.fetch = (async () => resp(403)) as typeof fetch;
+    handle = () => reply(403, {});
     await getAttachmentFile("log-id\n[pco] forged", "application/pdf", "plot.pdf", async () => "https://example.invalid/signed");
     assert.equal(out.errors.length, 1);
     assert.equal(out.warns.length, 1);
@@ -396,20 +372,20 @@ describe("attachment cache logging", () => {
     t.after(() => mock.timers.reset());
     const open = async () => "https://example.invalid/signed";
 
-    globalThis.fetch = (async () => resp(403)) as typeof fetch;
+    handle = () => reply(403, {});
     await getAttachmentFile("log-recover", "application/pdf", "plot.pdf", open);
     assert.equal(out.errors.length, 1);
 
     // The recovery is announced only after the success has held for the settle
     // window, so a flapping link is one outage; the first success inside it is quiet.
-    globalThis.fetch = (async () => resp(200, Buffer.from("%PDF-1.7 ok"))) as typeof fetch;
+    handle = () => resp(200, Buffer.from("%PDF-1.7 ok"));
     mock.timers.tick(5_000);
     await getAttachmentFile("log-recover", "application/pdf", "plot.pdf", open);
     assert.deepEqual(out.logs.filter((l) => l.includes("downloading again")), [], "announced a recovery inside the settle window");
     // The file stays on disk, so every later request is a cache hit that never
     // reaches the download. A hit has to be what ends the run.
     assert.ok(await fs.stat(path.join(cacheDir, "log-recover.pdf")));
-    globalThis.fetch = (async () => { throw new Error("a cached file must not be fetched"); }) as typeof fetch;
+    handle = () => { throw new Error("a cached file must not be fetched"); };
     mock.timers.tick(3 * 60_000);
     await getAttachmentFile("log-recover", "application/pdf", "plot.pdf", async () => { throw new Error("a cached file must not open a link"); });
     const said = out.logs.filter((l) => l.includes("downloading again"));
@@ -424,14 +400,12 @@ describe("attachment cache logging", () => {
 describe("attachment cache and a replaced file", () => {
   const open = async () => "https://example.invalid/signed";
   const serve = (bytes: Buffer) => {
-    let fetches = 0;
-    globalThis.fetch = (async () => { fetches += 1; return resp(200, bytes); }) as typeof fetch;
-    return () => fetches;
+    handle = () => resp(200, bytes);
+    return () => net.requests.length;
   };
   const files = async (prefix: string) => (await fs.readdir(cacheDir)).filter((n) => n.startsWith(prefix)).sort();
 
-  test("the same id at a newer version is downloaded fresh, and the old version is removed", async (t) => {
-    t.after(() => { globalThis.fetch = realFetch; });
+  test("the same id at a newer version is downloaded fresh, and the old version is removed", async () => {
     const v1 = attachmentVersion("2026-10-08T14:00:00Z", 10);
     const v2 = attachmentVersion("2026-10-08T15:30:00Z", 12);
     assert.notEqual(v1, v2);
@@ -449,8 +423,7 @@ describe("attachment cache and a replaced file", () => {
     assert.deepEqual(await files("rep-1"), [path.basename(second!.path)], "the old version was left on disk");
   });
 
-  test("removing old versions leaves other ids alone, including one that shares a prefix", async (t) => {
-    t.after(() => { globalThis.fetch = realFetch; });
+  test("removing old versions leaves other ids alone, including one that shares a prefix", async () => {
     serve(Buffer.from("x"));
     await getAttachmentFile("pre-1", "application/pdf", "a.pdf", open, "t1");
     await getAttachmentFile("pre-1-stage", "application/pdf", "b.pdf", open, "t1");
@@ -459,8 +432,7 @@ describe("attachment cache and a replaced file", () => {
     assert.deepEqual(await files("pre-1"), ["pre-1-stage.t1.pdf", "pre-1.t2.pdf", "pre-12.t1.pdf"]);
   });
 
-  test("a v1.25.0 file (<id>.<ext>, no version) is replaced by the versioned download and pruned in the same call", async (t) => {
-    t.after(() => { globalThis.fetch = realFetch; });
+  test("a v1.25.0 file (<id>.<ext>, no version) is replaced by the versioned download and pruned in the same call", async () => {
     await fs.writeFile(path.join(cacheDir, "legacy-1.pdf"), "legacy bytes");
     const fetches = serve(Buffer.from("versioned bytes"));
     const file = await getAttachmentFile("legacy-1", "application/pdf", "plot.pdf", open, "t5");
@@ -470,8 +442,8 @@ describe("attachment cache and a replaced file", () => {
   });
 
   test("failing to look for older copies does not fail the download", async (t) => {
-    t.after(() => { globalThis.fetch = realFetch; mock.restoreAll(); syncBuiltinESMExports(); });
-    const warns = captureConsole(t, "warn");
+    t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+    const said = recordConsole(t);
     serve(Buffer.from("bytes"));
     const realReaddir = fsp.readdir;
     mock.method(fsp, "readdir", async (...args: Parameters<typeof realReaddir>) => {
@@ -482,12 +454,12 @@ describe("attachment cache and a replaced file", () => {
     const file = await getAttachmentFile("prune-fail-1", "application/pdf", "plot.pdf", open, "t1");
     assert.ok(file, "a prune failure turned a good download into a failure");
     assert.deepEqual(await fs.readFile(file.path), Buffer.from("bytes"));
+    const warns = said.text("warn");
     assert.equal(warns.length, 1);
     assert.match(warns[0], /could not look for older copies .*EACCES.* of "plot\.pdf"/);
   });
 
-  test("a version cannot put anything but a name in the file name", async (t) => {
-    t.after(() => { globalThis.fetch = realFetch; });
+  test("a version cannot put anything but a name in the file name", async () => {
     serve(Buffer.from("x"));
     const file = await getAttachmentFile("safe-1", "application/pdf", "a.pdf", open, "../../x/..");
     assert.equal(path.dirname(file!.path), cacheDir);
@@ -534,11 +506,8 @@ describe("the extension a cached file gets, and the type it is served as", () =>
     ["application/octet-stream", "a.toolongext", "bin"],
   ];
   for (const [contentType, filename, ext] of cases) {
-    test(`${contentType ?? "no type"} + ${filename} is cached as .${ext}`, async (t) => {
-      t.after(() => {
-        globalThis.fetch = realFetch;
-      });
-      globalThis.fetch = (async () => resp(200, Buffer.from("bytes"))) as typeof fetch;
+    test(`${contentType ?? "no type"} + ${filename} is cached as .${ext}`, async () => {
+      handle = () => resp(200, Buffer.from("bytes"));
       const id = `ext-${contentType ?? "none"}-${filename}`.replace(/[^a-z0-9-]/gi, "_");
       const file = await getAttachmentFile(id, contentType, filename, async () => "https://example.invalid/signed");
       assert.equal(file?.ext, ext);
