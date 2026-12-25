@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { fakeNetwork } from "../fixtures/fake-network.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-scores-favourites-", { home: true });
@@ -50,28 +51,24 @@ describe("POST /api/scores/favourites", () => {
     assert.equal(r.status, 200, r.body);
   });
 
-  test("every team listTeams offers is one a save accepts", async () => {
+  test("every team listTeams offers is one a save accepts", async (t) => {
     // The panel saves what the picker showed, so a field shape the picker can
     // produce and a save refuses would lock the list for that team.
-    const real = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response(
-        JSON.stringify({
+    fakeNetwork(
+      {
+        "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/teams?limit": () => ({
           sports: [{ leagues: [{ teams: [
             { team: { id: "3", abbreviation: "CHC", displayName: "Chicago Cubs", color: "0e3386", logos: [{ href: "https://a.espncdn.com/i/teamlogos/mlb/500/chc.png" }] } },
             { team: { id: "4", abbreviation: "X", displayName: "No Logo Or Colour" } },
           ] }] }],
         }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      )) as typeof fetch;
-    try {
-      const teams = await scoresService.listTeams("mlb");
-      const r = await save(teams);
-      assert.equal(r.status, 200, r.body);
-      assert.equal((r.json as { favourites: unknown[] }).favourites.length, 2);
-    } finally {
-      globalThis.fetch = real;
-    }
+      },
+      t,
+    );
+    const teams = await scoresService.listTeams("mlb");
+    const r = await save(teams);
+    assert.equal(r.status, 200, r.body);
+    assert.equal((r.json as { favourites: unknown[] }).favourites.length, 2);
   });
 
   test("a team named twice is kept once", async () => {
