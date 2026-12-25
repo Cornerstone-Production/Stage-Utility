@@ -18,13 +18,13 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { CAPABILITIES } from "@main/types/object-capabilities";
 import { LAYOUT_OBJECT_TYPES } from "@main/types/layout-object-types";
 import type { MessagesState } from "@main/types/messages";
 import type { LayoutObject, LayoutObjectType, View } from "@main/types/views";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { manifest } from "../test-fixtures/button-server.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { routerAt } from "../test-fixtures/router.js";
 
@@ -45,24 +45,51 @@ const { DEFAULT_STAGE_STATE, makeRenderCtx } = await import("./test-render-ctx.j
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
-/** Every write that left the page, as "METHOD /path". */
-let sent: string[] = [];
-stubFetchWithLog((url, init) => {
-  const path = url.replace(/^https?:\/\/[^/]+/, "");
-  const method = init?.method ?? "GET";
-  // Which channels this page listens to: a subscription, not a command.
-  if (path.startsWith("/api/events/")) return ok({});
-  if (method !== "GET") {
-    sent.push(`${method} ${path}`);
-    return ok({});
-  }
-  if (path === "/api/reaper/status" || path === "/api/obs/status") return ok({ connected: true, recording: false });
-  if (path === "/api/home/snoozes") return ok({ rev: 0, snoozes: [] });
-  if (path === "/api/state") return ok(STATE);
-  // Any other read is refused: a card that could not read still draws its controls.
-  return reply(503, { error: "not in this test" });
+/** A read these tests are not about: a card that could not read still draws its controls. */
+const REFUSED = () => reply(503, { error: "not in this test" });
+const net = fakeNetwork({
+  "GET /api/home/snoozes": { rev: 0, snoozes: [] },
+  "GET /api/obs/status": { connected: true, recording: false },
+  "GET /api/reaper/status": { connected: true, recording: false },
+  "GET /api/state": () => STATE,
+  "GET /api/attendance/history": REFUSED,
+  "GET /api/displays/presence": REFUSED,
+  "GET /api/integrations": REFUSED,
+  "GET /api/integrations/wireless/chargers": REFUSED,
+  "GET /api/integrations/wireless/statuses": REFUSED,
+  "GET /api/pco/attachment": REFUSED,
+  "GET /api/pco/live": REFUSED,
+  "GET /api/pco/plan-items": REFUSED,
+  "GET /api/prodcom/transcript": REFUSED,
+  "GET /api/propresenter/status": REFUSED,
+  "GET /api/pvp/status": REFUSED,
+  "GET /api/resi/status": REFUSED,
+  "GET /api/scores/status": REFUSED,
+  "GET /api/service-timeline": REFUSED,
+  "GET /api/service-timeline/current": REFUSED,
+  "GET /api/servicecue/config": REFUSED,
+  "GET /api/spl/metrics": REFUSED,
+  "GET /api/video/state": REFUSED,
+  "GET /api/youtube/status": REFUSED,
+  // What a press sends. A write that is not here fails the test it was sent in.
+  "POST /api/cues/:slug": {},
+  "POST /api/home/snoozes": {},
+  "POST /api/live/next": {},
+  "POST /api/live/previous": {},
+  "POST /api/messages": {},
+  "POST /api/messages/:id/replies": {},
+  "POST /api/notes": {},
+  "POST /api/osc/send": {},
+  "POST /api/rosstalk/send": {},
+  "POST /api/service-timeline/current/reset-pacing": {},
 });
-beforeEach(() => { sent = []; });
+/** Every write that left the page, as "METHOD /path": not which channels it listens to,
+ *  nor its log lines, which are no command. */
+const sent = () =>
+  net.requests
+    .filter((r) => r.method !== "GET" && !r.path.startsWith("/api/events/") && r.path !== "/api/log/client")
+    .map((r) => `${r.method} ${r.url}`);
+beforeEach(() => { net.requests.length = 0; });
 afterEach(async () => {
   cleanup();
   await resetClientCaches();
@@ -203,14 +230,14 @@ async function pressEverything(root: HTMLElement) {
 async function sendersAmong(draw: (type: LayoutObjectType) => React.ReactElement, look: (drawn: HTMLElement) => void = () => {}): Promise<LayoutObjectType[]> {
   const senders: LayoutObjectType[] = [];
   for (const type of LAYOUT_OBJECT_TYPES) {
-    sent = [];
+    net.requests.length = 0;
     const { container, unmount } = render(draw(type));
     await act(async () => settle());
     look(container);
     await pressEverything(container);
     // Leaving flushes what a field was still waiting to save.
     await act(async () => unmount());
-    if (sent.length > 0) senders.push(type);
+    if (sent().length > 0) senders.push(type);
   }
   return senders;
 }
@@ -274,11 +301,11 @@ describe("every card on Home", () => {
     rerender(onHome("message-composer", true));
     fireEvent.click(button("Send"));
     await act(async () => settle());
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent(), []);
     rerender(onHome("message-composer", false));
     fireEvent.click(button("Send"));
     await act(async () => settle());
-    assert.deepEqual(sent, ["POST /api/messages"], "the message is still there to send once arranging is done");
+    assert.deepEqual(sent(), ["POST /api/messages"], "the message is still there to send once arranging is done");
   });
 });
 
@@ -298,7 +325,7 @@ describe("Reset pacing, which asks first", () => {
     render(draw(true));
     fireEvent.click(reset());
     await answer();
-    assert.deepEqual(sent, ["POST /api/service-timeline/current/reset-pacing"]);
+    assert.deepEqual(sent(), ["POST /api/service-timeline/current/reset-pacing"]);
   });
 
   test("does not ask where controls are not live", async () => {
@@ -314,6 +341,6 @@ describe("Reset pacing, which asks first", () => {
     await screen.findByRole("alertdialog");
     rerender(draw(false));
     await answer();
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent(), []);
   });
 });
