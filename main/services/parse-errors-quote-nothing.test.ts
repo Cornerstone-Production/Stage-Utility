@@ -14,9 +14,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { inspect } from "node:util";
 import { describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const TMP = tempDataDir("stage-parse-errors-", { home: true });
 const { parseJson, JsonParseError } = await import("./parse-json.js");
 
@@ -26,16 +28,13 @@ const leaked = (text: string): string[] => PIECES.filter((p) => text.includes(p)
 /** Unquoted at the fault, after a newline so the fault has a line and column to say. */
 const DAMAGED = `{\n  "integrationConfigs": {"planning-center": {"secret": ${MARKER}xx}}\n}`;
 
-const ALL = ["log", "warn", "error", "info", "debug"] as const;
 const shown = (v: unknown): string => inspect(v, { depth: null });
 
 /** What `fn` logged, and what it returned or threw, as a caller would see it. */
 async function observe(fn: () => Promise<unknown>): Promise<{ log: string; reply: string }> {
-  let reply = "";
-  const lines = await captureConsoleDuringAsync([...ALL], async () => {
-    reply = shown(await fn().catch((err: unknown) => err));
-  });
-  return { log: lines.join("\n"), reply };
+  said.lines.length = 0;
+  const reply = shown(await fn().catch((err: unknown) => err));
+  return { log: said.text().join("\n"), reply };
 }
 
 function assertQuiet({ log, reply }: { log: string; reply: string }, what: string): void {
@@ -126,19 +125,14 @@ describe("a history record file that will not parse", () => {
 });
 
 describe("a Vea token answer that is not JSON", () => {
-  it("fails the test without any piece of it, in the log or the reply", async () => {
+  it("fails the test without any piece of it, in the log or the reply", async (t) => {
     const { sensourceService } = await import("./sensource-service.js");
-    const prevFetch = globalThis.fetch;
-    globalThis.fetch = (async () => new Response(`{"access_token": ${MARKER}xx}`, { status: 200 })) as typeof fetch;
-    try {
-      const seen = await observe(() =>
-        sensourceService.test({ clientId: "c", clientSecret: "s", apiToken: null, pollSeconds: 60, locationId: null, zoneIds: [] } as never),
-      );
-      assertQuiet(seen, "sensource token");
-      assert.match(seen.reply, /ok: false/, seen.reply);
-      assert.match(seen.reply, /not valid JSON/, seen.reply);
-    } finally {
-      globalThis.fetch = prevFetch;
-    }
+    fakeNetwork({ "POST https://auth.sensourceinc.com/oauth/token": () => new Response(`{"access_token": ${MARKER}xx}`, { status: 200 }) }, t);
+    const seen = await observe(() =>
+      sensourceService.test({ clientId: "c", clientSecret: "s", apiToken: null, pollSeconds: 60, locationId: null, zoneIds: [] } as never),
+    );
+    assertQuiet(seen, "sensource token");
+    assert.match(seen.reply, /ok: false/, seen.reply);
+    assert.match(seen.reply, /not valid JSON/, seen.reply);
   });
 });

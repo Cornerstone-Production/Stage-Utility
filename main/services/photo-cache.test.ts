@@ -7,10 +7,15 @@ import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
 import { before, describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, reply } from "./fixtures/fake-network.js";
 import { tearing } from "./fixtures/tear-writes.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { getPhotoPath, isAllowedPhotoUrl } from "./photo-cache.js";
+
+/** Every photo these tests ask for, whatever person and file: a path and PCO's geometry. */
+const PHOTO = "GET https://avatars.planningcenteronline.com/uploads/person/:id/:file?g";
+const image = (): Response => new Response("photo-bytes", { status: 200, headers: { "content-type": "image/png" } });
 
 describe("photo proxy host allowlist", () => {
   it("allows the avatars production actually serves", () => {
@@ -70,24 +75,27 @@ describe("getPhotoPath", () => {
   const photo = (n: number) => `https://avatars.planningcenteronline.com/uploads/person/10000000${n}-1600000000/avatar.2.png?g=256x256`;
 
   it("fetches once for simultaneous requests for one photo", async (t) => {
-    let calls = 0;
-    t.mock.method(globalThis, "fetch", async () => {
-      calls++;
-      await new Promise((r) => setTimeout(r, 20));
-      return new Response("photo-bytes", { status: 200, headers: { "content-type": "image/png" } });
-    });
+    const net = fakeNetwork(
+      {
+        [PHOTO]: async () => {
+          await new Promise((r) => setTimeout(r, 20));
+          return image();
+        },
+      },
+      t,
+    );
 
     const paths = await Promise.all([1, 2, 3, 4].map(() => getPhotoPath(photo(6))));
 
-    assert.equal(calls, 1, "each request fetched and wrote the same file");
+    assert.equal(net.requests.length, 1, "each request fetched and wrote the same file");
     for (const p of paths) assert.equal(await fsp.readFile(p!, "utf8"), "photo-bytes");
   });
 
   it("leaves no torn file behind when a write fails halfway", async (t) => {
     // The disk filling mid-write, or the power going. What is on disk is served
     // immutable, so a torn file written in place would be the photo for a year.
-    t.mock.method(globalThis, "fetch", async () => new Response("photo-bytes", { status: 200, headers: { "content-type": "image/png" } }));
-    t.mock.method(console, "error", () => {});
+    fakeNetwork({ [PHOTO]: image }, t);
+    recordConsole(t);
     await tearing(() => true, async () => {
       assert.equal(await getPhotoPath(photo(7)), null, "a failed write reported success");
     });
@@ -105,19 +113,18 @@ describe("a 200 that is not a picture", () => {
   it("is not cached: a page a proxy answered with would be served as the face for a year", async (t) => {
     // What is on disk is served immutable, so an error page saved as avatar.png
     // would stay the person's photo until the cache entry aged out.
-    t.mock.method(console, "error", () => {});
-    t.mock.method(globalThis, "fetch", async () =>
-      new Response("<html>Sign in to continue</html>", { status: 200, headers: { "content-type": "text/html" } }),
-    );
+    recordConsole(t);
+    let answer = (): Response => new Response("<html>Sign in to continue</html>", { status: 200, headers: { "content-type": "text/html" } });
+    fakeNetwork({ [PHOTO]: () => answer() }, t);
     assert.equal(await getPhotoPath(photo(1)), null);
 
-    t.mock.method(globalThis, "fetch", async () => new Response("photo-bytes", { status: 200, headers: { "content-type": "image/png" } }));
+    answer = image;
     const again = await getPhotoPath(photo(1));
     assert.equal(await fsp.readFile(again!, "utf8"), "photo-bytes", "the page was kept");
   });
 
   it("is still cached when the CDN gives no usable type at all", async (t) => {
-    t.mock.method(globalThis, "fetch", async () => new Response("photo-bytes", { status: 200, headers: { "content-type": "binary/octet-stream" } }));
+    fakeNetwork({ [PHOTO]: () => new Response("photo-bytes", { status: 200, headers: { "content-type": "binary/octet-stream" } }) }, t);
     assert.ok(await getPhotoPath(photo(2)), "an avatar served as octet-stream was refused");
   });
 });
@@ -130,16 +137,19 @@ describe("what the failure lines say about the URL", () => {
   const allowedWithNewline = "https://avatars.planningcenteronline.com/uploads/a.png\n[server] forged line";
 
   it("keeps a newline in a refused URL from forging a line on /log", async (t) => {
-    const lines = captureConsole(t, "warn", "error");
+    const said = recordConsole(t);
     assert.equal(await getPhotoPath("https://evil.test/a.png\n[server] forged line"), null);
+    const lines = said.text("warn", "error");
     assert.ok(lines.length > 0, "a refusal says nothing");
     for (const l of lines) assert.doesNotMatch(l, /\n/, `a newline reached the log: ${JSON.stringify(l)}`);
   });
 
   it("keeps a newline in a URL PCO answered with an error from forging a line", async (t) => {
-    const lines = captureConsole(t, "warn", "error");
-    t.mock.method(globalThis, "fetch", async () => new Response("no", { status: 404 }));
+    const said = recordConsole(t);
+    // The URL parser drops the newline, so the path is one segment: /uploads/a.png[server] forged line
+    fakeNetwork({ "GET https://avatars.planningcenteronline.com/uploads/:file": () => reply(404, "no") }, t);
     assert.equal(await getPhotoPath(allowedWithNewline), null);
+    const lines = said.text("warn", "error");
     assert.ok(lines.length > 0, "a failed fetch says nothing");
     for (const l of lines) assert.doesNotMatch(l, /\n/, `a newline reached the log: ${JSON.stringify(l)}`);
   });
