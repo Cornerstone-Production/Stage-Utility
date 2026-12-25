@@ -61,7 +61,7 @@ const IDLE_STATUS: UpdateStatus = {
   canUpdate: false,
   selfRecovers: false,
 };
-const NO_HOST_NAMES = { enforce: false, seeded: false, automatic: [], accepted: [], waiting: [], dismissed: [] };
+const NO_HOST_NAMES = { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] };
 
 /** What the update status and the host names answer; the tests about the marks on the strip set them. */
 let updateStatus: UpdateStatus = IDLE_STATUS;
@@ -414,7 +414,7 @@ describe("the tab strip's keyboard", () => {
 describe("marks on the tab strip", () => {
   const UPDATE_WAITING = { tagBased: true, releasesBehind: 2, version: "1.0.0", targetTag: "v1.1.0" };
   const waitingName = (name: string) => ({ name, firstSeen: "", lastSeen: "", count: 1, lastFrom: "192.0.2.10", client: "Chrome" });
-  const view = (waiting: unknown[]) => ({ enforce: false, seeded: false, automatic: [], accepted: [], waiting, dismissed: [] });
+  const view = (waiting: unknown[]) => ({ enforce: false, automatic: [], accepted: [], waiting, dismissed: [] });
 
   test("a dot on Updates while an update waits, a count on Network while names wait", async () => {
     __resetHostNamesForTests();

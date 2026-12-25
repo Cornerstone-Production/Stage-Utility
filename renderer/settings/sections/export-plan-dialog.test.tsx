@@ -61,8 +61,8 @@ function serve(body: unknown, ok = true): void {
   preview = ok ? () => body : () => reply(400, body);
 }
 
-// api.ts arms AbortSignal.timeout(15000) on every request. The stub never
-// reads the signal, but the TIMER outlives the test, and firing it after
+// api.ts arms AbortSignal.timeout(15000) on every request. No test here
+// waits that long, but the TIMER outlives the test, and firing it after
 // installDom's teardown threw "parameter 1 is not of type Event" out of a
 // finished test. A controller's signal never fires and holds no timer.
 const realTimeout = AbortSignal.timeout;

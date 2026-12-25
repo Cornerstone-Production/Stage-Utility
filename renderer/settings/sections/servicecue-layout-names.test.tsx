@@ -122,6 +122,7 @@ test("Enter saves it, and Escape puts the old name back without saving", async (
   box.focus(); // Enter blurs the field, which is what saves
   fireEvent.keyDown(box, { key: "Enter" });
   await eventually(() => assert.equal(f.posts().length, 1));
+  assert.deepEqual(f.posts()[0].layouts.map((l) => l.name), ["Sound", "Video"]);
 });
 
 test("a name the server refuses is shown, and the old name stays", async (t) => {

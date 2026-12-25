@@ -91,8 +91,6 @@ const PUBLISH: PublishSettingsDTO = {
   generating: null,
 };
 
-const typeOf = (url: string) => new URL(url, "http://x").searchParams.get("serviceTypeId") ?? "";
-
 const TYPES = [{ id: "st1", name: "Weekend" }, { id: "st2", name: "Youth" }];
 
 function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, rundown, config, types, layouts }: Setup = {}) {
@@ -108,8 +106,8 @@ function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, ru
       "GET /api/servicecue/config": () => (config ? config() : { serviceTypeIds: ["st1"] }),
       "GET /api/servicecue/publish": PUBLISH,
       "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: [] }],
-      "GET /api/servicecue/note-categories?serviceTypeId": (req) => (noteCats ? noteCats(typeOf(req.url)) : read("noteCats", ["Audio", "Lighting"])),
-      "GET /api/servicecue/rundown?serviceTypeId": (req) => (rundown ? rundown(typeOf(req.url)) : read("rundown", RUNDOWN)),
+      "GET /api/servicecue/note-categories?serviceTypeId": (req) => (noteCats ? noteCats(req.query.get("serviceTypeId") ?? "") : read("noteCats", ["Audio", "Lighting"])),
+      "GET /api/servicecue/rundown?serviceTypeId": (req) => (rundown ? rundown(req.query.get("serviceTypeId") ?? "") : read("rundown", RUNDOWN)),
     },
     t,
   );
