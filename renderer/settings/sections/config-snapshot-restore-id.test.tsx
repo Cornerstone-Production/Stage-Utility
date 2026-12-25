@@ -11,10 +11,11 @@
 // advanced-section-writes.test.tsx for why).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import type { UpdateStatus } from "@main/types/state";
 import type { SectionHandlers } from "../types.js";
 import type { ClearedCredential } from "../../../main/services/restore-credentials.js";
 
@@ -39,43 +40,59 @@ afterEach(() => {
 });
 
 /** Every restore request the panel sent: the path and its JSON body. */
-let restores: { url: string; body: Record<string, unknown> }[] = [];
-let fetchStub: { restore: () => void } | null = null;
+let restores: () => { url: string; body: Record<string, unknown> }[] = () => [];
 
-/** How many screens /api/devices says are set up here. */
-let boundHere = 0;
+const STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  canUpdate: false,
+  selfRecovers: false,
+};
+const SCHEDULE = { enabled: false, intervalDays: 7, keep: 5, includeArchive: false, destination: "", lastRunAt: null, lastError: null };
 
-function stubFetch(snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; kept?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
-  restores = [];
-  boundHere = opts.bound ?? 0;
-  fetchStub = stubFetchWithLog((url, init) => {
-    if (url.includes("/api/config/import") || url.includes("/recall")) {
-      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-      restores.push({ url, body });
-      // The server's update lock: a service under way refuses a restore without override.
-      if (opts.locked && body.override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
-      return ok({ ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.kept ? { kept: opts.kept } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) });
-    }
-    if (url.includes("/api/config/snapshots")) {
-      return ok([{
-        id: "snap-1", name: "Sunday AM", createdAt: "2026-11-08T07:42:00.000Z", appVersion: "1.28.2", fileCount: 31,
-        serverId: snapshotServerId, carriesScreens: true, carriesBindings: opts.snapshotCarriesBindings ?? true,
-      }]);
-    }
-    if (url.includes("/api/devices")) {
-      return ok({ scanning: false, bound: Array.from({ length: boundHere }, (_, i) => ({ id: `pi-${i}` })), seen: [] });
-    }
-    if (url.includes("/api/update/status")) return ok(null);
-    if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-    if (url.includes("/api/backup/schedule")) return ok(null);
-    return ok([]);
-  });
+function stubFetch(t: TestContext, snapshotServerId: string | null, opts: { bound?: number; snapshotCarriesBindings?: boolean; locked?: boolean; leftOut?: string[]; kept?: string[]; credentialsCleared?: ClearedCredential[] } = {}) {
+  const restore = (req: FakeRequest) => {
+    // The server's update lock: a service under way refuses a restore without override.
+    if (opts.locked && (req.body as Record<string, unknown>).override !== true) return reply(409, { error: "locked", locked: true, reasons: ["A PCO service is live"] });
+    return { ok: true, applied: [], restarting: true, ...(opts.leftOut ? { leftOut: opts.leftOut } : {}), ...(opts.kept ? { kept: opts.kept } : {}), ...(opts.credentialsCleared ? { credentialsCleared: opts.credentialsCleared } : {}) };
+  };
+  const net = fakeNetwork(
+    {
+      "POST /api/config/import": restore,
+      "POST /api/config/snapshots/:id/recall": restore,
+      "GET /api/config/snapshots": [
+        {
+          id: "snap-1", name: "Sunday AM", createdAt: "2026-11-08T07:42:00.000Z", appVersion: "1.28.2", fileCount: 31,
+          serverId: snapshotServerId, carriesScreens: true, carriesBindings: opts.snapshotCarriesBindings ?? true,
+        },
+      ],
+      // How many screens are set up here.
+      "GET /api/devices": { scanning: false, bound: Array.from({ length: opts.bound ?? 0 }, (_, i) => ({ id: `pi-${i}` })), seen: [] },
+      "GET /api/update/status": STATUS,
+      "GET /api/backup/schedule": SCHEDULE,
+      "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+      "GET /api/service-timeline": [],
+      "GET /api/history/milestones": [],
+    },
+    t,
+  );
+  restores = () => net.requests.filter((r) => r.route === "POST /api/config/import" || r.route === "POST /api/config/snapshots/:id/recall").map((r) => ({ url: r.url, body: r.body as Record<string, unknown> }));
 }
-
-beforeEach(() => {
-  fetchStub?.restore();
-  fetchStub = null;
-});
 
 function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
@@ -116,8 +133,8 @@ const hasCheckbox = (dialog: HTMLElement) => within(dialog).queryAllByRole("chec
 const dialogText = (dialog: HTMLElement) => (dialog.textContent ?? "").replace(/\s+/g, " ");
 
 describe("Upload & restore", () => {
-  test("a config from another server asks, unticked, and sends replacesOriginal: false", async () => {
-    stubFetch(null);
+  test("a config from another server asks, unticked, and sends replacesOriginal: false", async (t) => {
+    stubFetch(t, null);
     mount();
     await settle();
     const dialog = await upload(OTHER);
@@ -126,36 +143,36 @@ describe("Upload & restore", () => {
     assert.match(dialogText(dialog), /Use the config's server id/);
     assert.equal(within(dialog).getByRole("checkbox").getAttribute("aria-checked"), "false");
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
-    await eventually(() => assert.equal(restores.length, 1));
-    assert.equal(restores[0].body.replacesOriginal, false);
+    await eventually(() => assert.equal(restores().length, 1));
+    assert.equal(restores()[0].body.replacesOriginal, false);
   });
 
-  test("ticked, it says so on the button and sends replacesOriginal: true", async () => {
-    stubFetch(null);
+  test("ticked, it says so on the button and sends replacesOriginal: true", async (t) => {
+    stubFetch(t, null);
     mount();
     await settle();
     const dialog = await upload(OTHER);
     fireEvent.click(within(dialog).getByRole("checkbox"));
     await settle();
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore as replacement" }));
-    await eventually(() => assert.equal(restores.length, 1));
-    assert.equal(restores[0].body.replacesOriginal, true);
+    await eventually(() => assert.equal(restores().length, 1));
+    assert.equal(restores()[0].body.replacesOriginal, true);
   });
 
-  test("this server's own config asks nothing", async () => {
-    stubFetch(null);
+  test("this server's own config asks nothing", async (t) => {
+    stubFetch(t, null);
     mount();
     await settle();
     const dialog = await upload(OWN);
     assert.equal(hasCheckbox(dialog), false);
     assert.doesNotMatch(dialogText(dialog), /another server/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
-    await eventually(() => assert.equal(restores.length, 1));
-    assert.notEqual(restores[0].body.replacesOriginal, true);
+    await eventually(() => assert.equal(restores().length, 1));
+    assert.notEqual(restores()[0].body.replacesOriginal, true);
   });
 
-  test("a config with no server id asks nothing", async () => {
-    stubFetch(null);
+  test("a config with no server id asks nothing", async (t) => {
+    stubFetch(t, null);
     mount();
     await settle();
     const dialog = await upload(null);
@@ -183,8 +200,8 @@ describe("what a restore left out", () => {
     toast.error = realError;
   });
 
-  test("Upload & restore shows the reply's left-out view", async () => {
-    stubFetch(null, { leftOut: [LEFT] });
+  test("Upload & restore shows the reply's left-out view", async (t) => {
+    stubFetch(t, null, { leftOut: [LEFT] });
     mount();
     await settle();
     const dialog = await upload(OWN);
@@ -193,8 +210,8 @@ describe("what a restore left out", () => {
     assert.equal(sticky, true, "the left-out view is on a toast that runs out");
   });
 
-  test("Recall shows it too", async () => {
-    stubFetch(OWN, { leftOut: [LEFT] });
+  test("Recall shows it too", async (t) => {
+    stubFetch(t, OWN, { leftOut: [LEFT] });
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -232,8 +249,8 @@ describe("what a restore kept as it is", () => {
     toast.info = realInfo;
   });
 
-  test("a reply with one of each shows the kept entry on a sticky notice and the left-out view on a red toast", async () => {
-    stubFetch(null, { leftOut: [LEFT], kept: [KEPT] });
+  test("a reply with one of each shows the kept entry on a sticky notice and the left-out view on a red toast", async (t) => {
+    stubFetch(t, null, { leftOut: [LEFT], kept: [KEPT] });
     mount();
     await settle();
     const dialog = await upload(OWN);
@@ -298,8 +315,8 @@ describe("the credentials a restore cleared", () => {
     ],
   ];
   for (const [what, cleared, text] of cases) {
-    test(`Upload & restore says why on a toast that stays: ${what}`, async () => {
-      stubFetch(null, { credentialsCleared: cleared });
+    test(`Upload & restore says why on a toast that stays: ${what}`, async (t) => {
+      stubFetch(t, null, { credentialsCleared: cleared });
       mount();
       await settle();
       const dialog = await upload(OWN);
@@ -309,8 +326,8 @@ describe("the credentials a restore cleared", () => {
     });
   }
 
-  test("Recall names them too", async () => {
-    stubFetch(OWN, { credentialsCleared: moved("OBS") });
+  test("Recall names them too", async (t) => {
+    stubFetch(t, OWN, { credentialsCleared: moved("OBS") });
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -320,8 +337,8 @@ describe("the credentials a restore cleared", () => {
     assert.equal(said.find((s) => s.message === cases[0][2])?.sticky, true);
   });
 
-  test("a restore that cleared none says nothing about credentials", async () => {
-    stubFetch(null);
+  test("a restore that cleared none says nothing about credentials", async (t) => {
+    stubFetch(t, null);
     mount();
     await settle();
     const dialog = await upload(OWN);
@@ -332,8 +349,8 @@ describe("the credentials a restore cleared", () => {
 });
 
 describe("Recall", () => {
-  test("a snapshot saved under another server's id asks, and sends the answer", async () => {
-    stubFetch(OTHER);
+  test("a snapshot saved under another server's id asks, and sends the answer", async (t) => {
+    stubFetch(t, OTHER);
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -342,13 +359,13 @@ describe("Recall", () => {
     fireEvent.click(within(dialog).getByRole("checkbox"));
     await settle();
     fireEvent.click(within(dialog).getByRole("button", { name: "Recall as replacement" }));
-    await eventually(() => assert.equal(restores.length, 1));
-    assert.match(restores[0].url, /\/api\/config\/snapshots\/snap-1\/recall$/);
-    assert.equal(restores[0].body.replacesOriginal, true);
+    await eventually(() => assert.equal(restores().length, 1));
+    assert.match(restores()[0].url, /\/api\/config\/snapshots\/snap-1\/recall$/);
+    assert.equal(restores()[0].body.replacesOriginal, true);
   });
 
-  test("a snapshot saved on this server asks nothing", async () => {
-    stubFetch(OWN);
+  test("a snapshot saved on this server asks nothing", async (t) => {
+    stubFetch(t, OWN);
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -361,8 +378,8 @@ describe("Recall", () => {
 describe("the release line: said exactly when this server's screens will be released", () => {
   const LINE = /Screens set up on this server will be released and need setting up again\./;
 
-  test("ANOTHER SERVER'S CONFIG, UNTICKED, releases: said; ticked, its bindings replace these: not said", async () => {
-    stubFetch(null, { bound: 1 });
+  test("ANOTHER SERVER'S CONFIG, UNTICKED, releases: said; ticked, its bindings replace these: not said", async (t) => {
+    stubFetch(t, null, { bound: 1 });
     mount();
     await settle();
     const dialog = await upload(OTHER, { bindings: true });
@@ -372,8 +389,8 @@ describe("the release line: said exactly when this server's screens will be rele
     assert.doesNotMatch(dialogText(dialog), LINE);
   });
 
-  test("ticked, from a server that set up no screens: still released, still said", async () => {
-    stubFetch(null, { bound: 1 });
+  test("ticked, from a server that set up no screens: still released, still said", async (t) => {
+    stubFetch(t, null, { bound: 1 });
     mount();
     await settle();
     const dialog = await upload(OTHER);
@@ -382,8 +399,8 @@ describe("the release line: said exactly when this server's screens will be rele
     assert.match(dialogText(dialog), LINE);
   });
 
-  test("A CONFIG WITH NO SERVER ID asks nothing, but says the release", async () => {
-    stubFetch(null, { bound: 2 });
+  test("A CONFIG WITH NO SERVER ID asks nothing, but says the release", async (t) => {
+    stubFetch(t, null, { bound: 2 });
     mount();
     await settle();
     const dialog = await upload(null);
@@ -391,24 +408,24 @@ describe("the release line: said exactly when this server's screens will be rele
     assert.match(dialogText(dialog), LINE);
   });
 
-  test("no screens set up here: nothing to release, nothing said", async () => {
-    stubFetch(null, { bound: 0 });
+  test("no screens set up here: nothing to release, nothing said", async (t) => {
+    stubFetch(t, null, { bound: 0 });
     mount();
     await settle();
     const dialog = await upload(null);
     assert.doesNotMatch(dialogText(dialog), LINE);
   });
 
-  test("this server's own config: nothing released, nothing said", async () => {
-    stubFetch(null, { bound: 2 });
+  test("this server's own config: nothing released, nothing said", async (t) => {
+    stubFetch(t, null, { bound: 2 });
     mount();
     await settle();
     const dialog = await upload(OWN);
     assert.doesNotMatch(dialogText(dialog), LINE);
   });
 
-  test("recall of another server's snapshot with no bindings, ticked: said", async () => {
-    stubFetch(OTHER, { bound: 1, snapshotCarriesBindings: false });
+  test("recall of another server's snapshot with no bindings, ticked: said", async (t) => {
+    stubFetch(t, OTHER, { bound: 1, snapshotCarriesBindings: false });
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -423,8 +440,8 @@ describe("the release line: said exactly when this server's screens will be rele
 // way (409 locked). The panel asks the same override question Restart asks, and sends
 // override only once it is confirmed.
 describe("a restore during a service", () => {
-  async function refused(confirm: boolean) {
-    stubFetch(OWN, { locked: true });
+  async function refused(t: TestContext, confirm: boolean) {
+    stubFetch(t, OWN, { locked: true });
     mount();
     await settle();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Recall/ })));
@@ -439,16 +456,16 @@ describe("a restore during a service", () => {
     await settle();
   }
 
-  test("asks after the 409, and confirmed, sends the restore again with override: true", async () => {
-    await refused(true);
-    await eventually(() => assert.equal(restores.length, 2));
-    assert.equal(restores[0].body.override, false);
-    assert.equal(restores[1].body.override, true);
+  test("asks after the 409, and confirmed, sends the restore again with override: true", async (t) => {
+    await refused(t, true);
+    await eventually(() => assert.equal(restores().length, 2));
+    assert.equal(restores()[0].body.override, false);
+    assert.equal(restores()[1].body.override, true);
   });
 
-  test("declined, sends nothing more", async () => {
-    await refused(false);
+  test("declined, sends nothing more", async (t) => {
+    await refused(t, false);
     await settle();
-    assert.equal(restores.length, 1);
+    assert.equal(restores().length, 1);
   });
 });

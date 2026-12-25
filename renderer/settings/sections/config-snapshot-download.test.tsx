@@ -6,10 +6,11 @@
 // that comes back is saved under the name the server gave it.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, describe, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import type { UpdateStatus } from "@main/types/state";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
@@ -21,34 +22,51 @@ const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-let fetchStub: { restore: () => void } | null = null;
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
 });
-// Put back at the next test, not after this one: the page's late SSE subscribe still reaches the stub.
-beforeEach(() => {
-  fetchStub?.restore();
-  fetchStub = null;
-});
 
 /** Answer every read the Data tab makes, and `exported` for the export route. */
-let exports = 0;
-function stubFetch(exported: () => unknown) {
-  exports = 0;
-  fetchStub = stubFetchWithLog((url) => {
-    if (url.includes("/api/config/export")) {
-      exports++;
-      return exported();
-    }
-    if (url.includes("/api/update/status")) return ok(null);
-    if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-    if (url.includes("/api/backup/schedule")) return ok(null);
-    if (url.includes("/api/devices")) return ok({ scanning: false, bound: [], seen: [] });
-    return ok([]);
-  });
+function stubFetch(t: TestContext, exported: () => unknown) {
+  const net = fakeNetwork(
+    {
+      "GET /api/config/export": exported,
+      "GET /api/update/status": STATUS,
+      "GET /api/backup/schedule": SCHEDULE,
+      "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+      "GET /api/config/snapshots": [],
+      "GET /api/service-timeline": [],
+      "GET /api/history/milestones": [],
+    },
+    t,
+  );
+  return () => net.sent("GET /api/config/export").length;
 }
+
+const STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  canUpdate: false,
+  selfRecovers: false,
+};
+const SCHEDULE = { enabled: false, intervalDays: 7, keep: 5, includeArchive: false, destination: "", lastRunAt: null, lastError: null };
 
 function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
@@ -100,57 +118,47 @@ async function clickDownload(during?: () => Promise<void>) {
   }
 }
 
+const attachment = (disposition?: string) => new Headers(disposition ? { "Content-Disposition": disposition } : {});
+
 describe("Download config", () => {
-  test("a refusal is a toast with the server's reason, and the page stays", async () => {
+  test("a refusal is a toast with the server's reason, and the page stays", async (t) => {
     const reason = "No backup is taken while a config restore is landing; take it once the server has restarted.";
-    stubFetch(() => reply(409, { error: reason }));
+    const exports = stubFetch(t, () => reply(409, { error: reason }));
     const { saved } = await clickDownload();
-    assert.equal(exports, 1, "the download did not fetch the route: a navigation replaces the page with its JSON");
+    assert.equal(exports(), 1, "the download did not fetch the route: a navigation replaces the page with its JSON");
     assert.deepEqual(saved, []);
     await eventually(() => assert.ok((document.body.textContent ?? "").includes(`Could not download the config: ${reason}`), "no toast said why"));
     assert.ok(screen.getByRole("button", { name: /Download config/ }), "the settings page is gone");
   });
 
-  test("a file that comes back is saved under the name the server gave it", async () => {
-    stubFetch(() => ({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers({ "Content-Disposition": 'attachment; filename="stage-utility-config-2026-12-16.json"' }),
-      blob: async () => new Blob(["{}"], { type: "application/json" }),
-    }));
+  test("a file that comes back is saved under the name the server gave it", async (t) => {
+    stubFetch(t, () => new Response("{}", { headers: attachment('attachment; filename="stage-utility-config-2026-12-16.json"') }));
     const { saved, revoked } = await clickDownload();
     await eventually(() => assert.deepEqual(saved, ["stage-utility-config-2026-12-16.json"]));
     assert.deepEqual(revoked, ["blob:config"], "the object URL was not revoked: every download would keep its file in memory");
   });
 
-  test("the button is held, and says so, while the file is being fetched", async () => {
+  test("the button is held, and says so, while the file is being fetched", async (t) => {
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
-    stubFetch(() => ({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      blob: async () => {
-        await held;
-        return new Blob(["{}"], { type: "application/json" });
-      },
-    }));
+    const exports = stubFetch(t, async () => {
+      await held;
+      return new Response("{}", { headers: attachment() });
+    });
     const { saved } = await clickDownload(async () => {
       const busy = await eventually(() => screen.getByRole("button", { name: /Downloading/ }));
       assert.equal((busy as HTMLButtonElement).disabled, true, "a second click could start a second download");
       fireEvent.click(busy);
       await settle();
-      assert.equal(exports, 1, "a click while it ran started another download");
+      assert.equal(exports(), 1, "a click while it ran started another download");
       release();
       await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false, "the button stayed held after the file came back"));
     });
     assert.deepEqual(saved, ["stage-utility-config.json"]);
   });
 
-  test("the button is free again after a refusal", async () => {
-    stubFetch(() => reply(503, { error: "unreadable" }));
+  test("the button is free again after a refusal", async (t) => {
+    stubFetch(t, () => reply(503, { error: "unreadable" }));
     await clickDownload();
     await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false));
   });
