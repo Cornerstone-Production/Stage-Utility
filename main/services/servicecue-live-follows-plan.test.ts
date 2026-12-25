@@ -68,7 +68,13 @@ beforeEach(() => {
     return answer();
   };
 });
-after(() => Object.assign(svc, real) && Object.assign(liveSvc, { getLive: real.getLive }));
+after(() => {
+  Object.assign(svc, real);
+  Object.assign(liveSvc, { getLive: real.getLive });
+  // Cancels its save, a minute away, which would keep this process up until then.
+  const open = splRecorder.getCurrent();
+  if (open) splRecorder.forget(open.serviceKey);
+});
 
 /** Follow a plan by hand, in manual mode, as the operator's picker does. */
 async function follow(typeId: string, planId: string): Promise<void> {
