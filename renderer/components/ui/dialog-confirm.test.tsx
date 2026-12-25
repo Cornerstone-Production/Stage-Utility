@@ -9,6 +9,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -42,21 +43,15 @@ const confirm = async () => {
   await settle();
 };
 
-test("a confirm whose promise rejects keeps the dialog open with what was typed, and the fault is logged", async () => {
-  const warned: string[] = [];
-  const warn = console.warn;
-  console.warn = (...a: unknown[]) => void warned.push(a.map(String).join(" "));
-  try {
-    await open(async () => {
-      throw new Error("handler threw");
-    });
-    await confirm();
-  } finally {
-    console.warn = warn;
-  }
+test("a confirm whose promise rejects keeps the dialog open with what was typed, and the fault is logged", async (t) => {
+  const said = recordConsole(t);
+  await open(async () => {
+    throw new Error("handler threw");
+  });
+  await confirm();
   assert.equal(isOpen(), true, "the dialog closed on a confirm that failed");
   assert.equal((screen.getByLabelText("Name") as HTMLInputElement).value, "Typed");
-  assert.ok(warned.some((l) => l.startsWith("[settings]") && l.includes("Name it") && l.includes("handler threw")), `the rejection was swallowed: ${JSON.stringify(warned)}`);
+  assert.ok(said.text("warn").some((l) => l.startsWith("[settings]") && l.includes("Name it") && l.includes("handler threw")), `the rejection was swallowed: ${JSON.stringify(said.text())}`);
 });
 
 test("a confirm that resolves false keeps the dialog open; one that resolves closes it", async () => {
@@ -85,45 +80,35 @@ test("control: a plain confirm closes the dialog at once", async () => {
   assert.equal(isOpen(), false);
 });
 
-test("a confirm that rejects says why inside the dialog, stays open, and the next attempt clears it", async () => {
-  const warn = console.warn;
-  console.warn = () => {};
+test("a confirm that rejects says why inside the dialog, stays open, and the next attempt clears it", async (t) => {
+  recordConsole(t);
   let attempt = 0;
-  try {
-    await open(async () => {
-      attempt += 1;
-      if (attempt === 1) throw new Error("name already taken");
-    });
-    await confirm();
-    assert.equal(isOpen(), true, "the dialog closed on a confirm that failed");
-    const note = screen.getByRole("alert");
-    assert.match(note.textContent ?? "", /name already taken/, "the operator was not told why");
-    assert.equal((screen.getByLabelText("Name") as HTMLInputElement).value, "Typed");
-    await confirm();
-  } finally {
-    console.warn = warn;
-  }
+  await open(async () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("name already taken");
+  });
+  await confirm();
+  assert.equal(isOpen(), true, "the dialog closed on a confirm that failed");
+  const note = screen.getByRole("alert");
+  assert.match(note.textContent ?? "", /name already taken/, "the operator was not told why");
+  assert.equal((screen.getByLabelText("Name") as HTMLInputElement).value, "Typed");
+  await confirm();
   assert.equal(isOpen(), false, "the retry that worked left the dialog open");
 });
 
-test("the message is gone on the next attempt, before it settles", async () => {
-  const warn = console.warn;
-  console.warn = () => {};
+test("the message is gone on the next attempt, before it settles", async (t) => {
+  recordConsole(t);
   let attempt = 0;
   let answer!: () => void;
-  try {
-    await open(() => {
-      attempt += 1;
-      if (attempt === 1) return Promise.reject(new Error("boom"));
-      return new Promise<void>((r) => (answer = r));
-    });
-    await confirm();
-    assert.equal(screen.queryByRole("alert") !== null, true);
-    await confirm();
-    assert.equal(screen.queryByRole("alert"), null, "the old message stayed up during the retry");
-    await act(async () => answer());
-    await settle();
-  } finally {
-    console.warn = warn;
-  }
+  await open(() => {
+    attempt += 1;
+    if (attempt === 1) return Promise.reject(new Error("boom"));
+    return new Promise<void>((r) => (answer = r));
+  });
+  await confirm();
+  assert.equal(screen.queryByRole("alert") !== null, true);
+  await confirm();
+  assert.equal(screen.queryByRole("alert"), null, "the old message stayed up during the retry");
+  await act(async () => answer());
+  await settle();
 });
