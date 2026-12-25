@@ -83,7 +83,10 @@ const net = fakeNetwork({
           reject(err);
         },
       };
-      const leave = () => outstanding.splice(outstanding.indexOf(report), 1);
+      const leave = () => {
+        assert.ok(outstanding.includes(report), "a report was answered twice, or after hold() forgot it");
+        outstanding.splice(outstanding.indexOf(report), 1);
+      };
       outstanding.push(report);
       maxConcurrent = Math.max(maxConcurrent, outstanding.length);
     });

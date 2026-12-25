@@ -10,7 +10,7 @@ import { installDom } from "../test-dom.js";
 const teardown = installDom();
 after(() => teardown());
 
-// Leaving the page asks the server for nothing, so no route is declared: a request fails the test.
+// Leaving the page asks the server for nothing, so no route is declared.
 fakeNetwork({});
 const { flushOnPageLeave } = await import("./api.js");
 

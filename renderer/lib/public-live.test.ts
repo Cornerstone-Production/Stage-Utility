@@ -37,7 +37,8 @@ type Answer = () => unknown;
 /** The edge's answer to a read: when the church last sent a heartbeat (null: never) and the edge's clock. */
 const edge = (at: number | null, now: number): Answer => () => ok({ at, now });
 let answer: Answer = edge(null, 5_000_000);
-/** The only request the transport makes: every one is recorded in `net.requests`. */
+/** The only request the transport makes; `afterEach` holds every test to that. The network answers a
+ *  log line and a channel report unasked, and the public page may send neither. */
 const net = fakeNetwork({ "GET /api/publish/heartbeat": () => answer() });
 
 const live = await import("./public-live.js");
@@ -79,10 +80,11 @@ afterEach(() => {
   perfNow = 10_000;
   live.__resetPublicLiveForTests();
   FakeSocket.instances = [];
-  net.requests.length = 0;
+  const asked = net.requests.splice(0).map((req) => `${req.method} ${req.url}`);
   said.lines.length = 0;
   (g.location as { protocol: string }).protocol = "https:";
   answer = edge(null, 5_000_000);
+  assert.deepEqual(asked.filter((a) => a !== "GET /api/publish/heartbeat"), [], "the public page sent something besides its read of the edge");
 });
 
 describe("connecting", () => {
@@ -208,7 +210,14 @@ describe("the edge", () => {
         },
         { highWaterMark: 0 },
       );
-      return new Response(body);
+      const res = new Response(body);
+      // What json() costs besides: the parse, which the round trip must not count.
+      res.json = async () => {
+        const read = JSON.parse(await res.text()) as unknown;
+        perfNow += 600;
+        return read;
+      };
+      return res;
     };
     live.startPublicLive(x.d);
     assert.equal(net.requests.length, 0, "the clock was read before the socket had opened");
