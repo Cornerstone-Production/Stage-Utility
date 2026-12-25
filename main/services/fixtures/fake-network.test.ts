@@ -78,6 +78,31 @@ describe("a request no route answers", () => {
     assert.match(output, /unexpected GET \/api\/late/);
   });
 
+  it("fails the file when a test's own table gets it after the test has ended", () => {
+    const { failed, output } = runFile(`
+      test("leaves a timer running", (t) => {
+        fakeNetwork({ "GET /api/state": {} }, t);
+        const held = globalThis.fetch;
+        setTimeout(() => { appRead("https://real.invalid/late"); held("/api/held").catch(() => {}); }, 20);
+      });
+      test("has no table", () => new Promise((r) => setTimeout(r, 60)));`);
+    assert.ok(failed, output);
+    assert.match(output, /unexpected GET https:\/\/real\.invalid\/late/);
+    assert.match(output, /unexpected GET \/api\/held/);
+  });
+
+  it("fails it for what fetch is not handed here, or could not send", () => {
+    for (const [call, said] of [
+      ['new Request("https://h.invalid/x")', /unexpected Request for https:\/\/h\.invalid\/x/],
+      ['"http://"', /unexpected GET http:\/\/, which fetch cannot send/],
+      ['"/api/state", { headers: { "bad name": "1" } }', /unexpected GET \/api\/state, which fetch cannot send/],
+    ] as const) {
+      const { failed, output } = runFile(`test("x", async (t) => { fakeNetwork({ "GET /api/state": {} }, t); await appRead(${call}); });`);
+      assert.ok(failed, `${call} passed:\n${output}`);
+      assert.match(output, said);
+    }
+  });
+
   it("names the request even when the test failed first on an assertion", () => {
     const { output } = runFile(`
       test("both", async (t) => {
@@ -118,9 +143,19 @@ describe("matching", () => {
       const routes = { "GET https://api.example.com/v1/teams": {}, "GET /v2/teams": {} };
       test("its host", (t) => { fakeNetwork(routes, t); return appRead(new URL("https://api.example.com/v1/teams?limit=9")); });
       test("no host", (t) => { fakeNetwork(routes, t); return appRead("/v1/teams"); });
-      test("a host where none was named", (t) => { fakeNetwork(routes, t); return appRead("https://api.example.com/v2/teams"); });`);
+      test("a host where none was named", (t) => { fakeNetwork(routes, t); return appRead("https://api.example.com/v2/teams"); });
+      test("a longer path", (t) => { fakeNetwork(routes, t); return appRead("/v2/teams/7"); });
+      test("a shorter path", (t) => { fakeNetwork(routes, t); return appRead("/v2"); });
+      test("nothing where a :name goes", (t) => { fakeNetwork({ "GET /v2/:team/games": {} }, t); return appRead("/v2//games"); });`);
     assert.ok(failed);
-    assert.deepEqual([...output.matchAll(/^(not ok|ok) \d+ - (.*)$/gm)].map((m) => `${m[1]}: ${m[2]}`), ["ok: its host", "not ok: no host", "not ok: a host where none was named"]);
+    assert.deepEqual([...output.matchAll(/^(not ok|ok) \d+ - (.*)$/gm)].map((m) => `${m[1]}: ${m[2]}`), [
+      "ok: its host",
+      "not ok: no host",
+      "not ok: a host where none was named",
+      "not ok: a longer path",
+      "not ok: a shorter path",
+      "not ok: nothing where a :name goes",
+    ]);
   });
 
   it("refuses a key that is not a route", (t) => {
@@ -152,6 +187,27 @@ describe("what a route answers", () => {
     assert.equal(await (await fetch("/later")).json(), "later");
     assert.equal(await fetch("/response"), response);
     await assert.rejects(fetch("/down"), { name: "TypeError", message: "fetch failed" });
+  });
+
+  it("is a copy of its own at every read, and only what JSON carries", async (t) => {
+    const body = { rows: [1], at: new Date(0), gone: undefined };
+    const read = reply(200, body);
+    fakeNetwork({ "GET /value": body, "GET /reply": () => read, "GET /nothing": () => undefined }, t);
+    for (const path of ["/value", "/reply"]) {
+      const first = (await (await fetch(path)).json()) as { rows: number[] };
+      first.rows.push(2);
+      assert.deepEqual(await (await fetch(path)).json(), { rows: [1], at: "1970-01-01T00:00:00.000Z" }, path);
+    }
+    assert.equal(await (await fetch("/nothing")).text(), "");
+  });
+
+  it("has what a real response has beside its JSON", async (t) => {
+    fakeNetwork({ "GET /value": { a: 1 } }, t);
+    const res = await fetch("/value");
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString(), '{"a":1}');
+    assert.equal((await res.blob()).size, 7);
+    assert.equal(await new Response(res.body).text(), '{"a":1}');
   });
 
   it("the function sees the whole request", async (t) => {
@@ -252,24 +308,29 @@ describe("what it records", () => {
 });
 
 describe("the real fetch", () => {
-  it("comes back when a test ends, and a second table before then is an error", async (t) => {
+  it("does not come back between tests, and a second table in one test is an error", async (t) => {
     await t.test("one", (inner) => {
       fakeNetwork({}, inner);
-      assert.notEqual(globalThis.fetch, real);
       assert.throws(() => fakeNetwork({}, inner), /already installed/);
     });
-    assert.equal(globalThis.fetch, real);
+    assert.notEqual(globalThis.fetch, real);
+    await t.test("two", (inner) => void fakeNetwork({}, inner));
   });
 
   it("comes back at the end of a file, after its teardown", () => {
-    const { failed, output } = runFile(`
-      const real = globalThis.fetch;
-      fakeNetwork({ "GET /api/state": {} });
-      const standIn = globalThis.fetch;
-      test("x", () => {});
-      after(() => { if (globalThis.fetch !== standIn) throw new Error("gone before the teardown"); });
-      process.on("exit", () => { console.log("restored: " + (globalThis.fetch === real)); });`);
-    assert.ok(!failed, output);
-    assert.match(output, /restored: true/);
+    for (const install of [
+      'fakeNetwork({ "GET /api/state": {} }); test("x", () => {});',
+      'for (const n of [1, 2]) test("x" + n, (t) => void fakeNetwork({ "GET /api/state": {} }, t));',
+    ]) {
+      const { failed, output } = runFile(`
+        const real = globalThis.fetch;
+        ${install}
+        after(() => {
+          if (globalThis.fetch === real) throw new Error("gone before the teardown");
+          process.on("exit", () => { console.log("restored: " + (globalThis.fetch === real)); });
+        });`);
+      assert.ok(!failed, output);
+      assert.match(output, /restored: true/);
+    }
   });
 });

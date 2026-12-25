@@ -849,9 +849,15 @@ for one here and in the table above before writing setup.
 - **Expected values stay in the test.** A base never works out what the answer should be.
 
 `fakeNetwork` takes the routes and what each answers, and a request none of them
-answers fails the test when it ends, even where the app caught the failure. Declare
-every request the code makes. A test about a route that is down declares it as one
-that throws; there is no way to allow the rest.
+answers fails the test when it ends, even where the app caught the failure. One sent
+after the test ended, by a timer it left running, fails the file. Declare every request
+the code makes. A test about a route that is down declares it as one that throws; there
+is no way to allow the rest.
+
+Call it once at the top of the file when every test has the same routes, a route's
+function reading what the test set. Pass the test's own `t` when each test has its own.
+A mistake inside a route's function reads as a dead network, so look there first when a
+read fails that should not.
 
 `scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
 Its list of the files that still do only shrinks: moving a file to the base deletes its
