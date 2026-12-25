@@ -364,7 +364,6 @@ const BASES: Base[] = [
       "renderer/lib/use-history-lists.test.tsx",
       "renderer/main/calendar-view.test.tsx",
       "renderer/main/patch-view.test.tsx",
-      "renderer/main/use-stage-state.test.tsx",
       "renderer/main/video/listen-control.test.tsx",
       "renderer/main/video/listen-meter.test.ts",
       "renderer/main/video/use-video-session.test.ts",
