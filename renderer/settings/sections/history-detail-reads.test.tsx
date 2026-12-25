@@ -31,7 +31,9 @@ import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, type FakeRequest, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom({ intersectionObserver: true });
 
@@ -81,9 +83,9 @@ function service(key: string, planTitle: string, start: string, end: string) {
       { t: iso(end), attendance: 1727, occupancy: 1196 },
     ],
   };
-  const spl = {
-    serviceKey: key,
-    serviceDate: DAY,
+  const spl: ServiceSplHistory = {
+    ...timeline,
+    endedAt: null,
     metricKey: null,
     meterId: "m1",
     items: [
@@ -108,35 +110,58 @@ interface Setup {
   splFor?: (key: string) => unknown;
 }
 
-function stubFetch({ failing, recordFor, attendanceFor, splFor }: Setup = {}) {
-  return stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    const read = (name: DetailRead, body: unknown) => {
-      if (failing === name) throw new TypeError("fetch failed");
-      return ok(body);
-    };
-    const keyed = (prefix: string) => {
-      const m = url.match(new RegExp(`^${prefix}/([^/?]+)$`));
-      return m ? BY_KEY.get(decodeURIComponent(m[1])) ?? null : null;
-    };
-    if (method !== "GET") return ok({ ok: true });
-    if (url === "/api/baptism/sessions") return read("baptisms", []);
-    if (url === "/api/service-timeline") return ok([A.timeline, B.timeline]);
-    if (url === "/api/attendance/history?summary=1") return ok([A.attendance, B.attendance]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/history/milestones") return ok([]);
-    // Which record each recorder holds open: none, so an open record here is not live.
-    if (url === "/api/attendance/history/current" || url === "/api/spl/history/current") return ok(null);
-    if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-    const tl = keyed("/api/service-timeline");
-    if (tl) return recordFor ? recordFor(tl.key) : read("record", tl.timeline);
-    const att = keyed("/api/attendance/history");
-    if (att) return attendanceFor ? attendanceFor(att.key) : read("attendance", att.attendance);
-    const spl = keyed("/api/spl/history");
-    if (spl) return splFor ? splFor(spl.key) : read("spl", spl.spl);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  });
+let setup: Setup = {};
+
+function read(name: DetailRead, body: unknown) {
+  if (setup.failing === name) throw new TypeError("fetch failed");
+  return body;
 }
+
+function requestedService(req: FakeRequest) {
+  const key = decodeURIComponent(req.path.split("/").at(-1)!);
+  const found = BY_KEY.get(key);
+  assert.ok(found, `unexpected service ${key}`);
+  return found;
+}
+
+const SPL = "GET /api/spl/history/:key";
+const ATTENDANCE = "GET /api/attendance/history/:key";
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/baptism/sessions": () => read("baptisms", []),
+  "GET /api/service-timeline": [A.timeline, B.timeline],
+  "GET /api/attendance/history?summary": [A.attendance, B.attendance].map((record) => {
+    if (record.endedAt === null) return record;
+    const { samples: _samples, ...summary } = record;
+    return summary;
+  }),
+  "GET /api/spl/summary": [],
+  // Which record the sound recorder holds open: none, so the open sound record here is not live.
+  "GET /api/spl/history/current": null,
+  "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
+  "GET /api/service-timeline/:key": (req) => {
+    const { key, timeline } = requestedService(req);
+    return setup.recordFor ? setup.recordFor(key) : read("record", timeline);
+  },
+  [ATTENDANCE]: (req) => {
+    const { key, attendance } = requestedService(req);
+    return setup.attendanceFor ? setup.attendanceFor(key) : read("attendance", attendance);
+  },
+  [SPL]: (req) => {
+    const { key, spl } = requestedService(req);
+    return setup.splFor ? setup.splFor(key) : read("spl", spl);
+  },
+});
+
+afterEach(() => {
+  const listReads = net.sent("GET /api/attendance/history?summary");
+  setup = {};
+  net.requests.length = 0;
+  // The route names `summary`, not its value; the server sends every sample of every record without "1".
+  for (const read of listReads) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -178,15 +203,11 @@ test("a failed record read still opens the service from the list's own copy, and
   // what it needs; the failure is a [history] line, not a page that says the
   // service could not be loaded. A service the list does NOT hold says so —
   // see history-service-url.test.tsx.
-  const f = stubFetch({ failing: "record" });
-  try {
-    await openA();
-    assert.equal(!!document.querySelector('[data-testid="history-service-header"]'), true, "the service opened");
-    assert.equal(/Couldn't load this service's record/i.test(alerts()), false);
-    assert.ok(loggedFor(f.logs, "the service record"), `got ${JSON.stringify(f.logs)}`);
-  } finally {
-    f.restore();
-  }
+  setup = { failing: "record" };
+  await openA();
+  assert.equal(!!document.querySelector('[data-testid="history-service-header"]'), true, "the service opened");
+  assert.equal(/Couldn't load this service's record/i.test(alerts()), false);
+  assert.ok(loggedFor(net.logs, "the service record"), `got ${JSON.stringify(net.logs)}`);
 });
 
 /** A read that answers only when the test says so. */
@@ -198,6 +219,8 @@ function held<T>(): { promise: Promise<T>; answer: (v: T) => void } {
   return { promise, answer };
 }
 
+const readsOf = (route: string, key: string) => net.sent(route).filter((req) => requestedService(req).key === key).length;
+
 const sectionLabels = () => [...document.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
 const loadingCards = () =>
   [...document.querySelectorAll("[data-history-loading]")].map((n) => n.getAttribute("data-history-loading"));
@@ -208,61 +231,51 @@ test("a click opens the service at once while its own reads are in flight, and c
   const record = held<unknown>();
   const attendance = held<unknown>();
   const sound = held<unknown>();
-  const f = stubFetch({
-    recordFor: (key) => (key === A.key ? record.promise.then(ok) : ok(B.timeline)),
-    attendanceFor: (key) => (key === A.key ? attendance.promise.then(ok) : ok(B.attendance)),
-    splFor: (key) => (key === A.key ? sound.promise.then(ok) : ok(B.spl)),
-  });
-  try {
-    await openA();
-    assert.equal(
-      !!document.querySelector('[data-testid="history-service-header"]'),
-      true,
-      "the list stayed on screen until the record landed",
-    );
-    await eventually(() => assert.deepEqual(sectionLabels(), ["Rundown", "Attendance", "Sound"]));
-    await eventually(() => assert.deepEqual(loadingCards(), ["attendance", "sound"], "both charts say they are loading"));
-    // Nothing yet claims the service recorded nothing — neither card, nor the
-    // header's level figure.
-    assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
-    assert.equal(!!screen.queryByText(/No sound recorded/i), false);
-    await eventually(() => assert.equal(!!screen.queryByText("loading"), true, "the header's level figure says it is loading"));
-    assert.equal(alerts(), "");
+  setup = {
+    recordFor: (key) => (key === A.key ? record.promise : B.timeline),
+    attendanceFor: (key) => (key === A.key ? attendance.promise : B.attendance),
+    splFor: (key) => (key === A.key ? sound.promise : B.spl),
+  };
+  await openA();
+  assert.equal(
+    !!document.querySelector('[data-testid="history-service-header"]'),
+    true,
+    "the list stayed on screen until the record landed",
+  );
+  await eventually(() => assert.deepEqual(sectionLabels(), ["Rundown", "Attendance", "Sound"]));
+  await eventually(() => assert.deepEqual(loadingCards(), ["attendance", "sound"], "both charts say they are loading"));
+  // Nothing yet claims the service recorded nothing — neither card, nor the
+  // header's level figure.
+  assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
+  assert.equal(!!screen.queryByText(/No sound recorded/i), false);
+  await eventually(() => assert.equal(!!screen.queryByText("loading"), true, "the header's level figure says it is loading"));
+  assert.equal(alerts(), "");
 
-    await act(async () => {
-      record.answer(A.timeline);
-      attendance.answer(A.attendance);
-      sound.answer(A.spl);
-    });
-    await settle();
-    await settle();
-    await eventually(() => assert.deepEqual(loadingCards(), [], "the charts replace the placeholders"));
-    assert.equal(!!screen.queryByText("loading"), false);
-  } finally {
-    f.restore();
-  }
+  await act(async () => {
+    record.answer(A.timeline);
+    attendance.answer(A.attendance);
+    sound.answer(A.spl);
+  });
+  await settle();
+  await settle();
+  await eventually(() => assert.deepEqual(loadingCards(), [], "the charts replace the placeholders"));
+  assert.equal(!!screen.queryByText("loading"), false);
 });
 
 test("a service the row already read the sound of does not wait on the page's own read", async () => {
   // The row's read of Evening's sound answered; the page's own read of the
   // same route is held. The Sound card draws from the row's answer.
-  let splReads = 0;
   const sound = held<unknown>();
-  const f = stubFetch({
+  setup = {
     splFor: (key) => {
-      if (key !== A.key) return ok(B.spl);
-      splReads += 1;
-      return splReads === 1 ? ok(A.spl) : sound.promise.then(ok);
+      if (key !== A.key) return B.spl;
+      return readsOf(SPL, A.key) === 1 ? A.spl : sound.promise;
     },
-  });
-  try {
-    await openA();
-    assert.ok(splReads >= 2, "the page made its own read");
-    await eventually(() => assert.deepEqual(loadingCards(), []));
-    assert.equal(!!screen.queryByText(/No sound recorded/i), false);
-  } finally {
-    f.restore();
-  }
+  };
+  await openA();
+  assert.ok(readsOf(SPL, A.key) >= 2, "the page made its own read");
+  await eventually(() => assert.deepEqual(loadingCards(), []));
+  assert.equal(!!screen.queryByText(/No sound recorded/i), false);
 });
 
 test("Copy report waits for the attendance rather than copying a report without it", async () => {
@@ -280,9 +293,9 @@ test("Copy report waits for the attendance rather than copying a report without 
   });
   win.isSecureContext = true;
   const attendance = held<unknown>();
-  const f = stubFetch({
-    attendanceFor: (key) => (key === A.key ? attendance.promise.then(ok) : ok(B.attendance)),
-  });
+  setup = {
+    attendanceFor: (key) => (key === A.key ? attendance.promise : B.attendance),
+  };
   try {
     const view = render(
       React.createElement(
@@ -309,7 +322,6 @@ test("Copy report waits for the attendance rather than copying a report without 
     assert.equal(writes.length, 1);
     assert.match(writes[0]!, /Peak attendance 1,196/);
   } finally {
-    f.restore();
     if (hadClipboard) Object.defineProperty(nav, "clipboard", hadClipboard);
     else delete nav.clipboard;
     win.isSecureContext = wasSecure;
@@ -318,109 +330,85 @@ test("Copy report waits for the attendance rather than copying a report without 
 
 test("a service whose attendance is still in flight says so, not 'No attendance recorded'", async () => {
   const attendance = held<unknown>();
-  const f = stubFetch({
-    attendanceFor: (key) => (key === A.key ? attendance.promise.then(ok) : ok(B.attendance)),
-  });
-  try {
-    await openA();
-    await eventually(() => assert.deepEqual(loadingCards(), ["attendance"]));
-    assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
-    // A read that answers "none" is the only thing that may say so.
-    await act(async () => attendance.answer(null));
-    await settle();
-    await eventually(() => assert.deepEqual(loadingCards(), []));
-    await eventually(() => assert.equal(!!screen.queryByText(/No attendance recorded for this service/i), true));
-  } finally {
-    f.restore();
-  }
+  setup = {
+    attendanceFor: (key) => (key === A.key ? attendance.promise : B.attendance),
+  };
+  await openA();
+  await eventually(() => assert.deepEqual(loadingCards(), ["attendance"]));
+  assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
+  // A read that answers "none" is the only thing that may say so.
+  await act(async () => attendance.answer(null));
+  await settle();
+  await eventually(() => assert.deepEqual(loadingCards(), []));
+  await eventually(() => assert.equal(!!screen.queryByText(/No attendance recorded for this service/i), true));
 });
 
 test("a service opened a second time is loading again, not 'No attendance recorded'", async () => {
   // The first open's reads answered, so the page knows Evening was read once.
   // Going back clears its records; the second open must wait on its own reads
   // rather than take the first open's answers as its own.
-  let attendanceReads = 0;
-  let splReads = 0;
   const attendance = held<unknown>();
   const sound = held<unknown>();
-  const f = stubFetch({
+  setup = {
     attendanceFor: (key) => {
-      if (key !== A.key) return ok(B.attendance);
-      attendanceReads += 1;
-      return attendanceReads === 1 ? ok(A.attendance) : attendance.promise.then(ok);
+      if (key !== A.key) return B.attendance;
+      return readsOf(ATTENDANCE, A.key) === 1 ? A.attendance : attendance.promise;
     },
     splFor: (key) => {
-      if (key !== A.key) return ok(B.spl);
-      splReads += 1;
+      if (key !== A.key) return B.spl;
       // The row's read and the first open's read; the second open's is held.
-      return splReads <= 2 ? ok(A.spl) : sound.promise.then(ok);
+      return readsOf(SPL, A.key) <= 2 ? A.spl : sound.promise;
     },
+  };
+  const container = await openA();
+  await eventually(() => assert.deepEqual(loadingCards(), []));
+  fireEvent.click(screen.getByRole("button", { name: /All services/ }));
+  await settle();
+  await open(container, "Evening");
+  assert.ok(readsOf(ATTENDANCE, A.key) >= 2, "the second open made its own attendance read");
+  assert.equal(!!screen.queryByText(/No attendance recorded/i), false, "the first open's answer is not the second's");
+  assert.ok(loadingCards().includes("attendance"), `got ${JSON.stringify(loadingCards())}`);
+  await act(async () => {
+    attendance.answer(A.attendance);
+    sound.answer(A.spl);
   });
-  try {
-    const container = await openA();
-    await eventually(() => assert.deepEqual(loadingCards(), []));
-    fireEvent.click(screen.getByRole("button", { name: /All services/ }));
-    await settle();
-    await open(container, "Evening");
-    assert.ok(attendanceReads >= 2, "the second open made its own attendance read");
-    assert.equal(!!screen.queryByText(/No attendance recorded/i), false, "the first open's answer is not the second's");
-    assert.ok(loadingCards().includes("attendance"), `got ${JSON.stringify(loadingCards())}`);
-    await act(async () => {
-      attendance.answer(A.attendance);
-      sound.answer(A.spl);
-    });
-    await settle();
-    await eventually(() => assert.deepEqual(loadingCards(), []));
-  } finally {
-    f.restore();
-  }
+  await settle();
+  await eventually(() => assert.deepEqual(loadingCards(), []));
 });
 
 test("a failed attendance read says so on the Attendance card, not 'No attendance recorded'", async () => {
-  const f = stubFetch({ failing: "attendance" });
-  try {
-    await openA();
-    assert.match(alerts(), /Couldn't load the attendance for this service/i);
-    assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
-    assert.ok(loggedFor(f.logs, "the attendance"), `got ${JSON.stringify(f.logs)}`);
-  } finally {
-    f.restore();
-  }
+  setup = { failing: "attendance" };
+  await openA();
+  assert.match(alerts(), /Couldn't load the attendance for this service/i);
+  assert.equal(!!screen.queryByText(/No attendance recorded/i), false);
+  assert.ok(loggedFor(net.logs, "the attendance"), `got ${JSON.stringify(net.logs)}`);
 });
 
 test("a failed sound read says so on the Sound card and in the header, not 'No sound recorded'", async () => {
-  const f = stubFetch({ failing: "spl" });
-  try {
-    await openA();
-    assert.match(alerts(), /Couldn't load the sound for this service/i);
-    // Nor the header's level figure, which said "no sound recorded" too.
-    assert.equal(!!screen.queryByText(/No sound recorded/i), false);
-    await eventually(() => assert.equal(!!screen.queryByText("sound unavailable"), true, "the header's level figure says why it has no level"));
-    assert.ok(loggedFor(f.logs, "the sound"), `the page's own line, not a row's — got ${JSON.stringify(f.logs)}`);
-  } finally {
-    f.restore();
-  }
+  setup = { failing: "spl" };
+  await openA();
+  assert.match(alerts(), /Couldn't load the sound for this service/i);
+  // Nor the header's level figure, which said "no sound recorded" too.
+  assert.equal(!!screen.queryByText(/No sound recorded/i), false);
+  await eventually(() => assert.equal(!!screen.queryByText("sound unavailable"), true, "the header's level figure says why it has no level"));
+  assert.ok(loggedFor(net.logs, "the sound"), `the page's own line, not a row's — got ${JSON.stringify(net.logs)}`);
 });
 
 test("a failed baptism read keeps a Baptisms card that says so, rather than dropping it", async () => {
-  const f = stubFetch({ failing: "baptisms" });
-  try {
-    await openA();
-    assert.match(alerts(), /Couldn't load the baptism sessions/i);
-    assert.equal(
-      [...document.querySelectorAll("section")].some((s) => s.getAttribute("aria-label") === "Baptisms"),
-      true,
-      "the card stays, so the failure is on the page where the timings would be",
-    );
-    // The sessions read is page-wide rather than per service, so its line names
-    // no service.
-    assert.ok(
-      historyLines(f.logs).some((l) => l.message.startsWith("could not read the baptism sessions:")),
-      `got ${JSON.stringify(f.logs)}`,
-    );
-  } finally {
-    f.restore();
-  }
+  setup = { failing: "baptisms" };
+  await openA();
+  assert.match(alerts(), /Couldn't load the baptism sessions/i);
+  assert.equal(
+    [...document.querySelectorAll("section")].some((s) => s.getAttribute("aria-label") === "Baptisms"),
+    true,
+    "the card stays, so the failure is on the page where the timings would be",
+  );
+  // The sessions read is page-wide rather than per service, so its line names
+  // no service.
+  assert.ok(
+    historyLines(net.logs).some((l) => l.message.startsWith("could not read the baptism sessions:")),
+    `got ${JSON.stringify(net.logs)}`,
+  );
 });
 
 // Both live channels a service's page listens on, each after its own failed read.
@@ -429,34 +417,26 @@ for (const [read, channel, note, record] of [
   ["spl", "spl:history", /Couldn't load the sound for this service/i, A.spl],
 ] as const) {
   test(`a live ${channel} push for the open service fills a card whose read failed`, async () => {
-    const f = stubFetch({ failing: read });
-    try {
-      await openA();
-      assert.match(alerts(), note);
-      await act(async () => FakeEventSource.last?.push(channel, record));
-      await settle();
-      assert.equal(note.test(alerts()), false, "the data streaming in replaces the note");
-    } finally {
-      f.restore();
-    }
+    setup = { failing: read };
+    await openA();
+    assert.match(alerts(), note);
+    await act(async () => FakeEventSource.last?.push(channel, record));
+    await settle();
+    assert.equal(note.test(alerts()), false, "the data streaming in replaces the note");
   });
 }
 
 test("a failure on the service the operator left goes with it: the next one's own state shows", async () => {
   // Evening's sound record fails to read; Late genuinely recorded none. Late's
   // page must say THAT, not carry Evening's failure over.
-  const f = stubFetch({ splFor: (key) => (key === A.key ? Promise.reject(new TypeError("fetch failed")) : ok(null)) });
-  try {
-    const container = await openA();
-    assert.match(alerts(), /Couldn't load the sound for this service/i);
-    fireEvent.click(screen.getByRole("button", { name: /All services/ }));
-    await settle();
-    await open(container, "Late");
-    assert.equal(/Couldn't load the sound/i.test(alerts()), false, "Evening's failure is not Late's");
-    await eventually(() => assert.equal(!!screen.queryByText(/No sound recorded for this service/i), true, "Late's own empty state"));
-  } finally {
-    f.restore();
-  }
+  setup = { splFor: (key) => (key === A.key ? Promise.reject(new TypeError("fetch failed")) : null) };
+  const container = await openA();
+  assert.match(alerts(), /Couldn't load the sound for this service/i);
+  fireEvent.click(screen.getByRole("button", { name: /All services/ }));
+  await settle();
+  await open(container, "Late");
+  assert.equal(/Couldn't load the sound/i.test(alerts()), false, "Evening's failure is not Late's");
+  await eventually(() => assert.equal(!!screen.queryByText(/No sound recorded for this service/i), true, "Late's own empty state"));
 });
 
 // The same two channels, each carrying the OTHER service's record.
@@ -465,16 +445,12 @@ for (const [read, channel, note, record] of [
   ["spl", "spl:history", /Couldn't load the sound for this service/i, B.spl],
 ] as const) {
   test(`a live ${channel} push for ANOTHER service does not fill the open one's failed card`, async () => {
-    const f = stubFetch({ failing: read });
-    try {
-      await openA();
-      assert.match(alerts(), note);
-      await act(async () => FakeEventSource.last?.push(channel, record));
-      await settle();
-      assert.match(alerts(), note, "Late's figures are not Evening's");
-    } finally {
-      f.restore();
-    }
+    setup = { failing: read };
+    await openA();
+    assert.match(alerts(), note);
+    await act(async () => FakeEventSource.last?.push(channel, record));
+    await settle();
+    assert.match(alerts(), note, "Late's figures are not Evening's");
   });
 }
 
@@ -482,33 +458,26 @@ test("a slow failure for the service the operator left does not land on the one 
   // Evening's attendance is still being read when the operator goes back and
   // opens Late; Late's answer lands, and only then Evening's failure.
   let failEvening: (e: Error) => void = () => {};
-  const f = stubFetch({
-    attendanceFor: (key) => (key === A.key ? new Promise((_, reject) => { failEvening = reject; }) : ok(B.attendance)),
-  });
-  try {
-    const container = await openA();
-    fireEvent.click(screen.getByRole("button", { name: /All services/ }));
-    await settle();
-    await open(container, "Late");
-    await act(async () => failEvening(new TypeError("fetch failed")));
-    await settle();
-    assert.equal(alerts(), "", "Evening's read no longer applies; its failure is not Late's");
-  } finally {
-    f.restore();
-  }
+  setup = {
+    attendanceFor: (key) => (key === A.key ? new Promise((_, reject) => { failEvening = reject; }) : B.attendance),
+  };
+  const container = await openA();
+  fireEvent.click(screen.getByRole("button", { name: /All services/ }));
+  await settle();
+  await open(container, "Late");
+  await act(async () => failEvening(new TypeError("fetch failed")));
+  await settle();
+  assert.equal(alerts(), "", "Evening's read no longer applies; its failure is not Late's");
 });
 
 test("control: every read loads, the service's page has no alert and no [history] line", async () => {
-  const f = stubFetch();
-  try {
-    await openA();
-    assert.deepEqual(
-      [...document.querySelectorAll("section")].map((s) => s.getAttribute("aria-label")),
-      ["Rundown", "Attendance", "Sound"],
-    );
-    assert.equal(alerts(), "");
-    assert.deepEqual(historyLines(f.logs), []);
-  } finally {
-    f.restore();
-  }
+  await openA();
+  assert.deepEqual(
+    [...document.querySelectorAll("section")].map((s) => s.getAttribute("aria-label")),
+    ["Rundown", "Attendance", "Sound"],
+  );
+  assert.equal(alerts(), "");
+  assert.deepEqual(historyLines(net.logs), []);
+  // One list read, and it asked for the summaries (the afterEach holds every other test to the same).
+  assert.deepEqual(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")), ["1"]);
 });

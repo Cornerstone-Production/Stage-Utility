@@ -13,11 +13,12 @@
 // the operator reads and what reached the server's log.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok, reply, type ClientLogLine } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -60,34 +61,33 @@ interface Answer {
   body: Record<string, unknown>;
 }
 
-/** The fake server: every History write is answered with `refusal`; reads are the records. */
-function installFetch(refusal: { current: Answer }, logs: ClientLogLine[], writes: string[]) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    if (url === "/api/log/client") {
-      logs.push(JSON.parse(init?.body ?? "{}") as ClientLogLine);
-      return ok({});
-    }
-    // Only the History edits are refused; the page's own subscription POSTs are not.
-    if (method !== "GET" && !(url.startsWith("/api/history/") || url.startsWith("/api/service-timeline/"))) return ok({});
-    if (method !== "GET") {
-      writes.push(`${method} ${url}`);
-      return reply(refusal.current.status, refusal.current.body);
-    }
-    if (url === "/api/service-timeline") return ok([...RECORDS.values()]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url === "/api/state" || url === "/api/history/trends-prefs") return ok({});
-    if (url === "/api/history/milestones") return ok([]);
-    const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
-    if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+let refusal: Answer;
+const refuse = () => reply(refusal.status, refusal.body);
+
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  "GET /api/service-timeline": [...RECORDS.values()],
+  "GET /api/service-timeline/:key": (req) => RECORDS.get(decodeURIComponent(req.path.split("/").at(-1)!)) ?? null,
+  "POST /api/history/window": refuse,
+  "POST /api/history/recalc": refuse,
+  "POST /api/history/rebuild": refuse,
+  "POST /api/history/merge": refuse,
+  [`DELETE /api/service-timeline/${encodeURIComponent(A)}`]: refuse,
+  "POST /api/history/item-times": refuse,
+  "POST /api/history/item-counted": refuse,
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -216,9 +216,8 @@ describe("History: a refused edit is a refusal, not a failure", () => {
 
   /** Mount, open First Service, press the control, and return what the operator saw and what was logged. */
   async function run(h: (typeof HANDLERS)[number], answer: Answer) {
-    const logs: ClientLogLine[] = [];
-    const writes: string[] = [];
-    installFetch({ current: answer }, logs, writes);
+    net.requests.length = 0;
+    refusal = answer;
     const view = render(
       React.createElement(
         TooltipProvider,
@@ -237,9 +236,9 @@ describe("History: a refused edit is a refusal, not a failure", () => {
     await h.press(view);
     await settle();
     await settle();
-    await eventually(() => assert.ok(writes.includes(h.path), `${h.path} was never sent; sent: ${writes.join(", ") || "nothing"}`));
+    await eventually(() => assert.ok(net.sent(h.path).length > 0, `${h.path} was never sent; sent: ${net.requests.map((req) => `${req.method} ${req.url}`).join(", ") || "nothing"}`));
     await eventually(() => assert.ok(toasts().length > before, "no toast followed the press"));
-    return { view, logs, shown: toasts().slice(before) };
+    return { view, logs: net.logs, shown: toasts().slice(before) };
   }
 
   for (const h of HANDLERS) {

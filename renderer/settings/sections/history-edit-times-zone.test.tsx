@@ -26,6 +26,8 @@ process.env.TZ = "UTC";
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, describe, test } from "node:test";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -84,55 +86,49 @@ function timeline(w: Window) {
   };
 }
 
-interface Posted {
-  url: string;
-  body: Record<string, unknown>;
-}
+const WINDOW = "POST /api/history/window";
+const ITEM_TIMES = "POST /api/history/item-times";
+let current: Window;
+let refuseWindow: boolean;
 
-/** The server: a Chicago app zone on a UTC host, one recorded service. `refuse`
- *  answers the first window POST as a server would a window that trims data. */
-function installFetch(w: Window, opts: { refuse?: boolean } = {}) {
-  const posts: Posted[] = [];
-  const seen = new Set<string>();
-  let refusals = opts.refuse ? 1 : 0;
-  (globalThis as unknown as { fetch: unknown }).fetch = async (
-    input: unknown,
-    init?: { method?: string; body?: string },
-  ) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    seen.add(url);
-    const answer = (status: number, body: unknown) => ({
-      ok: status < 300,
-      status,
-      statusText: String(status),
-      json: async () => body,
-      text: async () => JSON.stringify(body),
-    });
-    const ok = (body: unknown) => answer(200, body);
-    if (method === "POST") {
-      const body = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
-      posts.push({ url, body });
-      if (url === "/api/history/window" && refusals > 0) {
-        refusals--;
-        return answer(409, {
-          error: "That window would delete 1 timeline item recorded outside it. Nothing was changed.",
-          code: "trims-data",
-        });
-      }
-      return ok({ ok: true });
+const net = fakeNetwork({
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, timezone: "America/Chicago", hostTimezone: "UTC" },
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/service-timeline": () => [timeline(current)],
+  "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline/:key": () => timeline(current),
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  [WINDOW]: () => {
+    if (refuseWindow) {
+      refuseWindow = false;
+      return reply(409, {
+        error: "That window would delete 1 timeline item recorded outside it. Nothing was changed.",
+        code: "trims-data",
+      });
     }
-    if (url === "/api/state") return ok({ timezone: "America/Chicago", hostTimezone: "UTC" });
-    if (url === "/api/service-timeline") return ok([timeline(w)]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline(w));
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-    return ok({});
-  };
-  return { posts, seen };
+    return { ok: true };
+  },
+  [ITEM_TIMES]: (req) => {
+    const record = timeline(current);
+    const item = record.items[0];
+    const { endedAt } = req.body as { endedAt: string };
+    const editedFrom = { startedAt: item.startedAt, endedAt: item.endedAt, actualDurationSec: item.actualDurationSec };
+    return {
+      ...record,
+      itemTimeEdits: [{ itemId: item.itemId, sequence: item.sequence, endedAt, editedAt: current.endedAt }],
+      items: [{ ...item, endedAt, actualDurationSec: (Date.parse(endedAt) - Date.parse(item.startedAt)) / 1_000, editedFrom }],
+    };
+  },
+});
+
+function setRecording(window: Window, trims = false) {
+  current = window;
+  refuseWindow = trims;
+  net.requests.length = 0;
 }
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
@@ -143,6 +139,11 @@ after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(async () => {
   cleanup();
   await resetClientCaches();
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -167,7 +168,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
   });
 
   /** Mount, wait for the app zone to land, open the service and press Edit times. */
-  async function openEditTimes(server: ReturnType<typeof installFetch>) {
+  async function openEditTimes() {
     const view = render(
       React.createElement(
         TooltipProvider,
@@ -179,7 +180,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
     await settle();
     // The form is filled in whatever zone it has when it opens. Before stage
     // state lands that is the browser's, which is the fallback, not the case.
-    await eventually(() => assert.ok(server.seen.has("/api/state"), "stage state was never read"));
+    await eventually(() => assert.ok(net.sent("GET /api/state").length > 0, "stage state was never read"));
     await settle();
     const row = await eventually(() => {
       const found = [...view.container.querySelectorAll("button")].find((b) => text(b).includes("Evening"));
@@ -198,13 +199,12 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
     return view;
   }
 
-  const windowPosts = (server: ReturnType<typeof installFetch>) =>
-    server.posts.filter((p) => p.url === "/api/history/window");
+  const windowPosts = () => net.sent(WINDOW);
 
   test("the fields open on the app zone's times, not this browser's", async () => {
     assert.equal(new Date(EVENING.startedAt).getHours(), 0, "precondition: this browser runs UTC");
-    const server = installFetch(EVENING);
-    const view = await openEditTimes(server);
+    setRecording(EVENING);
+    const view = await openEditTimes();
 
     const { start, end } = windowFields(view.container);
     assert.equal(start.value, "18:00", "Start reads in the browser's zone");
@@ -217,20 +217,20 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
   });
 
   test("Save with nothing changed sends nothing", async () => {
-    const server = installFetch(EVENING);
-    const view = await openEditTimes(server);
+    setRecording(EVENING);
+    const view = await openEditTimes();
 
     fireEvent.click(buttonNamed(view.container, "Save")!);
     await settle();
     await settle();
 
-    assert.deepEqual(windowPosts(server), [], "an untouched form re-windowed the service");
+    assert.deepEqual(windowPosts(), [], "an untouched form re-windowed the service");
     assert.equal(buttonNamed(view.container, "Save"), undefined, "the form did not close");
   });
 
   test("changing End alone sends that instant, and no start", async () => {
-    const server = installFetch(EVENING);
-    const view = await openEditTimes(server);
+    setRecording(EVENING);
+    const view = await openEditTimes();
 
     fireEvent.change(windowFields(view.container).end, { target: { value: "19:45" } });
     await settle();
@@ -238,7 +238,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
     await settle();
 
     const post = await eventually(() => {
-      const [found] = windowPosts(server);
+      const [found] = windowPosts();
       assert.ok(found, "nothing was POSTed");
       return found;
     });
@@ -246,8 +246,8 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
   });
 
   test("a service past midnight keeps its end on the next day", async () => {
-    const server = installFetch(PAST_MIDNIGHT);
-    const view = await openEditTimes(server);
+    setRecording(PAST_MIDNIGHT);
+    const view = await openEditTimes();
 
     const { start, end } = windowFields(view.container);
     assert.equal(start.value, "23:30");
@@ -259,7 +259,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
     await settle();
 
     const post = await eventually(() => {
-      const [found] = windowPosts(server);
+      const [found] = windowPosts();
       assert.ok(found, "nothing was POSTed");
       return found;
     });
@@ -269,8 +269,8 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
   });
 
   test("an item's corrected time is read in the app zone too", async () => {
-    const server = installFetch(EVENING);
-    const view = await openEditTimes(server);
+    setRecording(EVENING);
+    const view = await openEditTimes();
 
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — Welcome"]')!;
     assert.equal(ended.value, "18:10:00");
@@ -280,17 +280,17 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
     await settle();
 
     const post = await eventually(() => {
-      const found = server.posts.find((p) => p.url === "/api/history/item-times");
+      const found = net.sent(ITEM_TIMES)[0];
       assert.ok(found, "nothing was POSTed");
       return found;
     });
-    assert.equal(post!.body.endedAt, "2026-11-23T00:12:00.000Z");
-    assert.equal(post!.body.startedAt, null, "the untouched Started was sent as a change");
+    assert.equal((post!.body as { endedAt?: string }).endedAt, "2026-11-23T00:12:00.000Z");
+    assert.equal((post!.body as { startedAt?: string | null }).startedAt, null, "the untouched Started was sent as a change");
   });
 
   test("a window the server says would delete data is sent again only once confirmed", async () => {
-    const server = installFetch(EVENING, { refuse: true });
-    const view = await openEditTimes(server);
+    setRecording(EVENING, true);
+    const view = await openEditTimes();
 
     fireEvent.change(windowFields(view.container).end, { target: { value: "18:05" } });
     await settle();
@@ -303,14 +303,14 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
       return found;
     });
     assert.match(text(dialog!), /would delete 1 timeline item/);
-    assert.equal(windowPosts(server).length, 1, "it was sent again before anyone confirmed");
+    assert.equal(windowPosts().length, 1, "it was sent again before anyone confirmed");
 
     fireEvent.click(buttonNamed(dialog!, "Trim")!);
     await settle();
     await settle();
 
     const resent = await eventually(() => {
-      const found = windowPosts(server)[1];
+      const found = windowPosts()[1];
       assert.ok(found, "confirming did not send it again");
       return found;
     });

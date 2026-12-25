@@ -21,10 +21,13 @@
 // render slowed with every day that passed, and (b2) timed out at 120 s in CI.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 
@@ -72,46 +75,35 @@ function arrivingAttendance() {
   };
 }
 
-/** Routes fetch by URL/method, the way a real server would answer these
- *  specific routes — everything else 404s, which is the point: a call to a
- *  route this file didn't expect should fail loudly, not fall through to a
- *  default `{}`. */
-function installFetch(state: { list: unknown[]; attList: unknown[]; heldAttendance?: Promise<void> }) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (
-    input: string,
-    init?: { method?: string },
-  ) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const ok = (body: unknown) => ({
-      ok: true,
-      status: 200,
-      json: async () => body,
-      text: async () => JSON.stringify(body),
-    });
-    if (url === "/api/service-timeline") return ok(state.list);
-    if (url === "/api/attendance/history?summary=1") return ok(state.attList);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    const tlGet = url.match(/^\/api\/service-timeline\/([^/]+)$/);
-    if (tlGet) {
-      const key = decodeURIComponent(tlGet[1]);
-      const rec = state.list.find((t) => (t as { serviceKey: string }).serviceKey === key) ?? null;
-      return ok(rec);
-    }
-    const attGet = url.match(/^\/api\/attendance\/history\/([^/]+)$/);
-    if (attGet) {
-      const key = decodeURIComponent(attGet[1]);
-      const rec = state.attList.find((a) => (a as { serviceKey: string }).serviceKey === key) ?? null;
-      if (state.heldAttendance) await state.heldAttendance;
-      return ok(rec);
-    }
-    const splGet = url.match(/^\/api\/spl\/history\/([^/]+)$/);
-    if (splGet) return ok(null);
-    if (url.match(/^\/api\/service-timeline\/[^/]+$/) && method === "DELETE") return ok({ deleted: true, records: ["attendance"] });
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
+let server: { list: unknown[]; attList: unknown[]; heldAttendance?: Promise<void> };
+
+function findRecord(records: unknown[], path: string) {
+  const key = decodeURIComponent(path.split("/").at(-1)!);
+  return records.find((record) => (record as { serviceKey: string }).serviceKey === key) ?? null;
 }
+
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline": () => server.list,
+  "GET /api/attendance/history?summary": () => server.attList,
+  "GET /api/service-timeline/:key": (req) => findRecord(server.list, req.path),
+  "GET /api/attendance/history/current": null,
+  "GET /api/attendance/history/:key": async (req) => {
+    const record = findRecord(server.attList, req.path);
+    if (server.heldAttendance) await server.heldAttendance;
+    return record;
+  },
+  "GET /api/spl/history/:key": null,
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -159,7 +151,7 @@ describe("History: a service still in its arrival ramp", () => {
   });
 
   test("(a) shows one row, captioned 'arriving' with the last occupancy, and the day count is 1", async (t) => {
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -179,7 +171,7 @@ describe("History: a service still in its arrival ramp", () => {
   });
 
   test("(b) opening the row shows the Attendance chart, and no items table or Copy report", async (t) => {
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -211,7 +203,7 @@ describe("History: a service still in its arrival ramp", () => {
     const heldAttendance = new Promise<void>((resolve) => {
       release = resolve;
     });
-    installFetch({ list: [], attList: [arrivingAttendance()], heldAttendance });
+    server = { list: [], attList: [arrivingAttendance()], heldAttendance };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -239,7 +231,7 @@ describe("History: a service still in its arrival ramp", () => {
   });
 
   test("(d) the 'No service timings recorded yet' empty state is not shown", async (t) => {
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -279,7 +271,7 @@ describe("History: a service still in its arrival ramp", () => {
     // picks it, THEN today's ramp begins over SSE. With both lists in the first
     // fetch, today is the newest day from the start and the old select-once rule
     // passes too — that version of this test was vacuous and was rewritten.
-    installFetch({ list: [yesterdayTimeline()], attList: [] });
+    server = { list: [yesterdayTimeline()], attList: [] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -300,7 +292,7 @@ describe("History: a service still in its arrival ramp", () => {
   });
 
   test("(f) but a day the operator picked is not taken away from them", async (t) => {
-    installFetch({ list: [yesterdayTimeline()], attList: [] });
+    server = { list: [yesterdayTimeline()], attList: [] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -329,7 +321,7 @@ describe("History: a service still in its arrival ramp", () => {
   });
 
   test("(c) a service-timeline:history push for the same key collapses to one normal row", async (t) => {
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -387,7 +379,7 @@ describe("History: a service still in its arrival ramp", () => {
 
   test("(g) a ramp record removed on the server leaves the list without a reload", async (t) => {
     await freshPage();
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -401,7 +393,7 @@ describe("History: a service still in its arrival ramp", () => {
 
   test("(h) a ramp record removed while it is open goes back to the list, and a later push does not reopen it", async (t) => {
     await freshPage();
-    installFetch({ list: [], attList: [arrivingAttendance()] });
+    server = { list: [], attList: [arrivingAttendance()] };
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();

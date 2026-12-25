@@ -17,6 +17,9 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+
 const teardown = installDom(undefined, { intersectionObserver: true });
 
 /** api.ts opens an SSE stream on first use; nothing here pushes on it. */
@@ -54,29 +57,27 @@ function timeline() {
   };
 }
 
-function installFetch({ recordFails = false, heldList }: { recordFails?: boolean; heldList?: Promise<void> } = {}): void {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-    if (method !== "GET") return ok({ ok: true });
-    if (url === "/api/service-timeline") {
-      if (heldList) await heldList;
-      return ok([timeline()]);
-    }
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url === `/api/service-timeline/${encodeURIComponent(KEY)}`) return ok(timeline());
-    if (url.startsWith("/api/service-timeline/")) {
-      if (recordFails) throw new TypeError("fetch failed");
-      return ok(null);
-    }
-    if (url.startsWith("/api/attendance/history/")) return ok(null);
-    if (url.startsWith("/api/spl/history/")) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+let server: { recordFails?: boolean; heldList?: Promise<void> } = {};
+
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline": async () => {
+    if (server.heldList) await server.heldList;
+    return [timeline()];
+  },
+  "GET /api/attendance/history?summary": [],
+  [`GET /api/service-timeline/${encodeURIComponent(KEY)}`]: timeline(),
+  "GET /api/service-timeline/:key": () => {
+    if (server.recordFails) throw new TypeError("fetch failed");
+    return null;
+  },
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+});
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -87,6 +88,11 @@ const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterP
 const { ServiceHistorySection, historyServiceHref } = await import("./service-history-section.js");
 
 afterEach(cleanup);
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -132,7 +138,7 @@ describe("historyServiceHref", () => {
 
 describe("History opens the service named in its URL", () => {
   test("a present, known key opens that service on load, exactly as clicking its row would", async () => {
-    installFetch();
+    server = {};
     const { view } = renderHistoryAt(historyServiceHref(KEY));
     for (let i = 0; i < 6; i++) await settle();
 
@@ -150,7 +156,7 @@ describe("History opens the service named in its URL", () => {
     const heldList = new Promise<void>((resolve) => {
       release = resolve;
     });
-    installFetch({ heldList });
+    server = { heldList };
     const { view } = renderHistoryAt(historyServiceHref(KEY));
     for (let i = 0; i < 6; i++) await settle();
 
@@ -164,7 +170,7 @@ describe("History opens the service named in its URL", () => {
   });
 
   test("an unknown key falls back to the list rather than an empty page", async () => {
-    installFetch();
+    server = {};
     const { view } = renderHistoryAt(historyServiceHref(OTHER_KEY));
     for (let i = 0; i < 6; i++) await settle();
 
@@ -180,7 +186,7 @@ describe("History opens the service named in its URL", () => {
     // A service the list holds opens from the list's own copy whatever its
     // own read does (history-detail-reads.test.tsx). One it does not hold has
     // nothing to draw, and a failure must not read as "no such service".
-    installFetch({ recordFails: true });
+    server = { recordFails: true };
     const { view } = renderHistoryAt(historyServiceHref(OTHER_KEY));
     for (let i = 0; i < 6; i++) await settle();
 
@@ -189,7 +195,7 @@ describe("History opens the service named in its URL", () => {
   });
 
   test("selecting a row opens it immediately and writes ?service=<key> back to the URL", async () => {
-    installFetch();
+    server = {};
     const { view, router } = renderHistoryAt("/history/manage");
     for (let i = 0; i < 4; i++) await settle();
 
@@ -210,7 +216,7 @@ describe("History opens the service named in its URL", () => {
 // so these are the cases that fail without it.
 describe("a navigation the page did not start", () => {
   test("Back from an opened service returns to the list", async () => {
-    installFetch();
+    server = {};
     const { view, router } = renderHistoryAt("/history/manage");
     for (let i = 0; i < 4; i++) await settle();
     await clickRow(view);
@@ -231,7 +237,7 @@ describe("a navigation the page did not start", () => {
   });
 
   test("a link to a service opens it on a page already showing the list", async () => {
-    installFetch();
+    server = {};
     const { view, router } = renderHistoryAt("/history/manage");
     for (let i = 0; i < 4; i++) await settle();
     assert.equal(isOpen(view), false, "sanity: the list is showing");

@@ -11,7 +11,9 @@
 // it. Those were driven in a real browser.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -28,7 +30,7 @@ const DAY = "2026-09-17";
 const KEY = "gathering:plan-1:evening";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
-function timeline() {
+function timeline(): ServiceTimeline {
   return {
     serviceKey: KEY,
     serviceTypeId: "gathering",
@@ -59,7 +61,7 @@ function attendance() {
     serviceDate: DAY,
     planTitle: "Evening",
     startedAt: iso("19:15:00"),
-    endedAt: iso("21:45:00"),
+    endedAt: iso("21:45:00") as string | null,
     peakAttendance: 1727,
     peakOccupancy: 1196,
     minOccupancy: 933,
@@ -73,10 +75,10 @@ function attendance() {
   };
 }
 
-function spl() {
+function spl(): ServiceSplHistory {
   return {
-    serviceKey: KEY,
-    serviceDate: DAY,
+    ...timeline(),
+    endedAt: null,
     metricKey: null,
     meterId: "m1",
     items: [
@@ -115,27 +117,53 @@ function baptismLane() {
   };
 }
 
-function installFetch(opts: { baptisms?: boolean; timelineRecords?: unknown[] } = {}) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-    if (method !== "GET") return ok({ ok: true });
-    if (url === "/api/baptism/sessions") return ok(opts.baptisms ? baptisms() : []);
-    if (/^\/api\/baptism\/lane\?/.test(url)) return ok(opts.baptisms ? baptismLane() : { spans: [] });
-    if (url === "/api/service-timeline") return ok(opts.timelineRecords ?? [timeline()]);
-    if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-    // Null when the list is empty: that is the arrival-ramp state — attendance
-    // is recording and no plan item has gone live, so no timeline record
-    // exists to fetch.
-    if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(opts.timelineRecords?.length === 0 ? null : timeline());
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
+const SESSIONS = "GET /api/baptism/sessions";
+const MERGE = "POST /api/history/merge";
+const sessionReads = () => net.sent(SESSIONS).length;
+
+const defaults = {
+  timelines: () => [timeline()],
+  record: (_key: string): ReturnType<typeof timeline> | null => timeline(),
+  attendanceList: () => [attendance()],
+  attendance: (_key: string) => attendance(),
+  sessions: (): unknown[] => [],
+  lane: (): unknown => ({ spans: [] }),
+};
+let server = defaults;
+let saveTimes: (body: unknown) => unknown;
+
+const net: FakeNetwork = fakeNetwork({
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, hostTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/service-timeline": () => server.timelines(),
+  "GET /api/service-timeline/:key": (req) => server.record(decodeURIComponent(req.path.split("/").at(-1)!)),
+  "GET /api/attendance/history?summary": () => server.attendanceList().map((record) => {
+    if (record.endedAt === null) return record;
+    const { samples: _samples, ...summary } = record;
+    return summary;
+  }),
+  "GET /api/attendance/history/:key": (req) => server.attendance(decodeURIComponent(req.path.split("/").at(-1)!)),
+  "GET /api/attendance/history/current": () => server.attendance(KEY),
+  "GET /api/spl/history/current": () => spl(),
+  "GET /api/spl/history/:key": (req) => req.path.endsWith(encodeURIComponent(KEY)) ? spl() : null,
+  "GET /api/spl/summary": [],
+  "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
+  [SESSIONS]: () => server.sessions(),
+  "GET /api/baptism/lane?serviceKey": () => server.lane(),
+  "POST /api/history/item-times": (req) => saveTimes(req.body),
+  [MERGE]: { ok: true, merged: ["timeline", "attendance"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold: [] },
+});
+
+function setServer(overrides: Partial<typeof defaults> = {}) {
+  server = { ...defaults, ...overrides };
+  net.requests.length = 0;
 }
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -193,7 +221,7 @@ describe("the History service page", () => {
   });
 
   test("composes a header and three cards, in the nav's order", async (t) => {
-    installFetch();
+    setServer();
     const view = await openTheService(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -225,7 +253,7 @@ describe("the History service page", () => {
   });
 
   test("no figure the header shows is repeated anywhere else on the page", async (t) => {
-    installFetch();
+    setServer();
     const view = await openTheService(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -251,7 +279,7 @@ describe("the History service page", () => {
   });
 
   test("Baptisms is a card between Rundown and Attendance, in the nav in the same order, with the chart and splits inline", async (t) => {
-    installFetch({ baptisms: true });
+    setServer({ sessions: baptisms, lane: baptismLane });
     const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
 
@@ -321,22 +349,7 @@ describe("the History service page", () => {
         { testimonyMs: 60_000, baptizeMs: 90_000 },
       ],
     };
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") return ok([session]);
-      if (/^\/api\/baptism\/lane\?/.test(url)) return ok({ spans: [] });
-      if (url === "/api/service-timeline") return ok([tl]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({ timelines: () => [tl], record: () => tl, sessions: () => [session] });
     const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
 
@@ -374,7 +387,7 @@ describe("the History service page", () => {
     // A tailored fixture: the shared timeline()/baptisms() pair's session and
     // item windows never overlap at all (see the six-figures test's own
     // comment above), so neither would put anything in the plan lane.
-    let tl = {
+    let tl: ServiceTimeline = {
       ...timeline(),
       items: [
         { itemId: "song", title: "Baptism Song", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:41:00"), endedAt: iso("20:46:00"), actualDurationSec: 300, counted: true },
@@ -390,42 +403,32 @@ describe("the History service page", () => {
       serviceKey: KEY,
       people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
     };
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: unknown }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method === "POST" && url === "/api/history/item-times") {
-        const body = JSON.parse(String(init?.body)) as { itemId: string; startedAt?: string | null; endedAt?: string | null };
-        tl = {
-          ...tl,
-          items: tl.items.map((it) =>
-            it.itemId === body.itemId
-              ? {
-                  ...it,
-                  startedAt: typeof body.startedAt === "string" ? body.startedAt : it.startedAt,
-                  endedAt: typeof body.endedAt === "string" ? body.endedAt : it.endedAt,
-                }
-              : it,
-          ),
-        };
-        return ok(tl);
-      }
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") return ok([laneSession]);
-      if (/^\/api\/baptism\/lane\?/.test(url)) {
-        // One raw span inside the session's own window — with none at all,
-        // hasChart is false and the card shows the empty note instead of a
-        // chart at all (session-chart.tsx's own gate on sessionOnlySpans).
-        return ok({ spans: [{ kind: "testimony", person: 1, startedAt: iso("20:41:30"), endedAt: iso("20:43:00") }] });
-      }
-      if (url === "/api/service-timeline") return ok([tl]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
+    setServer({
+      timelines: () => [tl],
+      record: () => tl,
+      sessions: () => [laneSession],
+      // One span inside the session's window makes the chart visible.
+      lane: () => ({ spans: [{ kind: "testimony", person: 1, startedAt: iso("20:41:30"), endedAt: iso("20:43:00") }] }),
+    });
+    saveTimes = (request) => {
+      const body = request as { itemId: string; sequence: number; startedAt?: string | null; endedAt?: string | null };
+      tl = {
+        ...tl,
+        itemTimeEdits: [{ itemId: body.itemId, sequence: body.sequence, startedAt: body.startedAt ?? undefined, endedAt: body.endedAt ?? undefined, editedAt: iso("21:00:00") }],
+        items: tl.items.map((item) => {
+          if (item.itemId !== body.itemId || item.sequence !== body.sequence) return item;
+          const startedAt = body.startedAt ?? item.startedAt;
+          const endedAt = body.endedAt ?? item.endedAt;
+          return {
+            ...item,
+            startedAt,
+            endedAt,
+            actualDurationSec: endedAt == null ? null : (Date.parse(endedAt) - Date.parse(startedAt)) / 1_000,
+            editedFrom: { startedAt: item.startedAt, endedAt: item.endedAt, actualDurationSec: item.actualDurationSec },
+          };
+        }),
+      };
+      return tl;
     };
     const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
@@ -452,6 +455,12 @@ describe("the History service page", () => {
     await settle();
     await settle();
 
+    // The route names `serviceKey`, not its value; the server answers 400 to a lane read for no service.
+    assert.deepEqual(
+      [...new Set(net.sent("GET /api/baptism/lane?serviceKey").map((read) => read.query.get("serviceKey")))],
+      [KEY],
+      "the lane read must name this page's own service",
+    );
     assert.notEqual(
       rectX(),
       before,
@@ -474,22 +483,7 @@ describe("the History service page", () => {
       serviceKey: KEY,
       people: [{ testimonyMs: 60_000, baptizeMs: 30_000 }],
     };
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") return ok([session]);
-      if (/^\/api\/baptism\/lane\?/.test(url)) return ok({ spans: [] });
-      if (url === "/api/service-timeline") return ok([tl]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(tl);
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({ timelines: () => [tl], record: () => tl, sessions: () => [session] });
     const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
 
@@ -502,7 +496,7 @@ describe("the History service page", () => {
   });
 
   test("a baptism-free service has no Baptisms card at all, and no nav entry for it", async (t) => {
-    installFetch();
+    setServer();
     const view = await openTheService(ServiceHistorySection);
     t.after(() => cleanup());
     assert.deepEqual(
@@ -518,30 +512,11 @@ describe("the History service page", () => {
     // stale the moment a session finishes anywhere on this page's own life:
     // answering [] on mount and only a real session afterward, the same shape
     // a page left open through a live baptism session actually sees.
-    let calls = 0;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") {
-        calls += 1;
-        return ok(calls === 1 ? [] : baptisms());
-      }
-      if (/^\/api\/baptism\/lane\?/.test(url)) return ok(baptismLane());
-      if (url === "/api/service-timeline") return ok([timeline()]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({ sessions: () => sessionReads() === 1 ? [] : baptisms(), lane: baptismLane });
     const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
 
-    assert.ok(calls >= 2, `expected selecting the service to refetch baptisms (only [] on mount otherwise); saw ${calls} call(s)`);
+    assert.ok(sessionReads() >= 2, `expected selecting the service to refetch baptisms (only [] on mount otherwise); saw ${sessionReads()} call(s)`);
     assert.deepEqual(
       [...view.container.querySelectorAll("section")].map((s) => s.getAttribute("aria-label")),
       ["Rundown", "Baptisms", "Attendance", "Sound"],
@@ -550,67 +525,29 @@ describe("the History service page", () => {
   });
 
   test("a live baptism:state push for the OPEN service refetches its sessions", async (t) => {
-    let calls = 0;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") {
-        calls += 1;
-        return ok(baptisms());
-      }
-      if (/^\/api\/baptism\/lane\?/.test(url)) return ok(baptismLane());
-      if (url === "/api/service-timeline") return ok([timeline()]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({ sessions: baptisms, lane: baptismLane });
     await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
-    const before = calls;
+    const before = sessionReads();
 
     FakeEventSource.last!.push("baptism:state", { finishedAt: iso("20:52:00"), saveErrors: null });
     await settle();
     await settle();
 
-    assert.ok(calls > before, `expected a live baptism:state push to refetch this page's own sessions; calls stayed at ${calls}`);
+    assert.ok(sessionReads() > before, `expected a live baptism:state push to refetch this page's own sessions; calls stayed at ${sessionReads()}`);
   });
 
   test("a live baptism:rebuilt push for the OPEN service refetches its sessions", async (t) => {
-    let calls = 0;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") {
-        calls += 1;
-        return ok(baptisms());
-      }
-      if (/^\/api\/baptism\/lane\?/.test(url)) return ok(baptismLane());
-      if (url === "/api/service-timeline") return ok([timeline()]);
-      if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({ sessions: baptisms, lane: baptismLane });
     await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
     t.after(() => cleanup());
-    const before = calls;
+    const before = sessionReads();
 
     FakeEventSource.last!.push("baptism:rebuilt", { serviceKey: KEY, ids: ["b1"] });
     await settle();
     await settle();
 
-    assert.ok(calls > before, `expected a live baptism:rebuilt push to refetch this page's own sessions; calls stayed at ${calls}`);
+    assert.ok(sessionReads() > before, `expected a live baptism:rebuilt push to refetch this page's own sessions; calls stayed at ${sessionReads()}`);
   });
 
   test("the arriving page speaks the same vocabulary as a service's page", async (t) => {
@@ -618,7 +555,7 @@ describe("the History service page", () => {
     // is no timeline record — no rundown, no KPIs, no report. This page kept a
     // red LIVE badge, an "Audio (SPL)" heading and border-t dividers long after
     // the service page moved to a green `recording` pill, "Sound" and cards.
-    installFetch({ timelineRecords: [] });
+    setServer({ timelines: () => [], record: () => null });
     const view = render(
       React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
     );
@@ -650,15 +587,7 @@ describe("the History service page", () => {
 
   test("the arriving page says recording with the same pill", async (t) => {
     const open = { ...attendance(), endedAt: null };
-    installFetch({ timelineRecords: [] });
-    const realFetch = (globalThis as unknown as { fetch: (i: unknown, x?: unknown) => Promise<unknown> }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: unknown) => {
-      const url = String(input);
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (url === "/api/attendance/history?summary=1") return ok([open]);
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(open);
-      return realFetch(input, init);
-    };
+    setServer({ timelines: () => [], record: () => null, attendanceList: () => [open], attendance: () => open });
     const view = render(
       React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
     );
@@ -678,7 +607,7 @@ describe("the History service page", () => {
   });
 
   test("the header and the Attendance card agree about which number is which", async (t) => {
-    installFetch();
+    setServer();
     // Entries is off by default in the Attendance card — the one figure this
     // test has to read off BOTH surfaces, so it is turned on the way an
     // operator turns it on, through the card's own preference entry.
@@ -811,12 +740,12 @@ describe("the History service page", () => {
     assert.equal(figs.find((f) => f.key === "testimony")?.sub, "avg 1:00");
   });
 
-  // Same code on main. mergeServiceRecords deletes the source's attendance record with no
-  // push naming the deletion — only the target's own merged record is
-  // broadcast — so doMerge calling only reload() (the timeline list) left the
-  // source's stale entry sitting in attList. It then resurrected itself as an
-  // attendance-only "no items recorded" row (and an extra Trends point) the
-  // instant `rows` recomputed, until the page was reopened.
+  // Same code on main. mergeServiceRecords deletes the source's attendance record and
+  // announces it on attendance:removed (history-edit.ts, deleteAnnounced), but doMerge
+  // called only reload() (the timeline list), so the source's stale entry sat in attList
+  // until that push arrived. It then resurrected itself as an attendance-only "no items
+  // recorded" row (and an extra Trends point) the instant `rows` recomputed. This test
+  // sends no push, as a page that missed it would: the row must go on the merge alone.
   test("merging a mis-split service clears the source's row everywhere, not just from the timeline list", async (t) => {
     const SOURCE_KEY = "gathering:plan-2:early";
     const sourceTimeline = () => ({
@@ -843,34 +772,12 @@ describe("the History service page", () => {
       samples: [{ t: iso("18:05:00"), attendance: 50, occupancy: 40 }],
     });
 
-    let merged = false;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-      if (method === "POST" && url === "/api/history/merge") {
-        merged = true;
-        return ok({ ok: true });
-      }
-      if (method !== "GET") return ok({ ok: true });
-      if (url === "/api/baptism/sessions") return ok([]);
-      // The timeline LIST reflects the merge (reload() re-fetches it) — the
-      // source is gone from here either way. The bug is entirely about the
-      // OTHER list, attList, below.
-      if (url === "/api/service-timeline") return ok(merged ? [timeline()] : [timeline(), sourceTimeline()]);
-      // attList is never re-fetched by doMerge at all — this always answers
-      // with BOTH records, exactly as a real server would if nothing ever
-      // asked it again (matching the bug's own "until the page is reopened").
-      if (url === "/api/attendance/history?summary=1") return ok([attendance(), sourceAttendance()]);
-      if (url === "/api/spl/summary") return ok([]);
-      if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-      if (url === `/api/service-timeline/${encodeURIComponent(SOURCE_KEY)}`) return ok(sourceTimeline());
-      if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline());
-      if (url === `/api/attendance/history/${encodeURIComponent(SOURCE_KEY)}`) return ok(sourceAttendance());
-      if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(attendance());
-      if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(spl());
-      throw new Error(`unexpected fetch: ${method} ${url}`);
-    };
+    setServer({
+      timelines: () => net.sent(MERGE).length ? [timeline()] : [timeline(), sourceTimeline()],
+      record: (key) => key === SOURCE_KEY ? sourceTimeline() : timeline(),
+      attendanceList: () => net.sent(MERGE).length ? [attendance()] : [attendance(), sourceAttendance()],
+      attendance: (key) => key === SOURCE_KEY ? sourceAttendance() : attendance(),
+    });
     t.after(() => cleanup());
 
     const view = render(
@@ -927,7 +834,7 @@ describe("the History service page", () => {
   });
 
   test("the header's KPI row is not a live region; a chart strip is", async (t) => {
-    installFetch();
+    setServer();
     const view = await openTheService(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -946,7 +853,7 @@ describe("the History service page", () => {
   });
 
   test("the header's actions are reachable in order, and the nav links are real anchors", async (t) => {
-    installFetch();
+    setServer();
     const view = await openTheService(ServiceHistorySection);
     t.after(() => cleanup());
 
