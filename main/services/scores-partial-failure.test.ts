@@ -21,8 +21,8 @@ const team = (league: string, teamId: string): ScoreFavourite =>
 
 const realNow = Date.now;
 
-const BASEBALL = "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard";
-const FOOTBALL = "GET https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard";
+const BASEBALL = "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates";
+const FOOTBALL = "GET https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates";
 const noGames = () => Response.json({ events: [] });
 const down = (): never => {
   throw new Error("connect ETIMEDOUT");

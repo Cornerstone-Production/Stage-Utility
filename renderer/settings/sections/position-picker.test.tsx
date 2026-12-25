@@ -54,11 +54,12 @@ const STATE = {
 } as unknown as StageState;
 
 const net = fakeNetwork({
-  "GET /api/team-positions": ({ query }) => (query.get("all") === "1" ? ALL : (POSITIONS[query.get("serviceTypeId") ?? LIVE] ?? [])),
+  "GET /api/team-positions?all": ALL,
+  "GET /api/team-positions?serviceTypeId": ({ query }) => POSITIONS[query.get("serviceTypeId")!] ?? [],
   "GET /api/state": STATE,
 });
 /** Every positions URL the picker asked for. */
-const urls = (): string[] => net.sent("GET /api/team-positions").map((r) => r.url);
+const urls = (): string[] => net.requests.filter((r) => r.path === "/api/team-positions").map((r) => r.url);
 
 const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;

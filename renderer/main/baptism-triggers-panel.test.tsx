@@ -41,7 +41,7 @@ const net = fakeNetwork({
   // The panel also reads the stage state, for its auto-start setting (left unset).
   "GET /api/state": {},
   "GET /api/pco/plan-items": () => ({ planId: current.planId, items: PLANS[current.planId].items, noteCategories: [] }),
-  "GET /api/baptism/triggers": async (req) => {
+  "GET /api/baptism/triggers?planId": async (req) => {
     if (req.query.get("planId") === "plan-1") return { testimonyItemId: "t1", baptismItemId: "b1" };
     if (plan2Read) return await plan2Read;
     return reply(500, { error: "refused" });

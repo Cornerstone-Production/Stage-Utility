@@ -57,7 +57,7 @@ function recordOf(metrics: string[]): ServiceSplHistory {
 
 /** The series route answers a raw line for whatever metric was asked. */
 const net = fakeNetwork({
-  "GET /api/spl/history/:key/series": (req) => ({
+  "GET /api/spl/history/:key/series?bucketSec&metric": (req) => ({
     metric: req.query.get("metric") ?? "",
     metrics: ALL,
     bucketSec: 5,
@@ -65,7 +65,7 @@ const net = fakeNetwork({
   }),
 });
 /** The metric each series read named, in order, for this test. */
-const metrics = () => net.sent("GET /api/spl/history/:key/series").map((r) => r.query.get("metric") ?? "");
+const metrics = () => net.sent("GET /api/spl/history/:key/series?bucketSec&metric").map((r) => r.query.get("metric") ?? "");
 
 beforeEach(() => {
   localStorage.clear();

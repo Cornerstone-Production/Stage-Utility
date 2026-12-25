@@ -101,7 +101,7 @@ const BASE = {
 let hold: Promise<void> | undefined;
 const net = fakeNetwork({
   "GET /api/state": BASE,
-  "GET /api/branding/source": async () => {
+  "GET /api/branding/source?target": async () => {
     await hold;
     return { original: null, crop: { scale: 1, x: 0, y: 0 }, art: BASE.appIconArt };
   },

@@ -180,6 +180,7 @@ async function save() {
   const before = net.sent("PATCH /api/automation/rules/:id").length;
   await click(button("Save"));
   await eventually(() => assert.ok(net.sent("PATCH /api/automation/rules/:id").length > before, "Save sent nothing"));
+  assert.equal(typeof net.sent("PATCH /api/automation/rules/:id").at(-1)?.body, "object", "Save sent no rule");
   await settle();
 }
 

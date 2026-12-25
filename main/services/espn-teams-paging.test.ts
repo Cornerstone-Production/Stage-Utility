@@ -47,13 +47,13 @@ function fakeEspn(t: TestContext, total: number): FakeNetwork {
     }));
     return Response.json({ sports: [{ leagues: [{ teams }] }] });
   };
-  return fakeNetwork({ [`GET ${ESPN}/teams`]: page, [`GET ${ESPN}/scoreboard`]: page }, t);
+  return fakeNetwork({ [`GET ${ESPN}/teams?limit`]: page, [`GET ${ESPN}/scoreboard?dates`]: page }, t);
 }
 
 describe("the /teams request", () => {
   test("THE GUARD: it asks for more teams than the largest league has", async (t) => {
-    // Delete `?limit=` from fetchTeams and this reads 50 — ESPN's default —
-    // which is smaller than college football and the assertion fails by name.
+    // Delete `?limit=` from fetchTeams and no route answers it. Ask for ESPN's
+    // default of 50 and the assertion fails by name.
     const net = fakeEspn(t, REAL_SIZE.ncaaf);
     await fetchTeams("football/college-football");
     const asked = net.requests.at(-1)!.query.get("limit");

@@ -42,7 +42,7 @@ class StubEventSource {
 (globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
 
 fakeNetwork({
-  "GET /api/attendance/history": WEEKEND_ATTENDANCE,
+  "GET /api/attendance/history?summary": WEEKEND_ATTENDANCE,
   "GET /api/service-timeline": [],
 });
 
