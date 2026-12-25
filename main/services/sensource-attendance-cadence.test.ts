@@ -145,7 +145,7 @@ const CFG: SenSourceConfig = {
 };
 
 const emitted: PeopleCountDTO[] = [];
-let said: ConsoleRecord;
+let logged: ConsoleRecord;
 
 /** Vea and SafeSpace on the shared network, healthy unless a case says otherwise. */
 const { net, answers } = sensourceNetwork({ traffic: () => ({ results: trafficRows }) });
@@ -164,7 +164,7 @@ const trafficRequests = (): string[] => net.sent(ROUTE.traffic).map((r) => r.url
 function resetService(cfg: SenSourceConfig = CFG): void {
   net.requests.length = 0;
   emitted.length = 0;
-  said.lines.length = 0;
+  logged.lines.length = 0;
   trafficRows = [
     { zoneId: "z1", name: "Lobby", sumins: 1600, sumouts: 90 },
     { zoneId: "z2", name: "Cafe", sumins: 420, sumouts: 20 },
@@ -178,7 +178,7 @@ const published = (): PeopleCountDTO => emitted.at(-1)!;
 
 describe("the attendance interval, split onto its own cadence", () => {
   beforeEach((t) => {
-    said = recordConsole(t);
+    logged = recordConsole(t);
     clock.install(t);
     stubSchedulers(svc);
     resetService();
@@ -263,7 +263,7 @@ describe("the attendance interval, split onto its own cadence", () => {
 
       assert.deepEqual(armed, [], "a blank attendance interval started a second timer of its own");
       assert.deepEqual(
-        said.matching("reading attendance every"),
+        logged.matching("reading attendance every"),
         [],
         "a blank attendance interval announced a fast read",
       );
@@ -284,8 +284,8 @@ describe("the attendance interval, split onto its own cadence", () => {
 
       assert.deepEqual(armed, [10_000], "the attendance interval was armed below the floor");
       assert.ok(
-        said.matching("reading attendance every 10s").length > 0,
-        `the announced interval was not the floored one:\n${said.text().join("\n")}`,
+        logged.matching("reading attendance every 10s").length > 0,
+        `the announced interval was not the floored one:\n${logged.text().join("\n")}`,
       );
     });
   });
@@ -338,7 +338,7 @@ describe("the attendance interval, split onto its own cadence", () => {
       svc.start();
       assert.deepEqual(armed, [], "start() armed a second timer for an interval no faster than the poll");
       assert.deepEqual(
-        said.matching("reading attendance every"),
+        logged.matching("reading attendance every"),
         [],
         "start() announced a fast read it never actually arms",
       );
@@ -375,8 +375,8 @@ describe("the attendance interval, split onto its own cadence", () => {
       svc.start();
       assert.deepEqual(armed, [10_000], "start() did not arm the fast read at its own interval");
       assert.ok(
-        said.matching("reading attendance every 10s").length > 0,
-        `start() did not say it was reading attendance:\n${said.text().join("\n")}`,
+        logged.matching("reading attendance every 10s").length > 0,
+        `start() did not say it was reading attendance:\n${logged.text().join("\n")}`,
       );
     });
   });
@@ -553,8 +553,8 @@ describe("the attendance interval, split onto its own cadence", () => {
       answers({ trafficStatus: () => 503 });
       await readAttendance();
       assert.ok(
-        said.matching("the fast attendance read failed").length > 0,
-        `a failing read wrote nothing to the log:\n${said.text().join("\n")}`,
+        logged.matching("the fast attendance read failed").length > 0,
+        `a failing read wrote nothing to the log:\n${logged.text().join("\n")}`,
       );
     });
 
@@ -566,8 +566,8 @@ describe("the attendance interval, split onto its own cadence", () => {
         await readAttendance();
         clock.ms += 10_000;
       }
-      const failLines = said.matching("the fast attendance read failed");
-      assert.equal(failLines.length, 1, `six failing reads wrote ${failLines.length} lines:\n${said.text().join("\n")}`);
+      const failLines = logged.matching("the fast attendance read failed");
+      assert.equal(failLines.length, 1, `six failing reads wrote ${failLines.length} lines:\n${logged.text().join("\n")}`);
     });
 
     it("does not take the main cycle down with it", async () => {
