@@ -428,7 +428,6 @@ const BASES: Base[] = [
       "renderer/components/ui/state-attribute-styling.test.tsx",
       "renderer/components/ui/use-saved-colors.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
-      "renderer/editor/button-inspector.test.tsx",
       "renderer/editor/editor-canvas-contrast.test.tsx",
       "renderer/editor/embedded-view-rows.test.tsx",
       "renderer/editor/inspector-folded-rows.test.tsx",
