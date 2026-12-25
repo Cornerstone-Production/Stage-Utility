@@ -755,8 +755,9 @@ export function AutomationSection({
   // Memoised because the pair resolution below depends on it: `data?.rules ?? []`
   // is a new array on every render, which would re-resolve every pair each time.
   const rules = useMemo(() => data?.rules ?? [], [data]);
-  // Until the rules are read the switches are not known, so they are drawn off and the note is not
-  // written: a default here would say "Simulate mode" over an install that may be armed.
+  // Until the rules are read the mode is not known: Simulate cannot be pressed and the note is not
+  // written, or a default here would say "Simulate mode" over an install that may be armed.
+  // Disarm all stays live. It is the stop, and it means the same whatever the mode is.
   const settingsRead = data !== undefined;
   const settings = data?.settings ?? { simulate: true, disarmed: false };
 
@@ -1219,7 +1220,6 @@ export function AutomationSection({
         <Button
           variant={settings.disarmed ? "accent" : "filled"}
           size="small"
-          disabled={!settingsRead}
           onClick={() => void setSettings({ disarmed: !settings.disarmed })}
         >
           <OctagonXIcon className="size-3.5" />

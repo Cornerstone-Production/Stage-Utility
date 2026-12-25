@@ -59,14 +59,21 @@ async function mount(tab: string) {
   await settle({ turns: 6, ms: 20 });
 }
 
+let settingsSent: unknown[] = [];
+
 beforeEach(async () => {
   answers = { registry: REGISTRY, rules: RULES, log: { entries: [] }, tokens: { tokens: [] } };
   unexpected = [];
   await resetClientCaches();
-  stub = stubFetchWithLog((url) => {
+  settingsSent = [];
+  stub = stubFetchWithLog((url, init) => {
     const path = url.split("?")[0]!;
     if (path === "/api/automation/registry") return answerWith(answers.registry, "registry");
     if (path === "/api/automation/rules") return answerWith(answers.rules, "rules");
+    if (path === "/api/automation/settings" && init?.method === "POST") {
+      settingsSent.push(JSON.parse(String(init.body)));
+      return ok({});
+    }
     if (path === "/api/automation/log") return answerWith(answers.log, "log");
     if (path === "/api/cues/tokens") return answerWith(answers.tokens, "tokens");
     // Reads the page makes for its editors and pickers, which these tests do not look at.
@@ -113,11 +120,10 @@ describe("while the reads are out", () => {
     });
   }
 
-  test("the switches are off and the note is not written until the rules are read", async () => {
+  test("Simulate is off and the note is not written until the rules are read", async () => {
     answers.rules = "pending";
     await mount("commands");
     assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), true, "Simulate is live over an unread value");
-    assert.equal(screen.getByRole("button", { name: /Disarm all/ }).hasAttribute("disabled"), true, "Disarm all is live over an unread value");
     assert.equal(document.querySelector("[data-automation-note]") === null, true, "a mode is stated before it is read");
   });
 });
@@ -165,11 +171,18 @@ describe("the rules could not be read", () => {
     });
   }
 
+  test("Disarm all still disarms: it is the stop, whatever the mode is", async () => {
+    answers.rules = "fails";
+    await mount("commands");
+    fireEvent.click(screen.getByRole("button", { name: /Disarm all/ }));
+    await settle();
+    assert.deepEqual(settingsSent, [{ disarmed: true }]);
+  });
+
   test("the header does not claim a mode, and no tab claims a count of nothing", async () => {
     answers.rules = "fails";
     await mount("commands");
     assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), true);
-    assert.equal(screen.getByRole("button", { name: /Disarm all/ }).hasAttribute("disabled"), true);
     assert.equal(document.querySelector("[data-automation-note]") === null, true, "a mode is stated over a failed read");
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
     assert.deepEqual(

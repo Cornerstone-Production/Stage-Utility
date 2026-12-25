@@ -33,8 +33,8 @@ Commands, Rules and Search need the page's two reads, the registry of triggers a
 actions and the rules with the Simulate and Disarm switches. While they are out the
 tab shows a spinner. If one fails it says which, with the server's reason and a
 **Retry**, never an empty list: a failed read is not "no rules". Until the rules are
-read, Simulate and Disarm all are off and the mode line is not written, since the
-value is not known. Activity and Access read on their own, so each shows its own
+read, Simulate cannot be switched and the mode line is not written, since the value is
+not known; **Disarm all** still works. Activity and Access read on their own, so each shows its own
 failure the same way, and neither waits on the other tabs' reads. Each failure is one
 line on `/log` under `[automation]`.
 
