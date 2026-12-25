@@ -4,16 +4,11 @@
 // data dir with each bad key, until it is listening.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { bootServer } from "./fixtures/boot-server.js";
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const SECRETS = Buffer.from("ciphertext written under a key this server cannot use");
 
@@ -21,8 +16,7 @@ const SECRETS = Buffer.from("ciphertext written under a key this server cannot u
  *  `seed`. Resolves with how it ended (its exit code, or "listening", killed
  *  then), what it printed, and the dir. */
 async function boot(seed: (dir: string) => void, env: Record<string, string> = {}) {
-  const top = mkdtempSync(path.join(tmpdir(), "stage-encryption-boot-"));
-  dirs.push(top);
+  const top = scratchDir();
   // A long path, as an install's data dir can be: the line's job is naming the file.
   const dir = path.join(top, "a-data-directory-with-a-long-name-".repeat(5));
   mkdirSync(dir);

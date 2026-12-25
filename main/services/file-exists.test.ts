@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
 import { fileExists } from "./file-exists.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 test("true for a file, false for one that is not there, and a failure to look is thrown, not 'absent'", async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "file-exists-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dir = scratchDir(t);
   const file = path.join(dir, "here");
   await fs.writeFile(file, "x");
   assert.equal(await fileExists(file), true);
