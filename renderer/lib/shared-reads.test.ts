@@ -15,6 +15,11 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "../../main/services/fixtures/fake-network.js";
+import type { PcoLiveDTO } from "../../main/types/live.js";
+import { baptismState } from "../test-fixtures/baptism-state.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -40,92 +45,108 @@ function handClock(start = 1_000_000) {
   };
 }
 
-/** A fetch whose answers the case releases by hand, recording every call. */
-function heldFetch() {
-  const calls: { url: string; method: string }[] = [];
-  const waiting: Array<(body: unknown) => void> = [];
-  const fn = (input: unknown, init?: { method?: string }) => {
-    calls.push({ url: String(input), method: init?.method ?? "GET" });
-    return new Promise((resolve) => {
-      waiting.push((body) => resolve({ ok: true, status: 200, statusText: "OK", json: async () => body }));
-    });
-  };
-  (globalThis as unknown as { fetch: unknown }).fetch = fn;
-  return {
-    calls,
-    reads: (url: string) => calls.filter((c) => c.url === url && c.method === "GET").length,
-    answerAll: (body: unknown) => {
-      for (const w of waiting.splice(0)) w(body);
-    },
-  };
-}
+/** A live reading, in `mode`. */
+const live = (mode: PcoLiveDTO["mode"]): PcoLiveDTO => ({
+  mode,
+  currentItemId: null,
+  label: null,
+  lengthSec: null,
+  liveStartAt: null,
+  targetAt: null,
+  serverNow: "2026-10-04T14:00:00.000Z",
+  currentItemTitle: null,
+  nextItemTitle: null,
+  serviceTimeId: null,
+  serviceTimeStartsAt: null,
+});
 
-beforeEach(() => __resetReplayCacheForTests());
+// Every read waits until the case answers it by hand (`answerAll`); a write holds as well, to
+// stay in flight beside the reads around it. A route with a fixed answer gives that one.
+const waiting: Array<(body: unknown) => void> = [];
+const held = (fixed?: unknown) => new Promise<unknown>((resolve) => waiting.push((body) => resolve(fixed ?? body)));
+const answerAll = (body: unknown) => {
+  for (const w of waiting.splice(0)) w(body);
+};
+/** A case that has its own answer for the live service read sets this. */
+let pcoLive: (() => unknown) | null = null;
+
+const net = fakeNetwork({
+  "GET /api/baptism": () => held(),
+  "GET /api/obs/status": () => held(),
+  "GET /api/pco/live": () => (pcoLive ? pcoLive() : held()),
+  "GET /api/state": () => held(),
+  "GET /api/update/lock": () => held(),
+  "POST /api/cues/rec_on": () => held({ ok: true, detail: "Pressed." }),
+  "POST /api/service-type": () => held(DEFAULT_STAGE_STATE),
+});
+const reads = (route: string) => net.sent(route).length;
+
+beforeEach(() => {
+  __resetReplayCacheForTests();
+  net.requests.length = 0;
+  waiting.length = 0;
+  pcoLive = null;
+});
 
 describe("shared snapshot reads", () => {
   test("two first reads of a live snapshot at once send one request, and each gets its own copy", async () => {
-    const f = heldFetch();
-    const a = invoke<{ items: number[] }>("stage:getState");
-    const b = invoke<{ items: number[] }>("stage:getState");
-    f.answerAll({ items: [1, 2] });
+    const a = invoke<StageState>("stage:getState");
+    const b = invoke<StageState>("stage:getState");
+    answerAll({ ...DEFAULT_STAGE_STATE, savedColors: ["#111111", "#222222"] });
     const [ra, rb] = await Promise.all([a, b]);
-    assert.equal(f.reads("/api/state"), 1);
-    assert.deepEqual(ra, { items: [1, 2] });
+    assert.equal(reads("GET /api/state"), 1);
+    assert.deepEqual(ra.savedColors, ["#111111", "#222222"]);
     // Separate objects: one caller changing its copy cannot reach the other's.
-    ra.items.push(3);
-    assert.deepEqual(rb.items, [1, 2]);
+    ra.savedColors.push("#333333");
+    assert.deepEqual(rb.savedColors, ["#111111", "#222222"]);
   });
 
   test("a read that is not a live snapshot is never joined", async () => {
     // The update lock is re-read BECAUSE something changed; joining a read sent
     // before the change would hand back the old answer.
-    const f = heldFetch();
     const a = invoke("update:lock");
     const b = invoke("update:lock");
-    f.answerAll({ active: false, reasons: [] });
+    answerAll({ active: false, reasons: [] });
     await Promise.all([a, b]);
-    assert.equal(f.reads("/api/update/lock"), 2);
+    assert.equal(reads("GET /api/update/lock"), 2);
   });
 
   test("a write in between stops the read after it from joining one sent before it", async () => {
-    const f = heldFetch();
     const before = invoke("stage:getState");
-    const write = invoke("stage:setServiceType", { serviceTypeId: "41227" });
+    const write = invoke("stage:setServiceType", { id: "41227" });
     const afterWrite = invoke("stage:getState");
-    f.answerAll({});
+    answerAll(DEFAULT_STAGE_STATE);
     await Promise.all([before, write, afterWrite]);
-    assert.equal(f.reads("/api/state"), 2, "the read after the write went out fresh");
+    assert.equal(reads("GET /api/state"), 2, "the read after the write went out fresh");
   });
 
   test("a read after an identical one has answered sends its own", async () => {
     // Only a read still on its way is joined; a finished answer is never reused,
     // so a later read always reflects the server at the time it was asked.
-    const f = heldFetch();
     const first = invoke("pco:getLive");
-    f.answerAll({ mode: "item" });
+    answerAll(live("item"));
     await first;
-    const second = invoke<{ mode: string }>("pco:getLive");
-    f.answerAll({ mode: "none" });
-    assert.deepEqual(await second, { mode: "none" });
-    assert.equal(f.reads("/api/pco/live"), 2);
+    const second = invoke<PcoLiveDTO>("pco:getLive");
+    answerAll(live("none"));
+    assert.deepEqual(await second, live("none"));
+    assert.equal(reads("GET /api/pco/live"), 2);
   });
 
   test("a cue call is a write too: a read after it does not join one sent before it", async () => {
     // cues:call cannot go through apiFetch (it reads a 409's body as an answer),
     // so it is the one write that could have skipped the rule.
-    const f = heldFetch();
     const before = invoke("stage:getState");
     const cue = invoke("cues:call", { name: "rec_on" });
     const afterCue = invoke("stage:getState");
-    f.answerAll({});
+    answerAll(DEFAULT_STAGE_STATE);
     await Promise.all([before, cue, afterCue]);
-    assert.equal(f.reads("/api/state"), 2);
+    assert.equal(reads("GET /api/state"), 2);
   });
 
   test("a shared read's failure keeps the reason underneath it", async () => {
     // Node's own message for every network failure is "fetch failed", with the
     // real reason on `cause`; a non-shared read rethrows it with that intact.
-    (globalThis as unknown as { fetch: unknown }).fetch = async () => {
+    pcoLive = () => {
       throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 192.168.1.50:8788") });
     };
     const err = await invoke("pco:getLive").then(
@@ -138,7 +159,6 @@ describe("shared snapshot reads", () => {
   });
 
   test("a read sent more than two seconds ago is not joined", async () => {
-    const f = heldFetch();
     const realNow = Date.now;
     try {
       const t0 = realNow();
@@ -146,21 +166,16 @@ describe("shared snapshot reads", () => {
       const first = invoke("pco:getLive");
       Date.now = () => t0 + 2001;
       const late = invoke("pco:getLive");
-      f.answerAll(null);
+      answerAll(null);
       await Promise.all([first, late]);
     } finally {
       Date.now = realNow;
     }
-    assert.equal(f.reads("/api/pco/live"), 2);
+    assert.equal(reads("GET /api/pco/live"), 2);
   });
 
   test("every caller of a failed shared read gets its own failure with the status", async () => {
-    (globalThis as unknown as { fetch: unknown }).fetch = async () => ({
-      ok: false,
-      status: 503,
-      statusText: "Service Unavailable",
-      json: async () => ({ error: "PCO not configured", code: "not_configured" }),
-    });
+    pcoLive = () => reply(503, { error: "PCO not configured", code: "not_configured" });
     const [a, b] = await Promise.allSettled([invoke("pco:getLive"), invoke("pco:getLive")]);
     for (const r of [a, b]) {
       assert.equal(r.status, "rejected");
@@ -182,19 +197,18 @@ describe("a joined read older than what the caller has seen", () => {
     const clock = handClock();
     const off = onNotification("baptism:state", () => {});
     try {
-      const f = heldFetch();
       const a = invoke("baptism:get"); // sent at t0, before the change
       clock.advance(100);
       FakeEventSource.last?.push("baptism:state", { lane: "baptizing" }); // the change, live
       clock.advance(100);
-      const b = invoke<{ lane: string }>("baptism:get"); // a later mount joins a's read
-      f.answerAll({ lane: "testimony" }); // a's answer: from before the change
-      assert.deepEqual(await a, { lane: "testimony" });
+      const b = invoke<BaptismState>("baptism:get"); // a later mount joins a's read
+      answerAll(baptismState({ phase: "testimony" })); // a's answer: from before the change
+      assert.deepEqual(await a, baptismState({ phase: "testimony" }));
       // Let b notice, then answer the read it sends of its own.
       await new Promise((r) => setTimeout(r, 0));
-      f.answerAll({ lane: "baptizing" });
-      assert.deepEqual(await b, { lane: "baptizing" }, "b took the answer from before the change");
-      assert.equal(f.reads("/api/baptism"), 2);
+      answerAll(baptismState({ phase: "baptism" }));
+      assert.deepEqual(await b, baptismState({ phase: "baptism" }), "b took the answer from before the change");
+      assert.equal(reads("GET /api/baptism"), 2);
     } finally {
       off();
       clock.restore();
@@ -205,15 +219,14 @@ describe("a joined read older than what the caller has seen", () => {
     const clock = handClock();
     const off = onNotification("obs:status", () => {});
     try {
-      const f = heldFetch();
       const a = invoke("obs:getStatus");
       clock.advance(100);
       FakeEventSource.last?.push("obs:status", { rev: 10, recording: true });
       clock.advance(100);
       const b = invoke("obs:getStatus");
-      f.answerAll({ rev: 9, recording: false });
+      answerAll({ ...idleReads("GET /api/obs/status")["GET /api/obs/status"], rev: 9 });
       await Promise.all([a, b]);
-      assert.equal(f.reads("/api/obs/status"), 1);
+      assert.equal(reads("GET /api/obs/status"), 1);
     } finally {
       off();
       clock.restore();
@@ -226,13 +239,12 @@ describe("a joined read older than what the caller has seen", () => {
     try {
       FakeEventSource.last?.push("baptism:state", { lane: "testimony" }); // old news
       clock.advance(100);
-      const f = heldFetch();
       const a = invoke("baptism:get"); // sent after it: at least as new
       clock.advance(100);
       const b = invoke("baptism:get");
-      f.answerAll({ lane: "testimony" });
+      answerAll(baptismState({ phase: "testimony" }));
       await Promise.all([a, b]);
-      assert.equal(f.reads("/api/baptism"), 1);
+      assert.equal(reads("GET /api/baptism"), 1);
     } finally {
       off();
       clock.restore();
@@ -242,7 +254,6 @@ describe("a joined read older than what the caller has seen", () => {
 
 describe("a preview frame reads through its page", () => {
   test("a same-origin child's first read joins the page's read already on its way", async () => {
-    const f = heldFetch();
     const page = invoke("stage:getState");
 
     // The child's copy of api.ts, started the way a preview iframe starts it:
@@ -261,17 +272,16 @@ describe("a preview frame reads through its page", () => {
       (globalThis as unknown as { window: unknown }).window = pageWindow;
     }
 
-    const preview = child.invoke<{ n: number }>("stage:getState");
-    f.answerAll({ n: 1 });
+    const preview = child.invoke<StageState>("stage:getState");
+    answerAll({ ...DEFAULT_STAGE_STATE, planTitle: "One" });
     const [, fromPreview] = await Promise.all([page, preview]);
-    assert.equal(f.reads("/api/state"), 1, "the preview did not send a read of its own");
-    assert.deepEqual(fromPreview, { n: 1 });
+    assert.equal(reads("GET /api/state"), 1, "the preview did not send a read of its own");
+    assert.deepEqual(fromPreview, { ...DEFAULT_STAGE_STATE, planTitle: "One" });
   });
 
   test("a child whose parent publishes no reader reads for itself", async () => {
     // A page from an older build, or one that is not this app at all: the
     // preview must still work, just without sharing.
-    const f = heldFetch();
     // A plain object: built on the real window it would inherit the page's
     // reader through the prototype and prove nothing.
     const stranger: Record<string, unknown> = {};
@@ -288,10 +298,10 @@ describe("a preview frame reads through its page", () => {
       (globalThis as unknown as { window: unknown }).window = pageWindow;
     }
     const page = invoke("stage:getState");
-    const preview = child.invoke<{ n: number }>("stage:getState");
-    f.answerAll({ n: 2 });
+    const preview = child.invoke<StageState>("stage:getState");
+    answerAll({ ...DEFAULT_STAGE_STATE, planTitle: "Two" });
     const [, fromPreview] = await Promise.all([page, preview]);
-    assert.equal(f.reads("/api/state"), 2, "the preview sent its own read");
-    assert.deepEqual(fromPreview, { n: 2 });
+    assert.equal(reads("GET /api/state"), 2, "the preview sent its own read");
+    assert.deepEqual(fromPreview, { ...DEFAULT_STAGE_STATE, planTitle: "Two" });
   });
 });

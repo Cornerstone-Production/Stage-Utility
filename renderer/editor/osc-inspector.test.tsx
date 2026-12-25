@@ -14,9 +14,13 @@ import type { LayoutObject, LayoutObjectConfig } from "@main/types/views.js";
 import { LAYOUT_OBJECTS } from "../main/layout-objects.js";
 import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
+// The inspector reads the stage state and, on an OSC button, its targets: neither is what is tested here.
+fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE, ...idleReads("GET /api/osc/targets") });
 
 const { render, fireEvent, screen } = await appProviders();
 const React = await import("react");
@@ -53,17 +57,12 @@ async function mount(over: Partial<OscC>) {
 
 describe("the OSC button's feedback match", () => {
   test("clearing 'Active when =' stores no match, and a truthy value then lights the button", async () => {
-    const f = stubFetchWithLog(() => ok([]));
-    try {
-      const seen = await mount({ address: "/a", feedback: { address: "/a", equals: 1 } } as Partial<OscC>);
-      fireEvent.change(screen.getByLabelText("Active when ="), { target: { value: "" } });
-      await settle();
-      const fb = seen.at(-1)!.feedback!;
-      assert.equal(fb.equals, undefined, `a cleared match must be absent, got ${JSON.stringify(fb.equals)}`);
-      assert.equal(resolveOscActive({ values: { "*::/a": 1 } } as never, null, fb), true, "a truthy value must light a blank match");
-    } finally {
-      f.restore();
-    }
+    const seen = await mount({ address: "/a", feedback: { address: "/a", equals: 1 } } as Partial<OscC>);
+    fireEvent.change(screen.getByLabelText("Active when ="), { target: { value: "" } });
+    await settle();
+    const fb = seen.at(-1)!.feedback!;
+    assert.equal(fb.equals, undefined, `a cleared match must be absent, got ${JSON.stringify(fb.equals)}`);
+    assert.equal(resolveOscActive({ values: { "*::/a": 1 } } as never, null, fb), true, "a truthy value must light a blank match");
   });
 
   test("a match saved as '' by an older build still lights on any truthy value", () => {
@@ -74,22 +73,17 @@ describe("the OSC button's feedback match", () => {
 
 describe("the OSC button's int and float arguments are number fields", () => {
   test("an int steps by 1 and rounds; a float keeps its decimals; a string stays text", async () => {
-    const f = stubFetchWithLog(() => ok([]));
-    try {
-      const seen = await mount({
-        args: [{ type: "i", value: 1 }, { type: "f", value: 0.5 }, { type: "s", value: "x" }],
-      } as Partial<OscC>);
-      // A NumberInput carries stepper buttons; a plain Input does not.
-      const steppers = (n: number) => screen.getByLabelText(`Argument ${n} value`).closest("div.flex")!.querySelectorAll('button[aria-label="Increase"]').length;
-      assert.deepEqual([steppers(1), steppers(2), steppers(3)], [1, 1, 0], "int and float are NumberInputs, the string is not");
-      fireEvent.change(screen.getByLabelText("Argument 2 value"), { target: { value: "0.25" } });
-      await settle();
-      assert.equal(seen.at(-1)!.args![1].value, 0.25, "a float must keep its decimals");
-      fireEvent.change(screen.getByLabelText("Argument 1 value"), { target: { value: "3.7" } });
-      await settle();
-      assert.equal(seen.at(-1)!.args![0].value, 4, "an int must be a whole number");
-    } finally {
-      f.restore();
-    }
+    const seen = await mount({
+      args: [{ type: "i", value: 1 }, { type: "f", value: 0.5 }, { type: "s", value: "x" }],
+    } as Partial<OscC>);
+    // A NumberInput carries stepper buttons; a plain Input does not.
+    const steppers = (n: number) => screen.getByLabelText(`Argument ${n} value`).closest("div.flex")!.querySelectorAll('button[aria-label="Increase"]').length;
+    assert.deepEqual([steppers(1), steppers(2), steppers(3)], [1, 1, 0], "int and float are NumberInputs, the string is not");
+    fireEvent.change(screen.getByLabelText("Argument 2 value"), { target: { value: "0.25" } });
+    await settle();
+    assert.equal(seen.at(-1)!.args![1].value, 0.25, "a float must keep its decimals");
+    fireEvent.change(screen.getByLabelText("Argument 1 value"), { target: { value: "3.7" } });
+    await settle();
+    assert.equal(seen.at(-1)!.args![0].value, 4, "an int must be a whole number");
   });
 });

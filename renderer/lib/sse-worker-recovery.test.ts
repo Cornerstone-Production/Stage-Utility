@@ -17,8 +17,12 @@
 import { strict as assert } from "node:assert";
 import { after, mock, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 
+// Above installDom, whose teardown would take it out. What the client says is not what is tested.
+recordConsole();
 const teardown = installDom();
 
 class FakeEventSource {
@@ -66,9 +70,8 @@ class FakeSharedWorker {
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 (globalThis as unknown as { SharedWorker: unknown }).SharedWorker = FakeSharedWorker;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
-mock.method(console, "warn", () => {});
-mock.method(console, "log", () => {});
+// The client reports its channels to the server (answered by the network's plumbing); nothing else is asked.
+fakeNetwork({});
 mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 
 const { __sseFallback, onNotification } = await import("./api.js");

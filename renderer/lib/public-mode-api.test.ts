@@ -14,9 +14,13 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 
+// The page's warnings and logs are not what this file is about: recorded, printed only if a case fails.
+recordConsole();
 const teardown = installDom('<!doctype html><html data-servicecue-public><body></body></html>');
 after(teardown);
 
@@ -48,13 +52,11 @@ g.SharedWorker = class {
 
 g.WebSocket = FakeSocket;
 
-const requests: string[] = [];
-g.fetch = async (url: unknown, init?: RequestInit) => {
-  requests.push(`${init?.method ?? "GET"} ${String(url)}`);
-  return { ok: true, status: 200, text: async () => JSON.stringify({ at: 1, now: 2 }), json: async () => ({}) };
-};
-console.warn = () => {};
-console.log = () => {};
+// Everything the page asks of the network is recorded. The one read it may make is the edge's clock
+// and heartbeat; every case reads back what was sent, and a request not declared here fails the case.
+const net = fakeNetwork({ "GET /api/publish/heartbeat": { at: 1, now: 2 } });
+/** Each request as `METHOD url`, in order. */
+const sent = () => net.requests.map((r) => `${r.method} ${r.url}`);
 
 mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 const { onNotification, __resetReplayCacheForTests } = await import("./api.js");
@@ -72,7 +74,7 @@ afterEach(() => {
   __resetPublicLiveForTests();
   __resetReplayCacheForTests();
   FakeSocket.instances = [];
-  requests.length = 0;
+  net.requests.length = 0;
   document.documentElement.setAttribute("data-servicecue-public", "");
 });
 
@@ -93,7 +95,7 @@ describe("a subscription on the public page", () => {
     mock.timers.tick(60_000);
     await settle();
     assert.deepEqual(
-      requests.filter((r) => r.includes("/api/events")),
+      sent().filter((r) => r.includes("/api/events")),
       [],
       "the poll transport was started by a query string a link carried over",
     );
@@ -107,11 +109,11 @@ describe("a subscription on the public page", () => {
     mock.timers.tick(10 * 60_000);
     await settle();
     assert.deepEqual(
-      requests.filter((r) => !r.startsWith("GET ")),
+      sent().filter((r) => !r.startsWith("GET ")),
       [],
       "something other than a GET was sent",
     );
-    assert.ok(!requests.some((r) => r.includes("/api/events/subscribe")), "the channel report went out");
+    assert.ok(!sent().some((r) => r.includes("/api/events/subscribe")), "the channel report went out");
   });
 
   test("delivers a frame to the subscribers of its channel and no other, not as a replay", async () => {
@@ -153,18 +155,18 @@ describe("logging on the public page", () => {
   test("a client log line stops at the console", async () => {
     logToServer("servicecue", "could not read the rundown");
     await settle();
-    assert.deepEqual(requests, [], "a log line was sent to a host that has no log");
+    assert.deepEqual(sent(), [], "a log line was sent to a host that has no log");
   });
 
   test("and it is the attribute that makes the difference: the same call on the church's own page posts it", async () => {
     document.documentElement.removeAttribute("data-servicecue-public");
     logToServer("servicecue", "could not read the rundown");
     await settle();
-    assert.deepEqual(requests, ["POST /api/log/client"]);
+    assert.deepEqual(sent(), ["POST /api/log/client"]);
     document.documentElement.setAttribute("data-servicecue-public", "");
-    requests.length = 0;
+    net.requests.length = 0;
     logToServer("servicecue", "could not read the rundown");
     await settle();
-    assert.deepEqual(requests, []);
+    assert.deepEqual(sent(), []);
   });
 });
