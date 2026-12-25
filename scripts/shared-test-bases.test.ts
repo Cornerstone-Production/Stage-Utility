@@ -343,7 +343,6 @@ const BASES: Base[] = [
       "renderer/components/wireless-connections-panel.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
       "renderer/editor/osc-inspector.test.tsx",
-      "renderer/editor/slots-grid-board.test.tsx",
       "renderer/editor/streaming-inspector.test.tsx",
       "renderer/editor/timer-inspector.test.tsx",
       "renderer/editor/video-inspector.test.tsx",
