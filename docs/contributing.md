@@ -882,7 +882,8 @@ pushes, what to wait for.
 
 The history builders each give a whole, valid record of the same service. A test passes
 the fields it is about, and always sets a field it asserts on, even where the builder's
-value happens to match.
+value happens to match. `older`, `olderItem` and `without` take off the fields a record from
+an older install lacks.
 
 `scratchDir(t)` returns a new empty folder that is removed when its test ends, after the
 test's own teardown, so a server stopped in `t.after()` still has it, unless the test

@@ -21,7 +21,8 @@ import { describe, it, beforeEach, afterEach, mock, type TestContext } from "nod
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { PcoLiveDTO } from "../types/stage.js";
+import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { attendanceRecord, older } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -53,6 +54,14 @@ const RECORDERS: [string, Held][] = [
   ["attendance-recorder", attendanceRecorder as unknown as Held],
   ["service-timeline-recorder", serviceTimelineRecorder as unknown as Held],
 ];
+
+/** A stored attendance record of a service the 9am's recorder has not reached, as an older install kept it:
+ *  no opening item yet. Which service, when and the people counted are the test's own. */
+function storedRamp(over: Partial<ServiceAttendance>): ServiceAttendance {
+  return older(attendanceRecord({
+    serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Early", seriesTitle: null, serviceDate: "2026-11-08", ...over,
+  }));
+}
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -374,12 +383,11 @@ describe("after a service ends, before the next one", () => {
       { t: iso(NINE + 65 * MIN), attendance: 4, occupancy: 150, phase: "pre" as const },
       { t: iso(NINE + 66 * MIN), attendance: 9, occupancy: 155, phase: "pre" as const },
     ];
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 65 * MIN), endedAt: iso(NINE + 66 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 65 * MIN), endedAt: iso(NINE + 66 * MIN),
       serviceStartedAt: null, samples: structuredClone(imported), attendanceBaseline: 900, attendanceUnaligned: true, totalAttendance: 0,
       peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 9, lastOccupancy: 155,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     await airs(NINE + 2 * MIN, NINE + 30 * MIN, rolling, "song");
     const messageLive = NINE + 32 * MIN;
@@ -471,12 +479,11 @@ describe("after a service ends, before the next one", () => {
     const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
     t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [], attendanceBaseline: null, totalAttendance: 0, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -505,12 +512,11 @@ describe("after a service ends, before the next one", () => {
       { t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const },
       { t: iso(NINE + 51 * MIN), attendance: 6, occupancy: 95, phase: "pre" as const },
     ];
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: structuredClone(own), attendanceBaseline: 1500, totalAttendance: 1506, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -553,15 +559,14 @@ describe("after a service ends, before the next one", () => {
       collecting = false;
     });
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [
         { t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const },
         { t: iso(NINE + 51 * MIN), attendance: 6, occupancy: 95, phase: "pre" as const },
       ], attendanceBaseline: 1500, totalAttendance: 1506, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -595,12 +600,11 @@ describe("after a service ends, before the next one", () => {
       collecting = false;
     });
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -644,12 +648,11 @@ describe("after a service ends, before the next one", () => {
       ];
       const { attendanceStore } = await import("./attendance-store.js");
       for (const occ of stored) {
-        await attendanceStore.upsert({
-          serviceKey: keyFor(occ), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-          serviceDate: "2026-11-08", serviceTimeId: occ, serviceTimeStartsAt: iso(START.get(occ)!), startedAt: iso(NINE + 50 * MIN),
+        await attendanceStore.upsert(storedRamp({
+          serviceKey: keyFor(occ), planId, serviceTimeId: occ, serviceTimeStartsAt: iso(START.get(occ)!), startedAt: iso(NINE + 50 * MIN),
           endedAt: iso(NINE + 51 * MIN), serviceStartedAt: null, samples: structuredClone(own), attendanceBaseline: 1500, totalAttendance: 1506,
           peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-        });
+        }));
       }
       await tick(NINE, "occ-a", "welcome");
       const songLive = NINE + 2 * MIN;
@@ -714,12 +717,11 @@ describe("after a service ends, before the next one", () => {
     let counting = true;
     t.mock.method(sensourceService, "getLatest", () => (counting ? { connected: true, total: { attendance: 1000, occupancy: 200 } } : { connected: false, total: { attendance: null, occupancy: null } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -744,12 +746,11 @@ describe("after a service ends, before the next one", () => {
     let counting = true;
     t.mock.method(sensourceService, "getLatest", () => (counting ? { connected: true, total: { attendance: 1000, occupancy: 200 } } : { connected: false, total: { attendance: null, occupancy: null } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
