@@ -362,7 +362,6 @@ const BASES: Base[] = [
       "renderer/lib/sse-worker-recovery.test.ts",
       "renderer/lib/use-failed-reads.test.tsx",
       "renderer/lib/use-history-lists.test.tsx",
-      "renderer/main/patch-view.test.tsx",
       "renderer/main/video/listen-control.test.tsx",
       "renderer/main/video/listen-meter.test.ts",
       "renderer/main/video/use-video-session.test.ts",
