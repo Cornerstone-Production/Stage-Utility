@@ -23,7 +23,7 @@ fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
 });
 
-const { render, cleanup } = await import("@testing-library/react");
+const { act, render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { OutputRow } = await import("./outputs-section.js");
 type OutputRowProps = import("./outputs-section.js").OutputRowProps;
@@ -42,7 +42,7 @@ const STAGE = { id: "g-22222222", name: "Stage" };
 const BOOTH = { id: "g-33333333", name: "Booth" };
 const ALL = [GREEN, STAGE, BOOTH];
 
-async function card(over: {
+function cardOf(over: {
   groups?: string[];
   messageGroups?: OutputRowProps["messageGroups"];
 }) {
@@ -65,17 +65,17 @@ async function card(over: {
     onRemove: noop,
     onRequestNewView: noop,
   };
-  await mountInAct(
-    render,
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
-    ),
+  return React.createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
   );
 }
+const card = (over: Parameters<typeof cardOf>[0]) => mountInAct(render, cardOf(over));
 
 const chips = () => [...document.querySelectorAll('[data-testid="screen-groups"] li')].map((li) => li.textContent);
+
+const lists = () => document.querySelectorAll('[data-testid="screen-groups"]').length;
 
 describe("the chips under a screen's name", () => {
   test("name the groups it is in, in the config's order, not the order stored", async () => {
@@ -85,7 +85,7 @@ describe("the chips under a screen's name", () => {
 
   test("a screen in no group draws none", async () => {
     await card({});
-    assert.equal(document.querySelector('[data-testid="screen-groups"]'), null);
+    assert.equal(lists(), 0);
   });
 
   test("an id the config no longer holds names nothing and draws nothing", async () => {
@@ -94,7 +94,10 @@ describe("the chips under a screen's name", () => {
   });
 
   test("draw nothing before the groups have been read, rather than a raw id", async () => {
-    await card({ groups: [STAGE.id], messageGroups: { groups: [], known: false, failed: false } });
-    assert.equal(document.querySelector('[data-testid="screen-groups"]'), null);
+    // Plain render: nothing on the first paint either, before the card's own reads have answered.
+    render(cardOf({ groups: [STAGE.id], messageGroups: { groups: [], known: false, failed: false } }));
+    assert.equal(lists(), 0);
+    await act(settle);
+    assert.equal(lists(), 0);
   });
 });

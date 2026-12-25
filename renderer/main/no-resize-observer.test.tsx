@@ -22,7 +22,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
@@ -34,17 +36,14 @@ const ITEMS = {
   ],
   noteCategories: [],
 };
-const STATE = {
-  hourCycle: "24h", timezone: null, barItems: [], barMobileItems: [],
-  sidebar: { sections: [], hidden: [] }, outputs: [], views: [], devices: [], pcoConfigured: true,
-};
-// Installed before anything imports api.ts. Every read but the state and the
-// rundown answers "nothing", which is all the other hooks a layout mounts need.
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const p = String(url).split("?")[0];
-  const body = p === "/api/state" ? STATE : p === "/api/pco/plan-items" ? ITEMS : null;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// Installed before anything imports api.ts. The layout reads the live item beside the
+// state and the rundown; this file is about none of those but the rundown.
+fakeNetwork({
+  ...idleReads("GET /api/pco/live"),
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured: true }),
+  "GET /api/pco/plan-items": () => ITEMS,
+});
+const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 (globalThis as unknown as { EventSource: unknown }).EventSource = class {
   static readonly CONNECTING = 0;
   readyState = 0;

@@ -24,7 +24,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import type { LayoutRenderCtx } from "./layout-renderer";
 
 // See installRenderDom for the act flag, the clientHeight and the EventSource
@@ -56,29 +58,22 @@ const view = (objects: LayoutObject[]): View => ({
   layout: { version: 1, canvas: { width: 1920, height: 1080, fit: "contain" }, objects },
 });
 
-/** Every request the render (or a press) made, so a press is provable. */
-const requests: string[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: unknown) => {
-  const u = String(url);
-  requests.push(`${u} ${JSON.stringify((init as { body?: unknown } | undefined)?.body ?? "")}`);
-  const body = u.includes("/api/state") ? STATE : u.includes("transcript") ? [] : { ok: true, detail: "" };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+/** What the render (or a press) sent, so a press is provable. */
+const net = fakeNetwork({
+  "POST /api/osc/send": { ok: true },
+});
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, fireEvent } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { RenderObject } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 const STATE: StageState = { ...DEFAULT_STAGE_STATE };
 
 after(async () => { await settle(); teardown(); });
-beforeEach(() => { cleanup(); requests.length = 0; });
+beforeEach(() => { net.requests.length = 0; });
 afterEach(async () => {
-  cleanup();
   // The portal lives on document.body, outside the container Testing Library
   // owns. An overlay left mounted by one test is a passing assertion in the
   // next one.
@@ -131,19 +126,9 @@ const objectFor = (kind: Kind) => ({
 
 /** Any object, in any context, through the real RenderObject — so the registry
  *  entry, the switch case and the component are all on the path. Takes the
- *  OBJECT rather than a kind, because the nested tests build their own.
- *
- *  Wrapped in its own QueryClientProvider for the nested object types that need
- *  one — a fresh client per call, since most call sites never touch it. */
-const tree = (o: LayoutObject, ctx: LayoutRenderCtx) => {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return React.createElement(
-    QueryClientProvider as never,
-    { client: qc },
-    React.createElement(TooltipProvider as never, null,
-      React.createElement(RenderObject, { o, ctx } as never)),
-  );
-};
+ *  OBJECT rather than a kind, because the nested tests build their own. `render`
+ *  draws it inside the app's providers. */
+const tree = (o: LayoutObject, ctx: LayoutRenderCtx) => React.createElement(RenderObject, { o, ctx } as never);
 
 /** Mount a tree and let its effects settle. */
 async function draw(el: React.ReactElement) {
@@ -521,8 +506,8 @@ describe("the expand affordance is a sibling of the tile's content, not its ance
     await act(async () => { fireEvent.click(inner); await settle(); });
 
     assert.ok(
-      requests.some((r) => r.includes("/api/osc/send") && r.includes(INNER_ADDRESS)),
-      `the tile ate the embedded control's click (requests: ${requests.join(" | ")})`,
+      net.sent("POST /api/osc/send").some((r) => (r.body as { address?: string }).address === INNER_ADDRESS),
+      `the tile ate the embedded control's click (requests: ${net.requests.map((r) => `${r.method} ${r.url}`).join(" | ")})`,
     );
     assert.equal(overlays(), 0, "pressing a control inside the tile expanded the tile instead");
 

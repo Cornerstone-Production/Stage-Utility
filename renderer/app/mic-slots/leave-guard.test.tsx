@@ -4,37 +4,27 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see mic-slots-page.test).
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settleChain as settle } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  if (isPlumbing(String(input))) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  return { ok: true, status: 200, statusText: "OK", json: async () => ({}), text: async () => "{}" };
-};
+// The guard asks the server for nothing, so any request fails the test.
+fakeNetwork({});
 
-const { render, cleanup, act, fireEvent, screen, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, act, fireEvent, screen, within } = await appProviders();
 const React = (await import("react")).default;
 const { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, Link } = await import("@tanstack/react-router");
 const { MicSlotsLeaveGuard: LeaveGuard } = await import("./mic-slots-page.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
-afterEach(cleanup);
 after(() => teardown());
 
 async function mount(dirty: boolean) {
   const root = createRootRoute({
-    component: () =>
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(LeaveGuard, { dirty, count: 2 }),
-        React.createElement(Link, { to: "/elsewhere" as never }, "go elsewhere"),
-        React.createElement(ConfirmHost, null),
-      ),
+    component: () => React.createElement(React.Fragment, null, React.createElement(LeaveGuard, { dirty, count: 2 }), React.createElement(Link, { to: "/elsewhere" as never }, "go elsewhere")),
   });
   const here = createRoute({ getParentRoute: () => root, path: "/", component: () => React.createElement("span", null, "on the page") });
   const there = createRoute({ getParentRoute: () => root, path: "/elsewhere", component: () => React.createElement("span", null, "elsewhere") });
