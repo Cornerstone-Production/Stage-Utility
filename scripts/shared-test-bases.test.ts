@@ -578,7 +578,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/servicecue-landing-types.test.tsx",
       "renderer/settings/sections/servicecue-layout-names.test.tsx",
       "renderer/settings/sections/servicecue-layout-saves.test.tsx",
-      "renderer/settings/sections/servicecue-layouts-page.test.tsx",
       "renderer/settings/sections/servicecue-public-link.test.tsx",
       "renderer/settings/sections/servicecue-section-preview.test.tsx",
       "renderer/settings/sections/servicecue-section-reads.test.tsx",
