@@ -167,7 +167,7 @@ describe("the shared /history link", () => {
         endedAt: `${day}T21:45:00.000Z`,
         items: [],
       };
-      fakeNetwork({
+      const net = fakeNetwork({
         ...historyReads,
         "GET /api/service-timeline": [rec],
         "GET /api/baptism/sessions": [],
@@ -211,6 +211,12 @@ describe("the shared /history link", () => {
         await rowControls(true),
         [],
         "the shared link's list must carry nothing that deletes a recording",
+      );
+      // The route names `summary`, not its value; the server sends every sample of every record without "1".
+      assert.deepEqual(
+        [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
+        ["1"],
+        "the list read must ask for the summaries",
       );
     } finally {
       await unmountAndTeardown(cleanup, teardown);
@@ -257,7 +263,7 @@ describe("the shared /history link", () => {
         serviceKey: rec.serviceKey,
         people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
       };
-      fakeNetwork({
+      const net = fakeNetwork({
         ...historyReads,
         "GET /api/service-timeline": [rec],
         "GET /api/baptism/sessions": [session],
@@ -304,6 +310,12 @@ describe("the shared /history link", () => {
         !!view.container.querySelector('a[href="/baptism"]'),
         false,
         "the shared read-only page must not link into the operator app",
+      );
+      // The route names `summary`, not its value; the server sends every sample of every record without "1".
+      assert.deepEqual(
+        [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
+        ["1"],
+        "the list read must ask for the summaries",
       );
       cleanup();
     } finally {

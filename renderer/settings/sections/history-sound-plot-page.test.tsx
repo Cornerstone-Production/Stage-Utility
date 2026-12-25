@@ -134,6 +134,11 @@ afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
 });
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const text = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
