@@ -8,16 +8,22 @@ import { after, beforeEach, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-// Every status read fails; only the client log sink answers.
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (url.startsWith("/api/log/client") || url.startsWith("/api/events/subscribe")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  throw new Error(`down: ${url}`);
+// Every status read fails.
+const down = (): never => {
+  throw new Error("down");
 };
+fakeNetwork({
+  "GET /api/displays/presence": down,
+  "GET /api/integrations": down,
+  "GET /api/integrations/wireless/statuses": down,
+  "GET /api/obs/status": down,
+  "GET /api/reaper/status": down,
+});
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

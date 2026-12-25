@@ -49,6 +49,7 @@ import { fileURLToPath } from "node:url";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STYLES = path.join(HERE, "..", "styles.css");
@@ -60,8 +61,6 @@ const teardown = installDom();
 // token an object inherits — fed by the cascade either way — so a stub that
 // never emits is the whole requirement.
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
-
-const realFetch = globalThis.fetch;
 
 // jsdom lays nothing out, and the canvas draws nothing at a zero-size wrapper —
 // so the pane is given a size the way a browser would report one.
@@ -107,19 +106,27 @@ const VIDEO_STATE: import("@main/types/video").VideoState = {
   feeds: [],
   screens: [],
 };
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  const body = url.startsWith("/api/state") ? DEFAULT_STAGE_STATE : url.startsWith("/api/video/state") ? VIDEO_STATE : [];
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-}) as typeof fetch;
+fakeNetwork({
+  "GET /api/attendance/history": [],
+  "GET /api/displays/presence": [],
+  "GET /api/home/snoozes": [],
+  "GET /api/integrations": [],
+  "GET /api/integrations/wireless/chargers": [],
+  "GET /api/integrations/wireless/statuses": [],
+  "GET /api/obs/status": [],
+  "GET /api/pco/attachment": () => Response.json([]),
+  "GET /api/pvp/status": [],
+  "GET /api/reaper/status": [],
+  "GET /api/scores/status": [],
+  "GET /api/service-timeline": [],
+  "GET /api/spl/metrics": [],
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/video/state": VIDEO_STATE,
+});
 
 after(() =>
   unmountAndTeardown(cleanup, () => {
     styleEl.remove();
-    globalThis.fetch = realFetch;
     Element.prototype.getBoundingClientRect = realRect;
     teardown();
   }),

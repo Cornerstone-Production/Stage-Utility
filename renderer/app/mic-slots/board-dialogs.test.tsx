@@ -10,7 +10,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, test } from "node:test";
 
-import { installRenderDom, isPlumbing, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -19,14 +20,10 @@ const PLAN = { serviceTypeId: "st-sun", serviceTypeName: "Sunday", planId: "p1",
 /** What GET /api/state answers: the app's zone and the server clock's. */
 let stageState: { timezone: string | null; hostTimezone: string } = { timezone: null, hostTimezone: "UTC" };
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  let body: unknown = {};
-  if (isPlumbing(url)) body = {};
-  else if (url.includes("/api/plans/upcoming")) body = { plans: [PLAN], cacheAgeMs: 0 };
-  else if (url.includes("/api/state")) body = stageState;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/plans/upcoming": { plans: [PLAN], cacheAgeMs: 0 },
+  "GET /api/state": () => stageState,
+});
 
 const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
