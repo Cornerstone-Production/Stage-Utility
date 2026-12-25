@@ -111,8 +111,6 @@ const BASES: Base[] = [
     word: "planTitle",
     byHandIn: writesRecord,
     byHand: [
-      "main/services/archive/rebuild-timeline.test.ts",
-      "main/services/archive/rebuild.test.ts",
       "main/services/history-edit-failed-save.test.ts",
       "main/services/history-edit.test.ts",
       "main/services/history-export.test.ts",
