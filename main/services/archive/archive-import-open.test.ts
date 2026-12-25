@@ -24,6 +24,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { strToU8, unzipSync, zipSync } from "fflate";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { splRecord } from "../fixtures/history-records.js";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "../fixtures/live-dto.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -127,11 +128,10 @@ function recorded(): Rec[] {
 const OTHER_DATE = "2026-10-04";
 /** A closed service no recorder holds, as an SPL record. */
 function closedSpl(key: string, date: string, planTitle: string): Rec {
-  return {
-    serviceKey: key, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "pX", planTitle, seriesTitle: null,
-    serviceDate: date, serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: null,
+  return splRecord({
+    serviceKey: key, planId: "pX", planTitle, serviceDate: date, serviceTimeStartsAt: null, meterId: null, metricKey: null,
     startedAt: `${date}T09:00:00.000Z`, endedAt: `${date}T10:00:00.000Z`, items: [],
-  } as Rec;
+  });
 }
 
 /**

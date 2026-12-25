@@ -14,6 +14,7 @@ import writeXlsxFile from "write-excel-file/node";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { setAppTimeZone } from "./app-timezone.js";
 import type { BaptismSession } from "../types/stage.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-export-", { home: true });
@@ -40,108 +41,100 @@ async function sheetOf(buf: Buffer, name: string) {
   };
 }
 
+/** What the same service is, in each of the three stores: the cells its row of every sheet holds. */
+const SUNDAY = {
+  serviceKey: KEY,
+  serviceTypeName: "Weekend",
+  planId: "plan1",
+  planTitle: "Sunday Plan",
+  seriesTitle: "A Series",
+  serviceDate: "2026-07-26",
+  serviceTimeStartsAt: "2026-07-26T09:00:00.000Z",
+  endedAt: "2026-07-26T10:15:00.000Z",
+};
+
 before(async () => {
-  await attendanceStore.upsert({
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan1",
-    planTitle: "Sunday Plan",
-    seriesTitle: "A Series",
-    serviceDate: "2026-07-26",
-    serviceTimeId: "t1",
-    serviceTimeStartsAt: "2026-07-26T09:00:00.000Z",
-    startedAt: "2026-07-26T08:45:00.000Z",
-    endedAt: "2026-07-26T10:15:00.000Z",
-    samples: [
-      { t: "2026-07-26T08:50:00.000Z", attendance: 40, occupancy: 38, phase: "pre" },
-      { t: "2026-07-26T09:30:00.000Z", attendance: 412, occupancy: 400 },
-    ],
-    attendanceBaseline: 0,
-    totalAttendance: 512,
-    peakAttendance: 412,
-    peakOccupancy: 400,
-    minOccupancy: 38,
-    lastAttendance: 412,
-    lastOccupancy: 400,
-  });
+  await attendanceStore.upsert(
+    attendanceRecord({
+      ...SUNDAY,
+      startedAt: "2026-07-26T08:45:00.000Z",
+      serviceStartedAt: "2026-07-26T09:00:00.000Z",
+      samples: [
+        { t: "2026-07-26T08:50:00.000Z", attendance: 40, occupancy: 38, phase: "pre" },
+        { t: "2026-07-26T09:30:00.000Z", attendance: 412, occupancy: 400 },
+      ],
+      attendanceBaseline: 0,
+      totalAttendance: 512,
+      peakAttendance: 412,
+      peakOccupancy: 400,
+      minOccupancy: 38,
+      lastAttendance: 412,
+      lastOccupancy: 400,
+    }),
+  );
 
-  await serviceTimelineStore.upsert({
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan1",
-    planTitle: "Sunday Plan",
-    seriesTitle: "A Series",
-    serviceDate: "2026-07-26",
-    serviceTimeId: "t1",
-    serviceTimeStartsAt: "2026-07-26T09:00:00.000Z",
-    startedAt: "2026-07-26T09:00:00.000Z",
-    endedAt: "2026-07-26T10:15:00.000Z",
-    items: [
-      {
-        itemId: "i1",
-        title: "Countdown",
-        sequence: 1,
-        plannedLengthSec: 300,
-        startedAt: "2026-07-26T09:00:00.000Z",
-        endedAt: "2026-07-26T09:06:00.000Z",
-        actualDurationSec: 360,
-        preService: true,
-      },
-      {
-        itemId: "i2",
-        title: "Welcome",
-        sequence: 2,
-        plannedLengthSec: null,
-        startedAt: "2026-07-26T09:06:00.000Z",
-        endedAt: null,
-        actualDurationSec: null,
-      },
-    ],
-  });
+  await serviceTimelineStore.upsert(
+    timelineRecord({
+      ...SUNDAY,
+      startedAt: "2026-07-26T09:00:00.000Z",
+      items: [
+        timelineItem({
+          itemId: "i1",
+          title: "Countdown",
+          sequence: 1,
+          plannedLengthSec: 300,
+          startedAt: "2026-07-26T09:00:00.000Z",
+          endedAt: "2026-07-26T09:06:00.000Z",
+          actualDurationSec: 360,
+          preService: true,
+        }),
+        timelineItem({
+          itemId: "i2",
+          title: "Welcome",
+          sequence: 2,
+          plannedLengthSec: null,
+          startedAt: "2026-07-26T09:06:00.000Z",
+          endedAt: null,
+          actualDurationSec: null,
+          preService: undefined,
+        }),
+      ],
+    }),
+  );
 
-  await splHistoryStore.upsert({
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan1",
-    planTitle: "Sunday Plan",
-    seriesTitle: "A Series",
-    serviceDate: "2026-07-26",
-    serviceTimeId: "t1",
-    serviceTimeStartsAt: "2026-07-26T09:00:00.000Z",
-    meterId: "m1",
-    metricKey: "LAeq",
-    startedAt: "2026-07-26T09:00:00.000Z",
-    endedAt: "2026-07-26T10:15:00.000Z",
-    items: [
-      {
-        itemId: "i1",
-        title: "Great Are You Lord",
-        itemType: "song",
-        sequence: 1,
-        metrics: { LAeq: { max: 92.5, avg: 88.1, leq: 90.4, count: 120 }, LCeq: { max: 99, avg: 94, leq: 96.2, count: 120 } },
-        maxSpl: 92.5,
-        sampleCount: 120,
-        startedAt: "2026-07-26T09:00:00.000Z",
-        endedAt: "2026-07-26T09:06:00.000Z",
-      },
-      // Legacy shape: no per-metric stats, just the capture's own single metric.
-      {
-        itemId: "i2",
-        title: "Welcome",
-        itemType: "item",
-        sequence: 2,
-        metrics: {},
-        maxSpl: 80,
-        leqSpl: 78.5,
-        sampleCount: 30,
-        startedAt: "2026-07-26T09:06:00.000Z",
-        endedAt: null,
-      },
-    ],
-  });
+  await splHistoryStore.upsert(
+    splRecord({
+      ...SUNDAY,
+      metricKey: "LAeq",
+      startedAt: "2026-07-26T09:00:00.000Z",
+      items: [
+        splItem({
+          itemId: "i1",
+          title: "Great Are You Lord",
+          itemType: "song",
+          sequence: 1,
+          metrics: { LAeq: { max: 92.5, avg: 88.1, leq: 90.4, count: 120 }, LCeq: { max: 99, avg: 94, leq: 96.2, count: 120 } },
+          maxSpl: 92.5,
+          sampleCount: 120,
+          startedAt: "2026-07-26T09:00:00.000Z",
+          endedAt: "2026-07-26T09:06:00.000Z",
+        }),
+        // Legacy shape: no per-metric stats, just the capture's own single metric.
+        splItem({
+          itemId: "i2",
+          title: "Welcome",
+          itemType: "item",
+          sequence: 2,
+          metrics: {},
+          maxSpl: 80,
+          leqSpl: 78.5,
+          sampleCount: 30,
+          startedAt: "2026-07-26T09:06:00.000Z",
+          endedAt: null,
+        }),
+      ],
+    }),
+  );
 });
 
 describe("buildHistoryWorkbook", () => {
@@ -332,35 +325,34 @@ describe("buildHistoryWorkbook", () => {
   test("rows come out chronologically, not in store order", async () => {
     // Seeded second so the store holds it AFTER the existing service, which is
     // exactly the case that used to surface out of order.
-    await splHistoryStore.upsert({
-      serviceKey: "earlier",
-      serviceTypeId: "st1",
-      serviceTypeName: "Weekend",
-      planId: "plan0",
-      planTitle: "Earlier",
-      seriesTitle: null,
-      serviceDate: "2026-07-19",
-      serviceTimeId: "t0",
-      serviceTimeStartsAt: "2026-07-19T09:00:00.000Z",
-      meterId: "m1",
-      metricKey: "LAeq",
-      startedAt: "2026-07-19T09:00:00.000Z",
-      endedAt: "2026-07-19T10:00:00.000Z",
-      items: [
-        {
-          itemId: "e1",
-          title: "Opener",
-          itemType: "item",
-          sequence: 1,
-          metrics: { LAeq: { max: 90, avg: 80, leq: 85, count: 10 } },
-          maxSpl: 90,
-          leqSpl: 85,
-          sampleCount: 10,
-          startedAt: "2026-07-19T09:00:00.000Z",
-          endedAt: null,
-        },
-      ],
-    });
+    await splHistoryStore.upsert(
+      splRecord({
+        serviceKey: "earlier",
+        planId: "plan0",
+        planTitle: "Earlier",
+        seriesTitle: null,
+        serviceDate: "2026-07-19",
+        serviceTimeId: "t0",
+        serviceTimeStartsAt: "2026-07-19T09:00:00.000Z",
+        metricKey: "LAeq",
+        startedAt: "2026-07-19T09:00:00.000Z",
+        endedAt: "2026-07-19T10:00:00.000Z",
+        items: [
+          splItem({
+            itemId: "e1",
+            title: "Opener",
+            itemType: "item",
+            sequence: 1,
+            metrics: { LAeq: { max: 90, avg: 80, leq: 85, count: 10 } },
+            maxSpl: 90,
+            leqSpl: 85,
+            sampleCount: 10,
+            startedAt: "2026-07-19T09:00:00.000Z",
+            endedAt: null,
+          }),
+        ],
+      }),
+    );
     try {
       const { rows } = await sheetOf(await buildHistoryWorkbook({ include: ["spl"] }), "SPL");
       assert.deepEqual(

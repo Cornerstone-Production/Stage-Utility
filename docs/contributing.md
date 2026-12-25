@@ -348,7 +348,9 @@ reading it.
 
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
-`--test-concurrency` passed after `--` wins. Each test file's process loads tsx
+`--test-concurrency` passed after `--` wins. With no arguments it starts the longest files
+first (`LONGEST` in `scripts/run-in-order.ts`) and the rest by name; a file not on that
+list still runs. Each test file's process loads tsx
 through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
 `node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
 entry on the file's absolute path and its source, so a checkout shares nothing with
