@@ -343,7 +343,6 @@ const BASES: Base[] = [
       "renderer/components/wireless-connections-panel.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
       "renderer/editor/layout-editor-save-undo.test.tsx",
-      "renderer/editor/layout-editor-saved-groups.test.tsx",
       "renderer/editor/layout-editor-shelf.test.tsx",
       "renderer/editor/layout-editor-timer.test.tsx",
       "renderer/editor/layout-editor-tree-edits.test.tsx",
