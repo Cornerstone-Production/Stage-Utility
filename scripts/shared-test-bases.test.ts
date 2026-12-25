@@ -434,7 +434,6 @@ const BASES: Base[] = [
       "renderer/main/timer-config.test.ts",
       "renderer/main/timer-live-data.test.tsx",
       "renderer/main/use-cue-live-race.test.tsx",
-      "renderer/main/use-messages-state.test.tsx",
       "renderer/main/use-plan-checklist.test.tsx",
       "renderer/main/use-service-timeline.test.ts",
       "renderer/main/use-stage-state.test.tsx",
