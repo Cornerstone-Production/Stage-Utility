@@ -13,13 +13,13 @@
 // DOM for every control that has no name.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 
 import type { LayoutObjectType } from "../../main/types/stage.js";
 import { LAYOUT_OBJECTS } from "../main/layout-objects.js";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -183,23 +183,51 @@ function unnamed(container: HTMLElement): string[] {
   return out;
 }
 
-// Two ProPresenter machines, so the instance picker is on screen as well, and
-// answers in the shapes the inspector's reads expect: an empty array for a list,
-// an object where it reaches into one.
-function stubServer(extra?: (url: string) => unknown) {
-  const instances = { list: [{ id: "a", name: "Main" }, { id: "b", name: "Overflow" }], status: {}, conn: {} };
-  return stubFetchWithLog((url) => {
-    const more = extra?.(url);
-    if (more !== undefined) return more;
-    if (url.endsWith("/api/state")) return ok(DEFAULT_STAGE_STATE);
-    if (url.endsWith("/api/propresenter/instances")) return ok(instances);
-    if (url.endsWith("/api/rosstalk/targets")) return ok({ targets: [] });
-    if (url.includes("/api/cues/manifest")) {
-      return ok({ version: 1, server: { name: "Stage Utility", lanUrl: null }, switches: [], buttons: [] });
-    }
-    return ok([]);
-  });
-}
+// Two ProPresenter machines, so the instance picker is on screen as well.
+const INSTANCES = { list: [{ id: "a", name: "Main" }, { id: "b", name: "Overflow" }], status: {}, conn: {} };
+
+const MANIFEST = { version: 1, server: { name: "Stage Utility", lanUrl: null }, switches: [], buttons: [] };
+
+/** What the one test that needs Planning Center connected sets, and puts back. */
+let pcoConfigured = false;
+let attachments: unknown[] = [];
+
+fakeNetwork({
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured }),
+  "GET /api/propresenter/instances": INSTANCES,
+  "GET /api/rosstalk/targets": { targets: [], simulate: true },
+  "GET /api/cues/manifest?all": MANIFEST,
+  "GET /api/pco/attachments": () => attachments,
+  // What a server with nothing set up answers to the rest of what the inspector reads.
+  "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
+  "GET /api/boards": [],
+  "GET /api/companion/buttons": { ok: true, buttons: [], pages: [], cachedAt: 0 },
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/integrations/wireless/channels": [],
+  "GET /api/integrations/wireless/chargers": [],
+  "GET /api/messages": { rev: 0, serverNow: 0, groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
+  "GET /api/obs/status": { connected: false, recording: false, recordPaused: false, streaming: false, virtualCam: false, recordAnchorMs: null, recordSampledAt: null },
+  "GET /api/osc/targets": [],
+  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
+  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
+  "GET /api/prodcom/channels": [],
+  "GET /api/prodcom/transcript": [],
+  "GET /api/pvp/status": { connected: false, layers: [], sampledAt: null, imageDurationSec: null },
+  "GET /api/reaper/status": { connected: false, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/scores/favourites": { favourites: [] },
+  "GET /api/spl/metrics": { connected: false, apiVersion: null, meters: {}, rev: 0 },
+  "GET /api/video/state": {
+    rev: 0,
+    relay: { state: "off" },
+    kinds: [],
+    ports: { rtmp: 1935, srt: 8890, webrtcUdp: 8189, webrtcHttp: 8889, hls: 8888, api: 9997, rtsp: 8554 },
+    binaryPresent: false,
+    archivePresent: false,
+    feeds: [],
+    screens: [],
+  },
+});
 
 const noop = () => {};
 
@@ -250,16 +278,11 @@ async function mountInspector(type: LayoutObjectType, configOver?: Partial<Layou
 }
 
 describe("the whole Inspector, for every object type", () => {
-  let server: ReturnType<typeof stubServer>;
-  before(() => {
-    server = stubServer();
-  });
   // The page-wide state and replay caches would otherwise carry one type's
   // reads into the next.
   afterEach(async () => {
     await resetClientCaches();
   });
-  after(() => server.restore());
 
   // One test per type, so a failure names the widget and a type that cannot
   // mount fails its own case. The registry is the list: a new object type is
@@ -302,13 +325,8 @@ describe("the Plan file inspector, once Planning Center has files to pick from",
     // The picker is drawn only when Planning Center is connected and the plan
     // has a document, which no default mount reaches.
     await resetClientCaches();
-    const f = stubServer((url) => {
-      if (url.endsWith("/api/state")) return ok({ ...DEFAULT_STAGE_STATE, pcoConfigured: true });
-      if (url.endsWith("/api/pco/attachments")) {
-        return ok([{ id: "f1", filename: "stage plot.pdf", contentType: "application/pdf", sourceLabel: "Sunday" }]);
-      }
-      return undefined;
-    });
+    pcoConfigured = true;
+    attachments = [{ id: "f1", filename: "stage plot.pdf", contentType: "application/pdf", sourceLabel: "Sunday" }];
     try {
       const { container, getByRole } = render(
         React.createElement(
@@ -329,7 +347,8 @@ describe("the Plan file inspector, once Planning Center has files to pick from",
       for (const side of ["top", "bottom", "left", "right"]) getByRole("textbox", { name: `Crop ${side}` });
       assert.deepEqual(unnamed(container), []);
     } finally {
-      f.restore();
+      pcoConfigured = false;
+      attachments = [];
       await resetClientCaches();
     }
   });
