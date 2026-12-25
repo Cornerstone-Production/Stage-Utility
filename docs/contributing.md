@@ -872,6 +872,10 @@ function reading what the test set. Pass the test's own `t` when each test has i
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
 
+A page that opens many live reads and is about none answers them with `idleReads("GET /api/…")`
+(renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
+each read it makes; `layoutEditorReads()` is the layout editor's set.
+
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and
 `client()`, the running test's query client, to seed, read or invalidate. Each test gets

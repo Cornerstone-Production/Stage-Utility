@@ -9,7 +9,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -20,11 +21,16 @@ const { TooltipProvider } = await import("../components/ui/index.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 
+// What the inspector reads of a people counter and of an integration status: nothing connected.
+fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  ...idleReads("GET /api/people/count", "GET /api/integrations"),
+});
+
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
 
 async function mount(config: Record<string, unknown>) {
-  const f = stubFetchWithLog((url) => (url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE) : ok({})));
   const writes: Record<string, unknown>[] = [];
   const o = { id: "t1", x: 0.1, y: 0.1, w: 0.5, h: 0.5, z: 0, config } as LayoutObject;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -42,7 +48,7 @@ async function mount(config: Record<string, unknown>) {
   );
   await settle();
   await settle();
-  return { ...utils, writes, restore: f.restore };
+  return { ...utils, writes };
 }
 
 const labelField = (m: { queryByRole: (r: string, o: object) => HTMLElement | null }) => m.queryByRole("textbox", { name: "Label" }) as HTMLInputElement | null;
@@ -57,30 +63,22 @@ describe("Show label, with its Label field", () => {
   for (const k of CASES) {
     test(`${k.name}: the field follows the switch, and each writes its own key`, async () => {
       const m = await mount(k.config);
-      try {
-        const sw = m.getByRole("switch", { name: k.switchLabel });
-        assert.equal(sw.getAttribute("aria-checked"), String(k.shownByDefault));
-        assert.equal(labelField(m) !== null, k.shownByDefault, "the Label field's presence does not follow the default");
-        if (k.shownByDefault) assert.equal(labelField(m)!.placeholder, k.placeholder);
+      const sw = m.getByRole("switch", { name: k.switchLabel });
+      assert.equal(sw.getAttribute("aria-checked"), String(k.shownByDefault));
+      assert.equal(labelField(m) !== null, k.shownByDefault, "the Label field's presence does not follow the default");
+      if (k.shownByDefault) assert.equal(labelField(m)!.placeholder, k.placeholder);
 
-        fireEvent.click(sw);
-        assert.equal(m.writes.at(-1)!.showLabel, !k.shownByDefault);
-        assert.equal(m.writes.at(-1)!.type, k.config.type, "the write dropped the rest of the config");
-      } finally {
-        m.restore();
-      }
+      fireEvent.click(sw);
+      assert.equal(m.writes.at(-1)!.showLabel, !k.shownByDefault);
+      assert.equal(m.writes.at(-1)!.type, k.config.type, "the write dropped the rest of the config");
     });
 
     test(`${k.name}: typing in Label writes label and keeps the config`, async () => {
       const m = await mount({ ...k.config, showLabel: true });
-      try {
-        fireEvent.change(labelField(m)!, { target: { value: "Front" } });
-        assert.equal(m.writes.at(-1)!.label, "Front");
-        assert.equal(m.writes.at(-1)!.showLabel, true);
-        assert.equal(m.writes.at(-1)!.type, k.config.type);
-      } finally {
-        m.restore();
-      }
+      fireEvent.change(labelField(m)!, { target: { value: "Front" } });
+      assert.equal(m.writes.at(-1)!.label, "Front");
+      assert.equal(m.writes.at(-1)!.showLabel, true);
+      assert.equal(m.writes.at(-1)!.type, k.config.type);
     });
   }
 });
@@ -89,23 +87,15 @@ describe("service pacing: Ahead color and Behind color", () => {
   for (const [name, key] of [["Ahead color", "aheadColor"], ["Behind color", "behindColor"]] as const) {
     test(`${name} offers Reset only once a colour is set, and Reset clears just that key`, async () => {
       const unset = await mount({ type: "service-pacing" });
-      try {
-        assert.equal(unset.queryAllByRole("button", { name: "Reset" }).length, 0);
-        assert.ok(unset.getAllByText(name).length > 0);
-      } finally {
-        unset.restore();
-        cleanup();
-      }
+      assert.equal(unset.queryAllByRole("button", { name: "Reset" }).length, 0);
+      assert.ok(unset.getAllByText(name).length > 0);
+      cleanup();
       const set = await mount({ type: "service-pacing", [key]: "#123456" });
-      try {
-        const resets = set.getAllByRole("button", { name: "Reset" });
-        assert.equal(resets.length, 1, `one Reset for the one colour set, got ${resets.length}`);
-        fireEvent.click(resets[0]!);
-        assert.equal(set.writes.at(-1)![key], null);
-        assert.equal(set.writes.at(-1)!.type, "service-pacing");
-      } finally {
-        set.restore();
-      }
+      const resets = set.getAllByRole("button", { name: "Reset" });
+      assert.equal(resets.length, 1, `one Reset for the one colour set, got ${resets.length}`);
+      fireEvent.click(resets[0]!);
+      assert.equal(set.writes.at(-1)![key], null);
+      assert.equal(set.writes.at(-1)!.type, "service-pacing");
     });
   }
 });

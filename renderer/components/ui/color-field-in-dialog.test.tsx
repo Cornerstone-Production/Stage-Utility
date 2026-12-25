@@ -41,19 +41,17 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 
 // The panel's saved-colour row reads the shared stage state, so a render of it
-// opens a request and an SSE stream. Both are answered with nothing: this file
+// opens a request and an SSE stream. The state is the quiet default and the stream is
+// stood in for: this file
 // is about where the dialog and the panel stand relative to each other, not
 // what is in either of them.
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({
-  ok: true,
-  status: 200,
-  json: async () => ({}),
-  text: async () => "{}",
-});
+fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
 class FakeEventSource {
   static readonly CLOSED = 2;
   readyState = 1;

@@ -22,7 +22,9 @@ import { after, afterEach, beforeEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -82,39 +84,54 @@ interface Opts {
   /** Holds the rundown answer for a plan (null = the default) until the promise
    *  settles, so a test can have two reads in flight and settle them out of order. */
   hold?: (planId: string | null) => Promise<void> | undefined;
+  /** The rundown route answers 500. */
+  rundownFails?: boolean;
 }
 
-/** A fetch that answers like the server, and records every request. */
-function stubServer(o: Opts = {}) {
-  const calls: { method: string; url: string }[] = [];
-  const known = o.known ?? ["301", "302", "303"];
-  const f = stubFetchWithLog((url, init) => {
-    calls.push({ method: init?.method ?? "GET", url });
-    if (url.includes("/api/state")) return ok({ serviceTypeId: "st1", planId: "302", pcoConfigured: o.pcoConfigured ?? true, hourCycle: "12h" });
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }, { id: "st2", name: "Youth" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: [] }]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/plans/upcoming")) return o.upcoming ? o.upcoming() : ok({ plans: PLANS, cacheAgeMs: 0 });
-    if (url.includes("/api/pco/live")) return ok(o.live ?? null);
-    if (url.includes("/api/servicecue/rundown")) {
-      const q = new URL(url, "http://x").searchParams;
-      const id = q.get("planId");
-      const held = o.hold?.(id);
-      const answer = rundownAnswer(q);
-      return held ? held.then(() => answer) : answer;
-    }
-    return ok({});
-  });
-  return { ...f, calls };
+/** What the test set: the routes below read it as they are asked. */
+let opts: Opts = {};
 
-  function rundownAnswer(q: URLSearchParams) {
-    const typeId = q.get("serviceTypeId") ?? "";
-    const id = q.get("planId");
-    if (typeId === "st2") return ok(rundown("st2", "901", "Youth night", !id, false));
-    if (!id) return ok(rundown("st1", "302", "Sunday", true, true));
-    if (!known.includes(id)) return ok({ ...rundown("st1", "", "", false, false), planId: null, items: [], serviceTimes: [] });
-    return ok(rundown("st1", id, PLANS.find((p) => p.planId === id)?.title ?? id, id === "302", id === "302"));
-  }
+const rundownAnswer = (q: URLSearchParams) => {
+  const known = opts.known ?? ["301", "302", "303"];
+  const typeId = q.get("serviceTypeId") ?? "";
+  const id = q.get("planId");
+  if (typeId === "st2") return rundown("st2", "901", "Youth night", !id, false);
+  if (!id) return rundown("st1", "302", "Sunday", true, true);
+  if (!known.includes(id)) return { ...rundown("st1", "", "", false, false), planId: null, items: [], serviceTimes: [] };
+  return rundown("st1", id, PLANS.find((p) => p.planId === id)?.title ?? id, id === "302", id === "302");
+};
+const rundownRoute = (req: FakeRequest) => {
+  if (opts.rundownFails) return reply(500, { error: "boom" });
+  const held = opts.hold?.(req.query.get("planId"));
+  const answer = rundownAnswer(req.query);
+  return held ? held.then(() => answer) : answer;
+};
+
+/** The network answering like the server, with every request recorded. */
+const net = fakeNetwork({
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, serviceTypeId: "st1", planId: "302", pcoConfigured: opts.pcoConfigured ?? true, hourCycle: "12h" as const }),
+  "GET /api/service-types": [{ id: "st1", name: "Weekend" }, { id: "st2", name: "Youth" }],
+  "GET /api/servicecue/layouts": [{ id: "svl1", name: "Audio", order: 0, columnRoles: [] }],
+  "GET /api/servicecue/roles": [],
+  "GET /api/plans/upcoming?days": () => (opts.upcoming ? opts.upcoming() : { plans: PLANS, cacheAgeMs: 0 }),
+  "GET /api/pco/live": () => opts.live ?? null,
+  "GET /api/servicecue/rundown?serviceTypeId": rundownRoute,
+  "GET /api/servicecue/rundown?planId&serviceTypeId": rundownRoute,
+  "GET /api/spl/history/current": null,
+});
+
+/** A test starts with what it set and none of the earlier tests' requests. */
+function stubServer(o: Opts = {}) {
+  opts = o;
+  net.requests.length = 0;
+  return {
+    get calls() {
+      return net.requests.map((r) => ({ method: r.method, url: r.url }));
+    },
+    get logs() {
+      return net.logs;
+    },
+  };
 }
 
 /** The real route shape: /servicecue/$serviceType/$layout, mounted at `url`. */
@@ -159,308 +176,221 @@ async function click(el: HTMLElement | null): Promise<void> {
 
 test("on the plan the app follows it says Following, with no way back to live", async () => {
   const f = stubServer();
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    await eventually(() => assert.equal(badge(), "following"));
-    assert.equal(hasText("Back to live"), false);
-    await eventually(() => assert.ok(page().includes("Sunday"), "the followed plan's own title is on the page"));
-    assert.equal(
-      f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId")),
-      false,
-      "following asks the server for the default and names no plan",
-    );
-  } finally {
-    f.restore();
-  }
+  await mountAt("/servicecue/weekend/audio");
+  await eventually(() => assert.equal(badge(), "following"));
+  assert.equal(hasText("Back to live"), false);
+  await eventually(() => assert.ok(page().includes("Sunday"), "the followed plan's own title is on the page"));
+  assert.equal(
+    f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId")),
+    false,
+    "following asks the server for the default and names no plan",
+  );
 });
 
 test("an arrow moves the page to the next plan, in the address, and it reads Browsing with Back to live", async () => {
   const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    await click(button("Next plan"));
-    await eventually(() => assert.equal(String(planParam(router)), "303"));
-    assert.ok(router.state.location.href.includes("plan=303"), router.state.location.href);
-    assert.ok(!router.state.location.href.includes("%22"), "an id is not quoted in the address");
-    await eventually(() => assert.equal(badge(), "browsing"));
-    await eventually(() => assert.equal(hasText("Back to live"), true));
-    await eventually(() => assert.ok(f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId=303")), "the rundown was asked for that plan"));
-    await eventually(() => assert.ok(page().includes("Special"), "and that plan is what is drawn"));
-  } finally {
-    f.restore();
-  }
+  const router = await mountAt("/servicecue/weekend/audio");
+  await click(button("Next plan"));
+  await eventually(() => assert.equal(String(planParam(router)), "303"));
+  assert.ok(router.state.location.href.includes("plan=303"), router.state.location.href);
+  assert.ok(!router.state.location.href.includes("%22"), "an id is not quoted in the address");
+  await eventually(() => assert.equal(badge(), "browsing"));
+  await eventually(() => assert.equal(hasText("Back to live"), true));
+  await eventually(() => assert.ok(f.calls.some((c) => c.url.includes("/api/servicecue/rundown") && c.url.includes("planId=303")), "the rundown was asked for that plan"));
+  await eventually(() => assert.ok(page().includes("Special"), "and that plan is what is drawn"));
 });
 
 test("Back to live drops the param and reads Following again", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio?plan=303");
-    await eventually(() => assert.equal(badge(), "browsing"));
-    await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
-    await eventually(() => assert.equal(planParam(router), undefined));
-    await eventually(() => assert.equal(badge(), "following"));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio?plan=303");
+  await eventually(() => assert.equal(badge(), "browsing"));
+  await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
+  await eventually(() => assert.equal(planParam(router), undefined));
+  await eventually(() => assert.equal(badge(), "following"));
 });
 
 test("stepping onto the followed plan reads Following, from the server's own word", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio?plan=303");
-    await click(button("Previous plan"));
-    await eventually(() => assert.equal(String(planParam(router)), "302"));
-    await eventually(() => assert.equal(badge(), "following", "plan 302 is the app's plan, so it is the followed one even with a param"));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio?plan=303");
+  await click(button("Previous plan"));
+  await eventually(() => assert.equal(String(planParam(router)), "302"));
+  await eventually(() => assert.equal(badge(), "following", "plan 302 is the app's plan, so it is the followed one even with a param"));
 });
 
 test("a refresh stays put: ?plan= on load shows that plan, browsing", async () => {
-  const f = stubServer();
-  try {
-    await mountAt("/servicecue/weekend/audio?plan=301");
-    await eventually(() => assert.equal(badge(), "browsing"));
-    await eventually(() => assert.ok(page().includes("Early")));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  await mountAt("/servicecue/weekend/audio?plan=301");
+  await eventually(() => assert.equal(badge(), "browsing"));
+  await eventually(() => assert.ok(page().includes("Early")));
 });
 
 test("the arrows stop at the first and last plan instead of wrapping", async () => {
-  const f = stubServer();
-  try {
-    await mountAt("/servicecue/weekend/audio?plan=301");
-    assert.equal(button("Previous plan")?.disabled, true);
-    await eventually(() => assert.equal(button("Next plan")?.disabled, false));
-    cleanup();
-    await mountAt("/servicecue/weekend/audio?plan=303");
-    assert.equal(button("Next plan")?.disabled, true);
-    await eventually(() => assert.equal(button("Previous plan")?.disabled, false));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  await mountAt("/servicecue/weekend/audio?plan=301");
+  assert.equal(button("Previous plan")?.disabled, true);
+  await eventually(() => assert.equal(button("Next plan")?.disabled, false));
+  cleanup();
+  await mountAt("/servicecue/weekend/audio?plan=303");
+  assert.equal(button("Next plan")?.disabled, true);
+  await eventually(() => assert.equal(button("Previous plan")?.disabled, false));
 });
 
 test("it walks this service type's plans only, never another type's", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio?plan=303");
-    // 901 (Youth) sits between 302 and 303 by date in the shared list; stepping
-    // back must skip it.
-    await click(button("Previous plan"));
-    await eventually(() => assert.equal(String(planParam(router)), "302"));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio?plan=303");
+  // 901 (Youth) sits between 302 and 303 by date in the shared list; stepping
+  // back must skip it.
+  await click(button("Previous plan"));
+  await eventually(() => assert.equal(String(planParam(router)), "302"));
 });
 
 test("nothing it does writes the app's plan: no request but GETs, through step, paste and back", async () => {
   const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    await click(button("Next plan"));
-    await click(button("Previous plan"));
-    await click(button("Choose a plan"));
-    const field = screen.getByLabelText("Paste a Planning Center plan link");
-    await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/301" } }));
-    await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
-    for (let i = 0; i < 6; i++) await settle();
-    await eventually(() => assert.equal(String(planParam(router)), "301"));
-    await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
-    await eventually(() => assert.equal(planParam(router), undefined));
-    assert.deepEqual(writes(f.calls), [], "a write went out");
-    assert.equal(f.calls.some((c) => /\/api\/(plan|service-type)(\/|$|\?)/.test(c.url) && c.method !== "GET"), false);
-  } finally {
-    f.restore();
-  }
+  const router = await mountAt("/servicecue/weekend/audio");
+  await click(button("Next plan"));
+  await click(button("Previous plan"));
+  await click(button("Choose a plan"));
+  const field = screen.getByLabelText("Paste a Planning Center plan link");
+  await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/301" } }));
+  await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
+  for (let i = 0; i < 6; i++) await settle();
+  await eventually(() => assert.equal(String(planParam(router)), "301"));
+  await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to live") ?? null);
+  await eventually(() => assert.equal(planParam(router), undefined));
+  assert.deepEqual(writes(f.calls), [], "a write went out");
+  assert.equal(f.calls.some((c) => /\/api\/(plan|service-type)(\/|$|\?)/.test(c.url) && c.method !== "GET"), false);
 });
 
 test("a browsed plan counts down to its own start and shows no Live, Remaining or Over", async () => {
   const live = { mode: "item", currentItemId: "i1", label: "Welcome", lengthSec: 600, liveStartAt: new Date().toISOString(), targetAt: null, serverNow: new Date().toISOString(), currentItemTitle: "Welcome", nextItemTitle: null, serviceTimeId: null, serviceTimeStartsAt: null };
-  const f = stubServer({ live });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    await eventually(() => assert.ok(page().includes("Remaining"), "the followed plan carries the live timer"));
-    await eventually(() => assert.ok(page().includes("Live")));
-    cleanup();
-    await mountAt("/servicecue/weekend/audio?plan=303");
-    await eventually(() => assert.ok(page().includes("Starts in"), "a browsed plan shows its own countdown"));
-    assert.equal(page().includes("Remaining"), false);
-    assert.equal(page().includes("Over"), false);
-    assert.equal(page().includes("Live"), false);
-  } finally {
-    f.restore();
-  }
+  stubServer({ live });
+  await mountAt("/servicecue/weekend/audio");
+  await eventually(() => assert.ok(page().includes("Remaining"), "the followed plan carries the live timer"));
+  await eventually(() => assert.ok(page().includes("Live")));
+  cleanup();
+  await mountAt("/servicecue/weekend/audio?plan=303");
+  await eventually(() => assert.ok(page().includes("Starts in"), "a browsed plan shows its own countdown"));
+  assert.equal(page().includes("Remaining"), false);
+  assert.equal(page().includes("Over"), false);
+  assert.equal(page().includes("Live"), false);
 });
 
 test("pasting a link to a plan of this type browses to it", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    await click(button("Choose a plan"));
-    const field = screen.getByLabelText("Paste a Planning Center plan link");
-    await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/303/live" } }));
-    await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
-    for (let i = 0; i < 6; i++) await settle();
-    await eventually(() => assert.equal(String(planParam(router)), "303"));
-    assert.equal(router.state.location.pathname, "/servicecue/weekend/audio");
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio");
+  await click(button("Choose a plan"));
+  const field = screen.getByLabelText("Paste a Planning Center plan link");
+  await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/303/live" } }));
+  await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
+  for (let i = 0; i < 6; i++) await settle();
+  await eventually(() => assert.equal(String(planParam(router)), "303"));
+  assert.equal(router.state.location.pathname, "/servicecue/weekend/audio");
 });
 
 test("pasting a link to another service type's plan opens that type's page on it", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    await click(button("Choose a plan"));
-    const field = screen.getByLabelText("Paste a Planning Center plan link");
-    await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/901" } }));
-    await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
-    for (let i = 0; i < 6; i++) await settle();
-    assert.equal(router.state.location.pathname, "/servicecue/youth/audio");
-    await eventually(() => assert.equal(String(planParam(router)), "901"));
-    await eventually(() => assert.ok(page().includes("Youth night")));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio");
+  await click(button("Choose a plan"));
+  const field = screen.getByLabelText("Paste a Planning Center plan link");
+  await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/901" } }));
+  await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
+  for (let i = 0; i < 6; i++) await settle();
+  assert.equal(router.state.location.pathname, "/servicecue/youth/audio");
+  await eventually(() => assert.equal(String(planParam(router)), "901"));
+  await eventually(() => assert.ok(page().includes("Youth night")));
 });
 
 test("opening another service type's plan keeps the rest of the address: ?text= and ?transport=", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio?plan=303&text=150&transport=poll");
-    await click(button("Choose a plan"));
-    const field = screen.getByLabelText("Paste a Planning Center plan link");
-    await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/901" } }));
-    await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
-    for (let i = 0; i < 6; i++) await settle();
-    const search = router.state.location.search as Record<string, unknown>;
-    assert.equal(router.state.location.pathname, "/servicecue/youth/audio");
-    assert.equal(String(search.plan), "901", "the pasted plan replaces the one being browsed");
-    assert.equal(String(search.text), "150", "a panel's text size survives the move");
-    assert.equal(search.transport, "poll", "and so does how it hears the server, which a refresh would lose");
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio?plan=303&text=150&transport=poll");
+  await click(button("Choose a plan"));
+  const field = screen.getByLabelText("Paste a Planning Center plan link");
+  await act(async () => void fireEvent.change(field, { target: { value: "https://services.planningcenteronline.com/plans/901" } }));
+  await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
+  for (let i = 0; i < 6; i++) await settle();
+  const search = router.state.location.search as Record<string, unknown>;
+  assert.equal(router.state.location.pathname, "/servicecue/youth/audio");
+  assert.equal(String(search.plan), "901", "the pasted plan replaces the one being browsed");
+  assert.equal(String(search.text), "150", "a panel's text size survives the move");
+  assert.equal(search.transport, "poll", "and so does how it hears the server, which a refresh would lose");
 });
 
 test("text that is not a plan link says so in the menu and goes nowhere", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    await click(button("Choose a plan"));
-    const field = screen.getByLabelText("Paste a Planning Center plan link");
-    await act(async () => void fireEvent.change(field, { target: { value: "hello" } }));
-    await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
-    assert.match(alerts(), /doesn't look like a Planning Center plan link/i);
-    await eventually(() => assert.equal(planParam(router), undefined));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/audio");
+  await click(button("Choose a plan"));
+  const field = screen.getByLabelText("Paste a Planning Center plan link");
+  await act(async () => void fireEvent.change(field, { target: { value: "hello" } }));
+  await act(async () => void fireEvent.keyDown(field, { key: "Enter" }));
+  assert.match(alerts(), /doesn't look like a Planning Center plan link/i);
+  await eventually(() => assert.equal(planParam(router), undefined));
 });
 
 test("a link whose plan this type does not have says so on the page, and reaches the log", async () => {
   const f = stubServer();
-  try {
-    await mountAt("/servicecue/weekend/audio?plan=777");
-    assert.match(alerts(), /isn't one of this service type's plans/i);
-    assert.ok(f.logs.some((l) => l.tag === "servicecue" && /plan 777/.test(l.message)), `expected a [servicecue] line, got ${JSON.stringify(f.logs)}`);
-    await eventually(() => assert.equal(badge(), "browsing", "an unresolved plan is not the followed one"));
-    await eventually(() => assert.equal(hasText("Back to live"), true, "and the way out is there"));
-  } finally {
-    f.restore();
-  }
+  await mountAt("/servicecue/weekend/audio?plan=777");
+  assert.match(alerts(), /isn't one of this service type's plans/i);
+  assert.ok(f.logs.some((l) => l.tag === "servicecue" && /plan 777/.test(l.message)), `expected a [servicecue] line, got ${JSON.stringify(f.logs)}`);
+  await eventually(() => assert.equal(badge(), "browsing", "an unresolved plan is not the followed one"));
+  await eventually(() => assert.equal(hasText("Back to live"), true, "and the way out is there"));
 });
 
 test("the menu lists this type's plans, the current one selected", async () => {
-  const f = stubServer();
-  try {
-    await mountAt("/servicecue/weekend/audio?plan=303");
-    await click(button("Choose a plan"));
-    const options = [...document.querySelectorAll('[role="option"]')];
-    assert.deepEqual(
-      options.map((o) => o.querySelector(".truncate")?.textContent ?? ""),
-      ["Early", "Sunday", "Special"],
-      "three weekend plans, none of Youth's",
-    );
-    assert.equal(options.filter((o) => o.getAttribute("aria-selected") === "true").length, 1);
-    assert.equal(options.find((o) => o.getAttribute("aria-selected") === "true")?.textContent?.startsWith("Special"), true);
-    assert.equal(options.some((o) => (o.textContent ?? "").includes("Following") && (o.textContent ?? "").startsWith("Sunday")), true, "the followed plan is marked");
-    assert.match(options.map((o) => o.textContent ?? "").join(" "), /\d{1,2}:\d{2}/, "each carries its time");
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  await mountAt("/servicecue/weekend/audio?plan=303");
+  await click(button("Choose a plan"));
+  const options = [...document.querySelectorAll('[role="option"]')];
+  assert.deepEqual(
+    options.map((o) => o.querySelector(".truncate")?.textContent ?? ""),
+    ["Early", "Sunday", "Special"],
+    "three weekend plans, none of Youth's",
+  );
+  assert.equal(options.filter((o) => o.getAttribute("aria-selected") === "true").length, 1);
+  assert.equal(options.find((o) => o.getAttribute("aria-selected") === "true")?.textContent?.startsWith("Special"), true);
+  assert.equal(options.some((o) => (o.textContent ?? "").includes("Following") && (o.textContent ?? "").startsWith("Sunday")), true, "the followed plan is marked");
+  assert.match(options.map((o) => o.textContent ?? "").join(" "), /\d{1,2}:\d{2}/, "each carries its time");
 });
 
 test("a failed plan list says so, logs it, and leaves the arrows off", async () => {
   const f = stubServer({ upcoming: () => { throw new TypeError("fetch failed"); } });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    assert.match(alerts(), /Couldn't load the plan list/i);
-    assert.ok(f.logs.some((l) => l.tag === "servicecue" && /plan list/.test(l.message)), JSON.stringify(f.logs));
-    assert.equal(button("Next plan")?.disabled, true);
-    assert.equal(button("Previous plan")?.disabled, true);
-    await eventually(() => assert.ok(page().includes("Sunday"), "the page itself still follows its plan"));
-  } finally {
-    f.restore();
-  }
+  await mountAt("/servicecue/weekend/audio");
+  assert.match(alerts(), /Couldn't load the plan list/i);
+  assert.ok(f.logs.some((l) => l.tag === "servicecue" && /plan list/.test(l.message)), JSON.stringify(f.logs));
+  assert.equal(button("Next plan")?.disabled, true);
+  assert.equal(button("Previous plan")?.disabled, true);
+  await eventually(() => assert.ok(page().includes("Sunday"), "the page itself still follows its plan"));
 });
 
 test("a plan list Planning Center could not refresh is reported the same way", async () => {
-  const f = stubServer({ upcoming: () => ok({ plans: [], cacheAgeMs: 0, unavailable: "Planning Center answered 503" }) });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    assert.match(alerts(), /Couldn't load the plan list/i);
-    assert.ok(f.logs.some((l) => l.tag === "servicecue" && /503/.test(l.message)), JSON.stringify(f.logs));
-  } finally {
-    f.restore();
-  }
+  const f = stubServer({ upcoming: () => ({ plans: [], cacheAgeMs: 0, unavailable: "Planning Center answered 503" }) });
+  await mountAt("/servicecue/weekend/audio");
+  assert.match(alerts(), /Couldn't load the plan list/i);
+  assert.ok(f.logs.some((l) => l.tag === "servicecue" && /503/.test(l.message)), JSON.stringify(f.logs));
 });
 
 test("an empty list is not an error: disabled arrows and a plain line in the menu", async () => {
-  const f = stubServer({ upcoming: () => ok({ plans: [], cacheAgeMs: 0 }) });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    assert.equal(alerts(), "");
-    assert.equal(button("Next plan")?.disabled, true);
-    await click(button("Choose a plan"));
-    await eventually(() => assert.ok(page().includes("No plans for this service type")));
-    assert.ok(screen.getByLabelText("Paste a Planning Center plan link"), "pasting still works with no list");
-  } finally {
-    f.restore();
-  }
+  stubServer({ upcoming: () => ({ plans: [], cacheAgeMs: 0 }) });
+  await mountAt("/servicecue/weekend/audio");
+  assert.equal(alerts(), "");
+  assert.equal(button("Next plan")?.disabled, true);
+  await click(button("Choose a plan"));
+  await eventually(() => assert.ok(page().includes("No plans for this service type")));
+  assert.ok(screen.getByLabelText("Paste a Planning Center plan link"), "pasting still works with no list");
 });
 
 test("with Planning Center not connected there is no switcher and no plan list asked for", async () => {
   const f = stubServer({ pcoConfigured: false });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    assert.equal(button("Next plan"), null);
-    assert.equal(f.calls.some((c) => c.url.includes("/api/plans/upcoming")), false);
-    assert.equal(alerts(), "", "not connected is a state, not a failure");
-  } finally {
-    f.restore();
-  }
+  await mountAt("/servicecue/weekend/audio");
+  assert.equal(button("Next plan"), null);
+  assert.equal(f.calls.some((c) => c.url.includes("/api/plans/upcoming")), false);
+  assert.equal(alerts(), "", "not connected is a state, not a failure");
 });
 
 test("a rundown read that fails is still an error, not a browse", async () => {
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts") || url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/plans/upcoming")) return ok({ plans: PLANS, cacheAgeMs: 0 });
-    if (url.includes("/api/servicecue/rundown")) return reply(500, { error: "boom" });
-    return ok(null);
-  });
-  try {
-    await mountAt("/servicecue/weekend/audio?plan=303");
-    assert.ok(f.logs.some((l) => l.tag === "servicecue" && /rundown/.test(l.message)));
-    assert.equal(page().includes("isn't one of this service type's plans"), false, "a failure is not reported as a missing plan");
-  } finally {
-    f.restore();
-  }
+  const f = stubServer({ rundownFails: true });
+  await mountAt("/servicecue/weekend/audio?plan=303");
+  assert.ok(f.logs.some((l) => l.tag === "servicecue" && /rundown/.test(l.message)));
+  assert.equal(page().includes("isn't one of this service type's plans"), false, "a failure is not reported as a missing plan");
 });
 
 /** A promise and the function that settles it. */
@@ -471,66 +401,50 @@ function deferred() {
 }
 
 test("a layout change keeps the plan being browsed, and the text size, in the address", async () => {
-  const f = stubServer();
-  try {
-    const router = await mountAt("/servicecue/weekend/all-columns?plan=303&text=150");
-    const select = screen.getByLabelText("Layout") as HTMLSelectElement;
-    await act(async () => void fireEvent.change(select, { target: { value: "svl1" } }));
-    for (let i = 0; i < 6; i++) await settle();
-    assert.equal(router.state.location.pathname, "/servicecue/weekend/audio");
-    await eventually(() => assert.equal(String(planParam(router)), "303", "still browsing 303"));
-    assert.equal(String((router.state.location.search as Record<string, unknown>).text), "150");
-    await eventually(() => assert.equal(badge(), "browsing"));
-  } finally {
-    f.restore();
-  }
+  stubServer();
+  const router = await mountAt("/servicecue/weekend/all-columns?plan=303&text=150");
+  const select = screen.getByLabelText("Layout") as HTMLSelectElement;
+  await act(async () => void fireEvent.change(select, { target: { value: "svl1" } }));
+  for (let i = 0; i < 6; i++) await settle();
+  assert.equal(router.state.location.pathname, "/servicecue/weekend/audio");
+  await eventually(() => assert.equal(String(planParam(router)), "303", "still browsing 303"));
+  assert.equal(String((router.state.location.search as Record<string, unknown>).text), "150");
+  await eventually(() => assert.equal(badge(), "browsing"));
 });
 
 test("the arrows wait for the page's own plan: forward before it has loaded does not jump to the first plan", async () => {
   const gate = deferred();
-  const f = stubServer({ hold: () => gate.promise });
-  try {
-    const router = await mountAt("/servicecue/weekend/audio");
-    assert.equal(button("Next plan")?.disabled, true);
-    assert.equal(button("Previous plan")?.disabled, true);
-    gate.release();
-    for (let i = 0; i < 6; i++) await settle();
-    await eventually(() => assert.equal(button("Next plan")?.disabled, false));
-    assert.equal(planParam(router), undefined, "nothing was navigated while it loaded");
-  } finally {
-    f.restore();
-  }
+  stubServer({ hold: () => gate.promise });
+  const router = await mountAt("/servicecue/weekend/audio");
+  assert.equal(button("Next plan")?.disabled, true);
+  assert.equal(button("Previous plan")?.disabled, true);
+  gate.release();
+  for (let i = 0; i < 6; i++) await settle();
+  await eventually(() => assert.equal(button("Next plan")?.disabled, false));
+  assert.equal(planParam(router), undefined, "nothing was navigated while it loaded");
 });
 
 test("stepping on drops the previous plan from the screen at once, rather than drawing it under the new one's name", async () => {
   const gate = deferred();
-  const f = stubServer({ hold: (id) => (id === "303" ? gate.promise : undefined) });
-  try {
-    await mountAt("/servicecue/weekend/audio");
-    await eventually(() => assert.ok(page().includes("Sunday")));
-    await click(button("Next plan"));
-    assert.equal(page().includes("Sunday"), false, "303 has not answered, and 302 must not still be on screen");
-    gate.release();
-    for (let i = 0; i < 6; i++) await settle();
-    await eventually(() => assert.ok(page().includes("Special")));
-  } finally {
-    f.restore();
-  }
+  stubServer({ hold: (id) => (id === "303" ? gate.promise : undefined) });
+  await mountAt("/servicecue/weekend/audio");
+  await eventually(() => assert.ok(page().includes("Sunday")));
+  await click(button("Next plan"));
+  assert.equal(page().includes("Sunday"), false, "303 has not answered, and 302 must not still be on screen");
+  gate.release();
+  for (let i = 0; i < 6; i++) await settle();
+  await eventually(() => assert.ok(page().includes("Special")));
 });
 
 test("a slow answer for the plan stepped away from does not overwrite the one stepped to", async () => {
   const slow303 = deferred();
-  const f = stubServer({ hold: (id) => (id === "303" ? slow303.promise : undefined) });
-  try {
-    const router = await mountAt("/servicecue/weekend/audio?plan=303");
-    await click(button("Previous plan"));
-    await eventually(() => assert.equal(String(planParam(router)), "302"));
-    await eventually(() => assert.ok(page().includes("Sunday"), "302 answered"));
-    slow303.release();
-    for (let i = 0; i < 6; i++) await settle();
-    assert.ok(page().includes("Sunday"), "302 is still what is on screen");
-    assert.equal(page().includes("Special"), false, "303's late answer was dropped");
-  } finally {
-    f.restore();
-  }
+  stubServer({ hold: (id) => (id === "303" ? slow303.promise : undefined) });
+  const router = await mountAt("/servicecue/weekend/audio?plan=303");
+  await click(button("Previous plan"));
+  await eventually(() => assert.equal(String(planParam(router)), "302"));
+  await eventually(() => assert.ok(page().includes("Sunday"), "302 answered"));
+  slow303.release();
+  for (let i = 0; i < 6; i++) await settle();
+  assert.ok(page().includes("Sunday"), "302 is still what is on screen");
+  assert.equal(page().includes("Special"), false, "303's late answer was dropped");
 });
