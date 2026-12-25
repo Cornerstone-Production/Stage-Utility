@@ -15,11 +15,13 @@
 // useful time. Every query is coerced to a boolean or a string first.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -61,24 +63,45 @@ const RUNDOWN: ServiceCueRundownDTO = {
 
 type Failing = "types" | "layouts" | "roles" | "state" | null;
 
+const LAYOUTS = [{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }];
+const ROLES = [{ id: "r1", name: "Sound", members: ["Audio"] }];
+const TYPES = [{ id: "st1", name: "Weekend" }];
+/** The plan switcher's list and the live SPL recording, which the page also reads: nothing upcoming, nothing recording. */
+const PLAN_SWITCHER_AND_SPL = { "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 }, "GET /api/spl/history/current": null };
+
 /** `answers` replaces what a read gets back, for a status or a failure `failing` cannot say. */
-function stubFetch(failing: Failing, pcoConfigured = true, answers: { types?: () => unknown; rundown?: () => unknown } = {}) {
-  const asked: string[] = [];
-  const f = stubFetchWithLog((url) => {
-    asked.push(url);
-    const read = (name: Exclude<Failing, null>, json: unknown) => {
-      if (failing === name) throw new TypeError("fetch failed");
-      return ok(json);
-    };
-    if (url.includes("/api/service-types")) return answers.types ? answers.types() : read("types", [{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return read("layouts", [{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }]);
-    if (url.includes("/api/servicecue/roles")) return read("roles", [{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/rundown")) return answers.rundown ? answers.rundown() : ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return read("state", { pcoConfigured });
-    return ok({});
-  });
-  return { ...f, asked };
+function stubFetch(t: TestContext, failing: Failing, pcoConfigured = true, answers: { types?: () => unknown; rundown?: () => unknown } = {}) {
+  const read = (name: Exclude<Failing, null>, json: unknown) => {
+    if (failing === name) throw new TypeError("fetch failed");
+    return json;
+  };
+  const net = fakeNetwork(
+    {
+      "GET /api/state": () => read("state", { ...DEFAULT_STAGE_STATE, pcoConfigured }),
+      "GET /api/servicecue/layouts": () => read("layouts", LAYOUTS),
+      "GET /api/servicecue/roles": () => read("roles", ROLES),
+      "GET /api/pco/live": null,
+      "GET /api/spl/history/current": null,
+      // Without Planning Center nothing else is read, and a plan is read only once its service type is known.
+      ...(pcoConfigured
+        ? {
+            "GET /api/service-types": () => (answers.types ? answers.types() : read("types", TYPES)),
+            "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+          }
+        : {}),
+      ...(pcoConfigured && failing !== "types" && !answers.types ? { "GET /api/servicecue/rundown?serviceTypeId": () => (answers.rundown ? answers.rundown() : RUNDOWN) } : {}),
+    },
+    t,
+  );
+  return {
+    get logs() {
+      return net.logs;
+    },
+    /** Every URL asked for. */
+    get asked() {
+      return net.requests.map((r) => r.url);
+    },
+  };
 }
 
 async function mount(serviceTypeParam = "weekend"): Promise<void> {
@@ -97,243 +120,199 @@ async function mount(serviceTypeParam = "weekend"): Promise<void> {
 const logged = (logs: { tag: string; message: string }[], re: RegExp) =>
   logs.some((l) => l.tag === "servicecue" && re.test(l.message));
 
-test("a failed service-type read under a slug URL says so instead of spinning", async () => {
-  const f = stubFetch("types");
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the service types/i));
-    await eventually(() => assert.ok(logged(f.logs, /service types/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
-  } finally {
-    f.restore();
-  }
+test("a failed service-type read under a slug URL says so instead of spinning", async (t) => {
+  const f = stubFetch(t, "types");
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the service types/i));
+  await eventually(() => assert.ok(logged(f.logs, /service types/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
 });
 
-test("a transient service-type failure recovers on the page's own retry timer, not a manual reload", async () => {
+test("a transient service-type failure recovers on the page's own retry timer, not a manual reload", async (t) => {
   const intervals: (() => void)[] = [];
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = ((fn: () => void, ms?: number) => {
     intervals.push(fn);
     return realSetInterval(fn, ms);
   }) as typeof setInterval;
-  let typeReads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) {
-      typeReads++;
-      return typeReads === 1 ? reply(502, { error: "Planning Center answered 429" }) : ok([{ id: "st1", name: "Weekend" }]);
-    }
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }]);
-    if (url.includes("/api/servicecue/roles")) return ok([{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
   try {
+    const net = fakeNetwork(
+      {
+        // The read is already recorded when this answers, so the first one is the one that fails.
+        "GET /api/service-types": () => (net.sent("GET /api/service-types").length === 1 ? reply(502, { error: "Planning Center answered 429" }) : TYPES),
+        "GET /api/servicecue/layouts": LAYOUTS,
+        "GET /api/servicecue/roles": ROLES,
+        "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+        "GET /api/pco/live": null,
+        "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+        ...PLAN_SWITCHER_AND_SPL,
+      },
+      t,
+    );
     await mount();
     await eventually(() => assert.match(alerts(), /Couldn't load the service types/i));
     await act(async () => { for (const fn of [...intervals]) fn(); });
     await settle();
     await eventually(() => assert.equal(alerts(), "", "the failure cleared once the retry succeeded"));
-    await eventually(() => assert.ok(typeReads > 1, "the page asked for the service types again on its own, without a reload"));
+    await eventually(() => assert.ok(net.sent("GET /api/service-types").length > 1, "the page asked for the service types again on its own, without a reload"));
   } finally {
-    f.restore();
     globalThis.setInterval = realSetInterval;
   }
 });
 
-test("a transient layouts/roles failure recovers the same way", async () => {
+test("a transient layouts/roles failure recovers the same way", async (t) => {
   const intervals: (() => void)[] = [];
   const realSetInterval = globalThis.setInterval;
   globalThis.setInterval = ((fn: () => void, ms?: number) => {
     intervals.push(fn);
     return realSetInterval(fn, ms);
   }) as typeof setInterval;
-  let layoutReads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) {
-      layoutReads++;
-      if (layoutReads === 1) throw new TypeError("fetch failed");
-      return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }]);
-    }
-    if (url.includes("/api/servicecue/roles")) return ok([{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
   try {
+    const net = fakeNetwork(
+      {
+        "GET /api/service-types": TYPES,
+        "GET /api/servicecue/layouts": () => {
+          // The read is already recorded when this answers, so the first one is the one that fails.
+          if (net.sent("GET /api/servicecue/layouts").length === 1) throw new TypeError("fetch failed");
+          return LAYOUTS;
+        },
+        "GET /api/servicecue/roles": ROLES,
+        "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+        "GET /api/pco/live": null,
+        "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+        ...PLAN_SWITCHER_AND_SPL,
+      },
+      t,
+    );
     await mount();
     await eventually(() => assert.match(alerts(), /Couldn't load the layouts, so all columns are shown/i));
     await act(async () => { for (const fn of [...intervals]) fn(); });
     await settle();
     await eventually(() => assert.equal(alerts(), "", "the layouts failure cleared once the retry succeeded"));
-    await eventually(() => assert.ok(layoutReads > 1, "the page asked for the layouts again on its own, without a reload"));
+    await eventually(() => assert.ok(net.sent("GET /api/servicecue/layouts").length > 1, "the page asked for the layouts again on its own, without a reload"));
   } finally {
-    f.restore();
     globalThis.setInterval = realSetInterval;
   }
 });
 
-test("a failed layout read says the page fell back to all columns", async () => {
-  const f = stubFetch("layouts");
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the layouts, so all columns are shown/i));
-    await eventually(() => assert.ok(logged(f.logs, /layouts/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
-  } finally {
-    f.restore();
-  }
+test("a failed layout read says the page fell back to all columns", async (t) => {
+  const f = stubFetch(t, "layouts");
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the layouts, so all columns are shown/i));
+  await eventually(() => assert.ok(logged(f.logs, /layouts/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
 });
 
-test("a failed role read says the note columns are missing, rather than dropping them", async () => {
-  const f = stubFetch("roles");
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the category roles, so no note columns are shown/i));
-    await eventually(() => assert.ok(logged(f.logs, /roles/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
-  } finally {
-    f.restore();
-  }
+test("a failed role read says the note columns are missing, rather than dropping them", async (t) => {
+  const f = stubFetch(t, "roles");
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the category roles, so no note columns are shown/i));
+  await eventually(() => assert.ok(logged(f.logs, /roles/i), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
 });
 
-test("Planning Center not connected says so quietly under a slug URL — no alert, no log, no service-type read", async () => {
-  const f = stubFetch(null, false);
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
-    assert.equal(alerts(), "", "not connected is a state, not a failed read");
-    assert.deepEqual(f.logs, []);
-    assert.equal(f.asked.some((u) => u.includes("/api/service-types")), false, "without credentials the read can only fail");
-  } finally {
-    f.restore();
-  }
+test("Planning Center not connected says so quietly under a slug URL — no alert, no log, no service-type read", async (t) => {
+  const f = stubFetch(t, null, false);
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  assert.equal(alerts(), "", "not connected is a state, not a failed read");
+  assert.deepEqual(f.logs, []);
+  assert.equal(f.asked.some((u) => u.includes("/api/service-types")), false, "without credentials the read can only fail");
 });
 
-test("a stage state that cannot be read does not leave the page spinning for ever", async () => {
-  const f = stubFetch("state");
-  try {
-    await mount();
-    await eventually(() => assert.equal(f.asked.some((u) => u.includes("/api/service-types")), true, "the service types are still tried"));
-    await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true, "and the slug resolves to its plan"));
-  } finally {
-    f.restore();
-  }
+test("a stage state that cannot be read does not leave the page spinning for ever", async (t) => {
+  const f = stubFetch(t, "state");
+  await mount();
+  await eventually(() => assert.equal(f.asked.some((u) => u.includes("/api/service-types")), true, "the service types are still tried"));
+  await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true, "and the slug resolves to its plan"));
 });
 
-test("a failure from before the state said not connected gives way to the notice", async () => {
+test("a failure from before the state said not connected gives way to the notice", async (t) => {
   // The state could not be read, so the service types were tried — and answered
   // as they do without credentials. Then the state arrives.
-  const f = stubFetch("state", true, {
+  stubFetch(t, "state", true, {
     types: () => reply(502, { error: "PCO not configured — add App ID and Secret in Integrations settings" }),
   });
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the service types/i, "tried while the state was unknown, and failed"));
-    await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
-    await settle();
-    await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
-    assert.equal(alerts(), "", "not connected is the notice, not an error");
-  } finally {
-    f.restore();
-  }
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the service types/i, "tried while the state was unknown, and failed"));
+  await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
+  await settle();
+  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  assert.equal(alerts(), "", "not connected is the notice, not an error");
 });
 
-test("an id URL with Planning Center not connected says so too, and reads no plan", async () => {
-  const f = stubFetch(null, false);
-  try {
-    await mount("12345");
-    await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
-    assert.equal(f.asked.some((u) => u.includes("/api/servicecue/rundown")), false, "without credentials the plan can only come back empty");
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+test("an id URL with Planning Center not connected says so too, and reads no plan", async (t) => {
+  const f = stubFetch(t, null, false);
+  await mount("12345");
+  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  assert.equal(f.asked.some((u) => u.includes("/api/servicecue/rundown")), false, "without credentials the plan can only come back empty");
+  assert.equal(alerts(), "");
+  assert.deepEqual(f.logs, []);
 });
 
-test("a plan that cannot be read says so, and reaches the log", async () => {
-  const f = stubFetch(null, true, {
+test("a plan that cannot be read says so, and reaches the log", async (t) => {
+  const f = stubFetch(t, null, true, {
     rundown: () => {
       throw new TypeError("fetch failed");
     },
   });
-  try {
-    await mount();
-    await eventually(() => assert.notEqual(alerts(), "", "the body says the plan could not load"));
-    await eventually(() => assert.ok(logged(f.logs, /could not read the rundown for service type st1/), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
-  } finally {
-    f.restore();
-  }
+  await mount();
+  await eventually(() => assert.notEqual(alerts(), "", "the body says the plan could not load"));
+  await eventually(() => assert.ok(logged(f.logs, /could not read the rundown for service type st1/), `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`));
 });
 
-test("a slug switch whose new rundown fails to load drops the stale plan, rather than keeping it on screen", async () => {
+test("a slug switch whose new rundown fails to load drops the stale plan, rather than keeping it on screen", async (t) => {
   // Weekend resolves and loads; the page then navigates (a rerender with new
   // props, same instance — the shape a client-side route change takes) to
   // Youth, whose rundown fails.
   const RUNDOWN_WEEKEND = { ...RUNDOWN, serviceTypeId: "st1", planTitle: "Sunday service" };
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }, { id: "st2", name: "Youth" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/rundown")) {
-      const typeId = new URL(url, "http://x").searchParams.get("serviceTypeId");
-      return typeId === "st2" ? reply(500, { error: "boom" }) : ok(RUNDOWN_WEEKEND);
-    }
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
-  try {
-    const el = (serviceTypeParam: string) =>
-      React.createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam, layoutParam: "audio" })),
-      );
-    const view = render(el("weekend"));
-    await settle();
-    await settle();
-    await settle();
-    await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true, "Weekend's plan is on screen"));
-    view.rerender(el("youth"));
-    await settle();
-    // The failure for Youth is what ends the move, so it is waited for before the
-    // stale plan is checked to be gone.
-    await eventually(() => assert.notEqual(alerts(), "", "the failure is shown, since there is nothing good left to fall back on"));
-    assert.equal(
-      document.body.textContent?.includes("Sunday service"),
-      false,
-      "Weekend's plan must not still read as current once the page has moved to Youth",
+  fakeNetwork(
+    {
+      "GET /api/service-types": [{ id: "st1", name: "Weekend" }, { id: "st2", name: "Youth" }],
+      "GET /api/servicecue/layouts": [],
+      "GET /api/servicecue/roles": [],
+      "GET /api/servicecue/rundown?serviceTypeId": (req) => (req.query.get("serviceTypeId") === "st2" ? reply(500, { error: "boom" }) : RUNDOWN_WEEKEND),
+      "GET /api/pco/live": null,
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+      ...PLAN_SWITCHER_AND_SPL,
+    },
+    t,
+  );
+  const el = (serviceTypeParam: string) =>
+    React.createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam, layoutParam: "audio" })),
     );
-  } finally {
-    f.restore();
-  }
+  const view = render(el("weekend"));
+  await settle();
+  await settle();
+  await settle();
+  await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true, "Weekend's plan is on screen"));
+  view.rerender(el("youth"));
+  await settle();
+  // The failure for Youth is what ends the move, so it is waited for before the
+  // stale plan is checked to be gone.
+  await eventually(() => assert.notEqual(alerts(), "", "the failure is shown, since there is nothing good left to fall back on"));
+  assert.equal(
+    document.body.textContent?.includes("Sunday service"),
+    false,
+    "Weekend's plan must not still read as current once the page has moved to Youth",
+  );
 });
 
-test("control: every read loads, the plan's own empty state shows, nothing alerts", async () => {
-  const f = stubFetch(null);
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true));
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+test("control: every read loads, the plan's own empty state shows, nothing alerts", async (t) => {
+  const f = stubFetch(t, null);
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true));
+  assert.equal(alerts(), "");
+  assert.deepEqual(f.logs, []);
 });
 
 test("a saved layout or role list is read again when the server says so, with no timer", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const f = stubFetch(null);
+  const f = stubFetch(t, null);
   const count = (part: string) => f.asked.filter((u) => u.includes(part)).length;
-  try {
-    await mount();
-    await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [1, 1]));
-    await act(async () => FakeEventSource.last?.push("servicecue:lists", { epoch: "e1", seq: 1 }));
-    await settle();
-    await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [2, 2]));
-  } finally {
-    f.restore();
-  }
+  await mount();
+  await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [1, 1]));
+  await act(async () => FakeEventSource.last?.push("servicecue:lists", { epoch: "e1", seq: 1 }));
+  await settle();
+  await eventually(() => assert.deepEqual([count("/api/servicecue/layouts"), count("/api/servicecue/roles")], [2, 2]));
 });

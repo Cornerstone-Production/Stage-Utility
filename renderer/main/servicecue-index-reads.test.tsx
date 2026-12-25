@@ -13,7 +13,9 @@ import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -40,25 +42,26 @@ interface Setup {
   live?: { loadFails: boolean };
 }
 
-function stubFetch({ pcoConfigured = true, failing, live }: Setup = {}) {
-  const asked: string[] = [];
-  const f = stubFetchWithLog((url) => {
-    asked.push(url);
-    if (url.includes("/api/state")) {
-      if (failing === "state") throw new TypeError("fetch failed");
-      return ok({ pcoConfigured });
-    }
-    if (url.includes("/api/service-types")) {
-      if (failing === "load" || live?.loadFails) throw new TypeError("fetch failed");
-      if (!pcoConfigured) return reply(502, { error: "PCO not configured — add App ID and Secret in Integrations settings" });
-      return ok([{ id: "st1", name: "Weekend" }]);
-    }
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/config")) return ok({ serviceTypeIds: ["st1"] });
-    return ok({});
-  });
-  return { ...f, asked };
-}
+/** What the test set: the routes below read it as they are asked. */
+let setup: Setup = {};
+/** A test starts with what it set and none of the earlier tests' requests. */
+const stubFetch = (s: Setup = {}): void => {
+  setup = s;
+  net.requests.length = 0;
+};
+const net = fakeNetwork({
+  "GET /api/state": () => {
+    if (setup.failing === "state") throw new TypeError("fetch failed");
+    return { ...DEFAULT_STAGE_STATE, pcoConfigured: setup.pcoConfigured ?? true };
+  },
+  "GET /api/service-types": () => {
+    if (setup.failing === "load" || setup.live?.loadFails) throw new TypeError("fetch failed");
+    if (setup.pcoConfigured === false) return reply(502, { error: "PCO not configured — add App ID and Secret in Integrations settings" });
+    return [{ id: "st1", name: "Weekend" }];
+  },
+  "GET /api/servicecue/layouts": [],
+  "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
+});
 
 async function mount(): Promise<void> {
   render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex)));
@@ -68,72 +71,52 @@ async function mount(): Promise<void> {
 }
 
 test("Planning Center not connected says to connect it — no alert, no log, nothing read", async () => {
-  const f = stubFetch({ pcoConfigured: false });
-  try {
-    await mount();
-    await eventually(() => assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue/i));
-    assert.equal(!!screen.queryByText(/PCO not configured/i), false, "not an error printed from the server");
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-    assert.equal(f.asked.some((u) => u.includes("/api/service-types")), false, "without credentials the read can only fail");
-  } finally {
-    f.restore();
-  }
+  stubFetch({ pcoConfigured: false });
+  await mount();
+  await eventually(() => assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue/i));
+  assert.equal(!!screen.queryByText(/PCO not configured/i), false, "not an error printed from the server");
+  assert.equal(alerts(), "");
+  assert.deepEqual(net.logs, []);
+  assert.deepEqual(net.sent("GET /api/service-types"), [], "without credentials the read can only fail");
 });
 
 test("a failed read on a connected server says so, and reaches the log", async () => {
-  const f = stubFetch({ failing: "load" });
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
-    await eventually(() => assert.ok(
-      f.logs.some((l) => l.tag === "servicecue" && /ServiceCue service types/.test(l.message)),
-      `expected a [servicecue] line — got ${JSON.stringify(f.logs)}`,
-    ));
-  } finally {
-    f.restore();
-  }
+  stubFetch({ failing: "load" });
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
+  await eventually(() => assert.ok(
+    net.logs.some((l) => l.tag === "servicecue" && /ServiceCue service types/.test(l.message)),
+    `expected a [servicecue] line — got ${JSON.stringify(net.logs)}`,
+  ));
 });
 
 test("a stage state that cannot be read does not leave the launcher spinning for ever", async () => {
-  const f = stubFetch({ failing: "state" });
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true, "the service types are still read, and listed"));
-  } finally {
-    f.restore();
-  }
+  stubFetch({ failing: "state" });
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true, "the service types are still read, and listed"));
 });
 
 test("a failure a later read answers is taken away", async () => {
   // The read fails; Planning Center is disconnected and connected again, which
   // is what makes the launcher read again — and this time it works.
   const live = { loadFails: true };
-  const f = stubFetch({ live });
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
-    live.loadFails = false;
-    await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
-    await settle();
-    await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: true }));
-    await settle();
-    await settle();
-    await eventually(() => assert.equal(alerts(), "", "the read that worked is the page now"));
-    await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
-  } finally {
-    f.restore();
-  }
+  stubFetch({ live });
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
+  live.loadFails = false;
+  await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
+  await settle();
+  await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: true }));
+  await settle();
+  await settle();
+  await eventually(() => assert.equal(alerts(), "", "the read that worked is the page now"));
+  await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
 });
 
 test("control: connected, the enabled service types are listed with no alert", async () => {
-  const f = stubFetch();
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+  stubFetch();
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
+  assert.equal(alerts(), "");
+  assert.deepEqual(net.logs, []);
 });
