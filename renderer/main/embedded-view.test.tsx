@@ -14,9 +14,12 @@
 // only that component emits.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 // The act flag, one clientHeight for every element, and a do-nothing
 // EventSource — all three were written out verbatim here and in two neighbouring
@@ -67,29 +70,26 @@ const STATE: StageState = {
   slotsByView: { "v-1": [SLOT] },
   pcoConfigured: true,
 };
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const u = String(url);
-  const body = u.includes("/api/state") ? STATE : u.includes("transcript") ? [] : {};
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// The views read their live data as they mount; this file is about which component each kind reaches.
+fakeNetwork({
+  ...idleReads("GET /api/pco/live", "GET /api/pco/plan-items", "GET /api/prodcom/transcript", "GET /api/propresenter/status", "GET /api/spl/metrics"),
+  "GET /api/spl/history/current": null,
+  "GET /api/state": () => STATE,
+});
 
-const { render, screen, cleanup } = await import("@testing-library/react");
+const { render, screen } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { EmbeddedView } = await import("./embedded-view.js");
 const { RenderObject, LayoutRenderer } = await import("./layout-renderer.js");
 
 after(async () => { await settle(); teardown(); });
-beforeEach(() => cleanup());
-afterEach(async () => { cleanup(); await settle(); });
 
-/** The app wraps everything in a TooltipProvider; three of the views render a
- *  Tooltip and throw without one. */
+/** Drawn inside the app's providers: three of the views render a Tooltip and throw without one. */
 async function draw(element: React.ReactElement) {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await settle();
   });
   return container;
