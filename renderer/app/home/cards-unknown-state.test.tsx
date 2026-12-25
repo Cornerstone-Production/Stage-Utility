@@ -9,7 +9,7 @@
 // which is what made Home's cards claim "Offline" and "one or more offline"
 // on the strength of nothing but their own unset default.
 //
-// Driven through the real cards with a stubbed fetch that never resolves —
+// Driven through the real cards with a fake network whose read never answers —
 // the honest shape of "the read is still in flight" — and, separately, one
 // that resolves to a real disconnected answer, to prove the card corrects
 // itself rather than staying on the placeholder forever.

@@ -6,7 +6,7 @@
 // This replaces source-text assertions over the handler. Three faithful
 // regressions passed those: sending the wrong surface, sending before asking,
 // and asking about the wrong view, and a `while` loop over screens slipped past
-// a regex written for `for`. Here each is what the stub records or what the
+// a regex written for `for`. Here each is what the fake network records or what the
 // dialog shows, so each fails.
 //
 // Not here: that the handler reads the cache at click time rather than a

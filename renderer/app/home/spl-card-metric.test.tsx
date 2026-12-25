@@ -1,4 +1,4 @@
-// The Home SPL card, drawn for real from a stubbed Smaart read: the pinned metric
+// The Home SPL card, drawn for real from a Smaart read the fake network answers: the pinned metric
 // reaches the number and the caption, and a pinned metric the meter no longer
 // reports is a dash naming it rather than another metric's figure.
 
@@ -20,6 +20,7 @@ afterEach(() => cleanup());
 const METERS = {
   connected: true,
   apiVersion: "4",
+  rev: 1,
   meters: {
     "Console::Main": { deviceName: "Console", channelName: "Main", metrics: { "SPL A Slow": 92.4, "SPL C Slow": 101.2 }, ts: null },
     "Console::Balcony": { deviceName: "Console", channelName: "Balcony", metrics: { "SPL A Slow": 78.1, "SPL C Slow": 88.6 }, ts: null },

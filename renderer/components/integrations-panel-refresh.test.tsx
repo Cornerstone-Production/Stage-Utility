@@ -4,7 +4,7 @@
 // case: the server holds the followed plan while its service type cannot be read,
 // and says so instead of answering 200.
 //
-// Driven through the real Integrations page over the fake server.
+// Driven through the real Integrations page over the fake network.
 
 import { strict as assert } from "node:assert";
 import { after, mock, test } from "node:test";
