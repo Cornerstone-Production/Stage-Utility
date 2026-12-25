@@ -97,7 +97,8 @@ function wrapsByHand(file: string, text: string): boolean {
         if (!ts.isIdentifier(node)) return false;
         const { parent } = node;
         if (ts.isImportSpecifier(parent) || ts.isBindingElement(parent)) {
-          return parent.propertyName === node && (node.text === "QueryClient" || PROVIDERS.has(node.text));
+          const typeOnly = ts.isImportSpecifier(parent) && (parent.isTypeOnly || parent.parent.parent.isTypeOnly);
+          return !typeOnly && parent.propertyName === node && (node.text === "QueryClient" || PROVIDERS.has(node.text));
         }
         return PROVIDERS.has(node.text) && !ts.isTypeQueryNode(parent);
       },
@@ -803,6 +804,7 @@ describe("wrapping a page by hand", () => {
     'const { QueryClient, TooltipProvider } = await import("./x.js");',
     'import { QueryClientProvider } from "@tanstack/react-query";',
     "let client: QueryClient; let p: typeof TooltipProvider;",
+    'import type { QueryClient as Client } from "@tanstack/react-query";',
     "const { client, render } = await appProviders(); client().clear(); render(<Page />);",
     "render(<RouterContextProvider router={router}><Page /></RouterContextProvider>);",
   ]) {

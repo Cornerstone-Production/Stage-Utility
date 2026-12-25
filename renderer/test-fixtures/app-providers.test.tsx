@@ -69,6 +69,12 @@ describe("what a page stands in", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
+  test("the ConfirmHost outside the tooltip provider, so a Tooltip in a confirm throws as it does in the app", async () => {
+    render(<p>page</p>);
+    const richMessage = <Tooltip label="More"><button type="button">Info</button></Tooltip>;
+    await assert.rejects(async () => app.act(async () => void confirm({ title: "Sure?", richMessage })), /within `TooltipProvider`/);
+  });
+
   test("still, once the page is drawn again with other props", () => {
     const Label = ({ text }: { text: string }) => <Tooltip label="t"><button type="button">{text}</button></Tooltip>;
     render(<Label text="one" />).rerender(<Label text="two" />);
@@ -81,9 +87,8 @@ describe("what a page stands in", () => {
     const tags = (file: string) =>
       scanSource(file, (n) => ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n))
         .map(({ node }) => (node as ts.JsxOpeningElement).tagName.getText())
-        .filter((name) => !["React.StrictMode", "RouterProvider", "Providers"].includes(name))
-        .sort();
-    assert.deepEqual(tags("renderer/test-fixtures/app-providers.tsx"), tags("renderer/app/index.tsx"));
+        .filter((name) => !["React.StrictMode", "RouterProvider", "AroundPage"].includes(name));
+    assert.deepEqual([...new Set(tags("renderer/test-fixtures/app-providers.tsx"))].sort(), tags("renderer/app/index.tsx").sort());
   });
 
   test("a client with the operator app's own settings, but nothing collected", async () => {

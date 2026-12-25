@@ -81,16 +81,20 @@ async function load(): Promise<AppProviders> {
   const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: Infinity } } });
   let current = newClient();
 
+  const AroundPage = ({ children }: { children?: ReactNode }) => (
+    <TooltipProvider>
+      <HistoryShownProvider>{children}</HistoryShownProvider>
+    </TooltipProvider>
+  );
   const Providers = ({ children }: { children?: ReactNode }) => (
     <QueryClientProvider client={current}>
-      <TooltipProvider>
-        <HistoryShownProvider>{children}</HistoryShownProvider>
-      </TooltipProvider>
+      <AroundPage>{children}</AroundPage>
     </QueryClientProvider>
   );
+  // The two hosts are beside the tooltip provider, as in the app, and not inside it.
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <Providers>
-      {children}
+    <QueryClientProvider client={current}>
+      <AroundPage>{children}</AroundPage>
       {createPortal(
         <>
           <Toaster />
@@ -98,7 +102,7 @@ async function load(): Promise<AppProviders> {
         </>,
         document.body,
       )}
-    </Providers>
+    </QueryClientProvider>
   );
 
   finish = async () => {
