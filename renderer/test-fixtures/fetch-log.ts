@@ -2,10 +2,11 @@
 //
 // Such a test answers some routes, fails one, and asserts two things: what the
 // operator sees, and that the failure reached /log. Which routes exist and how
-// each one answers is the test's own business — the route table test-dom.ts
-// declines to share, for reasons that still hold — so the caller passes it in
-// as a function. What every one of them also needs, identically, is every
-// logToServer line captured and the real fetch put back afterwards. That is this.
+// each one answers is the test's own business, so the caller passes it in as a
+// function. What every one of them also needs, identically, is every logToServer
+// line captured and the real fetch put back afterwards. That is this. It does not
+// notice a request the function never thought of: a new test uses fakeNetwork
+// (main/services/fixtures/fake-network.ts), which fails on one and has the same `logs`.
 //
 //   const f = stubFetchWithLog((url) => {
 //     if (url.endsWith("/api/patch")) throw new TypeError("fetch failed");
@@ -16,27 +17,9 @@
 // Imports nothing from Testing Library: its `screen` binds to `document` when
 // it is first imported, and these tests install the DOM before that import.
 
-/** One POST to /api/log/client, as logToServer sent it. */
-export interface ClientLogLine {
-  tag: string;
-  message: string;
-}
+import { ok, type ClientLogLine } from "../../main/services/fixtures/fake-network.js";
 
-/** A response in the shape apiFetch reads, with `status` and a JSON body. */
-export function reply(status: number, json: unknown) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: status >= 200 && status < 300 ? "OK" : "Error",
-    json: async () => json,
-    text: async () => JSON.stringify(json),
-  };
-}
-
-/** A 200 whose body is `json`. */
-export function ok(json: unknown) {
-  return reply(200, json);
-}
+export { ok, reply, type ClientLogLine } from "../../main/services/fixtures/fake-network.js";
 
 /**
  * Replace fetch with `answer`, capturing every client log line on the way.

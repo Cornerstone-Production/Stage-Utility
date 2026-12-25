@@ -755,6 +755,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, each subclass hands a base constructor, with every other reference listed, and every reference to a function or method, wherever it is called from) | `scanSource`, `SourceProgram`, `sourceFiles` |
 | `main/services/fixtures/boot-server.ts` | Starting the real server.ts in a test, once, on a data dir it seeded, and stopping it (an API call while it is up, a fault loaded ahead of it, its own environment) | `bootServer`, `snapshotDir` |
+| `main/services/fixtures/fake-network.ts` | The network in a test: the routes the test writes out, every request recorded, and a failed test for one no route answers | `fakeNetwork`, `reply`, `ok` |
 | `main/services/fixtures/held-port.ts` | A port for the app's own server in a test, bound from the moment it is chosen and handed to the server's listen (bootServer loads it into the child; an in-process RemoteServer test imports it first) | `port` |
 | `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
 | `main/services/history-edit.ts` | Is a service's recording open, so nothing may write over its records or raw files (an open record, the attendance taper, a baptism session not finished)? | `recordingOpen` |
@@ -821,6 +822,47 @@ code: the module exists and exports every name in its Call column.
 | `renderer/settings/sections/param-fields.tsx` | One automation param rendered from its spec, a key-value table, or an action's whole param block (the rule editor, the New cue dialog and the layout editor's Button inspector all call these) | `ParamField`, `ActionParamsFields`, `seededParams`, `hasCustomParamsPicker`, `Row` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
 | `scripts/release-tag-test-helpers.ts` | Running a workflow step's shell in a test: what it called, in order (it records, it is not a sandbox: `escapesIn` refuses what it cannot stop); a GitHub URL sent to a local repository; git with no global config | `StepJail`, `runJailed`, `escapesIn`, `gitRewrite`, `gitEnv`, `git` |
+
+### Shared test bases
+
+A test starts from a shared base, and holds only what it is about. A base is the setup
+a whole family of tests needs: the network, a DOM, a data dir, a running server. Look
+for one here and in the table above before writing setup.
+
+| For | Start from |
+|---|---|
+| The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
+| Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
+| A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
+| The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
+| What the code wrote to the console | `captureConsole` (`main/services/fixtures/capture-console.ts`) |
+| A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
+| The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+
+- **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
+  every request in full and in order, the page's own log lines and channel reports
+  included, so a new request or a new log line needs no change to the base or to any
+  other test.
+- **What is true for the whole family goes in the base.** What one test needs stays in
+  that test's file.
+- **No option for a single caller.** Before adding one, ask whether recording more
+  would serve it.
+- **Expected values stay in the test.** A base never works out what the answer should be.
+
+`fakeNetwork` takes the routes and what each answers, and a request none of them
+answers fails the test when it ends, even where the app caught the failure. One sent
+after the test ended, by a timer it left running, fails the file. Declare every request
+the code makes. A test about a route that is down declares it as one that throws; there
+is no way to allow the rest.
+
+Call it once at the top of the file when every test has the same routes, a route's
+function reading what the test set. Pass the test's own `t` when each test has its own.
+A mistake inside a route's function reads as a dead network, so look there first when a
+read fails that should not.
+
+`scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
+Its list of the files that still do only shrinks: moving a file to the base deletes its
+line, and no line is added.
 
 ## Live data and storage
 

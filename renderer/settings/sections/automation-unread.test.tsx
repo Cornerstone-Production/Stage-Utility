@@ -6,8 +6,8 @@
 // yet" as if the install held none, over Simulate switched ON and a note saying so. The Activity
 // log and the Access tokens did the same with "Nothing yet" and "0 tokens".
 //
-// Driven through the real page and the real api.ts client; only `fetch` is stubbed, and a URL
-// the stub does not know throws. Every name below is INVENTED. NOTHING BELOW PASSES A DOM NODE
+// Driven through the real page and the real api.ts client; only the network is stood in for.
+// Every name below is INVENTED. NOTHING BELOW PASSES A DOM NODE
 // AS AN ASSERT OPERAND (see test-dom.ts).
 //
 // NOT unit-tested here: that the spinner turns and the Retry button sits under its reason with
@@ -18,7 +18,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { rule } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
@@ -37,14 +37,31 @@ const RULES = { rules: [rule({ id: "r1", name: "Lights down" })], settings: { si
 type Answer = unknown | "fails" | "pending";
 const FAIL_REASON = "the server could not read automation.json";
 let answers: { registry: Answer; rules: Answer; log: Answer; tokens: Answer };
-let unexpected: string[] = [];
-let stub: ReturnType<typeof stubFetchWithLog>;
 
 function answerWith(a: Answer, name: string) {
   if (a === "pending") return new Promise(() => {});
   if (a === "fails") return reply(500, { error: `${name}: ${FAIL_REASON}` });
   return ok(a);
 }
+
+const net = fakeNetwork({
+  "GET /api/automation/registry": () => answerWith(answers.registry, "registry"),
+  "GET /api/automation/rules": () => answerWith(answers.rules, "rules"),
+  "GET /api/automation/log": () => answerWith(answers.log, "log"),
+  "GET /api/cues/tokens": () => answerWith(answers.tokens, "tokens"),
+  "POST /api/automation/settings": {},
+  // Reads the page makes for its editors and pickers, which these tests do not look at.
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { instances: [] },
+  "GET /api/automation/propresenter-macros": { macros: [] },
+  "GET /api/cues/usage": { usage: {} },
+  "GET /api/integrations": {},
+  "GET /api/messaging": {},
+  "GET /api/osc/targets": { targets: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": {},
+});
 
 let client: InstanceType<typeof QueryClient> | null = null;
 async function mount(tab: string) {
@@ -59,43 +76,14 @@ async function mount(tab: string) {
   await settle({ turns: 6, ms: 20 });
 }
 
-let settingsSent: unknown[] = [];
-
 beforeEach(async () => {
   answers = { registry: REGISTRY, rules: RULES, log: { entries: [] }, tokens: { tokens: [] } };
-  unexpected = [];
   await resetClientCaches();
-  settingsSent = [];
-  stub = stubFetchWithLog((url, init) => {
-    const path = url.split("?")[0]!;
-    if (path === "/api/automation/registry") return answerWith(answers.registry, "registry");
-    if (path === "/api/automation/rules") return answerWith(answers.rules, "rules");
-    if (path === "/api/automation/settings" && init?.method === "POST") {
-      settingsSent.push(JSON.parse(String(init.body)));
-      return ok({});
-    }
-    if (path === "/api/automation/log") return answerWith(answers.log, "log");
-    if (path === "/api/cues/tokens") return answerWith(answers.tokens, "tokens");
-    // Reads the page makes for its editors and pickers, which these tests do not look at.
-    if (path === "/api/rosstalk/targets") return ok({ targets: [] });
-    if (path === "/api/rosstalk/commands") return ok([]);
-    if (path === "/api/automation/plan-items") return ok({ items: [] });
-    if (path === "/api/cues/usage") return ok({ usage: {} });
-    if (path === "/api/automation/propresenter-instances") return ok({ instances: [] });
-    if (path === "/api/automation/propresenter-macros") return ok({ macros: [] });
-    if (path === "/api/osc/targets") return ok({ targets: [] });
-    if (path === "/api/messaging") return ok({});
-    if (path === "/api/state") return ok({});
-    if (path === "/api/integrations") return ok({});
-    if (path === "/api/events/subscribe") return ok({});
-    unexpected.push(path);
-    throw new Error(`unexpected request ${path}`);
-  });
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
   client?.clear();
-  stub.restore();
   await settle();
 });
 after(async () => {
@@ -160,8 +148,8 @@ describe("the registry could not be read", () => {
   test("it reaches /log once", async () => {
     answers.registry = "fails";
     await mount("commands");
-    const lines = stub.logs.filter((l) => /automation registry/.test(l.message));
-    assert.equal(lines.length, 1, `${lines.length} lines: ${JSON.stringify(stub.logs)}`);
+    const lines = net.logs.filter((l) => /automation registry/.test(l.message));
+    assert.equal(lines.length, 1, `${lines.length} lines: ${JSON.stringify(net.logs)}`);
     assert.equal(lines[0]!.tag, "automation");
   });
 });
@@ -184,7 +172,7 @@ describe("the rules could not be read", () => {
     await mount("commands");
     fireEvent.click(screen.getByRole("button", { name: /Disarm all/ }));
     await settle();
-    assert.deepEqual(settingsSent, [{ disarmed: true }]);
+    assert.deepEqual(net.sent("POST /api/automation/settings").map((r) => r.body), [{ disarmed: true }]);
   });
 
   test("the header does not claim a mode, and no tab claims a count of nothing", async () => {
@@ -203,8 +191,8 @@ describe("the rules could not be read", () => {
   test("it reaches /log once", async () => {
     answers.rules = "fails";
     await mount("rules");
-    const lines = stub.logs.filter((l) => /automation rules/.test(l.message));
-    assert.equal(lines.length, 1, `${lines.length} lines: ${JSON.stringify(stub.logs)}`);
+    const lines = net.logs.filter((l) => /automation rules/.test(l.message));
+    assert.equal(lines.length, 1, `${lines.length} lines: ${JSON.stringify(net.logs)}`);
     assert.equal(lines[0]!.tag, "automation");
   });
 
@@ -216,7 +204,6 @@ describe("the rules could not be read", () => {
     await eventually(() => assert.equal(tabBody("commands") !== null, true, "Retry did not bring the tab up"));
     assert.equal(retry() === null, true);
     assert.equal(screen.getByLabelText("Simulate mode").hasAttribute("disabled"), false);
-    assert.deepEqual(unexpected, []);
   });
 });
 
@@ -285,7 +272,7 @@ describe("the Activity log and the Access tokens", () => {
     cleanup();
     await mount("access");
     for (const [tag, what] of [["automation", /the activity log/], ["companion", /the access tokens/]] as const) {
-      assert.equal(stub.logs.filter((l) => l.tag === tag && what.test(l.message)).length, 1, JSON.stringify(stub.logs));
+      assert.equal(net.logs.filter((l) => l.tag === tag && what.test(l.message)).length, 1, JSON.stringify(net.logs));
     }
   });
 

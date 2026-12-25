@@ -8,6 +8,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import { eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { captureClientLog } from "../../../test-log-capture.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -15,14 +16,13 @@ const teardown = installDom();
 const snooze = (key: string) => ({ key, severity: "warn" as const, at: 0, expiresAt: null });
 let hold: Promise<void> | null = null;
 let answer: { rev: number; snoozes: ReturnType<typeof snooze>[] } = { rev: 4, snoozes: [snooze("a:1")] };
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (url.startsWith("/api/log/client")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  if (!url.startsWith("/api/home/snoozes")) throw new Error(`unexpected fetch: ${url}`);
-  const body = answer;
-  if (hold) await hold;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/home/snoozes": async () => {
+    const body = answer;
+    if (hold) await hold;
+    return body;
+  },
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

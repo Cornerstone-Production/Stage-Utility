@@ -16,16 +16,21 @@ import { after, afterEach, test } from "node:test";
 import type { LayoutObject } from "@main/types/views";
 import { NoStream } from "../../test-fixtures/no-stream.js";
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 // Needs attention's reads: an empty snooze list, so its problems show, and an
 // empty answer for every other channel it hydrates.
-globalThis.fetch = (async (url: string) =>
-  new Response(JSON.stringify(String(url).includes("/api/home/snoozes") ? { rev: 0, snoozes: [] } : {}), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  })) as typeof fetch;
+fakeNetwork({
+  "GET /api/displays/presence": {},
+  "GET /api/home/snoozes": { rev: 0, snoozes: [] },
+  "GET /api/integrations": {},
+  "GET /api/integrations/wireless/statuses": {},
+  "GET /api/obs/status": {},
+  "GET /api/reaper/status": {},
+  "GET /api/servicecue/config": {},
+});
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
