@@ -10,12 +10,15 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState, settleFor } = await import(
+const { withQueryClient, blankState, settleFor } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
@@ -27,20 +30,50 @@ const { StrictMode } = await import("react");
 const OBS = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "obs")!;
 const PROPRESENTER = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "propresenter")!;
 
-let server = installFakeServer();
+const IDLE_STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+};
+
+/** When set, a save is answered this many milliseconds late. */
+let saveDelayMs = 0;
+/** What the server answers a save with: the config it was sent, saved. */
+const saved = (id: string) => async (req: { body: unknown }) => {
+  if (saveDelayMs > 0) await new Promise((r) => setTimeout(r, saveDelayMs));
+  return blankState(id, { configured: true, config: (req.body as { config: Record<string, unknown> }).config });
+};
+const net = fakeNetwork({
+  "GET /api/update/status": IDLE_STATUS,
+  // The fresh install's one instance, which the ProPresenter dialog lists its extra rows beside.
+  "GET /api/propresenter/instances": { list: [{ id: "default", name: "Main" }], status: {}, conn: {} },
+  "POST /api/integrations/obs/config": saved("obs"),
+  "POST /api/integrations/propresenter/config": saved("propresenter"),
+});
 
 beforeEach(() => {
   cleanup();
-  server.restore();
-  server = installFakeServer();
+  net.requests.length = 0;
+  saveDelayMs = 0;
 });
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
+
+/** Every save the dialog sent, to any integration. */
+const configPostsAnywhere = () => net.requests.filter((r) => r.method === "POST" && r.path.endsWith("/config"));
 
 interface Opened {
   closes: number;
@@ -157,7 +190,7 @@ describe("dismissing a dialog with unsaved changes", () => {
 
     assert.equal(o.closes, 1, "Discard did not close the dialog");
     assert.deepEqual(
-      server.posts.filter((p) => p.path.endsWith("/config")),
+      configPostsAnywhere(),
       [],
       "Discard saved the changes it was asked to throw away",
     );
@@ -172,7 +205,7 @@ describe("dismissing a dialog with unsaved changes", () => {
     fireEvent.click(button(confirmDialog()!, "Save & close"));
     await settleFor(60);
 
-    const saves = server.posts.filter((p) => p.path === "/api/integrations/obs/config");
+    const saves = net.sent("POST /api/integrations/obs/config");
     assert.equal(saves.length, 1, "Save & close did not save");
     assert.equal(
       (saves[0].body as { config: Record<string, unknown> }).config.host,
@@ -217,11 +250,11 @@ describe("dismissing a dialog with unsaved changes", () => {
     const o = await openObs();
     type("192.0.2.21");
     await settle();
-    assert.deepEqual(server.posts.filter((p) => p.path.endsWith("/config")), []);
+    assert.deepEqual(configPostsAnywhere(), []);
 
     fireEvent.click(button(settings(), "Save"));
     await settleFor(60);
-    assert.equal(server.posts.filter((p) => p.path === "/api/integrations/obs/config").length, 1);
+    assert.equal(net.sent("POST /api/integrations/obs/config").length, 1);
     assert.equal(o.closes, 0, "a footer Save closed the dialog — a refusal would have gone with it");
   });
 });
@@ -279,7 +312,7 @@ async function addInstance(name: string): Promise<void> {
   await settle();
 }
 
-const configPosts = () => server.posts.filter((p) => p.path === "/api/integrations/propresenter/config");
+const configPosts = () => net.sent("POST /api/integrations/propresenter/config");
 
 const instancesSaved = (): { name?: string }[] => {
   const last = configPosts().at(-1)?.body as { config?: { instances?: { name?: string }[] } } | undefined;
@@ -347,40 +380,30 @@ describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
     const o = await openProPresenter();
     await addInstance("Overflow");
 
-    const g = globalThis as unknown as { fetch: (...a: unknown[]) => Promise<unknown> };
-    const real = g.fetch;
-    g.fetch = async (...a: unknown[]) => {
-      const res = await real(...a);
-      await new Promise((r) => setTimeout(r, 80));
-      return res;
-    };
-    try {
-      fireEvent.keyDown(propSettings(), { key: "Escape" });
-      await settle();
-      fireEvent.click(button(confirmDialog()!, "Save & close"));
-      await settleFor(20);
+    saveDelayMs = 80;
+    fireEvent.keyDown(propSettings(), { key: "Escape" });
+    await settle();
+    fireEvent.click(button(confirmDialog()!, "Save & close"));
+    await settleFor(20);
 
-      // The three choices, not Radix's own X in the corner.
-      const busy = [...confirmDialog()!.querySelectorAll("button")].filter((b) =>
-        /Keep editing|Discard|Save & close|Saving/.test(b.textContent ?? ""),
-      );
-      assert.equal(busy.length, 3, `expected three choices, saw ${busy.length}`);
-      assert.deepEqual(
-        busy.map((b) => b.disabled),
-        [true, true, true],
-        "the confirm's choices stayed live while the panel was still saving",
-      );
+    // The three choices, not Radix's own X in the corner.
+    const busy = [...confirmDialog()!.querySelectorAll("button")].filter((b) =>
+      /Keep editing|Discard|Save & close|Saving/.test(b.textContent ?? ""),
+    );
+    assert.equal(busy.length, 3, `expected three choices, saw ${busy.length}`);
+    assert.deepEqual(
+      busy.map((b) => b.disabled),
+      [true, true, true],
+      "the confirm's choices stayed live while the panel was still saving",
+    );
 
-      await settleFor(160);
-      assert.equal(
-        configPosts().length,
-        1,
-        `the save ran ${configPosts().length} times for one click`,
-      );
-      assert.equal(o.closes, 1);
-    } finally {
-      g.fetch = real;
-    }
+    await settleFor(160);
+    assert.equal(
+      configPosts().length,
+      1,
+      `the save ran ${configPosts().length} times for one click`,
+    );
+    assert.equal(o.closes, 1);
   });
 
   test("Discard closes and writes nothing", async () => {
@@ -395,7 +418,7 @@ describe("dismissing a dialog whose sub-panel holds unsaved rows", () => {
 
     assert.equal(o.closes, 1, "Discard did not close the dialog");
     assert.deepEqual(
-      server.posts.filter((p) => p.path.endsWith("/config")),
+      configPostsAnywhere(),
       [],
       "Discard saved the rows it was asked to throw away",
     );
