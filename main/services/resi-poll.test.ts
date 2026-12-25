@@ -4,7 +4,8 @@
 // token cached by one test is reused by the next.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test } from "node:test";
+import { afterEach, beforeEach, test, type TestContext } from "node:test";
+import { fakeNetwork, type FakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-poll-");
@@ -21,22 +22,22 @@ function answer(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-/** A fake Resi. `status` answers the encoder-status call, `events` the broadcast list; returns every path asked for. */
-function fakeResi(status: () => Response, events: () => Response = () => answer([])): string[] {
-  const paths: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const path = new URL(String(input)).pathname;
-    paths.push(path);
-    if (path.endsWith("/auth/token")) return answer({ access_token: "t", expires_in: 86_400 });
-    if (path.endsWith("/users/me")) return answer({ customerId: "c1" });
-    if (path.endsWith("/events")) return events();
-    return status();
-  }) as typeof fetch;
-  return paths;
+const SIGN_IN = "POST https://central.resi.io/api/v3/auth/token";
+
+/** A fake Resi. `status` answers the encoder-status call, `events` the broadcast list. */
+function fakeResi(t: TestContext, status: () => Response, events: () => Response = () => answer([])): FakeNetwork {
+  return fakeNetwork(
+    {
+      [SIGN_IN]: () => answer({ access_token: "t", expires_in: 86_400 }),
+      "GET https://central.resi.io/api_v2.svc/users/me": () => answer({ customerId: "c1" }),
+      "GET https://central.resi.io/api/v3/customers/c1/events": events,
+      "GET https://central.resi.io/api/v3/customers/c1/encoders/status": status,
+    },
+    t,
+  );
 }
 
 let lines: string[] = [];
-const realFetch = globalThis.fetch;
 const { log, warn } = console;
 let account = 0;
 
@@ -52,7 +53,6 @@ beforeEach(() => {
 
 afterEach(() => {
   resiService.stop();
-  globalThis.fetch = realFetch;
   console.log = log;
   console.warn = warn;
 });
@@ -72,30 +72,30 @@ async function poll(more: number): Promise<void> {
   }
 }
 
-const signIns = (paths: string[]) => paths.filter((p) => p.endsWith("/auth/token")).length;
+const signIns = (net: FakeNetwork) => net.sent(SIGN_IN).length;
 
-test("a 5xx keeps the token: a retry does not send the password again", async () => {
-  const paths = fakeResi(() => answer({ error: "busy" }, 502));
+test("a 5xx keeps the token: a retry does not send the password again", async (t) => {
+  const net = fakeResi(t, () => answer({ error: "busy" }, 502));
   await poll(1);
-  assert.equal(signIns(paths), 1, "a Resi 502 dropped a good token, so the retry signed in again");
+  assert.equal(signIns(net), 1, "a Resi 502 dropped a good token, so the retry signed in again");
 });
 
-test("a network failure keeps the token too", async () => {
-  const paths = fakeResi(() => {
+test("a network failure keeps the token too", async (t) => {
+  const net = fakeResi(t, () => {
     throw new TypeError("fetch failed");
   });
   await poll(1);
-  assert.equal(signIns(paths), 1, "a network failure dropped a good token, so the retry signed in again");
+  assert.equal(signIns(net), 1, "a network failure dropped a good token, so the retry signed in again");
 });
 
-test("a 401 drops the token: the next attempt signs in again", async () => {
-  const paths = fakeResi(() => answer({ error: "unauthorized" }, 401));
+test("a 401 drops the token: the next attempt signs in again", async (t) => {
+  const net = fakeResi(t, () => answer({ error: "unauthorized" }, 401));
   await poll(1);
-  assert.equal(signIns(paths), 2, "a token Resi refused was sent again on the retry");
+  assert.equal(signIns(net), 2, "a token Resi refused was sent again on the retry");
 });
 
-test("an encoder status that is not a list is a failed read, not zero encoders", async () => {
-  fakeResi(() => answer({ message: "moved" }));
+test("an encoder status that is not a list is a failed read, not zero encoders", async (t) => {
+  fakeResi(t, () => answer({ message: "moved" }));
   await poll(0);
   assert.equal(resiService.getLatest().connected, false, "a 200 that is not a list read as Connected with no encoders");
   assert.ok(
@@ -104,8 +104,8 @@ test("an encoder status that is not a list is a failed read, not zero encoders",
   );
 });
 
-test("a broadcast list that is not a list is said once, like any failed join", async () => {
-  fakeResi(() => answer([ENCODER]), () => answer({ message: "moved" }));
+test("a broadcast list that is not a list is said once, like any failed join", async (t) => {
+  fakeResi(t, () => answer([ENCODER]), () => answer({ message: "moved" }));
   await poll(0);
   assert.equal(resiService.getLatest().connected, true, "the join is allowed to fail without taking the readout down");
   assert.ok(
@@ -114,9 +114,9 @@ test("a broadcast list that is not a list is said once, like any failed join", a
   );
 });
 
-test("RESI_DEBUG dumps one encoder once per connection, from the poll", async () => {
+test("RESI_DEBUG dumps one encoder once per connection, from the poll", async (t) => {
   let up = true;
-  fakeResi(() => (up ? answer([ENCODER]) : answer({}, 503)));
+  fakeResi(t, () => (up ? answer([ENCODER]) : answer({}, 503)));
   const dumps = () => lines.filter((l) => l.includes("encoder payload shape")).length;
 
   await poll(1);

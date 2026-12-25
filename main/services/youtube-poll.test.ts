@@ -4,8 +4,9 @@
 // credentials, so nothing one test caches is reused by the next.
 
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
+import { afterEach, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type FakeNetwork, type FakeRequest } from "./fixtures/fake-network.js";
 import { youtubeService, type YouTubeConfig } from "./youtube-service.js";
 
 type Inner = {
@@ -35,26 +36,30 @@ function publicChannel(path: string): Response {
   return answer({ items: [{ id: "v1", snippet: { liveBroadcastContent: "none" } }] });
 }
 
-/** A fake Google. `api` answers every YouTube Data API call; returns every path asked for. */
-function fakeGoogle(api: (path: string, apiKey: string | null) => Response): string[] {
-  const paths: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    paths.push(url.pathname);
-    if (url.hostname === "oauth2.googleapis.com") return answer({ access_token: "a", expires_in: 3600 });
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    return api(url.pathname, headers["X-Goog-Api-Key"] ?? null);
-  }) as typeof fetch;
-  return paths;
+const EXCHANGE = "POST https://oauth2.googleapis.com/token";
+const DATA_API = "GET https://www.googleapis.com/youtube/v3";
+const CHANNELS = `${DATA_API}/channels`;
+
+/** A fake Google. `api` answers every YouTube Data API call. */
+function fakeGoogle(t: TestContext, api: (path: string, apiKey: string | null) => Response): FakeNetwork {
+  const data = (req: FakeRequest): Response => api(req.path, req.headers.get("X-Goog-Api-Key"));
+  return fakeNetwork(
+    {
+      [EXCHANGE]: () => answer({ access_token: "a", expires_in: 3600 }),
+      [CHANNELS]: data,
+      [`${DATA_API}/liveBroadcasts`]: data,
+      [`${DATA_API}/playlistItems`]: data,
+      [`${DATA_API}/videos`]: data,
+    },
+    t,
+  );
 }
 
-const realFetch = globalThis.fetch;
 const realScheduleIn = inner.scheduleIn;
 const { warn } = console;
 
 afterEach(() => {
   youtubeService.stop();
-  globalThis.fetch = realFetch;
   inner.scheduleIn = realScheduleIn;
   console.warn = warn;
 });
@@ -69,30 +74,30 @@ async function pollAgain(): Promise<void> {
   await settle();
 }
 
-const exchanges = (paths: string[]) => paths.filter((p) => p === "/token").length;
+const exchanges = (net: FakeNetwork) => net.sent(EXCHANGE).length;
 
-test("a 5xx keeps the access token: a retry does not exchange the refresh token again", async () => {
+test("a 5xx keeps the access token: a retry does not exchange the refresh token again", async (t) => {
   console.warn = () => {};
-  const paths = fakeGoogle(() => answer({}, 503));
+  const net = fakeGoogle(t, () => answer({}, 503));
   youtubeService.configure(oauth());
   await settle();
   await pollAgain();
-  assert.equal(exchanges(paths), 1, "a YouTube 503 dropped a good access token, so the retry exchanged again");
+  assert.equal(exchanges(net), 1, "a YouTube 503 dropped a good access token, so the retry exchanged again");
 });
 
-test("a 401 drops the access token: the next attempt exchanges again", async () => {
+test("a 401 drops the access token: the next attempt exchanges again", async (t) => {
   console.warn = () => {};
-  const paths = fakeGoogle(() => answer({ error: { code: 401, message: "Invalid Credentials" } }, 401));
+  const net = fakeGoogle(t, () => answer({ error: { code: 401, message: "Invalid Credentials" } }, 401));
   youtubeService.configure(oauth());
   await settle();
   await pollAgain();
-  assert.equal(exchanges(paths), 2, "an access token YouTube refused was sent again on the retry");
+  assert.equal(exchanges(net), 2, "an access token YouTube refused was sent again on the retry");
 });
 
-test("a Test click that hits the quota does not put the live poll on the quota wait", async () => {
+test("a Test click that hits the quota does not put the live poll on the quota wait", async (t) => {
   console.warn = () => {};
   let liveUp = true;
-  fakeGoogle((path, apiKey) => {
+  fakeGoogle(t, (path, apiKey) => {
     if (apiKey === "spent") return answer(QUOTA, 403);
     return liveUp ? publicChannel(path) : answer({}, 500);
   });
@@ -110,12 +115,12 @@ test("a Test click that hits the quota does not put the live poll on the quota w
   assert.ok(!waits.includes(QUOTA_BACKOFF_MS), "a live poll's 500 waited half an hour because a Test click had hit the quota");
 });
 
-test("a Test click does not clear the live poll's channel cache", async () => {
-  const paths = fakeGoogle((path) => publicChannel(path));
+test("a Test click does not clear the live poll's channel cache", async (t) => {
+  const net = fakeGoogle(t, (path) => publicChannel(path));
   youtubeService.configure(key("live"));
   await settle();
   await youtubeService.test(key("other"));
   await pollAgain();
-  const lookups = paths.filter((p) => p.endsWith("/channels")).length;
+  const lookups = net.sent(CHANNELS).length;
   assert.equal(lookups, 2, `the live poll looked its channel up again after a Test click (${lookups} lookups, want the poll's one and the Test's one)`);
 });
