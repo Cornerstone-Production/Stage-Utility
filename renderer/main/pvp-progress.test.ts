@@ -45,10 +45,20 @@ describe("computePvpProgress", () => {
   });
 
   test("it never runs before the start", () => {
-    const p = computePvpProgress(layer(), T, AT - 600_000);
+    const p = computePvpProgress(layer({ anchorElapsedSec: -5 }), T, AT + 1000);
     assert.ok(p);
     assert.equal(p.elapsedSec, 0);
     assert.equal(p.fraction, 0);
+  });
+
+  test("A FRAME NEVER ADDS TIME: one drawn with a tick's `now` from before its stamp holds at the anchor", () => {
+    // A frame is drawn with useServerNow's last tick, up to a second before the
+    // frame's sampledAt. A clip held 0.04 s from its end, re-anchored every
+    // poll, read 0:01 on each frame and 0:00 on each tick: 0.04 + 0.65.
+    const p = computePvpProgress(layer({ anchorElapsedSec: 179.96, durationSec: 180 }), T, AT - 650);
+    assert.ok(p);
+    assert.equal(p.elapsedSec, 179.96);
+    assert.equal(p.remainingSec, 180 - 179.96);
   });
 
   test("a paused clip does not advance", () => {
