@@ -30,16 +30,14 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const { SERVER_CLOCK_MIN_SPREAD_MS, serverClock, useServerClockSample, useServerNow } = await import("./server-clock.js");
 
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 beforeEach(() => {
   serverClock.reset();
@@ -57,10 +55,9 @@ function shownSkewMs(view: { getByTestId: (id: string) => HTMLElement }): number
 }
 
 describe("useServerClockSample", () => {
-  test("does not adopt the serverNow it was mounted with, however stale", (t) => {
+  test("does not adopt the serverNow it was mounted with, however stale", () => {
     const stale = new Date(Date.now() - 5 * 60 * 1000).toISOString();
     const view = render(<Probe serverNow={stale} />);
-    t.after(() => cleanup());
     assert.equal(
       serverClock.synced(),
       false,
@@ -72,7 +69,7 @@ describe("useServerClockSample", () => {
     );
   });
 
-  test("ONE serverNow arriving after mount is not enough to set the clock", async (t) => {
+  test("ONE serverNow arriving after mount is not enough to set the clock", async () => {
     // This is the guard the mount-value check does not give you, and the reason
     // it is not the protection it looks like: every real consumer mounts with
     // `undefined`, because useDashboardState starts `pcoLive` at null and fills
@@ -81,7 +78,6 @@ describe("useServerClockSample", () => {
     // is "a value that arrived after mount", which is exactly what a mount-value
     // guard is built to accept. Corroboration in ServerClock is what refuses it.
     const view = render(<Probe serverNow={null} />);
-    t.after(() => cleanup());
     const burst = new Date(Date.now() - 5 * 60_000).toISOString();
     act(() => {
       view.rerender(<Probe serverNow={burst} />);
@@ -97,9 +93,8 @@ describe("useServerClockSample", () => {
     );
   });
 
-  test("a second serverNow, a second later, is what sets it", async (t) => {
+  test("a second serverNow, a second later, is what sets it", async () => {
     const view = render(<Probe serverNow={null} />);
-    t.after(() => cleanup());
     act(() => {
       view.rerender(<Probe serverNow={new Date(Date.now() + 90_000).toISOString()} />);
     });
@@ -120,13 +115,12 @@ describe("useServerClockSample", () => {
     );
   });
 
-  test("a mount-time frame is still refused once a later render repeats it", (t) => {
+  test("a mount-time frame is still refused once a later render repeats it", () => {
     // React remounts effects under StrictMode, which is how the app mounts. A
     // "have I run before" flag flips on that second pass and would then take the
     // mount value; comparing the VALUE does not.
     const stale = new Date(Date.now() - 5 * 60 * 1000).toISOString();
     const view = render(<Probe serverNow={stale} />);
-    t.after(() => cleanup());
     act(() => {
       view.rerender(<Probe serverNow={null} />);
     });
@@ -136,9 +130,8 @@ describe("useServerClockSample", () => {
     assert.equal(serverClock.synced(), false, "the mount-time frame was taken on a later pass");
   });
 
-  test("an unparseable serverNow is refused rather than poisoning the clock", (t) => {
+  test("an unparseable serverNow is refused rather than poisoning the clock", () => {
     const view = render(<Probe serverNow={null} />);
-    t.after(() => cleanup());
     act(() => {
       view.rerender(<Probe serverNow="not a date" />);
     });
@@ -147,18 +140,16 @@ describe("useServerClockSample", () => {
 });
 
 describe("useServerNow", () => {
-  test("reads the host clock until the page's clock has a reading", (t) => {
+  test("reads the host clock until the page's clock has a reading", () => {
     const view = render(<Probe serverNow={null} />);
-    t.after(() => cleanup());
     assert.ok(
       Math.abs(shownSkewMs(view)) < 1000,
       `with nothing to correct against the only honest answer is the host clock; off by ${shownSkewMs(view)}ms`,
     );
   });
 
-  test("every surface reads the SAME clock, not one estimate each", async (t) => {
+  test("every surface reads the SAME clock, not one estimate each", async () => {
     const a = render(<Probe serverNow={null} />);
-    t.after(() => cleanup());
     act(() => {
       a.rerender(<Probe serverNow={new Date(Date.now() + 120_000).toISOString()} />);
     });

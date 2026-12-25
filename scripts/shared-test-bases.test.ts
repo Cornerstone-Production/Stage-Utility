@@ -12,8 +12,9 @@
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
-// …`), not one handed to a function or read back off an object, and it does not see a
-// replacement made in a helper that is not a *.test.ts.
+// …`), not one handed to a function or read back off an object, it takes a
+// provider given another name for one used by hand, and it does not see what is done in a
+// helper that is not a *.test.ts.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
 // `exceptions` is for a file the base can never serve, with the reason.
@@ -31,8 +32,8 @@ interface Base {
   name: string;
   /** What to use instead. */
   use: string;
-  /** Text every by-hand copy contains, so that a file without it is not parsed. */
-  word: string;
+  /** What every by-hand copy contains, so that a file without it is not parsed. */
+  word: string | RegExp;
   /** Does this file do the base's job by hand? */
   byHandIn: (file: string, text: string) => boolean;
   byHand: string[];
@@ -118,6 +119,33 @@ function writesRecord(file: string, text: string): boolean {
 /** Does the file call the helper `name`? */
 function callsHelper(name: string, file: string, text: string): boolean {
   return text.includes(name) && scanSource(file, (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name, text).length > 0;
+}
+
+const PROVIDERS = new Set(["ConfirmHost", "HistoryShownProvider", "QueryClientProvider", "Toaster", "TooltipProvider"]);
+
+/** The last part of a name: `X`, or the `X` of `a.b.X`. */
+const lastName = (e: ts.Node): string => (ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : "");
+
+/** Does the file make a QueryClient, or use one of the app's providers: as a tag, or
+ *  handed to createElement or a `wrapper`, or given another name? Importing one under its
+ *  own name is not using it, and nor is a type. */
+function wrapsByHand(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (ts.isNewExpression(node)) return lastName(node.expression) === "QueryClient";
+        if (!ts.isIdentifier(node)) return false;
+        const { parent } = node;
+        if (ts.isImportSpecifier(parent) || ts.isBindingElement(parent)) {
+          const typeOnly = ts.isImportSpecifier(parent) && (parent.isTypeOnly || parent.parent.parent.isTypeOnly);
+          return !typeOnly && parent.propertyName === node && (node.text === "QueryClient" || PROVIDERS.has(node.text));
+        }
+        return PROVIDERS.has(node.text) && !ts.isTypeQueryNode(parent);
+      },
+      text,
+    ).length > 0
+  );
 }
 
 const BASES: Base[] = [
@@ -477,6 +505,247 @@ const BASES: Base[] = [
       "scripts/verified-tree.test.ts",
     ],
     exceptions: {},
+  },
+  {
+    name: "the app's providers",
+    use: "appProviders in renderer/test-fixtures/app-providers.tsx",
+    word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
+    byHandIn: wrapsByHand,
+    byHand: [
+      "renderer/app/advanced-tab-routes.test.tsx",
+      "renderer/app/automation-tab-routes.test.tsx",
+      "renderer/app/bar-editor.test.tsx",
+      "renderer/app/console-null-object.test.tsx",
+      "renderer/app/console-route.test.tsx",
+      "renderer/app/console-sidebar-list.test.tsx",
+      "renderer/app/home/button-press-sheet.test.tsx",
+      "renderer/app/home/home-route-drag.test.tsx",
+      "renderer/app/home/home-route-press.test.tsx",
+      "renderer/app/home/home-route-saves.test.tsx",
+      "renderer/app/messages-route.test.tsx",
+      "renderer/app/mic-slots/board-dialogs.test.tsx",
+      "renderer/app/mic-slots/leave-guard.test.tsx",
+      "renderer/app/mic-slots/mic-slots-page.test.tsx",
+      "renderer/app/rail-host-names-count.test.tsx",
+      "renderer/app/rail-screens-count.test.tsx",
+      "renderer/app/screens/screen-device-output.test.tsx",
+      "renderer/app/screens/screens-found-banner.test.tsx",
+      "renderer/app/screens/screens-groups-path.test.tsx",
+      "renderer/app/screens/screens-output-wiring.test.tsx",
+      "renderer/app/screens/screens-panel-wiring.test.tsx",
+      "renderer/app/shared-history-readonly.test.ts",
+      "renderer/app/shell-update-notices.test.tsx",
+      "renderer/app/sidebar-rail.test.tsx",
+      "renderer/app/stage-state-reply-after-push.test.tsx",
+      "renderer/app/video-feeds/video-feeds-route.test.tsx",
+      "renderer/components/caption-colors-panel.test.tsx",
+      "renderer/components/companion-browser.test.tsx",
+      "renderer/components/connection-badge.test.tsx",
+      "renderer/components/editable-icon.test.tsx",
+      "renderer/components/history-calendar-keys.test.tsx",
+      "renderer/components/history-calendar-shade.test.tsx",
+      "renderer/components/integration-repeater-panels.test.tsx",
+      "renderer/components/integration-target-panels-drift.test.tsx",
+      "renderer/components/integration-target-panels.test.tsx",
+      "renderer/components/integrations-panel-saves.test.tsx",
+      "renderer/components/leave-guard.test.tsx",
+      "renderer/components/osc-targets-panel.test.tsx",
+      "renderer/components/target-name-fields.test.tsx",
+      "renderer/components/ui/color-field-in-dialog.test.tsx",
+      "renderer/components/ui/color-field-opacity-aria.test.tsx",
+      "renderer/components/ui/color-field-placement.test.tsx",
+      "renderer/components/ui/color-field-single.test.tsx",
+      "renderer/components/ui/split-view-pinned.test.tsx",
+      "renderer/components/ui/state-attribute-styling.test.tsx",
+      "renderer/components/ui/use-saved-colors.test.tsx",
+      "renderer/components/youtube-connect-row.test.tsx",
+      "renderer/editor/action-pane-page-leave.test.tsx",
+      "renderer/editor/button-inspector.test.tsx",
+      "renderer/editor/editor-canvas-contrast.test.tsx",
+      "renderer/editor/embedded-view-rows.test.tsx",
+      "renderer/editor/inspector-folded-rows.test.tsx",
+      "renderer/editor/inspector-gates-its-hooks.test.tsx",
+      "renderer/editor/inspector-live-label.test.tsx",
+      "renderer/editor/inspector-names.test.tsx",
+      "renderer/editor/inspector-reads.test.tsx",
+      "renderer/editor/layout-editor-button-save.test.tsx",
+      "renderer/editor/layout-editor-group-write-fails.test.tsx",
+      "renderer/editor/layout-editor-late-history.test.tsx",
+      "renderer/editor/layout-editor-names.test.tsx",
+      "renderer/editor/layout-editor-save-undo.test.tsx",
+      "renderer/editor/layout-editor-saved-groups.test.tsx",
+      "renderer/editor/layout-editor-shelf.test.tsx",
+      "renderer/editor/layout-editor-timer.test.tsx",
+      "renderer/editor/layout-editor-tree-edits.test.tsx",
+      "renderer/editor/lyrics-inspector.test.tsx",
+      "renderer/editor/pvp-now-inspector.test.tsx",
+      "renderer/editor/slots-grid-board.test.tsx",
+      "renderer/editor/streaming-inspector.test.tsx",
+      "renderer/editor/timer-inspector.test.tsx",
+      "renderer/editor/video-inspector.test.tsx",
+      "renderer/main/baptism-operator-armed.test.tsx",
+      "renderer/main/baptism-operator-sessions-load.test.tsx",
+      "renderer/main/baptism-operator-sessions-order.test.tsx",
+      "renderer/main/button-label.test.tsx",
+      "renderer/main/controls-send-only-when-live.test.tsx",
+      "renderer/main/display-clock.test.tsx",
+      "renderer/main/display-presence-wiring.test.tsx",
+      "renderer/main/embedded-view.test.tsx",
+      "renderer/main/expand-overlay.test.tsx",
+      "renderer/main/lyrics-live-data.test.tsx",
+      "renderer/main/people-graph-recorded-reads.test.tsx",
+      "renderer/main/plan-attachment-retry.test.tsx",
+      "renderer/main/quiet-states.test.ts",
+      "renderer/main/screen-embed.test.tsx",
+      "renderer/main/servicecue-all-columns.test.tsx",
+      "renderer/main/servicecue-back.test.tsx",
+      "renderer/main/servicecue-ground.test.tsx",
+      "renderer/main/servicecue-index-live.test.tsx",
+      "renderer/main/servicecue-index-reads.test.tsx",
+      "renderer/main/servicecue-index-view.test.tsx",
+      "renderer/main/servicecue-layout-links.test.tsx",
+      "renderer/main/servicecue-plan-nav-scroll.test.tsx",
+      "renderer/main/servicecue-plan-switcher.test.tsx",
+      "renderer/main/servicecue-plan-view-layout-url.test.tsx",
+      "renderer/main/servicecue-plan-view-reads.test.tsx",
+      "renderer/main/servicecue-text-size-control.test.tsx",
+      "renderer/main/servicecue-view-live-lists.test.tsx",
+      "renderer/main/servicecue-view-plan-switch.test.tsx",
+      "renderer/main/servicecue-view-reads.test.tsx",
+      "renderer/main/servicecue-view-text-size.test.tsx",
+      "renderer/main/servicecue-zone.test.tsx",
+      "renderer/main/stage-view-boundary.test.tsx",
+      "renderer/main/stage-view-paths.test.tsx",
+      "renderer/main/stage-view-presence.test.tsx",
+      "renderer/main/stage-view-preview-live.test.tsx",
+      "renderer/main/stage-view-script-text.test.tsx",
+      "renderer/main/stageplots-plan.test.tsx",
+      "renderer/main/stageplots-view.test.tsx",
+      "renderer/main/status-tile-size.test.tsx",
+      "renderer/main/timer-live-data.test.tsx",
+      "renderer/main/wall-clock-hour-cycle.test.tsx",
+      "renderer/main/wall-status-unknown.test.tsx",
+      "renderer/public/public-viewer.test.tsx",
+      "renderer/settings/panels/scores-favourites-load.test.tsx",
+      "renderer/settings/sections/advanced-backup-panels.test.tsx",
+      "renderer/settings/sections/advanced-lock-reads.test.tsx",
+      "renderer/settings/sections/advanced-public-link-tab.test.tsx",
+      "renderer/settings/sections/advanced-search-tab.test.tsx",
+      "renderer/settings/sections/advanced-section-writes.test.tsx",
+      "renderer/settings/sections/advanced-timezone.test.tsx",
+      "renderer/settings/sections/advanced-update-restart.test.tsx",
+      "renderer/settings/sections/automation-activity-log.test.tsx",
+      "renderer/settings/sections/automation-commands-tab.test.tsx",
+      "renderer/settings/sections/automation-multi-enum-field.test.tsx",
+      "renderer/settings/sections/automation-needs-setup-badge.test.tsx",
+      "renderer/settings/sections/automation-option-sources-stale.test.tsx",
+      "renderer/settings/sections/automation-osc-target-field.test.tsx",
+      "renderer/settings/sections/automation-owned-and-used.test.tsx",
+      "renderer/settings/sections/automation-pair-row.test.tsx",
+      "renderer/settings/sections/automation-propresenter-macro-field.test.tsx",
+      "renderer/settings/sections/automation-rows-characterisation.test.tsx",
+      "renderer/settings/sections/automation-rule-row.test.tsx",
+      "renderer/settings/sections/automation-run-button.test.tsx",
+      "renderer/settings/sections/automation-search.test.tsx",
+      "renderer/settings/sections/automation-service-guard.test.tsx",
+      "renderer/settings/sections/automation-settings-failure.test.tsx",
+      "renderer/settings/sections/automation-unread.test.tsx",
+      "renderer/settings/sections/automation-usage-reread.test.tsx",
+      "renderer/settings/sections/baptisms/header-copy-report.test.tsx",
+      "renderer/settings/sections/baptisms/header-live-e2e.test.tsx",
+      "renderer/settings/sections/baptisms/header.test.tsx",
+      "renderer/settings/sections/baptisms/past-sessions.test.tsx",
+      "renderer/settings/sections/baptisms/timer-card.test.tsx",
+      "renderer/settings/sections/baptisms/toggle-failure-toast.test.tsx",
+      "renderer/settings/sections/branding-colour-page-leave.test.tsx",
+      "renderer/settings/sections/branding-section.test.tsx",
+      "renderer/settings/sections/checklist-sources.test.tsx",
+      "renderer/settings/sections/command-wording.test.tsx",
+      "renderer/settings/sections/companion-cue-access.test.tsx",
+      "renderer/settings/sections/companion-import.test.tsx",
+      "renderer/settings/sections/companion-press-fields.test.tsx",
+      "renderer/settings/sections/companion-token-guards.test.tsx",
+      "renderer/settings/sections/companion-unread.test.tsx",
+      "renderer/settings/sections/config-snapshot-download.test.tsx",
+      "renderer/settings/sections/config-snapshot-restore-id.test.tsx",
+      "renderer/settings/sections/cue-access-download.test.tsx",
+      "renderer/settings/sections/cue-app-state.test.tsx",
+      "renderer/settings/sections/cue-former-names.test.tsx",
+      "renderer/settings/sections/cue-pair-state.test.tsx",
+      "renderer/settings/sections/data-archive-panel.test.tsx",
+      "renderer/settings/sections/export-plan-dialog.test.tsx",
+      "renderer/settings/sections/history-arriving.test.tsx",
+      "renderer/settings/sections/history-delete-navigation.test.tsx",
+      "renderer/settings/sections/history-detail-reads.test.tsx",
+      "renderer/settings/sections/history-edit-guards.test.tsx",
+      "renderer/settings/sections/history-edit-times-zone.test.tsx",
+      "renderer/settings/sections/history-item-time-edits.test.tsx",
+      "renderer/settings/sections/history-list-live-pushes.test.tsx",
+      "renderer/settings/sections/history-list-push-races.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-merge-not-applied.test.tsx",
+      "renderer/settings/sections/history-merge-stopped-notice.test.tsx",
+      "renderer/settings/sections/history-milestones-reads.test.tsx",
+      "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
+      "renderer/settings/sections/history-refusal-reasons.test.tsx",
+      "renderer/settings/sections/history-refusals-shown.test.tsx",
+      "renderer/settings/sections/history-row-spl-reads.test.tsx",
+      "renderer/settings/sections/history-service-header.test.tsx",
+      "renderer/settings/sections/history-service-page.test.tsx",
+      "renderer/settings/sections/history-service-url.test.tsx",
+      "renderer/settings/sections/history-shown.test.tsx",
+      "renderer/settings/sections/history-sound-plot-page.test.tsx",
+      "renderer/settings/sections/history-trends-metric.test.tsx",
+      "renderer/settings/sections/history-trends/trends-card.test.tsx",
+      "renderer/settings/sections/history-trends/trends-touch-menu.test.tsx",
+      "renderer/settings/sections/host-names-card.test.tsx",
+      "renderer/settings/sections/icon-key.test.tsx",
+      "renderer/settings/sections/messages-section.test.tsx",
+      "renderer/settings/sections/new-cue-dialog.test.tsx",
+      "renderer/settings/sections/new-server-id-button.test.tsx",
+      "renderer/settings/sections/new-view-dialog.test.tsx",
+      "renderer/settings/sections/output-card-menu.test.tsx",
+      "renderer/settings/sections/output-groups-chips.test.tsx",
+      "renderer/settings/sections/outputs-section.test.tsx",
+      "renderer/settings/sections/patch-import.test.tsx",
+      "renderer/settings/sections/patch-section.test.tsx",
+      "renderer/settings/sections/plan-section-export.test.tsx",
+      "renderer/settings/sections/plan-section-toggles.test.tsx",
+      "renderer/settings/sections/plan-switcher.test.tsx",
+      "renderer/settings/sections/position-picker.test.tsx",
+      "renderer/settings/sections/rule-conversion-editor.test.tsx",
+      "renderer/settings/sections/rule-editor-dialog.test.tsx",
+      "renderer/settings/sections/rule-editor-forced-off.test.tsx",
+      "renderer/settings/sections/rule-rename-repoints.test.tsx",
+      "renderer/settings/sections/screen-confirms-duplicate.test.tsx",
+      "renderer/settings/sections/screen-settings-panel.test.tsx",
+      "renderer/settings/sections/server-id-field.test.tsx",
+      "renderer/settings/sections/servicecue-deploy-section.test.tsx",
+      "renderer/settings/sections/servicecue-landing-types.test.tsx",
+      "renderer/settings/sections/servicecue-layout-names.test.tsx",
+      "renderer/settings/sections/servicecue-layout-saves.test.tsx",
+      "renderer/settings/sections/servicecue-layouts-page.test.tsx",
+      "renderer/settings/sections/servicecue-public-link.test.tsx",
+      "renderer/settings/sections/servicecue-review-page.test.tsx",
+      "renderer/settings/sections/servicecue-section-preview.test.tsx",
+      "renderer/settings/sections/servicecue-section-reads.test.tsx",
+      "renderer/settings/sections/slots-preview-target.test.tsx",
+      "renderer/settings/sections/stageplots-backgrounds-card.test.tsx",
+      "renderer/settings/sections/stageplots-edit.test.tsx",
+      "renderer/settings/sections/stageplots-publish-card.test.tsx",
+      "renderer/settings/sections/update-lock-affordance.test.tsx",
+      "renderer/settings/sections/video-relay-ports.test.tsx",
+      "renderer/settings/sections/view-detail-columns.test.tsx",
+      "renderer/settings/sections/view-detail-writes.test.tsx",
+      "renderer/settings/sections/whats-new.test.tsx",
+    ],
+    exceptions: {
+      "renderer/components/ui/confirm-dialog.test.tsx": "the test of ConfirmHost itself",
+      "renderer/components/ui/toast.test.tsx": "the test of the Toaster itself",
+      "renderer/components/ui/tooltip.test.tsx": "about TooltipProvider itself, and what a Tooltip does without it",
+      "renderer/lib/optimistic.test.ts": "about writes to a QueryClient, with no page and no DOM",
+      "renderer/main/use-stage-state.test.tsx": "about handing the stage state from one client to another",
+    },
   },
   {
     name: "the console record",
@@ -899,7 +1168,7 @@ describe("a test starts from the shared bases", () => {
 
   for (const base of BASES) {
     it(`${base.name}: no new copy by hand, and no line left for one that has gone`, () => {
-      const found = files.filter(({ file, text }) => text.includes(base.word) && base.byHandIn(file, text)).map((f) => f.file);
+      const found = files.filter(({ file, text }) => new RegExp(base.word).test(text) && base.byHandIn(file, text)).map((f) => f.file);
       assert.deepEqual(problems(base, found), []);
     });
 
@@ -993,6 +1262,37 @@ describe("replacing fetch by hand", () => {
     'fakeNetwork({ "GET /api/state": {} });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("wrapping a page by hand", () => {
+  const wraps = (text: string) => wrapsByHand("x.test.tsx", text);
+
+  for (const text of [
+    "const client = new QueryClient();",
+    "const client = new rq.QueryClient({ defaultOptions: {} });",
+    "render(<QueryClientProvider client={c}><Page /></QueryClientProvider>);",
+    "render(<ui.TooltipProvider><Page /></ui.TooltipProvider>);",
+    "React.createElement(TooltipProvider, null, React.createElement(Page));",
+    "renderHook(useX, { wrapper: TooltipProvider });",
+    "render(<><Page /><Toaster /></>);",
+    'import { QueryClient as QC } from "@tanstack/react-query";',
+    'const { QueryClientProvider: QCP } = await import("@tanstack/react-query");',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(wraps(text)));
+  }
+
+  for (const text of [
+    "// new QueryClient(); <TooltipProvider />",
+    "const doc = '<QueryClientProvider client={new QueryClient()} />';",
+    'const { QueryClient, TooltipProvider } = await import("./x.js");',
+    'import { QueryClientProvider } from "@tanstack/react-query";',
+    "let client: QueryClient; let p: typeof TooltipProvider;",
+    'import type { QueryClient as Client } from "@tanstack/react-query";',
+    "const { client, render } = await appProviders(); client().clear(); render(<Page />);",
+    "render(<RouterContextProvider router={router}><Page /></RouterContextProvider>);",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!wraps(text)));
   }
 });
 
