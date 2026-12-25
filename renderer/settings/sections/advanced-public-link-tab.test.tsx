@@ -11,29 +11,28 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: see servicecue-public-link.test.tsx.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
-import { serviceCueServer } from "../../test-fixtures/servicecue-server.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
+import { serviceCueSettingsServer } from "../../test-fixtures/servicecue-server.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok } from "../../test-fixtures/fetch-log.js";
 import type { ServiceCueLayout } from "../../../main/types/pco.js";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent } = await appProviders();
 const React = await import("react");
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { ADVANCED_TABS } = await import("./advanced-settings.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(async () => {
   await settle();
-  cleanup();
   await resetClientCaches();
 });
 
@@ -47,20 +46,21 @@ const LAYOUTS: ServiceCueLayout[] = [
 const TYPES = [{ id: "sun", name: "Sunday Morning" }, { id: "wed", name: "Wednesday Night" }];
 const ORIGIN = "https://servicecue.example-account.example";
 
-/** The server's publish settings, which a write changes as the real route does. */
-function publishServer(refuse: readonly string[] = []) {
+/** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail. */
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = []) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
-  const s = serviceCueServer({
-    layouts: LAYOUTS,
-    shown: ["sun"],
-    types: TYPES,
-    override: (url, init) => {
-      if (url === "/api/servicecue/publish/test") return ok({ ok: true, message: "Reached the page." });
-      if (refuse.includes(url)) return { ok: false, status: 500, json: async () => ({ error: "boom" }), text: async () => "boom" };
-      if (!url.startsWith("/api/servicecue/publish")) return undefined;
-      if (init?.method === "POST") {
-        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+  const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ["sun"], types: TYPES });
+  fakeNetwork(
+    {
+      ...server.routes,
+      // What the Advanced page reads beside the card it shows.
+      ...idleReads("GET /api/update/status", "GET /api/security/host-names"),
+      ...Object.fromEntries(refuse.map((read) => [`GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
+      "POST /api/servicecue/publish/test": { ok: true, message: "Reached the page." },
+      "GET /api/servicecue/publish": () => dto,
+      "POST /api/servicecue/publish": (req) => {
+        const body = req.body as Record<string, unknown>;
         saves.push(body);
         dto = {
           ...dto,
@@ -69,32 +69,23 @@ function publishServer(refuse: readonly string[] = []) {
           enabled: typeof body.enabled === "boolean" ? body.enabled : dto.enabled,
         };
         dto.status = { ...dto.status, enabled: dto.enabled, state: dto.enabled ? "publishing" : "off" };
-        return ok(dto);
-      }
-      return ok(dto);
+        return dto;
+      },
     },
-  });
-  return { saves, restore: s.restore };
+    t,
+  );
+  return { saves };
 }
 
 function mount(tab: string, onTabChange?: (t: string) => void) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab,
-          onTabChange,
-          stageState: { pcoConfigured: true } as never,
-          updateStatus: null,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-      ),
-    ),
+    React.createElement(AdvancedSection, {
+      tab,
+      onTabChange,
+      stageState: { pcoConfigured: true } as never,
+      updateStatus: null,
+      handlers: {} as unknown as SectionHandlers,
+    }),
   );
 }
 
@@ -105,55 +96,43 @@ test("the tab is after Network, at /settings/advanced/public-link", () => {
   assert.equal(ids[ids.indexOf("network") + 1], "public-link");
 });
 
-test("the Public link tab draws the card alone, and its switch publishes", async () => {
-  const s = publishServer();
-  try {
-    mount("public-link");
-    await waitFor(() => assert.ok(sw()));
-    assert.equal(screen.getByRole("tab", { selected: true }).textContent?.trim(), "Public link");
-    assert.equal(sw().disabled, true, "the switch waits for an address and a token");
-    fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
-    fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
-    assert.equal(sw().disabled, false);
-    fireEvent.click(sw());
-    await waitFor(() => assert.equal(sw().getAttribute("aria-checked"), "true"));
-    assert.equal(s.saves.some((b) => b.enabled === true && b.url === ORIGIN), true, "the switch never wrote");
-  } finally {
-    s.restore();
-  }
+test("the Public link tab draws the card alone, and its switch publishes", async (t) => {
+  const s = publishServer(t);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  assert.equal(screen.getByRole("tab", { selected: true }).textContent?.trim(), "Public link");
+  assert.equal(sw().disabled, true, "the switch waits for an address and a token");
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  assert.equal(sw().disabled, false);
+  fireEvent.click(sw());
+  await waitFor(() => assert.equal(sw().getAttribute("aria-checked"), "true"));
+  assert.equal(s.saves.some((b) => b.enabled === true && b.url === ORIGIN), true, "the switch never wrote");
 });
 
-test("what the public sees names the landing page's types and the layouts, read by the tab itself", async () => {
-  const s = publishServer();
-  try {
-    mount("public-link");
-    await waitFor(() => assert.ok(sw()));
-    fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
-    fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
-    fireEvent.click(sw());
-    const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
-    await waitFor(() => assert.ok(region().includes("Sunday Morning · follows Landing page"), region()));
-    assert.ok(region().includes("Audio, Lighting, All columns · every ServiceCue layout"), region());
-  } finally {
-    s.restore();
-  }
+test("what the public sees names the landing page's types and the layouts, read by the tab itself", async (t) => {
+  publishServer(t);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
+  await waitFor(() => assert.ok(region().includes("Sunday Morning · follows Landing page"), region()));
+  assert.ok(region().includes("Audio, Lighting, All columns · every ServiceCue layout"), region());
 });
 
-test("Search finds the Public link card", async () => {
-  const s = publishServer();
-  try {
-    mount("search");
-    await waitFor(() => screen.getByRole("searchbox"));
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "cloudflare" } });
-    await waitFor(() => assert.ok(sw()));
-  } finally {
-    s.restore();
-  }
+test("Search finds the Public link card", async (t) => {
+  publishServer(t);
+  mount("search");
+  await waitFor(() => screen.getByRole("searchbox"));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "cloudflare" } });
+  await waitFor(() => assert.ok(sw()));
 });
 
 /** Turns the card on against a server that refuses `refuse`, and says what "what the public sees" holds. */
-async function publishingWithout(refuse: string[]): Promise<{ summary: string; restore: () => void }> {
-  const s = publishServer(refuse);
+async function publishingWithout(t: TestContext, refuse: ("layouts" | "config")[]): Promise<string> {
+  publishServer(t, refuse);
   mount("public-link");
   await waitFor(() => assert.ok(sw()));
   fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
@@ -161,28 +140,20 @@ async function publishingWithout(refuse: string[]): Promise<{ summary: string; r
   fireEvent.click(sw());
   const region = () => screen.getByRole("region", { name: "Public link" }).textContent ?? "";
   await waitFor(() => assert.ok(region().includes("What the public sees"), region()));
-  return { summary: region(), restore: s.restore };
+  return region();
 }
 
-test("a layouts read that fails says so, and the layouts line is not drawn as if there were none", async () => {
-  const r = await publishingWithout(["/api/servicecue/layouts"]);
-  try {
-    assert.ok(r.summary.includes("Couldn't load the layouts, so this list is incomplete."), r.summary);
-    assert.equal(r.summary.includes("every ServiceCue layout"), false, "the layouts line was drawn from a failed read");
-    assert.ok(r.summary.includes("Sunday Morning"), "the service types line went with it");
-  } finally {
-    r.restore();
-  }
+test("a layouts read that fails says so, and the layouts line is not drawn as if there were none", async (t) => {
+  const summary = await publishingWithout(t, ["layouts"]);
+  assert.ok(summary.includes("Couldn't load the layouts, so this list is incomplete."), summary);
+  assert.equal(summary.includes("every ServiceCue layout"), false, "the layouts line was drawn from a failed read");
+  assert.ok(summary.includes("Sunday Morning"), "the service types line went with it");
 });
 
-test("a service types read that fails says so, and the types line is not drawn as if there were none", async () => {
-  const r = await publishingWithout(["/api/servicecue/config"]);
-  try {
-    assert.ok(r.summary.includes("Couldn't load the service types, so this list is incomplete."), r.summary);
-    assert.equal(r.summary.includes("No service types yet"), false, "the types line was drawn from a failed read");
-    assert.equal(r.summary.includes("follows Landing page"), false);
-    assert.ok(r.summary.includes("every ServiceCue layout"), "the layouts line went with it");
-  } finally {
-    r.restore();
-  }
+test("a service types read that fails says so, and the types line is not drawn as if there were none", async (t) => {
+  const summary = await publishingWithout(t, ["config"]);
+  assert.ok(summary.includes("Couldn't load the service types, so this list is incomplete."), summary);
+  assert.equal(summary.includes("No service types yet"), false, "the types line was drawn from a failed read");
+  assert.equal(summary.includes("follows Landing page"), false);
+  assert.ok(summary.includes("every ServiceCue layout"), "the layouts line went with it");
 });
