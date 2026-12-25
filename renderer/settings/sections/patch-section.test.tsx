@@ -89,6 +89,23 @@ test("a failed patch read says so and offers no editable empty patch", async () 
   }
 });
 
+test("a patch the server could not read (503) is the same failure, with no Save to offer", async () => {
+  const f = stubFetchWithLog((url) => {
+    if (url.endsWith("/api/patch")) return reply(503, { error: "patch.json could not be read (EACCES)" });
+    if (url.includes("/api/state")) return ok({ ...PLAN, allowedServiceTypeIds: [], pcoConfigured: true });
+    return ok({});
+  });
+  try {
+    await mount();
+    await eventually(() => assert.match(alerts(), /Couldn't load the patch/i));
+    assert.equal(screen.queryAllByRole("tab").length, 0, "must not draw the blank default sheet");
+    assert.equal(screen.queryByRole("button", { name: /^save/i }), null);
+    await eventually(() => assert.ok(f.logs.some((l) => l.tag === "patch" && /EACCES/.test(l.message)), JSON.stringify(f.logs)));
+  } finally {
+    f.restore();
+  }
+});
+
 test("a failed stage-state read says the plan could not load, not that there is none", async () => {
   const f = stubFetch("state");
   try {

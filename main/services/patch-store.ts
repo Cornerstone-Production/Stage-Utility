@@ -185,15 +185,23 @@ class PatchStore {
   }
 
   /**
-   * load(), for a reader that must not take the seed sheets for the patch (a stage plot link
-   * would read "device removed" for every device): throws a StoreReadError (503) while
-   * patch.json cannot be read, and while a damaged one has been set aside and nothing has
-   * been saved over it since.
+   * load(), for a reader that must not take the seed sheets for the patch: throws a StoreReadError (503)
+   * while patch.json cannot be read. A damaged file set aside and nothing saved since still answers the
+   * seeds here, so the editor can open and save over it; loadStrict() refuses that too.
+   */
+  async loadReadable(): Promise<PatchFile> {
+    return this.read(await this.store.loadStrict());
+  }
+
+  /**
+   * loadReadable(), for a reader that must not take the seed sheets either when a damaged file has
+   * been set aside and nothing has been saved over it since (a stage plot link would read "device
+   * removed" for every device).
    */
   async loadStrict(): Promise<PatchFile> {
-    const raw = await this.store.loadStrict();
+    const file = await this.loadReadable();
     if (this.store.servingDefaultsForCorrupt) throw new StoreReadError("patch.json", null, "was damaged and set aside, and nothing has been saved since");
-    return this.read(raw);
+    return file;
   }
 
   /** The newer of `read` and the last file this process saved: a read made before a save is overtaken by it. On a tie

@@ -41,6 +41,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CopyIcon, DownloadIcon, KeyIcon, RefreshCwIcon, SearchIcon, Trash2Icon } from "lucide-react";
 
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
 import { invoke } from "../../lib/api";
 import { serverClock } from "../../lib/server-clock";
 import {
@@ -386,6 +387,13 @@ export function CompanionPressFields({
   );
 }
 
+/** Why there is no list to draw, or null. A list already read stays up when a later read
+ *  fails: these dialogs read again each time they open, over what the operator ticked. */
+function notReadBecause(data: { ok: boolean; reason?: string } | undefined, error: unknown): string | null {
+  if (data) return data.ok ? null : (data.reason ?? "it did not answer");
+  return error ? errorMessage(error) : null;
+}
+
 function ButtonPickerDialog({
   open,
   onOpenChange,
@@ -397,7 +405,8 @@ function ButtonPickerDialog({
 }) {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
-  const { data, isFetching } = useQuery({ ...companionButtonsQuery, enabled: open });
+  const { data, error, isFetching } = useQuery({ ...companionButtonsQuery, enabled: open });
+  const unreadReason = notReadBecause(data, error);
 
   const groups = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -442,11 +451,12 @@ function ButtonPickerDialog({
           </Button>
         </div>
 
-        {data && !data.ok ? (
+        {unreadReason !== null ? (
           // A picker that showed an empty list here would look identical to a
-          // Companion with no buttons on it.
+          // Companion with no buttons on it. A read that threw is the same as one that
+          // answered not-ok; Refresh above asks again.
           <p className="text-caption1 text-fg-muted">
-            Could not read Companion&rsquo;s configuration: {data.reason}. Set the host under
+            Could not read Companion&rsquo;s configuration: {unreadReason}. Set the host under
             Integrations &rarr; Bitfocus Companion, or type the page, row and column below.
           </p>
         ) : (
@@ -619,7 +629,7 @@ function PickByPage({
   const buttonsQ = useQuery(companionButtonsQuery);
   const pages = useMemo(() => listedPages(buttonsQ.data?.pages), [buttonsQ.data]);
   const page = chosenPage ?? pages[0]?.page ?? null;
-  const reason = buttonsQ.isError ? errorMessage(buttonsQ.error) : buttonsQ.data && !buttonsQ.data.ok ? (buttonsQ.data.reason ?? "it did not answer") : null;
+  const reason = notReadBecause(buttonsQ.data, buttonsQ.error);
   return (
     <div className="flex flex-col gap-2" data-import-by-page="">
       {reason !== null ? (
@@ -796,7 +806,7 @@ export function ImportPairsDialog({
   onOpenChange: (v: boolean) => void;
   onImported: () => void;
 }) {
-  const { data, isFetching } = useQuery({
+  const { data, error: readError, isFetching } = useQuery({
     queryKey: ["companion:pairs"],
     queryFn: () => invoke<PairsReply>("companion:pairs"),
     enabled: open,
@@ -828,6 +838,7 @@ export function ImportPairsDialog({
   const [view, setView] = useState<"page" | "list">("page");
   const [byPage, setByPage] = useState<number | null>(null);
 
+  const unreadReason = notReadBecause(data, readError);
   const pairs = data?.pairs ?? [];
   const singles = data?.buttons ?? [];
   // Empty on a Companion with no custom variables, which is not an error — the
@@ -1054,8 +1065,9 @@ export function ImportPairsDialog({
           are ticked for you; nothing else is.
         </p>
 
-        {data && !data.ok ? (
-          <p className="text-caption1 text-fg-muted">Could not read Companion&rsquo;s configuration: {data.reason}</p>
+        {unreadReason !== null ? (
+          // A read that threw is the same as one that answered not-ok. Closing and opening the dialog asks again.
+          <p className="text-caption1 text-fg-muted">Could not read Companion&rsquo;s configuration: {unreadReason}</p>
         ) : (
           // The dialog's own scroller, NOT the page's: this list scrolls inside
           // the dialog, so the field below sticks to the top of THIS element.
@@ -1218,10 +1230,13 @@ export function ImportPairsDialog({
 
 export function CueAccessCard() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, error, isFetching, refetch } = useQuery({
     queryKey: ["cues:tokens"],
     queryFn: () => invoke<{ tokens: TokenSummary[] }>("cues:tokens"),
   });
+  useLogLoadFailure("companion", "the access tokens", error);
+  // Not read is not "0 tokens": a failed read says so, with its reason and a Retry.
+  const tokensUnread = listLoadState({ loading: isFetching, error, hasRows: !!data, onRetry: () => void refetch(), noun: "the access tokens" });
   const [label, setLabel] = useState("");
   const [minted, setMinted] = useState<string | null>(null);
   // A double click would mint twice and the second secret would replace the
@@ -1271,7 +1286,7 @@ export function CueAccessCard() {
       <section className={SETTINGS_CARD} data-access-card="tokens">
         <div className="flex items-baseline gap-2">
           <h2 className="text-footnote font-semibold text-fg">Calling commands</h2>
-          <span className="text-caption1 text-fg-muted">{plural(tokens.length, "token")}</span>
+          {data && <span className="text-caption1 text-fg-muted">{plural(tokens.length, "token")}</span>}
         </div>
         <p className="text-caption1 text-fg-muted">
           Anything outside this app that calls a command is reachable only with a token. Mint one per caller — one for
@@ -1322,6 +1337,8 @@ export function CueAccessCard() {
             </div>
           </div>
         )}
+
+        {tokensUnread}
 
         {tokens.length > 0 && (
           <div className="rounded-md border border-line">

@@ -63,7 +63,7 @@ async function sigterm(t: TestContext, env: Record<string, string>, signal: Node
   child.kill(signal);
   for (const [next, ms] of then) setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill(next), ms);
   // Well past the way out's bound, it is taken as hung, as a supervisor would.
-  const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000))]);
+  const code = await Promise.race([exited, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 30_000).unref())]);
   assert.notEqual(code, "hung", `still running 30 s after ${signal}:\n${out}`);
   const ms = Date.now() - sent;
   const keptFile = path.join(data, "archive-exit-rows.jsonl");

@@ -4,8 +4,9 @@ import { CableIcon, ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AppLink } from "../app/app-link";
 import { invoke } from "../lib/api";
+import { Button, ErrorNote } from "../components/ui";
 import { useStageState } from "./use-stage-state";
-import { useStatusChannel } from "./use-status-channel";
+import { usePatchFile } from "./use-patch-file";
 import { resolvePatch, endpointKey } from "../lib/patch-resolve";
 import { useElementTier } from "../lib/use-element-width";
 import { chainNodes, collectChanges, noRowsMessage, rackSections, sourceColor, withOwnerHeadings } from "../lib/patch-view-model";
@@ -90,15 +91,11 @@ export function PatchView() {
   const [q, setQ] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  // Read once, then live on "patch:updated". The ordering between the two is
-  // useStatusChannel's job — see the note there: the read used to be dispatched
-  // first and could land after a push, putting the pre-edit sheet back on a wall
-  // display until somebody saved the patch again. clearOnReadFailure keeps the
-  // old behaviour of showing nothing when the read fails.
+  // Read once, then live on "patch:updated", and read again by itself after a failure
+  // (usePatchFile). A read that fails is not an empty patch: it is said below with its
+  // reason and a Retry, until a read or a push brings the patch.
   const readPatch = useCallback(() => invoke<PatchFile>("patch:get"), []);
-  const { value: file } = useStatusChannel<PatchFile>(readPatch, "patch:updated", true, {
-    clearOnReadFailure: true,
-  });
+  const { file, known, failed, reason, retry } = usePatchFile(readPatch, "patch", "the patch");
   useEffect(() => {
     document.title = `${state?.appName ?? "Stage Utility"} — Patch`;
   }, [state?.appName]);
@@ -192,7 +189,16 @@ export function PatchView() {
     {/* Sheet tabs (only when more than one sheet has a patch) */}
     <SheetTabs sheets={sheets} activeId={sheet?.id} onPick={setSheetId} className="mt-4" />
 
-    {!hasPatch ? (
+    {!file && !known ? (
+      <p className="mt-6 rounded-xl border border-line bg-surface px-4 py-10 text-center text-footnote text-fg-subtle">Loading…</p>
+    ) : !file && failed ? (
+      <div className="mt-6 flex flex-col items-start gap-2">
+        <ErrorNote>Couldn&apos;t load the patch: {reason}.</ErrorNote>
+        <Button variant="filled" size="small" onClick={retry}>
+          Retry
+        </Button>
+      </div>
+    ) : !hasPatch ? (
       <div className="mt-6 rounded-xl border border-line bg-surface px-4 py-10 text-center text-footnote text-fg-subtle">
         No patch has been set up yet.
       </div>
