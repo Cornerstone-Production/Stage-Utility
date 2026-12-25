@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test, after } from "node:test";
+import { fakeNetwork } from "../fixtures/fake-network.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // A scratch data directory, set before the module graph loads, so the managers
@@ -7,28 +8,20 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("streaming-");
 
 // Nothing here may reach Resi or Google. Both services poll the moment they are
-// configured, so the stub goes in before the import that starts them.
-const realFetch = globalThis.fetch;
-/** Every request the services attempt, so a test can assert what went on the
- *  wire rather than only what the code meant to send. */
-const sent: { url: string; body: string; headers: Record<string, string> }[] = [];
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  sent.push({
-    url: typeof input === "string" ? input : String((input as Request)?.url ?? input),
-    body: typeof init?.body === "string" ? init.body : "",
-    // Headers too: the YouTube key moved out of the query string into
-    // X-Goog-Api-Key, and the guard below has to follow it there rather than
-    // stop asserting that the real key is what gets sent.
-    headers: Object.fromEntries(
-      Object.entries((init?.headers as Record<string, string> | undefined) ?? {}),
-    ),
-  });
-  // Enough of a reply for the Resi and YouTube happy paths to walk to the end.
-  return new Response(
-    JSON.stringify({ access_token: "t", expires_in: 3600, customerId: "c", items: [] }),
-    { status: 200, headers: { "content-type": "application/json" } },
-  );
-}) as typeof fetch;
+// configured, so the fake network goes in before the import that starts them. Its table
+// is every request the two services make on the way to the end of a happy path. The
+// handle below is an invented one, so Google has no channel for it: the empty list.
+const RESI_TOKEN = "POST https://central.resi.io/api/v3/auth/token";
+const CHANNELS = "GET https://www.googleapis.com/youtube/v3/channels?forHandle&part";
+const net = fakeNetwork({
+  [RESI_TOKEN]: () => ({ access_token: "t", expires_in: 3600 }),
+  "GET https://central.resi.io/api_v2.svc/users/me": () => ({ customerId: "c" }),
+  "GET https://central.resi.io/api/v3/customers/c/encoders/status?wide": () => [],
+  "GET https://central.resi.io/api/v3/customers/c/events": () => [],
+  [CHANNELS]: () => ({ items: [] }),
+  "POST https://oauth2.googleapis.com/token": () => ({ access_token: "t", expires_in: 3600 }),
+  "GET https://www.googleapis.com/youtube/v3/liveBroadcasts?broadcastStatus&maxResults&part": () => ({ items: [] }),
+});
 
 const { integrationRoutes } = await import("./integration-routes.js");
 const { callRoute } = await import("./route-harness.js");
@@ -51,7 +44,6 @@ const states = (integrationManager as unknown as {
 after(() => {
   resiService.stop();
   youtubeService.stop();
-  globalThis.fetch = realFetch;
 });
 
 /**
@@ -140,13 +132,14 @@ test("Resi is sent the real password, not the mask", async () => {
     method: "POST",
     body: { config: { username: "someone@example.org", password: "s3cret-resi" } },
   });
-  sent.length = 0;
+  net.requests.length = 0;
   await callRoute(integrationRoutes, "/api/integrations/resi/test", { method: "POST", body: {} });
 
-  const auth = sent.find((r) => r.url.includes("/auth/token"));
+  const auth = net.sent(RESI_TOKEN)[0];
   assert.ok(auth, "Resi was never asked for a token");
-  assert.ok(auth.body.includes("s3cret-resi"), `the real password never reached Resi: ${auth.body}`);
-  assert.ok(!auth.body.includes(MASK), "the masked placeholder was sent as the password");
+  const body = String(auth.init?.body);
+  assert.ok(body.includes("s3cret-resi"), `the real password never reached Resi: ${body}`);
+  assert.ok(!body.includes(MASK), "the masked placeholder was sent as the password");
 });
 
 test("YouTube is sent the real API key, not the mask", async () => {
@@ -155,17 +148,17 @@ test("YouTube is sent the real API key, not the mask", async () => {
     method: "POST",
     body: { config: { mode: "key", apiKey: "s3cret-key", channel: "@example" } },
   });
-  sent.length = 0;
+  net.requests.length = 0;
   await callRoute(integrationRoutes, "/api/integrations/youtube/test", { method: "POST", body: {} });
 
-  const call = sent.find((r) => r.url.includes("/channels?"));
+  const call = net.sent(CHANNELS)[0];
   assert.ok(call, "YouTube was never asked to resolve the channel");
 
   // In the HEADER now, not the query string. A key in a URL is written to proxy
   // logs and any intermediary that records paths; the assertion that matters --
   // that the REAL key is sent and never the mask -- is unchanged.
-  const key = call.headers["X-Goog-Api-Key"];
-  assert.equal(key, "s3cret-key", `the real key never reached YouTube: ${JSON.stringify(call.headers)}`);
+  const key = call.headers.get("X-Goog-Api-Key");
+  assert.equal(key, "s3cret-key", `the real key never reached YouTube: ${JSON.stringify(Object.fromEntries(call.headers))}`);
   assert.notEqual(key, MASK, "the masked placeholder was sent as the key");
 
   // And it must not have leaked back into the URL on the way.

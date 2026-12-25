@@ -22,6 +22,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-sensource-cadence-", { home: true });
@@ -106,47 +107,46 @@ describe("the trend buffer keeps its span when the poll speeds up", () => {
 });
 
 describe("parallel poll requests share one token exchange", () => {
-  it("exchanges once when two requests race an expired token", async () => {
+  it("exchanges once when two requests race an expired token", async (t) => {
     type Session = { cfg: unknown; token: string | null; tokenExpiresAt: number; authInFlight: Promise<string> | null };
     const svc = sensourceService as unknown as { authHeader: (s: Session) => Promise<string> };
 
-    const prevFetch = globalThis.fetch;
-    let exchanges = 0;
-    // Slow enough that a second caller genuinely overlaps the first.
-    globalThis.fetch = (async () => {
-      exchanges++;
-      await new Promise((r) => setTimeout(r, 20));
-      return new Response(JSON.stringify({ access_token: "t", expires_in: 3600 }), { status: 200 });
-    }) as typeof fetch;
-
-    try {
-      const session = {
-        cfg: {
-          clientId: "test-client",
-          clientSecret: "test-secret",
-          apiToken: null,
-          pollSeconds: DEFAULT_POLL_SECONDS,
-          locationId: null,
-          zoneIds: [],
+    const TOKEN = "POST https://auth.sensourceinc.com/oauth/token";
+    const net = fakeNetwork(
+      {
+        // Slow enough that a second caller genuinely overlaps the first.
+        [TOKEN]: async () => {
+          await new Promise((r) => setTimeout(r, 20));
+          return { access_token: "t", expires_in: 3600 };
         },
-        token: null,
-        tokenExpiresAt: 0,
-        tokenIssuedAt: 0,
-        tokenGen: 0,
-        authInFlight: null,
-        lastExchangeAt: 0,
-        exchangeBlockedUntil: 0,
-      };
+      },
+      t,
+    );
 
-      // Exactly the shape the poll now has: both requests ask at once.
-      const [a, b] = await Promise.all([svc.authHeader(session), svc.authHeader(session)]);
+    const session = {
+      cfg: {
+        clientId: "test-client",
+        clientSecret: "test-secret",
+        apiToken: null,
+        pollSeconds: DEFAULT_POLL_SECONDS,
+        locationId: null,
+        zoneIds: [],
+      },
+      token: null,
+      tokenExpiresAt: 0,
+      tokenIssuedAt: 0,
+      tokenGen: 0,
+      authInFlight: null,
+      lastExchangeAt: 0,
+      exchangeBlockedUntil: 0,
+    };
 
-      // THE bug: without the in-flight guard this is 2, and the two tokens race.
-      assert.equal(exchanges, 1, "the parallel poll sent two client-credentials exchanges");
-      assert.equal(a, b, "the two requests were given different tokens");
-    } finally {
-      globalThis.fetch = prevFetch;
-    }
+    // Exactly the shape the poll now has: both requests ask at once.
+    const [a, b] = await Promise.all([svc.authHeader(session), svc.authHeader(session)]);
+
+    // THE bug: without the in-flight guard this is 2, and the two tokens race.
+    assert.equal(net.sent(TOKEN).length, 1, "the parallel poll sent two client-credentials exchanges");
+    assert.equal(a, b, "the two requests were given different tokens");
   });
 });
 
