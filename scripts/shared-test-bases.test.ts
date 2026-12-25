@@ -429,7 +429,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/branding-section.test.tsx",
       "renderer/settings/sections/copy-failure.test.tsx",
       "renderer/settings/sections/history-edit-guards.test.tsx",
-      "renderer/settings/sections/history-list-rows.test.tsx",
       "renderer/settings/sections/history-trends/trends-card.test.tsx",
       "renderer/settings/sections/new-cue-dialog.test.tsx",
       "renderer/settings/sections/outputs-section.test.tsx",
