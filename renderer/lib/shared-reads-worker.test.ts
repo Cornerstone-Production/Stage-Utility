@@ -17,7 +17,9 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
+import { baptismState } from "../test-fixtures/baptism-state.js";
 
 const teardown = installDom();
 
@@ -58,25 +60,19 @@ after(() => {
   for (const id of intervals) clearInterval(id);
   teardown();
 });
-beforeEach(() => __resetReplayCacheForTests());
 
-/** A fetch the case answers by hand, counting reads of one path. */
-function heldFetch() {
-  const waiting: Array<(body: unknown) => void> = [];
-  let reads = 0;
-  (globalThis as unknown as { fetch: unknown }).fetch = (input: unknown, init?: { method?: string }) => {
-    if (String(input) === "/api/baptism" && (init?.method ?? "GET") === "GET") reads += 1;
-    return new Promise((resolve) => {
-      waiting.push((body) => resolve({ ok: true, status: 200, statusText: "OK", json: async () => body }));
-    });
-  };
-  return {
-    reads: () => reads,
-    answerAll: (body: unknown) => {
-      for (const w of waiting.splice(0)) w(body);
-    },
-  };
-}
+/** Reads of /api/baptism wait here until the case answers them by hand. */
+const waiting: Array<(body: unknown) => void> = [];
+const net = fakeNetwork({ "GET /api/baptism": () => new Promise((resolve) => waiting.push(resolve)) });
+const answerAll = (body: unknown) => {
+  for (const w of waiting.splice(0)) w(body);
+};
+
+beforeEach(() => {
+  __resetReplayCacheForTests();
+  net.requests.length = 0;
+  waiting.length = 0;
+});
 
 /**
  * A joined read of /api/baptism, with a worker replay landing between the
@@ -88,18 +84,17 @@ async function joinAcrossReplay(replay: { replay: true; at?: number }): Promise<
   Date.now = () => now;
   const off = onNotification("baptism:state", () => {});
   try {
-    const f = heldFetch();
     const first = invoke("baptism:get"); // sent at 1_000_000
     now += 100;
     FakeSharedWorker.last!.port.deliver({ channel: "baptism:state", data: { lane: "baptizing" }, ...replay });
     now += 100;
     const second = invoke("baptism:get"); // joins the first
-    f.answerAll({ lane: "testimony" });
+    answerAll(baptismState({ phase: "testimony" }));
     await first;
     await new Promise((r) => setTimeout(r, 0));
-    f.answerAll({ lane: "baptizing" }); // answers a read of its own, had one gone out
+    answerAll(baptismState({ phase: "baptism" })); // answers a read of its own, had one gone out
     await second;
-    return f.reads();
+    return net.sent("GET /api/baptism").length;
   } finally {
     off();
     Date.now = realNow;
