@@ -22,6 +22,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 
 import { settle, unmountAndTeardown } from "../test-dom.js";
 import { routerWithBaptismDestination } from "../test-fixtures/router.js";
@@ -29,6 +31,15 @@ import { ALL_DESTINATIONS, NESTED_ROUTES } from "./destinations.js";
 
 
 const DEST = readFileSync(new URL("./destinations.tsx", import.meta.url), "utf8");
+
+const historyReads = {
+  "GET /api/attendance/history": [],
+  "GET /api/spl/summary": [],
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/history/:key": null,
+};
 
 describe("the shared /history link", () => {
   it("is a route, and is not one of the rail destinations", () => {
@@ -122,7 +133,7 @@ describe("the shared /history link", () => {
     }
   });
 
-  it("the day list carries no recording control on either side of the gate", async () => {
+  it("the day list carries no recording control on either side of the gate", async (t) => {
     // A list row is a summary that opens the service page; Delete lives on that
     // page's header (guarded above) and nowhere on the list, matching the
     // mockup. This once counted `{!readOnly &&` in the section's source and
@@ -156,15 +167,11 @@ describe("the shared /history link", () => {
         endedAt: `${day}T21:45:00.000Z`,
         items: [],
       };
-      (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-        const url = String(input);
-        const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-        if (url === "/api/service-timeline") return ok([rec]);
-        if (url === "/api/attendance/history?summary=1") return ok([]);
-        if (url === "/api/spl/summary") return ok([]);
-        if (url === "/api/baptism/sessions") return ok([]);
-        return ok(null);
-      };
+      fakeNetwork({
+        ...historyReads,
+        "GET /api/service-timeline": [rec],
+        "GET /api/baptism/sessions": [],
+      }, t);
       const React = (await import("react")).default;
       const { TooltipProvider } = await import("../components/ui/index.js");
       const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
@@ -210,7 +217,7 @@ describe("the shared /history link", () => {
     }
   });
 
-  it("a service's Baptisms card offers no way into the operator app, read-only or not", async () => {
+  it("a service's Baptisms card offers no way into the operator app, read-only or not", async (t) => {
     // docs/display-urls.md's own contract for this link: handed to people
     // outside Production, and "shows nothing else of the app". The card's own
     // "Open in Baptisms" link is real navigation INTO the operator app — the
@@ -250,19 +257,14 @@ describe("the shared /history link", () => {
         serviceKey: rec.serviceKey,
         people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
       };
-      (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-        const url = String(input);
-        const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-        if (url === "/api/service-timeline") return ok([rec]);
-        if (url === "/api/attendance/history?summary=1") return ok([]);
-        if (url === "/api/spl/summary") return ok([]);
-        if (url === "/api/baptism/sessions") return ok([session]);
-        if (/^\/api\/baptism\/lane\?/.test(url)) return ok({ spans: [] });
-        if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(rec);
-        if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-        if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-        return ok(null);
-      };
+      fakeNetwork({
+        ...historyReads,
+        "GET /api/service-timeline": [rec],
+        "GET /api/baptism/sessions": [session],
+        "GET /api/baptism/lane": { spans: [] },
+        "GET /api/service-timeline/:key": rec,
+        "GET /api/attendance/history/:key": null,
+      }, t);
       const React = (await import("react")).default;
       const { TooltipProvider } = await import("../components/ui/index.js");
       const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
