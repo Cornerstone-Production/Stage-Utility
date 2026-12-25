@@ -77,7 +77,7 @@ describe("a failure reaches /log under [integrations]", () => {
     overrides = COMPANION;
     const net = fakeNetwork({
       ...dialogRoutes,
-      "POST /api/integrations/companion/config": () => ({ ...reply(500, { error: "the host is refused" }), statusText: "Internal Server Error" }),
+      "POST /api/integrations/companion/config": () => reply(500, { error: "the host is refused" }),
     }, t);
     await mountAndOpen("companion");
     const host = dialog().querySelector('[data-config-field="host"] input') as HTMLInputElement;
@@ -90,7 +90,7 @@ describe("a failure reaches /log under [integrations]", () => {
   test("a toggle", async (t) => {
     const net = fakeNetwork({
       ...panelRoutes,
-      "POST /api/integrations/video/enabled": () => ({ ...reply(500, { error: "the relay is not running" }), statusText: "Internal Server Error" }),
+      "POST /api/integrations/video/enabled": () => reply(500, { error: "the relay is not running" }),
     }, t);
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
     await actIdle();
@@ -105,7 +105,7 @@ describe("a failure reaches /log under [integrations]", () => {
     overrides = COMPANION;
     const net = fakeNetwork({
       ...dialogRoutes,
-      "POST /api/integrations/companion/test": () => ({ ...reply(500, { error: "no route to host" }), statusText: "Internal Server Error" }),
+      "POST /api/integrations/companion/test": () => reply(500, { error: "no route to host" }),
     }, t);
     await mountAndOpen("companion");
     fireEvent.click(button("Test"));
@@ -118,7 +118,7 @@ describe("a failure reaches /log under [integrations]", () => {
       ...dialogRoutes,
       "GET /api/prodcom/transcript": [],
       "GET /api/prodcom/channels": [],
-      "POST /api/prodcom/transcript/clear": () => ({ ...reply(500, { error: "ProdCom is away" }), statusText: "Internal Server Error" }),
+      "POST /api/prodcom/transcript/clear": () => reply(500, { error: "ProdCom is away" }),
     }, t);
     await mountAndOpen("prodcom");
     fireEvent.click(button("Clear transcript"));
@@ -132,7 +132,7 @@ describe("a failure reaches /log under [integrations]", () => {
   test("the list read", async (t) => {
     const net = fakeNetwork({
       ...panelRoutes,
-      "GET /api/integrations": () => ({ ...reply(500, { error: "the list is unreadable" }), statusText: "Internal Server Error" }),
+      "GET /api/integrations": () => reply(500, { error: "the list is unreadable" }),
     }, t);
     render(withQueryClientAndRouter(<IntegrationsPanel />));
     await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not load integrations: the list is unreadable"]));

@@ -53,28 +53,18 @@ const ARMED_STATE: BaptismState = baptismState({
 /** A read still on its way when the test ends lands after the DOM is gone. */
 const reads = readLedger();
 
+const counted = (url: string, body: unknown) => {
+  reads.begin(url);
+  return reads.answer(ok(body));
+};
+
 let state = ARMED_STATE;
 fakeNetwork({
-  "GET /api/baptism": (req) => {
-    reads.begin(req.url);
-    return reads.answer(ok(state));
-  },
-  "GET /api/pco/plan-items": (req) => {
-    reads.begin(req.url);
-    return reads.answer(ok({ planId: null, items: [], noteCategories: [] }));
-  },
-  "GET /api/state": (req) => {
-    reads.begin(req.url);
-    return reads.answer(ok({ baptismAutoStart: null }));
-  },
-  "GET /api/service-timeline/current": (req) => {
-    reads.begin(req.url);
-    return reads.answer(ok(null));
-  },
-  "GET /api/baptism/sessions": (req) => {
-    reads.begin(req.url);
-    return reads.answer(ok([]));
-  },
+  "GET /api/baptism": (req) => counted(req.url, state),
+  "GET /api/pco/plan-items": (req) => counted(req.url, { planId: null, items: [], noteCategories: [] }),
+  "GET /api/state": (req) => counted(req.url, { baptismAutoStart: null }),
+  "GET /api/service-timeline/current": (req) => counted(req.url, null),
+  "GET /api/baptism/sessions": (req) => counted(req.url, []),
 });
 
 async function mount(answer: BaptismState = ARMED_STATE): Promise<void> {

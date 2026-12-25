@@ -19,7 +19,7 @@ import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -88,7 +88,7 @@ const SPL = {
 /** The 404 an old record gets, which is the per-item fallback path — the lane
  *  draws either way, and the fallback needs no series fixture. */
 fakeNetwork({
-  "GET /api/spl/history/1%3A2%3A3/series": () => ({ ok: false, status: 404, json: async () => ({}), text: async () => "" }),
+  "GET /api/spl/history/1%3A2%3A3/series": () => reply(404, {}),
 });
 
 const flushReact = () => sharedSettle({ turns: 10 });
