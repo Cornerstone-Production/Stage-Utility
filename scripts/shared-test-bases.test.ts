@@ -128,8 +128,6 @@ const BASES: Base[] = [
     byHandIn: writesRecord,
     byHand: [
       "main/services/history-edit.test.ts",
-      "main/services/merge-corrections-property.test.ts",
-      "main/services/recorders-early-item.test.ts",
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/main/card-toggle-parity.test.tsx",
       "renderer/main/projected-end-widget.test.tsx",

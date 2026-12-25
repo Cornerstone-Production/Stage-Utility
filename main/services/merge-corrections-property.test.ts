@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-merge-corrections-property-", { home: true });
@@ -87,11 +88,13 @@ function generator(seed: number, shape: Shape) {
       if (which !== 0) e.endedAt = iso(rnd(4) === 0 ? end + 1 + rnd(120) : end - rnd(3) * 10);
       return e;
     });
-    return {
+    // As an older install kept it: no opening item or pacing reset yet.
+    const { openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
       serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "S", seriesTitle: null,
       serviceDate: "2026-10-04", serviceTimeId: key, serviceTimeStartsAt: iso(0), startedAt, endedAt,
       items, ...(itemTimeEdits.length ? { itemTimeEdits } : {}),
-    };
+    });
+    return record;
   };
   return (): { target: ServiceTimeline; source: ServiceTimeline } => {
     const target = side("prop-tgt", 0);
