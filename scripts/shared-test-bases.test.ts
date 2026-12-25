@@ -3,9 +3,11 @@
 //
 // Two hundred and sixty-five test files each replaced fetch themselves, nearly all
 // differently, and most answered a URL they never thought of with a quiet 200, so a
-// wrong or missing route could not turn them red. BASES below is one entry per base:
-// what doing its job by hand looks like, the module to use instead, and the files that
-// still do. A file not on the list fails, and so does a line no longer needed.
+// wrong or missing route could not turn them red. Eighty-two wrote out a History record's
+// identity, many of them cast past the type that would have named a missing field. BASES
+// below is one entry per base: what doing its job by hand looks like, the module to use
+// instead, and the files that still do. A file not on the list fails, and so does a line
+// no longer needed.
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
@@ -74,7 +76,95 @@ function replacesGlobal(name: string, file: string, text: string): boolean {
   );
 }
 
+const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "serviceDate"];
+const RECORD_BUILDERS = ["attendanceRecord", "splRecord", "timelineRecord"];
+
+/** Does the file write out a history record: an object literal naming every field that
+ *  says which service it is? One handed to a builder as its overrides is not one. */
+function writesRecord(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (!ts.isObjectLiteralExpression(node)) return false;
+        const call = node.parent;
+        if (ts.isCallExpression(call) && ts.isIdentifier(call.expression) && RECORD_BUILDERS.includes(call.expression.text)) return false;
+        const names = node.properties.map((p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : ""));
+        return IDENTITY.every((field) => names.includes(field));
+      },
+      text,
+    ).length > 0
+  );
+}
+
 const BASES: Base[] = [
+  {
+    name: "a history record",
+    use: "the builders in main/services/fixtures/history-records.ts",
+    word: "planTitle",
+    byHandIn: writesRecord,
+    byHand: [
+      "main/services/archive/archive-hold-deadline.test.ts",
+      "main/services/archive/archive-import-corrections.test.ts",
+      "main/services/archive/archive-import-open.test.ts",
+      "main/services/archive/archive-item-time-dropped.test.ts",
+      "main/services/archive/archive-refusals.test.ts",
+      "main/services/archive/rebuild-timeline.test.ts",
+      "main/services/archive/rebuild.test.ts",
+      "main/services/history-edit-failed-save.test.ts",
+      "main/services/history-edit.test.ts",
+      "main/services/history-export.test.ts",
+      "main/services/history-item-times.test.ts",
+      "main/services/history-rebuild-corrections.test.ts",
+      "main/services/history-unreadable.test.ts",
+      "main/services/merge-corrections-property.test.ts",
+      "main/services/reconcile-records.test.ts",
+      "main/services/reconcile-repair.test.ts",
+      "main/services/recorders-early-item.test.ts",
+      "main/services/routes/archive-import-refuses-edits.test.ts",
+      "main/services/routes/baptism-lane-route.test.ts",
+      "main/services/routes/history-item-times-route.test.ts",
+      "main/services/routes/history-rebuild-route.test.ts",
+      "renderer/app/shared-history-readonly.test.ts",
+      "renderer/main/card-toggle-parity.test.tsx",
+      "renderer/main/projected-end-widget.test.tsx",
+      "renderer/main/service-pacing.test.ts",
+      "renderer/main/use-service-timeline.test.ts",
+      "renderer/settings/sections/attendance-large-record.test.tsx",
+      "renderer/settings/sections/baptisms/session-chart.test.tsx",
+      "renderer/settings/sections/history-arriving.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
+      "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
+      "renderer/settings/sections/history-delete-navigation.test.tsx",
+      "renderer/settings/sections/history-detail-reads.test.tsx",
+      "renderer/settings/sections/history-edit-guards.test.tsx",
+      "renderer/settings/sections/history-edit-times-zone.test.tsx",
+      "renderer/settings/sections/history-item-time-edits.test.tsx",
+      "renderer/settings/sections/history-list-live-pushes.test.tsx",
+      "renderer/settings/sections/history-list-push-races.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-merge-not-applied.test.tsx",
+      "renderer/settings/sections/history-merge-stopped-notice.test.tsx",
+      "renderer/settings/sections/history-rebuild-cap-e2e.test.tsx",
+      "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
+      "renderer/settings/sections/history-refusal-reasons.test.tsx",
+      "renderer/settings/sections/history-refusals-shown.test.tsx",
+      "renderer/settings/sections/history-row-spl-reads.test.tsx",
+      "renderer/settings/sections/history-sections-chart.test.tsx",
+      "renderer/settings/sections/history-service-header.test.tsx",
+      "renderer/settings/sections/history-service-page.test.tsx",
+      "renderer/settings/sections/history-service-url.test.tsx",
+      "renderer/settings/sections/history-shown.test.tsx",
+      "renderer/settings/sections/history-sound-plot-page.test.tsx",
+      "renderer/settings/sections/history-trends-metric.test.tsx",
+      "renderer/settings/sections/sound-plot-card.test.tsx",
+      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
+      "renderer/settings/sections/spl-lane-planned.test.tsx",
+      "renderer/settings/sections/spl-metric-toggle.test.tsx",
+      "renderer/settings/sections/spl-series-live.test.tsx",
+    ],
+    exceptions: {},
+  },
   {
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
@@ -421,5 +511,30 @@ describe("replacing fetch by hand", () => {
     'fakeNetwork({ "GET /api/state": {} });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("writing out a history record by hand", () => {
+  const whole = "serviceKey: k, serviceTypeId: null, planId: 'p', planTitle, serviceDate: d";
+
+  for (const text of [
+    `const r = { ${whole} };`,
+    `const identity = (k: string) => ({ ${whole}, seriesTitle: null });`,
+    `const r = { "serviceKey": k, "serviceTypeId": s, "planId": p, "planTitle": t, "serviceDate": d };`,
+    `store.upsert({ ${whole}, items: [] } as never);`,
+    `const r = splRecord({ ...{ ${whole} } });`,
+  ]) {
+    it(`is: ${text}`, () => assert.ok(writesRecord("x.test.ts", text)));
+  }
+
+  for (const text of [
+    `// const r = { ${whole} };`,
+    `const doc = "const r = { ${whole} };";`,
+    `timelineRecord({ ${whole}, items: [] });`,
+    "const r = { serviceKey: k, serviceTypeId: s, planId: p, serviceDate: d };",
+    `const { serviceKey, serviceTypeId, planId, planTitle, serviceDate } = r;`,
+    `interface R { serviceKey: string; serviceTypeId: string; planId: string; planTitle: string; serviceDate: string }`,
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!writesRecord("x.test.ts", text)));
   }
 });

@@ -832,6 +832,7 @@ for one here and in the table above before writing setup.
 |---|---|
 | The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
+| A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console | `captureConsole` (`main/services/fixtures/capture-console.ts`) |
@@ -852,6 +853,10 @@ for one here and in the table above before writing setup.
 answers fails the test when it ends, even where the app caught the failure. Declare
 every request the code makes. A test about a route that is down declares it as one
 that throws; there is no way to allow the rest.
+
+The history builders each give a whole, valid record of the same service. A test passes
+the fields it is about, and always sets a field it asserts on, even where the builder's
+value happens to match.
 
 `scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
 Its list of the files that still do only shrinks: moving a file to the base deletes its
