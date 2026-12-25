@@ -13,6 +13,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { splItem, splRecord } from "@main/services/fixtures/history-records";
 import { eventually, installDom, pinPageClock, settle as sharedSettle } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
@@ -30,7 +32,7 @@ const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
 function item(id: string, title: string, sequence: number) {
-  return {
+  return splItem({
     itemId: id,
     title,
     sequence,
@@ -40,11 +42,11 @@ function item(id: string, title: string, sequence: number) {
     sampleCount: 500,
     startedAt: new Date(T0 + sequence * 10 * MIN).toISOString(),
     endedAt: new Date(T0 + (sequence + 1) * 10 * MIN).toISOString(),
-  };
+  });
 }
 
 function record(key: string, { live = false, items = [item("a", "MESSAGE", 0)] } = {}) {
-  return {
+  return splRecord({
     serviceKey: key,
     serviceTypeId: "1",
     planId: "2",
@@ -58,7 +60,7 @@ function record(key: string, { live = false, items = [item("a", "MESSAGE", 0)] }
     startedAt: new Date(T0).toISOString(),
     endedAt: live ? null : new Date(T0 + 60 * MIN).toISOString(),
     items,
-  } as unknown as ServiceSplHistory;
+  });
 }
 
 /**
@@ -82,54 +84,41 @@ function seriesBody(rising: boolean) {
   };
 }
 
-interface Routed {
-  fetch: typeof fetch;
-  /** Every series request, in order. */
-  asks: string[];
-  /** How many of them named `key` — the per-test count. */
-  asksFor: (key: string) => number;
-  /** Resolve the next series request by hand. */
-  hold: boolean;
-  release: () => void;
-  /** Resolve only the newest held request, so an older one can land after it. */
-  releaseNewest: () => void;
-}
-
 /**
- * A fetch routed by URL. `series` decides what the series route answers:
- * a body keyed by service, a 404, or a 500.
+ * What the series route answers for a service: a body, or a status. Held until released
+ * while `hold` is on, so an older read can land after a newer one.
  */
-function routed(series: (key: string) => { status: number; body?: unknown }): Routed {
-  const asks: string[] = [];
-  let pending: (() => void)[] = [];
-  const r: Routed = {
-    asks,
-    asksFor: (key: string) => asks.filter((k) => k === key).length,
-    hold: false,
-    release: () => {
-      const queued = pending;
-      pending = [];
-      for (const f of queued) f();
-    },
-    releaseNewest: () => pending.pop()?.(),
-    fetch: (async (input: string) => {
-      const url = String(input);
-      // The recorder's own record: the service these tests mount, live.
-      if (url.includes("/api/spl/history/current")) return { ok: true, status: 200, json: async () => record(KEY, { live: true }) };
-      if (!url.includes("/series")) return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
-      const key = decodeURIComponent(/history\/([^/]+)\/series/.exec(url)?.[1] ?? "");
-      asks.push(key);
-      const answer = series(key);
-      const respond = () =>
-        answer.status === 200
-          ? { ok: true, status: 200, json: async () => answer.body }
-          : { ok: false, status: answer.status, json: async () => ({ error: "x" }), text: async () => "x" };
-      if (!r.hold) return respond();
-      return new Promise((resolve) => pending.push(() => resolve(respond())));
-    }) as unknown as typeof fetch,
-  };
-  return r;
-}
+let series: (key: string) => { status: number; body?: unknown } = () => ({ status: 200, body: seriesBody(true) });
+let hold = false;
+let pending: (() => void)[] = [];
+/** Resolve every held series request by hand. */
+const release = () => {
+  const queued = pending;
+  pending = [];
+  for (const f of queued) f();
+};
+/** Resolve only the newest held request, so an older one can land after it. */
+const releaseNewest = () => pending.pop()?.();
+
+/** The record the recorder is writing: the service these tests mount, live. */
+let KEY = "";
+
+const net = fakeNetwork({
+  "GET /api/spl/history/current": () => record(KEY, { live: true }),
+  "GET /api/spl/history/:key/series?bucketSec&metric": async (req) => {
+    const key = decodeURIComponent(req.path.split("/")[4] ?? "");
+    const answer = series(key);
+    if (hold) await new Promise<void>((resolve) => pending.push(resolve));
+    if (answer.status === 404) return reply(404, { error: "no raw SPL rows for this service" });
+    if (answer.status !== 200) return reply(answer.status, { error: "could not read the raw SPL samples" });
+    return { serviceKey: key, ...(answer.body as object) };
+  },
+});
+
+/** Every series request, in order, as the service it named. */
+const asks = () => net.sent("GET /api/spl/history/:key/series?bucketSec&metric").map((req) => decodeURIComponent(req.path.split("/")[4] ?? ""));
+/** How many of them named `key` — the per-test count. */
+const asksFor = (key: string) => asks().filter((k) => k === key).length;
 
 const settle = () => sharedSettle({ turns: 4 });
 
@@ -147,7 +136,6 @@ const peakPath = () =>
  * deaf to every other test's traffic, which is the property, not a workaround.
  */
 let keyN = 0;
-let KEY = "";
 
 // The page's clock is pinned to the fixture's day (pinPageClock): a live chart
 // runs its axis to the clock, and on the host's an axis back to this date grew
@@ -156,6 +144,10 @@ beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem("spl:visibleMetrics", JSON.stringify(["LAeq 1"]));
   KEY = `svc${++keyN}:1:1`;
+  net.requests.length = 0;
+  series = () => ({ status: 200, body: seriesBody(true) });
+  hold = false;
+  pending = [];
   // The last test's broadcast would otherwise be replayed to this one's chart as
   // the record the recorder is writing, and its record would not be live.
   __resetReplayCacheForTests();
@@ -170,114 +162,86 @@ describe("switching records", () => {
     // record's fetch was in flight, so the PREVIOUS service's sound line sat
     // under the new service's heading — the most dangerous kind of wrong, since
     // it looks like data.
-    const r = routed((key) => ({ status: 200, body: seriesBody(key === KEY) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      const view = render(
+    series = (key) => ({ status: 200, body: seriesBody(key === KEY) });
+    const view = render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: record(KEY),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.notEqual(peakPath(), "", "the first service drew no line"));
+    const first = peakPath();
+
+    // The second record's answer is held, so this is exactly the in-flight
+    // moment the bug lived in.
+    hold = true;
+    await act(async () => {
+      view.rerender(
         React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: record(KEY),
+          detail: record("two:2:2"),
         }),
       );
-      await settle();
-      await eventually(() => assert.notEqual(peakPath(), "", "the first service drew no line"));
-      const first = peakPath();
+    });
+    assert.equal(peakPath(), "", `the previous service's line is still drawn: ${peakPath().slice(0, 40)}`);
+    // And no per-item step stands in for it either.
+    assert.equal(document.querySelectorAll("[data-series-line]").length, 0);
+    assert.ok(screen.queryAllByText(/Reading the recorded samples/).length > 0, "no note while asking");
 
-      // The second record's answer is held, so this is exactly the in-flight
-      // moment the bug lived in.
-      r.hold = true;
-      await act(async () => {
-        view.rerender(
-          React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-            detail: record("two:2:2"),
-          }),
-        );
-      });
-      assert.equal(peakPath(), "", `the previous service's line is still drawn: ${peakPath().slice(0, 40)}`);
-      // And no per-item step stands in for it either.
-      assert.equal(document.querySelectorAll("[data-series-line]").length, 0);
-      assert.ok(screen.queryAllByText(/Reading the recorded samples/).length > 0, "no note while asking");
-
-      r.release();
-      await settle();
-      await eventually(() => assert.notEqual(peakPath(), "", "the second service drew no line"));
-      const second = peakPath();
-      assert.notEqual(second, first, "the second service drew the first one's line");
-      assert.deepEqual(r.asks, [KEY, "two:2:2"]);
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    release();
+    await settle();
+    await eventually(() => assert.notEqual(peakPath(), "", "the second service drew no line"));
+    const second = peakPath();
+    assert.notEqual(second, first, "the second service drew the first one's line");
+    assert.deepEqual(asks(), [KEY, "two:2:2"]);
   });
 
   test("the per-item step does not flash before the raw line", async () => {
     // `noRaw` started false, so "not asked yet" and "asked, nothing there" were
     // the same value and the step drew for a frame.
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    r.hold = true;
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: record(KEY),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      assert.equal(document.querySelectorAll("[data-series-line]").length, 0, "a line drew before the answer");
-      r.release();
-      await settle();
-      await eventually(() => assert.notEqual(peakPath(), ""));
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 200, body: seriesBody(true) });
+    hold = true;
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: record(KEY),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    assert.equal(document.querySelectorAll("[data-series-line]").length, 0, "a line drew before the answer");
+    release();
+    await settle();
+    await eventually(() => assert.notEqual(peakPath(), ""));
   });
 });
 
 describe("a read that failed rather than found nothing", () => {
   test("404 draws the per-item step", async () => {
-    const r = routed(() => ({ status: 404 }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: record(KEY),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.equal(document.querySelectorAll("[data-series-line='LAeq 1']").length, 1));
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 404 });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: record(KEY),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.equal(document.querySelectorAll("[data-series-line='LAeq 1']").length, 1));
   });
 
   test("500 says the samples are unavailable, and draws NOTHING", async () => {
     // Drawing the per-item step for a failed read presents a partial answer as
     // the whole one: a flat level per item, with nothing saying the real
     // samples could not be read.
-    const r = routed(() => ({ status: 500 }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: record(KEY),
-        }),
-      );
-      await settle();
-      // The failed read is what the note says; the absence of a chart is read after it.
-      await eventually(() => assert.ok(screen.queryAllByText(/Sound samples unavailable/).length > 0, "nothing said the read failed"));
-      assert.equal(document.querySelectorAll("[data-series-line]").length, 0, "a chart drew for a failed read");
-      const strip = document.querySelector("[data-history-strip]") as HTMLElement;
-      await eventually(() => assert.ok(strip.textContent?.includes("Samples unavailable"), strip.textContent ?? ""));
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 500 });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: record(KEY),
+      }),
+    );
+    await settle();
+    // The failed read is what the note says; the absence of a chart is read after it.
+    await eventually(() => assert.ok(screen.queryAllByText(/Sound samples unavailable/).length > 0, "nothing said the read failed"));
+    assert.equal(document.querySelectorAll("[data-series-line]").length, 0, "a chart drew for a failed read");
+    const strip = document.querySelector("[data-history-strip]") as HTMLElement;
+    await eventually(() => assert.ok(strip.textContent?.includes("Samples unavailable"), strip.textContent ?? ""));
   });
 });
 
@@ -285,134 +249,99 @@ describe("the live refetch", () => {
   const live = (items: ReturnType<typeof item>[]) => record(KEY, { live: true, items });
 
   test("an item change re-reads immediately", async () => {
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: live([item("a", "MESSAGE", 0)]),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      assert.equal(r.asksFor(KEY), 1);
+    series = () => ({ status: 200, body: seriesBody(true) });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: live([item("a", "MESSAGE", 0)]),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    assert.equal(asksFor(KEY), 1);
 
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
-      });
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 2, "a new item did not re-read the series"));
-      assert.equal(r.asksFor(KEY), 2, "a new item did not re-read the series");
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
+    });
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 2, "a new item did not re-read the series"));
+    assert.equal(asksFor(KEY), 2, "a new item did not re-read the series");
   });
 
   test("a heartbeat carrying the SAME item does not re-read", async () => {
     // The recorder broadcasts every five seconds between item changes. Re-reading
     // the whole of spl.csv on each of those, per open tab, buys a third of a
     // pixel of line.
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: live([item("a", "MESSAGE", 0)]),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      assert.equal(r.asksFor(KEY), 1);
+    series = () => ({ status: 200, body: seriesBody(true) });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: live([item("a", "MESSAGE", 0)]),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    assert.equal(asksFor(KEY), 1);
 
-      for (let i = 0; i < 4; i++) {
-        await act(async () => {
-          FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0)]));
-        });
-        await settle();
-      }
-      assert.equal(r.asksFor(KEY), 1, `asks=${JSON.stringify(r.asks)}`);
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0)]));
+      });
+      await settle();
     }
+    assert.equal(asksFor(KEY), 1, `asks=${JSON.stringify(asks())}`);
   });
 
   test("a broadcast for ANOTHER service is ignored", async () => {
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: live([item("a", "MESSAGE", 0)]),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      // Closed: an edit in History broadcasts its record on this channel. An OPEN
-      // record for another service is the recorder moving on, which ends this
-      // one's live view (open-record-axis.test.tsx).
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", record("other:9:9"));
-      });
-      await settle();
-      assert.equal(r.asksFor(KEY), 1, `asks=${JSON.stringify(r.asks)}`);
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 200, body: seriesBody(true) });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: live([item("a", "MESSAGE", 0)]),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    // Closed: an edit in History broadcasts its record on this channel. An OPEN
+    // record for another service is the recorder moving on, which ends this
+    // one's live view (open-record-axis.test.tsx).
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", record("other:9:9"));
+    });
+    await settle();
+    assert.equal(asksFor(KEY), 1, `asks=${JSON.stringify(asks())}`);
   });
 
   test("a FINISHED record does not subscribe at all", async () => {
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: record(KEY),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", record(KEY, { live: true, items: [item("a", "MESSAGE", 0), item("b", "x", 1)] }));
-      });
-      await settle();
-      assert.equal(r.asksFor(KEY), 1, "a closed record kept listening");
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 200, body: seriesBody(true) });
+    render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: record(KEY),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", record(KEY, { live: true, items: [item("a", "MESSAGE", 0), item("b", "x", 1)] }));
+    });
+    await settle();
+    assert.equal(asksFor(KEY), 1, "a closed record kept listening");
   });
 
   test("unmounting stops the refetch", async () => {
-    const r = routed(() => ({ status: 200, body: seriesBody(true) }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      const view = render(
-        React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-          detail: live([item("a", "MESSAGE", 0)]),
-        }),
-      );
-      await settle();
-      await eventually(() => assert.ok(r.asksFor(KEY) >= 1, "the series was never asked for"));
-      await act(async () => {
-        view.unmount();
-      });
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "x", 1)]));
-      });
-      await settle();
-      assert.equal(r.asksFor(KEY), 1, `unmounted: asks=${JSON.stringify(r.asks)}`);
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    series = () => ({ status: 200, body: seriesBody(true) });
+    const view = render(
+      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+        detail: live([item("a", "MESSAGE", 0)]),
+      }),
+    );
+    await settle();
+    await eventually(() => assert.ok(asksFor(KEY) >= 1, "the series was never asked for"));
+    await act(async () => {
+      view.unmount();
+    });
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "x", 1)]));
+    });
+    await settle();
+    assert.equal(asksFor(KEY), 1, `unmounted: asks=${JSON.stringify(asks())}`);
   });
 });
 
@@ -425,56 +354,42 @@ describe("a live re-read that goes wrong", () => {
     // One dropped request used to replace a working chart with "Sound samples unavailable"
     // for as long as it took the next read to work.
     let n = 0;
-    const r = routed(() => (++n === 1 ? { status: 200, body: seriesBody(true) } : { status: 500 }));
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
-      await settle();
-      await eventually(() => assert.notEqual(peakPath(), "", "the first read drew no line"));
-      const drawn = peakPath();
-      assert.equal(document.querySelectorAll("[data-series-stale]").length, 0, "stale before any failure");
+    series = () => (++n === 1 ? { status: 200, body: seriesBody(true) } : { status: 500 });
+    render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
+    await settle();
+    await eventually(() => assert.notEqual(peakPath(), "", "the first read drew no line"));
+    const drawn = peakPath();
+    assert.equal(document.querySelectorAll("[data-series-stale]").length, 0, "stale before any failure");
 
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
-      });
-      await settle();
-      await eventually(() => assert.equal(r.asksFor(KEY), 2, "the item change did not re-read"));
-      await eventually(() => assert.equal(document.querySelectorAll("[data-series-stale]").length, 1, "a failed re-read was not said"));
-      assert.equal(peakPath(), drawn, "the chart that was drawn is gone");
-      assert.equal(screen.queryAllByText(/Sound samples unavailable/).length, 0);
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
+    });
+    await settle();
+    await eventually(() => assert.equal(asksFor(KEY), 2, "the item change did not re-read"));
+    await eventually(() => assert.equal(document.querySelectorAll("[data-series-stale]").length, 1, "a failed re-read was not said"));
+    assert.equal(peakPath(), drawn, "the chart that was drawn is gone");
+    assert.equal(screen.queryAllByText(/Sound samples unavailable/).length, 0);
   });
 
   test("an older read that lands last does not replace the newer one", async () => {
     let n = 0;
-    const r = routed(() => ({ status: 200, body: seriesBody(++n === 1) }));
-    r.hold = true;
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = r.fetch;
-    try {
-      render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
-      await settle();
-      await eventually(() => assert.equal(r.asksFor(KEY), 1));
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
-      });
-      await settle();
-      await eventually(() => assert.equal(r.asksFor(KEY), 2));
+    series = () => ({ status: 200, body: seriesBody(++n === 1) });
+    hold = true;
+    render(React.createElement(Page, detailProps([item("a", "MESSAGE", 0)])));
+    await settle();
+    await eventually(() => assert.equal(asksFor(KEY), 1));
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", live([item("a", "MESSAGE", 0), item("b", "What a God", 1)]));
+    });
+    await settle();
+    await eventually(() => assert.equal(asksFor(KEY), 2));
 
-      await act(async () => r.releaseNewest()); // the second read answers first
-      await settle();
-      await eventually(() => assert.notEqual(peakPath(), ""));
-      const newer = peakPath();
-      await act(async () => r.release()); // then the first, late
-      await settle();
-      assert.equal(peakPath(), newer, "the older read overwrote the newer one");
-    } finally {
-      globalThis.fetch = realFetch;
-      cleanup();
-    }
+    await act(async () => releaseNewest()); // the second read answers first
+    await settle();
+    await eventually(() => assert.notEqual(peakPath(), ""));
+    const newer = peakPath();
+    await act(async () => release()); // then the first, late
+    await settle();
+    assert.equal(peakPath(), newer, "the older read overwrote the newer one");
   });
 });
