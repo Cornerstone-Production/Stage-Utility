@@ -3,15 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 test("a correction names its reading, transport and visibility, and the browser", async (t) => {
   await import("./api.js"); // names the transport
   const { serverClock } = await import("./server-clock.js");
-  const posted: unknown[] = [];
+  const net = fakeNetwork({}, t);
   t.mock.method(console, "warn", () => {});
-  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
-    posted.push(path, JSON.parse(String(init.body)));
-    return Response.json({ ok: true });
-  });
   Object.defineProperty(globalThis, "document", { value: { visibilityState: "hidden" }, configurable: true });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
   t.mock.method(navigator, "userAgent", () => "Panel/1.0", { getter: true });
@@ -19,7 +17,7 @@ test("a correction names its reading, transport and visibility, and the browser"
 
   serverClock.observe(1_000_000 - 60_100, 200);
 
-  assert.deepEqual(posted, ["/api/log/client", {
+  assert.deepEqual(net.requests.flatMap((r) => [r.url, r.body]), ["/api/log/client", {
     tag: "clock",
     message:
       "this browser's clock is 1m fast — showing server time instead " +

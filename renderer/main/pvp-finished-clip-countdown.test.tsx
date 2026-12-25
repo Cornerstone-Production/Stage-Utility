@@ -9,6 +9,7 @@ import { describe, test, type TestContext } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { addBroadcastListener } from "@main/services/broadcaster";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { PvpService } from "@main/services/pvp-service";
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
 import { PvpNowObject, type PvpNowConfig } from "./pvp-now";
@@ -24,8 +25,8 @@ const COUNTDOWN = {
 const A = { name: "Layer A", elapsed: 169.12729166666665, duration: 169.16899999999998 };
 const B = { name: "Layer B", elapsed: 7.9746, duration: 8.008 };
 
-const workspace = (layers: (typeof A)[]): string =>
-  JSON.stringify({
+const workspace = (layers: (typeof A)[]) =>
+  ({
     data: layers.map((l) => ({
       transportState: {
         isPlaying: true, isScrubbing: false, playbackRate: 1,
@@ -47,8 +48,7 @@ async function tiles(t: TestContext, layers: (typeof A)[]): Promise<{ frames: nu
   const T0 = Date.parse("2026-12-20T15:30:00.000Z");
   const END_MS = 65_000;
   t.mock.timers.enable({ apis: ["Date"], now: T0 });
-  t.mock.method(globalThis, "fetch", async () =>
-    new Response(workspace(layers), { status: 200, headers: { "content-type": "application/json" } }));
+  fakeNetwork({ "GET http://pvp.invalid:1/api/0/transportState/workspace": workspace(layers) }, t);
   frames = [];
   const svc = new PvpService();
   const read = svc as unknown as {
