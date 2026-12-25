@@ -52,7 +52,7 @@ function serve(t: TestContext, reads: Record<string, unknown>, writes: Record<st
   return {
     net,
     get calls(): string[] {
-      return net.requests.filter((r) => r.method !== "GET" && r.route !== null && !["POST /api/events/subscribe", "POST /api/log/client"].includes(r.route)).map((r) => `${r.method} ${r.url}`);
+      return net.requests.filter((r) => r.method !== "GET" && !["/api/events/subscribe", "/api/log/client"].includes(r.path)).map((r) => `${r.method} ${r.url}`);
     },
     get logs() {
       return net.logs;
@@ -85,7 +85,7 @@ const RT_TARGET = (over: Record<string, unknown> = {}) => ({
   message: null,
   ...over,
 });
-const RT_READS = (targets: unknown[]) => ({ "/api/rosstalk/targets": { targets, simulate: false }, "/api/rosstalk/commands": [] });
+const RT_READS = (targets: unknown[]) => ({ "/api/rosstalk/targets": { targets, simulate: false } });
 
 const WL_CONN = (over: Record<string, unknown> = {}) => ({
   id: "w1",
@@ -521,7 +521,7 @@ describe("an integration switched on", () => {
       } finally {
         release();
         off();
-        // The stream reports the channel it dropped; let that land on the stub.
+        // The stream reports the channel it dropped; let that land on the fake network.
         await settle();
       }
     });
@@ -584,7 +584,7 @@ describe("a field typed in while another save answers", () => {
     const patches: unknown[] = [];
     serve(
       t,
-      { "/api/rosstalk/targets": () => ({ targets: [target], simulate: false }), "/api/rosstalk/commands": [] },
+      { "/api/rosstalk/targets": () => ({ targets: [target], simulate: false }) },
       {
         "PATCH /api/rosstalk/targets/r1": (req: FakeRequest) => {
           const body = req.body as { config?: Record<string, unknown> };

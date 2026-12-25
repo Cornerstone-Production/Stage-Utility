@@ -62,7 +62,7 @@ const RT_TARGET = (over: Record<string, unknown> = {}) => ({
   message: null,
   ...over,
 });
-const RT_READS = (targets: unknown[]) => ({ "/api/rosstalk/targets": { targets, simulate: false }, "/api/rosstalk/commands": [] });
+const RT_READS = (targets: unknown[]) => ({ "/api/rosstalk/targets": { targets, simulate: false } });
 
 const WL_CONN = (over: Record<string, unknown> = {}) => ({
   id: "w1",

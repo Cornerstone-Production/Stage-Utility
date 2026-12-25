@@ -1,5 +1,5 @@
 // The reads behind the note-categories row: when they are made, when they are not, and
-// what a failure leaves. Driven through the real hook over a stubbed server that keeps a
+// what a failure leaves. Driven through the real hook over a fake network that keeps a
 // log of every request, so "reads nothing" and "reads once more" are counted, not assumed.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
@@ -22,6 +22,9 @@ afterEach(() => cleanup());
 type Input = ReturnType<typeof useNoteCategories>;
 
 const ROLES = [{ id: "r1", name: "Audio", members: ["Audio"] }];
+
+/** Every request the page made, but the lines it sent to /log. */
+const asked = (net: ReturnType<typeof fakeNetwork>) => net.requests.filter((r) => r.path !== "/api/log/client");
 
 function server(t: TestContext, setup: { landing: string[]; failRoles?: boolean; categories502?: boolean }) {
   return fakeNetwork(
@@ -86,14 +89,14 @@ test("no timer of any kind reads again: ten minutes of mocked interval and timeo
   try {
     const p = await probe({ pcoConfigured: true, planId: "p1" });
     await eventually(() => assert.equal(p.box.input?.known, true));
-    const settled = net.requests.length;
+    const settled = asked(net).length;
     for (let minute = 0; minute < 10; minute++) {
       await act(async () => mock.timers.tick(60_000));
       await act(async () => {
         for (let i = 0; i < 5; i++) await Promise.resolve();
       });
     }
-    assert.equal(net.requests.length, settled, `a timer read ${net.requests.length - settled} more time(s): ${JSON.stringify(net.requests.slice(settled).map((r) => r.url))}`);
+    assert.equal(asked(net).length, settled, `a timer read ${asked(net).length - settled} more time(s): ${JSON.stringify(asked(net).slice(settled).map((r) => r.url))}`);
   } finally {
     mock.timers.reset();
   }
@@ -103,16 +106,16 @@ test("reads again when the live plan changes, and not otherwise, and never on a 
   const net = server(t, { landing: ["wk"] });
   const p = await probe({ pcoConfigured: true, planId: "p1" });
   await eventually(() => assert.equal(p.box.input?.known, true));
-  const settled = net.requests.length;
+  const settled = asked(net).length;
   await p.set({ pcoConfigured: true, planId: "p1" });
   for (let i = 0; i < 5; i++) await settle();
-  assert.equal(net.requests.length, settled, "a re-render with the same plan read again");
+  assert.equal(asked(net).length, settled, "a re-render with the same plan read again");
   await p.set({ pcoConfigured: true, planId: "p2" });
-  await eventually(() => assert.equal(net.requests.length > settled, true));
+  await eventually(() => assert.equal(asked(net).length > settled, true));
   for (let i = 0; i < 5; i++) await settle();
-  const afterChange = net.requests.length;
+  const afterChange = asked(net).length;
   for (let i = 0; i < 20; i++) await settle();
-  assert.equal(net.requests.length, afterChange, "something reads on its own");
+  assert.equal(asked(net).length, afterChange, "something reads on its own");
 });
 
 test("a failed read leaves it unknown, and says so in the log; it is not an empty answer", async (t) => {

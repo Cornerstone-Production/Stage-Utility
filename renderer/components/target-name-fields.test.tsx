@@ -65,7 +65,6 @@ const PANELS: Panel[] = [
     saved: "Switcher",
     reads: {
       "/api/rosstalk/targets": { targets: [{ id: "r1", name: "Switcher", enabled: true, config: { host: "192.0.2.3", port: 7788, family: "carbonite" }, connection: "disconnected" }], simulate: false },
-      "/api/rosstalk/commands": [],
     },
     update: "/api/rosstalk/targets/r1",
     logTag: "rosstalk",
@@ -89,7 +88,7 @@ const PANELS: Panel[] = [
 const readsOf = (panel: Panel) => Object.fromEntries(Object.entries(panel.reads).map(([path, answer]) => [`GET ${path}`, answer]));
 
 /** A server that refuses the panel's rename. */
-function stub(t: TestContext, panel: Panel) {
+function serve(t: TestContext, panel: Panel) {
   const net = fakeNetwork({ ...readsOf(panel), [`PATCH ${panel.update}`]: reply(400, { error: "That name is taken" }) }, t);
   return { writes: () => net.sent(`PATCH ${panel.update}`).map((r) => r.body), logs: () => net.logs };
 }
@@ -114,7 +113,7 @@ async function typeAndLeave(input: HTMLInputElement, value: string) {
 for (const panel of PANELS) {
   describe(`the ${panel.name} name field`, () => {
     test("a refused rename puts the saved name back and says why", async (t) => {
-      const net = stub(t, panel);
+      const net = serve(t, panel);
       const input = await mount(panel);
       await typeAndLeave(input, "Renamed");
       assert.equal(net.writes().length, 1, "the rename was never sent");
@@ -127,7 +126,7 @@ for (const panel of PANELS) {
     });
 
     test("an emptied field is put back, and nothing is sent", async (t) => {
-      const net = stub(t, panel);
+      const net = serve(t, panel);
       const input = await mount(panel);
       await typeAndLeave(input, "   ");
       assert.equal(input.value, panel.saved, "an emptied name was left in the field");
