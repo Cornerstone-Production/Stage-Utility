@@ -302,7 +302,6 @@ const BASES: Base[] = [
       "renderer/reset-client-caches.test.tsx",
       "renderer/settings/panels/scores-favourites-load.test.tsx",
       "renderer/settings/panels/scores-favourites-race.test.tsx",
-      "renderer/settings/sections/advanced-search-tab.test.tsx",
       "renderer/settings/sections/advanced-section-ids.test.tsx",
       "renderer/settings/sections/automation-rows-characterisation.test.tsx",
       "renderer/settings/sections/automation-run-button.test.tsx",
