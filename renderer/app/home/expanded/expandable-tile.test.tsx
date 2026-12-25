@@ -49,7 +49,7 @@ const dev = (over: Partial<DeviceStatus>): DeviceStatus =>
     cycles: null, health: null, tempC: null, updatedAt: "", ...over,
   }) as DeviceStatus;
 
-function mount(config: unknown, opts: { interactive?: boolean; editing?: boolean; onInner?: () => void; currentItemId?: string; parentSees?: string[] } = {}) {
+function mount(config: unknown, opts: { interactive?: boolean; onInner?: () => void; currentItemId?: string; parentSees?: string[] } = {}) {
   const router = routerAt("/", "/", "/mic-slots", "/screens", "/plan", "/history/manage");
   const ctx = makeRenderCtx({
     home: true,
@@ -73,7 +73,6 @@ function mount(config: unknown, opts: { interactive?: boolean; editing?: boolean
         {
           o: obj(config),
           ctx,
-          editing: opts.editing ?? false,
           children: React.createElement("div", { "data-testid": "body" }, "tile body",
             React.createElement("button", { type: "button", onClick: opts.onInner }, "inner")),
         },
@@ -189,17 +188,12 @@ test("a card with no expanded body is drawn as it always was", () => {
   assert.ok(screen.getByTestId("body"));
 });
 
-test("while Home is being edited, nothing expands", async () => {
-  mount({ type: "wireless-summary" }, { editing: true });
+test("where controls are not live (a wall, or Home while it is arranged), nothing expands", async () => {
+  mount({ type: "wireless-summary" }, { interactive: false });
   assert.ok(screen.queryByRole("button", { name: /Expand/ }) === null);
   fireEvent.click(screen.getByTestId("body"));
   await settle();
   assert.ok(panel() === null);
-});
-
-test("on a surface that is not interactive, nothing expands", () => {
-  mount({ type: "wireless-summary" }, { interactive: false });
-  assert.ok(screen.queryByRole("button", { name: /Expand/ }) === null);
 });
 
 test("the wireless panel lists every channel with what an operator reads off it", async () => {

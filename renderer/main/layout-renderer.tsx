@@ -1242,12 +1242,12 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       );
     }
     case "live-controls":
-      // PCO Services Live Prev/Next. Only wired up on a real display; in the
-      // editor/preview it renders the same buttons but they don't fire.
       return (
-        <div className={ctx.interactive ? "w-full h-full" : "w-full h-full pointer-events-none"}>
-          <LiveControls className="w-full h-full" live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)} />
-        </div>
+        <LiveControls
+          className="w-full h-full"
+          live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)}
+          interactive={ctx.interactive}
+        />
       );
     case "brand-logo": {
       const logo = c.useEmptySlotLogo ? ctx.state.emptySlotLogo : ctx.state.appLogo;
@@ -1293,7 +1293,9 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
         </div>
       );
     case "video":
-      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} listen={ctx.home && ctx.interactive} />;
+      // Listen goes by Home alone, not `interactive`: it commands nothing, and a feed
+      // somebody is listening to must not go quiet because they arrange the page.
+      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} listen={ctx.home} />;
     case "slots-grid": {
       // Resolved BY OBJECT, from the board the widget points at. A widget is a
       // free-dragged box on a custom layout, so its photos are cropped for an
