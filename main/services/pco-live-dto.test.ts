@@ -17,6 +17,7 @@
 // the bug this guards is a DTO field that ends up null because nothing fills it.
 
 import assert from "node:assert/strict";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
@@ -34,7 +35,6 @@ const SERVICE_START = "2026-03-01T14:00:00.000Z";
 const ITEM_TIME_ID = "it-77";
 const LIVE_ITEM_ID = "item-2";
 
-let urls: string[] = [];
 let itemTitle = "Opener";
 let itemLengthSec = 420;
 /** Which Item the live session claims to be on. Changed to test the ownership guard. */
@@ -42,84 +42,62 @@ let liveItemId = LIVE_ITEM_ID;
 /** Put a node of another type with the ItemTime's id ahead of it in `included`. */
 let decoyFirst = false;
 
-const realFetch = globalThis.fetch;
-
-function body(url: string): unknown {
-  if (url.includes("/live")) {
-    return {
-      data: {
-        id: "live-1",
-        type: "Live",
-        attributes: {},
-        relationships: { current_item_time: { data: { id: ITEM_TIME_ID, type: "ItemTime" } } },
+const PLAN = "https://api.planningcenteronline.com/services/v2/service_types/11/plans/21";
+const net = fakeNetwork({
+  [`GET ${PLAN}/live?include`]: () => ({
+    data: {
+      id: "live-1",
+      type: "Live",
+      attributes: {},
+      relationships: { current_item_time: { data: { id: ITEM_TIME_ID, type: "ItemTime" } } },
+    },
+    // `current_item_time` only. `items` is the include this file exists to keep
+    // gone: if a future edit puts it back, the assertion on the URL fires.
+    included: [
+      ...(decoyFirst ? [{ id: ITEM_TIME_ID, type: "Item", attributes: { title: "Not the item time" } }] : []),
+      {
+        id: ITEM_TIME_ID,
+        type: "ItemTime",
+        attributes: { live_start_at: LIVE_START, length_offset: 60 },
+        relationships: { item: { data: { id: liveItemId, type: "Item" } } },
       },
-      // `current_item_time` only. `items` is the include this file exists to keep
-      // gone: if a future edit puts it back, the assertion on the URL fires.
-      included: [
-        ...(decoyFirst ? [{ id: ITEM_TIME_ID, type: "Item", attributes: { title: "Not the item time" } }] : []),
-        {
-          id: ITEM_TIME_ID,
-          type: "ItemTime",
-          attributes: { live_start_at: LIVE_START, length_offset: 60 },
-          relationships: { item: { data: { id: liveItemId, type: "Item" } } },
-        },
-      ],
-    };
-  }
-  if (url.includes("/plan_times")) {
-    return {
-      data: [
-        {
-          id: "pt-1",
-          type: "PlanTime",
-          attributes: { time_type: "service", starts_at: SERVICE_START, ends_at: null },
-        },
-      ],
-    };
-  }
-  if (url.includes("/items")) {
-    return {
-      data: [
-        {
-          id: "item-1",
-          type: "Item",
-          attributes: { title: "Walk-in", item_type: "item", length: 300, sequence: 0 },
-        },
-        {
-          id: LIVE_ITEM_ID,
-          type: "Item",
-          attributes: { title: itemTitle, item_type: "song", length: itemLengthSec, sequence: 1 },
-        },
-        {
-          id: "item-3",
-          type: "Item",
-          attributes: { title: "Message", item_type: "item", length: 1800, sequence: 2 },
-        },
-      ],
-      included: [],
-    };
-  }
-  return { data: [], included: [] };
-}
-
-function stubFetch(): void {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    urls.push(url);
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      json: async () => body(url),
-      text: async () => JSON.stringify(body(url)),
-    } as unknown as Response;
-  }) as typeof fetch;
-}
+    ],
+  }),
+  [`GET ${PLAN}/plan_times?per_page`]: () => ({
+    data: [
+      {
+        id: "pt-1",
+        type: "PlanTime",
+        attributes: { time_type: "service", starts_at: SERVICE_START, ends_at: null },
+      },
+    ],
+  }),
+  [`GET ${PLAN}/items?include&per_page`]: () => ({
+    data: [
+      {
+        id: "item-1",
+        type: "Item",
+        attributes: { title: "Walk-in", item_type: "item", length: 300, sequence: 0 },
+      },
+      {
+        id: LIVE_ITEM_ID,
+        type: "Item",
+        attributes: { title: itemTitle, item_type: "song", length: itemLengthSec, sequence: 1 },
+      },
+      {
+        id: "item-3",
+        type: "Item",
+        attributes: { title: "Message", item_type: "item", length: 1800, sequence: 2 },
+      },
+    ],
+    included: [],
+  }),
+});
+const urls = (): string[] => net.requests.map((req) => req.url);
 
 describe("the live DTO keeps its title and length without include=items", () => {
   beforeEach(() => {
-    urls = [];
+    net.requests.length = 0;
     itemTitle = "Opener";
     itemLengthSec = 420;
     liveItemId = LIVE_ITEM_ID;
@@ -129,11 +107,9 @@ describe("the live DTO keeps its title and length without include=items", () => 
     serviceWindow.setWindows([]);
     serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
     pcoServicesApi.clearCache();
-    stubFetch();
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
     serviceWindow.setWindows([]);
     pcoServicesApi.clearCache();
   });
@@ -170,7 +146,7 @@ describe("the live DTO keeps its title and length without include=items", () => 
 
   test("the live request does not ask for the items include", async () => {
     await pcoLive.getLive("11", "21");
-    const liveUrl = urls.find((u) => u.includes("/live"));
+    const liveUrl = urls().find((u) => u.includes("/live"));
     assert.ok(liveUrl, "no /live request was made");
     assert.ok(
       liveUrl.includes("include=current_item_time"),
@@ -221,15 +197,15 @@ describe("the live DTO keeps its title and length without include=items", () => 
 
   test("the rundown is cached, so a second tick costs one request", async () => {
     await pcoLive.getLive("11", "21");
-    const firstCount = urls.length;
-    urls = [];
+    const firstCount = net.requests.length;
+    net.requests.length = 0;
     await pcoLive.getLive("11", "21");
     assert.ok(firstCount >= 3, `cold tick should read live + items + plan_times, saw ${firstCount}`);
     assert.equal(
-      urls.length,
+      net.requests.length,
       1,
-      `a warm tick must be the /live request alone — the rundown and plan times are cached. Saw: ${urls.join(", ")}`,
+      `a warm tick must be the /live request alone — the rundown and plan times are cached. Saw: ${urls().join(", ")}`,
     );
-    assert.ok(urls[0].includes("/live"));
+    assert.ok(urls()[0].includes("/live"));
   });
 });
