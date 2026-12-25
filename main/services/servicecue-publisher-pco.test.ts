@@ -4,15 +4,16 @@
 // cannot show is that the app's own source is wired to the gate the live poller
 // shares: that a round which finds Planning Center's headroom tight really sends
 // Planning Center no request, and that the reads it does make are the ones the
-// in-building routes make. This runs pcoServicesApi's own cache and gate (fetch is the
-// only stub, answering in-process), the real stage controller's read paths, and the
+// in-building routes make. This runs pcoServicesApi's own cache and gate (the network is the
+// only fake, answering in-process), the real stage controller's read paths, and the
 // real publisher with the app's source.
 
 import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, type FakeRequest } from "./fixtures/fake-network.js";
 import { FakeReceiver } from "./fixtures/publish-receiver.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -32,8 +33,6 @@ type Mutable = { state: Record<string, unknown>; reads: { clear(): void } };
 const ctl = stageController as unknown as Mutable;
 
 const DAY = 86_400_000;
-const realFetch = globalThis.fetch;
-let asked: string[] = [];
 /** What the stub says PCO has used of its limit, in the three headers. */
 let used = 5;
 /** What the stub answers every Planning Center request with: 401 is credentials it refuses. */
@@ -41,34 +40,14 @@ let pcoStatus = 200;
 /** How many days out each plan the stub lists is: the plans are 1001, 1002, ... in this order. */
 let planDays = [3, 6];
 
-function stubPco(): void {
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    if (!url.startsWith("https://api.planningcenteronline.com")) return realFetch(input as string, init);
-    asked.push(url);
+const PCO = "https://api.planningcenteronline.com/services/v2";
+const json = (data: unknown, included: unknown[] = []) => ({ data, included });
+
+/** A Planning Center answer: the body, with the headers that say what has been used of its limit; or the refusal. */
+function pcoAnswer(body: () => { data: unknown; included: unknown[] }): () => Response {
+  return () => {
     if (pcoStatus !== 200) return new Response(JSON.stringify({ errors: [{ title: "Unauthorized" }] }), { status: pcoStatus, headers: { "Content-Type": "application/json" } });
-    const u = new URL(url);
-    const p = u.pathname.replace("/services/v2", "") || "/";
-    const json = (data: unknown, included: unknown[] = []) => ({ data, included });
-    let body: { data: unknown; included: unknown[] };
-    if (p === "/") body = json({ id: "1", type: "Organization", attributes: { time_zone: "America/Chicago" } });
-    else if (p === "/service_types") body = json([{ id: "100", type: "ServiceType", attributes: { name: "Weekend" } }]);
-    else if (/\/plans$/.test(p)) {
-      body =
-        u.searchParams.get("filter") === "past"
-          ? json([])
-          : json(
-              planDays.map((days, i) => ({
-                id: `100${i + 1}`,
-                type: "Plan",
-                attributes: { title: `Plan ${i + 1}`, sort_date: new Date(Date.now() + days * DAY).toISOString(), dates: "soon" },
-              })),
-            );
-    } else if (/\/item_note_categories$/.test(p)) body = json([{ id: "1", type: "ItemNoteCategory", attributes: { name: "Audio", sequence: 0 } }]);
-    else if (/\/plan_times$/.test(p)) body = json([{ id: "t", type: "PlanTime", attributes: { time_type: "service", starts_at: new Date(Date.now() + DAY).toISOString() } }]);
-    else if (/\/items$/.test(p)) body = json([{ id: "i1", type: "Item", attributes: { title: "Song", item_type: "song", length: 200, sequence: 1 } }]);
-    else body = json([]);
-    return new Response(JSON.stringify(body), {
+    return new Response(JSON.stringify(body()), {
       status: 200,
       headers: {
         "Content-Type": "application/json",
@@ -77,15 +56,47 @@ function stubPco(): void {
         [RATE_COUNT_HEADER]: String(used),
       },
     });
-  }) as typeof fetch;
+  };
 }
 
-let page: FakeReceiver;
-let pub: InstanceType<typeof ServiceCuePublisher>;
+const page = await FakeReceiver.start();
+/** The page is a real server on this machine: what the publisher sends it goes over the socket, as it would to the real one. */
+const realFetch = globalThis.fetch;
+const toPage = (req: FakeRequest) => realFetch(req.url, req.init);
+const PAGE = `${page.origin}/_publish/v1`;
 
-before(async () => {
-  page = await FakeReceiver.start();
+const net = fakeNetwork({
+  [`GET ${PCO}`]: pcoAnswer(() => json({ id: "1", type: "Organization", attributes: { time_zone: "America/Chicago" } })),
+  [`GET ${PCO}/service_types?per_page`]: pcoAnswer(() => json([{ id: "100", type: "ServiceType", attributes: { name: "Weekend" } }])),
+  [`GET ${PCO}/service_types/100/plans?filter&order&per_page`]: (req: FakeRequest) =>
+    pcoAnswer(() =>
+      req.query.get("filter") === "past"
+        ? json([])
+        : json(
+            planDays.map((days, i) => ({
+              id: `100${i + 1}`,
+              type: "Plan",
+              attributes: { title: `Plan ${i + 1}`, sort_date: new Date(Date.now() + days * DAY).toISOString(), dates: "soon" },
+            })),
+          ),
+    )(),
+  [`GET ${PCO}/service_types/100/item_note_categories?per_page`]: pcoAnswer(() => json([{ id: "1", type: "ItemNoteCategory", attributes: { name: "Audio", sequence: 0 } }])),
+  [`GET ${PCO}/service_types/100/plans/:plan/plan_times?per_page`]: pcoAnswer(() =>
+    json([{ id: "t", type: "PlanTime", attributes: { time_type: "service", starts_at: new Date(Date.now() + DAY).toISOString() } }]),
+  ),
+  [`GET ${PCO}/service_types/100/plans/:plan/items?include&per_page`]: pcoAnswer(() =>
+    json([{ id: "i1", type: "Item", attributes: { title: "Song", item_type: "song", length: 200, sequence: 1 } }]),
+  ),
+  [`PUT ${PAGE}/doc/:key`]: toPage,
+  [`POST ${PAGE}/frame`]: toPage,
+  [`PUT ${PAGE}/manifest`]: toPage,
+  [`POST ${PAGE}/heartbeat`]: toPage,
+  [`GET ${PAGE}/status`]: toPage,
 });
+/** Every Planning Center URL asked for, in order. */
+const asked = (): string[] => net.requests.filter((req) => req.url.startsWith(PCO)).map((req) => req.url);
+
+let pub: InstanceType<typeof ServiceCuePublisher>;
 
 beforeEach(async () => {
   pcoServicesApi.clearCache();
@@ -93,9 +104,8 @@ beforeEach(async () => {
   used = 5;
   pcoStatus = 200;
   planDays = [3, 6];
-  asked = [];
+  net.requests.length = 0;
   page.requests.length = 0;
-  stubPco();
   setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, pcoConfigured: true, serviceTypeId: "100", planId: "1001" };
   await serviceCueConfigStore.save({ serviceTypeIds: ["100"] });
@@ -113,7 +123,6 @@ beforeEach(async () => {
 afterEach(() => pub?.stop());
 
 after(async () => {
-  globalThis.fetch = realFetch;
   await page.close();
 });
 
@@ -122,15 +131,15 @@ describe("the publisher and the Planning Center gate", () => {
     await pub.start();
     await pub.runCycle();
     await pub.trickle();
-    assert.ok(asked.length > 0, "nothing was read from Planning Center");
+    assert.ok(asked().length > 0, "nothing was read from Planning Center");
     assert.deepEqual(
       page.putKeys().filter((k) => k.startsWith("rundown-") || k === "service-types" || k === "plans-upcoming"),
       ["plans-upcoming", "rundown-100", "rundown-100-1001", "rundown-100-1002", "service-types"],
     );
     // The same plan list the switcher is offered, read once and cached: a second cycle asks for nothing.
-    const first = asked.length;
+    const first = asked().length;
     await pub.runCycle();
-    assert.equal(asked.length, first, "an unchanged install went back to Planning Center inside its own cache lifetime");
+    assert.equal(asked().length, first, "an unchanged install went back to Planning Center inside its own cache lifetime");
   });
 
   it("leaves off the page the rundown of a type whose next plan is past the switcher's 60 days, and its notes with it", async () => {
@@ -170,35 +179,35 @@ describe("the publisher and the Planning Center gate", () => {
   });
 
   it("sends Planning Center nothing at all while its headroom is tight, and picks up when it clears", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     // One answer that says 90 of 100 used is what tightens the gate: the live poller's own read does it.
     used = 90;
     await pcoServicesApi.listServiceTypes();
     assert.equal(pcoHttp.rateLimitTight(), true, "the stub did not tighten the gate");
     assert.equal(appSource.pcoTight(), true, "the publisher's source is not reading the gate the live poller uses");
     pcoServicesApi.clearCache();
-    asked = [];
+    net.requests.length = 0;
 
     await pub.start();
     await pub.runCycle();
     await pub.runCycle();
     await pub.trickle();
-    assert.deepEqual(asked, [], `a tight gate was spent on: ${JSON.stringify(asked)}`);
+    assert.deepEqual(asked(), [], `a tight gate was spent on: ${JSON.stringify(asked())}`);
     assert.ok(page.docs.has("state"), "the documents that need no Planning Center still go");
-    assert.equal(lines.filter((l) => /^\[publish\].*headroom is tight/.test(l)).length, 1);
+    assert.equal(said.text("log", "warn", "error").filter((l) => /^\[publish\].*headroom is tight/.test(l)).length, 1);
 
     // Headroom back: a response that says so is what clears it.
     used = 10;
     await pcoServicesApi.listServiceTypes(); // cache cleared above, so this asks, and the answer says 10 of 100
     assert.equal(pcoHttp.rateLimitTight(), false);
-    asked = [];
+    net.requests.length = 0;
     await pub.runCycle();
-    assert.ok(asked.length > 0, "the refresh did not resume");
-    assert.equal(lines.filter((l) => /^\[publish\].*headroom has recovered/.test(l)).length, 1);
+    assert.ok(asked().length > 0, "the refresh did not resume");
+    assert.equal(said.text("log", "warn", "error").filter((l) => /^\[publish\].*headroom has recovered/.test(l)).length, 1);
   });
 
   it("says Planning Center can't be read, apart from the page, while its credentials are refused, and stops once they work", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     pcoStatus = 401;
     await pub.start();
     await pub.runCycle();
@@ -216,6 +225,6 @@ describe("the publisher and the Planning Center gate", () => {
     await pub.runCycle();
     await pub.trickle();
     assert.equal(pub.status().sourceProblem, null);
-    assert.equal(lines.filter((l) => /^\[publish\] Planning Center can be read again$/.test(l)).length, 1);
+    assert.equal(said.text("log", "warn", "error").filter((l) => /^\[publish\] Planning Center can be read again$/.test(l)).length, 1);
   });
 });
