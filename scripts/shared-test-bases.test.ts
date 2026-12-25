@@ -114,7 +114,6 @@ const BASES: Base[] = [
       "main/services/archive/archive-hold-deadline.test.ts",
       "main/services/archive/archive-import-corrections.test.ts",
       "main/services/archive/archive-import-open.test.ts",
-      "main/services/archive/archive-item-time-dropped.test.ts",
       "main/services/archive/archive-refusals.test.ts",
       "main/services/archive/rebuild-timeline.test.ts",
       "main/services/archive/rebuild.test.ts",
