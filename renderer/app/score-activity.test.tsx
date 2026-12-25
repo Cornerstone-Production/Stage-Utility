@@ -52,7 +52,11 @@ const { contrastRatio, formatColor, parseColor } = await import("../components/u
 // exactly when they fail on purpose.
 afterEach(() => cleanup());
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(() => {
+  // Drops the last goal's hold, which would keep this process up until it ran out.
+  scoreActivity.close();
+  return unmountAndTeardown(cleanup, teardown);
+});
 
 const TEAM = (id: string, score: number | null): ScoreTeamDTO => ({
   id,
