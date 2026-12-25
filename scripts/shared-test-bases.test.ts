@@ -440,7 +440,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/messages-section.test.tsx",
       "renderer/settings/sections/new-cue-dialog.test.tsx",
       "renderer/settings/sections/output-card-menu.test.tsx",
-      "renderer/settings/sections/output-groups-chips.test.tsx",
       "renderer/settings/sections/outputs-section.test.tsx",
       "renderer/settings/sections/patch-editor.test.tsx",
       "renderer/settings/sections/patch-section.test.tsx",
