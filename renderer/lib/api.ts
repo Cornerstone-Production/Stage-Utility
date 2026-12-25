@@ -12,7 +12,7 @@ import { logToServer } from "./client-log";
 import { isPublicMode } from "./public-mode";
 import { startPublicLive, type PublicLiveDeps } from "./public-live";
 import { readStored } from "./safe-storage";
-import { monotonicNow, serverClock } from "./server-clock";
+import { monotonicNow, serverClock, setClockTransport } from "./server-clock";
 import { HYDRATED_CHANNELS, HYDRATED_SET, REMOVAL_CHANNELS, hasRemovalChannel, staleByRemoval, withRemovalChannels } from "./sse-channels";
 import { SSE_HEARTBEAT_EVENT, SSE_SILENCE_MS } from "@main/types/sse";
 import { withJitter } from "./retry-delay";
@@ -2300,6 +2300,7 @@ let sharedSseOffReason: string | null = (() => {
   return readStored(SHARED_SSE_KEY, (raw) => raw !== "0", false) ? null : "turned off on this browser";
 })();
 let sharedSse = sharedSseOffReason === null;
+setClockTransport(() => (POLL_TRANSPORT ? "poll" : sharedSse ? "shared stream" : "own stream"));
 const sharedSseListeners = new Set<() => void>();
 
 /** Move this page on or off the shared stream, and tell whoever is watching. */

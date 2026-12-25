@@ -95,7 +95,8 @@ browser. The Chromium line appears there at every panel start.
   through: the page renders the server's time, not the panel's. The panel has no
   NTP and its clock drifts freely, which is expected and does not reach the
   screen. `/log` says so once per page load when the gap is more than a second —
-  `[clock] this browser's clock is 7h 2m fast — showing server time instead`.
+  `[clock] this browser's clock is 7h 2m fast — showing server time instead`,
+  then the reading, transport and browser behind it.
   A panel that shows its own time for a few seconds after a reload and then
   corrects itself is one that is NOT on `?transport=poll`: the stream has no
   round trip to measure, so the page waits for a second Planning Center frame
