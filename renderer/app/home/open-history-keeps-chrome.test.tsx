@@ -15,7 +15,7 @@ import { after, afterEach, test } from "node:test";
 import { DRILLDOWN } from "@main/types/object-capabilities";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { WEEKEND_ATTENDANCE } from "../../test-fixtures/weekend-attendance.js";
 
 const teardown = installRenderDom();
@@ -54,30 +54,24 @@ function homeRouter() {
   });
 }
 
-test("Home's Open History lands on the History in the shell, not the chromeless page", async () => {
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/service-timeline")) return ok([]);
-    if (url.includes("/api/attendance/history")) return ok(WEEKEND_ATTENDANCE);
-    if (url.includes("/api/spl/summary")) return ok([]);
-    return ok({});
-  });
-  try {
-    const router = homeRouter();
-    render(React.createElement(RouterProvider, { router }));
-    await settle();
-    const link = await eventually(() => screen.getByRole("link", { name: "Open History" }));
+test("Home's Open History lands on the History in the shell, not the chromeless page", async (t) => {
+  fakeNetwork({
+    "GET /api/service-timeline": [],
+    "GET /api/attendance/history": WEEKEND_ATTENDANCE,
+  }, t);
+  const router = homeRouter();
+  render(React.createElement(RouterProvider, { router }));
+  await settle();
+  const link = await eventually(() => screen.getByRole("link", { name: "Open History" }));
 
-    fireEvent.click(link);
-    await settle();
-    await settle();
+  fireEvent.click(link);
+  await settle();
+  await settle();
 
-    const landed = router.state.location.pathname;
-    assert.equal(landed, "/history/manage");
-    assert.equal(hidesChrome(landed, undefined), false, "the page it lands on keeps the sidebar");
-    assert.equal(resolvePage(landed)?.page.label, "History", "and it is History in the rail");
-  } finally {
-    f.restore();
-  }
+  const landed = router.state.location.pathname;
+  assert.equal(landed, "/history/manage");
+  assert.equal(hidesChrome(landed, undefined), false, "the page it lands on keeps the sidebar");
+  assert.equal(resolvePage(landed)?.page.label, "History", "and it is History in the rail");
 });
 
 test("no object's drill-down target is a page without the shell's chrome", () => {
