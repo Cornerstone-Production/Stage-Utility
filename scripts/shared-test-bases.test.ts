@@ -434,7 +434,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/history-row-spl-reads.test.tsx",
       "renderer/settings/sections/history-trends-metric.test.tsx",
       "renderer/settings/sections/history-trends/trends-card.test.tsx",
-      "renderer/settings/sections/history-trends/trends-touch-menu.test.tsx",
       "renderer/settings/sections/icon-key.test.tsx",
       "renderer/settings/sections/lazy-preview-stable.test.tsx",
       "renderer/settings/sections/messages-section.test.tsx",
