@@ -9,10 +9,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { PUBLISH_MAX_BODY_BYTES } from "../types/servicecue-publish.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { FakeReceiver, PAGE_STATUS, waitFor } from "./fixtures/publish-receiver.js";
-import { captureLeveledConsole } from "./fixtures/capture-console.js";
 import { startSelfSignedPage } from "./fixtures/self-signed-page.js";
-import { framesOf, harness, installPublisherHooks, logs, publishAll, sleep, TOKEN, type Harness } from "./fixtures/publisher-harness.js";
+import { framesOf, harness, installPublisherHooks, publishAll, sleep, TOKEN, type Harness } from "./fixtures/publisher-harness.js";
 
 installPublisherHooks();
 
@@ -26,7 +26,7 @@ const refusing = (h: Harness, key: string, status: number) => {
 
 describe("a firewall that intercepts the connection", () => {
   it("is said on the card in the operator's words, keeps being tried, and logs what Node said with its code", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const firewall = await startSelfSignedPage();
     t.after(() => firewall.close());
     const h = await harness();
@@ -39,13 +39,13 @@ describe("a firewall that intercepts the connection", () => {
     assert.match(problem?.message ?? "", /^Something on this network is intercepting the connection to localhost:\d+/);
     assert.doesNotMatch(problem?.message ?? "", /use-system-ca/);
     // Waiting is what fixes it once the firewall allows the address, so it is retried, not held.
-    assert.ok(lines.some((l) => /^\[publish\] the page is not accepting what is sent — Something on this network .*\((DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN): .*self-signed.*\) Trying again/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /^\[publish\] the page is not accepting what is sent — Something on this network .*\((DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN): .*self-signed.*\) Trying again/.test(l)), JSON.stringify(said.text()));
   });
 });
 
 describe("a request the page keeps failing", () => {
   it("waits longer each time, by that request's failures in a row, and not by the heartbeat that goes through", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness({ firstCycleMs: 5, backoffMinMs: 30, backoffMaxMs: 240 });
     refusing(h, "servicecue-layouts", 503);
     const states: string[] = [];
@@ -64,15 +64,15 @@ describe("a request the page keeps failing", () => {
     assert.ok(states.includes("problem"));
     assert.ok(states.slice(states.indexOf("problem")).every((s) => s === "problem"), `the card flipped: ${states.join(",")}`);
     // One outage, one line, and no recovery for a page that has not recovered. A 503 to a document the page has been answering is not a missing token.
-    assert.equal(lines.filter((l) => /not accepting what is sent/.test(l)).length, 1, JSON.stringify(lines));
-    assert.equal(lines.filter((l) => /reaching the page again/.test(l)).length, 0);
+    assert.equal(said.text().filter((l) => /not accepting what is sent/.test(l)).length, 1, JSON.stringify(said.text()));
+    assert.equal(said.text().filter((l) => /reaching the page again/.test(l)).length, 0);
     const problem = h.pub.status().lastError;
     assert.equal(problem?.kind, "server");
     assert.doesNotMatch(problem?.message ?? "", /token/);
   });
 
   it("ends when the request that failed goes through, and the next failure waits the shortest time again", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     // What the publisher asked to wait, not how long the wait took: a loaded machine runs every timer late, and a
     // measured gap then read as a backoff that was not reset. 31 and its doublings are a wait no other timer here asks for:
     // the polls ask for 5, and the frame flush never more than frameMs, which MANUAL sets to 30.
@@ -90,7 +90,7 @@ describe("a request the page keeps failing", () => {
     await waitFor(() => h.pub.status().state === "publishing", "the document to go through", 5000);
     assert.equal(h.pub.status().lastError, null);
     assert.deepEqual(waits(), [31, 62, 124, 248], "the waits before the recovery");
-    assert.equal(lines.filter((l) => /reaching the page again after 4 failed attempts/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /reaching the page again after 4 failed attempts/.test(l)).length, 1, JSON.stringify(said.text()));
 
     // A new failure, after a recovery, starts the waits again from the shortest.
     const recovered = waits().length;
@@ -103,8 +103,9 @@ describe("a request the page keeps failing", () => {
   });
 
   it("is one outage, however often the page comes and goes inside the settle window", async (t) => {
+    const said = recordConsole(t);
     const flapping = async (outageSettleMs: number | undefined) => {
-      const lines = logs(t);
+      said.lines.length = 0;
       const h = await harness({ firstCycleMs: 5, nudgeMs: 5, backoffMinMs: 15, backoffMaxMs: 15, ...(outageSettleMs !== undefined ? { outageSettleMs } : {}) });
       let n = 0;
       h.page.respond = (req) => (req.path.endsWith("/doc/servicecue-layouts") && n++ % 2 === 0 ? { status: 503 } : h.page.worker(req));
@@ -115,7 +116,7 @@ describe("a request the page keeps failing", () => {
         h.pub.nudge();
         await sleep(40);
       }
-      return { failures: lines.filter((l) => /not accepting what is sent/.test(l)).length, recoveries: lines.filter((l) => /reaching the page again/.test(l)).length };
+      return { failures: said.text().filter((l) => /not accepting what is sent/.test(l)).length, recoveries: said.text().filter((l) => /reaching the page again/.test(l)).length };
     };
     const settled = await flapping(undefined);
     assert.deepEqual(settled, { failures: 1, recoveries: 0 }, "a page that flaps was a new outage every time it failed");
@@ -127,7 +128,7 @@ describe("a request the page keeps failing", () => {
 
 describe("what the page answers to the first request", () => {
   it("is a problem the card names, held when waiting cannot fix it and tried again when it can", async (t) => {
-    logs(t);
+    recordConsole(t);
     // [status, what the card is told, whether sending stops until the settings change]
     const table: [number, string, boolean][] = [
       [401, "auth", true],
@@ -155,7 +156,7 @@ describe("what the page answers to the first request", () => {
   });
 
   it("says a 403 is a rule in front of the page and not the token, and a 503 to the first request may be the page having no token", async (t) => {
-    logs(t);
+    recordConsole(t);
     for (const [status, say, not] of [[403, /Cloudflare rule/, /did not accept the publishing token/], [503, /no publishing token set yet \(or one under 32 characters\)/, /Cloudflare rule/]] as const) {
       const h = await harness({ firstCycleMs: 5 });
       h.page.respond = () => ({ status });
@@ -167,7 +168,7 @@ describe("what the page answers to the first request", () => {
   });
 
   it("is not trusted when it is not the protocol: an address that answers everything with a 200 is held, and is never Publishing", async (t) => {
-    logs(t);
+    recordConsole(t);
     // A catch-all: a page that is not the ServiceCue page, answering 2xx to the writes and a page of HTML to the status.
     const h = await harness({ firstCycleMs: 5, backoffMinMs: 15, reconcileMs: 0 });
     h.page.respond = (req) => (req.method === "GET" ? { status: 200, body: "<html>welcome</html>" } : { status: 204 });
@@ -192,7 +193,7 @@ describe("what the page answers to the first request", () => {
   });
 
   it("is refused when the page speaks another protocol, and when the token is revoked mid-run, and nothing is sent after", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const other = await harness({ firstCycleMs: 5 });
     other.page.respond = (req) => (req.method === "GET" ? { status: 200, body: JSON.stringify({ ...PAGE_STATUS, protocol: 2 }) } : { status: 204 });
     await other.pub.start();
@@ -211,12 +212,12 @@ describe("what the page answers to the first request", () => {
     await revoked.pub.runCycle();
     await sleep(100);
     assert.equal(revoked.page.requests.length, made, "a page that had just refused the token was asked again");
-    assert.equal(lines.some((l) => l.includes(TOKEN)), false, "the token reached the log");
+    assert.equal(said.text().some((l) => l.includes(TOKEN)), false, "the token reached the log");
     assert.equal(JSON.stringify(revoked.pub.status()).includes(TOKEN), false, "the token reached the status");
   });
 
   it("holds until the settings change, and a new token starts it again", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness({ firstCycleMs: 5, backoffMinMs: 10 });
     h.page.respond = () => ({ status: 401 });
     await h.pub.start();
@@ -238,8 +239,9 @@ describe("what the page answers to the first request", () => {
 describe("one document, image or frame the page will not take", () => {
   it("is skipped until it changes, said once, and is not the page being down", async (t) => {
     // 413 for one over its cap, 404 for a key it does not know, 400 for a body it cannot read.
+    const said = recordConsole(t);
     for (const status of [413, 404, 400]) {
-      const lines = logs(t);
+      said.lines.length = 0;
       const h = await harness();
       refusing(h, "servicecue-roles", status);
       await h.pub.start();
@@ -249,20 +251,20 @@ describe("one document, image or frame the page will not take", () => {
       assert.equal(tries(), 1, `a document refused with ${status} was sent again with the same text`);
       assert.equal(h.pub.status().state, "publishing", `status ${status} on one document was read as a failing page`);
       assert.ok(h.page.putKeys().includes("servicecue-layouts") && h.page.puts().some((p) => p.key === "service-types"), "the other documents were held back");
-      assert.equal(lines.filter((l) => new RegExp(`not sent: servicecue-roles\\b.*refused it`).test(l)).length >= 1, true, JSON.stringify(lines));
-      assert.equal(lines.filter((l) => /not sent: servicecue-roles/.test(l)).length, 1, "said more than once");
+      assert.equal(said.text().filter((l) => new RegExp(`not sent: servicecue-roles\\b.*refused it`).test(l)).length >= 1, true, JSON.stringify(said.text()));
+      assert.equal(said.text().filter((l) => /not sent: servicecue-roles/.test(l)).length, 1, "said more than once");
     }
   });
 
   it("is not sent at all when it is over the page's own cap, and goes when it changes", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.layouts = [{ id: "svl1", name: "x".repeat(PUBLISH_MAX_BODY_BYTES), order: 0, columnRoles: [] }];
     await h.pub.start();
     await h.pub.runCycle();
     await h.pub.runCycle();
     assert.equal(h.page.putKeys().includes("servicecue-layouts"), false, "a document over the cap went to the page to be refused");
-    assert.equal(lines.filter((l) => /not sent: servicecue-layouts\b.*over the page's limit/.test(l)).length, 1, JSON.stringify(lines.map((l) => l.slice(0, 120))));
+    assert.equal(said.text().filter((l) => /not sent: servicecue-layouts\b.*over the page's limit/.test(l)).length, 1, JSON.stringify(said.text().map((l) => l.slice(0, 120))));
     assert.equal(h.pub.status().state, "publishing");
     assert.ok(h.page.putKeys().includes("servicecue-config"), "the rest of the documents were held back by one that is too large");
     h.source.data.layouts = [{ id: "svl1", name: "short", order: 0, columnRoles: [] }];
@@ -273,7 +275,7 @@ describe("one document, image or frame the page will not take", () => {
 
 describe("its settings", () => {
   it("hold it, with what to fix, for an address or a token the rules refuse, and send nothing", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const table: [string, { url?: string; token?: string }, RegExp][] = [
       ["an address that is not https", { url: "http://example.test" }, /https:\/\//],
       ["no token", { token: "   " }, /No publishing token is set/],
@@ -291,7 +293,7 @@ describe("its settings", () => {
       assert.match(h.pub.status().lastError!.message, message, what);
       assert.equal(h.page.requests.length, 0, `${what}: something was sent`);
     }
-    assert.ok(lines.every((l) => !l.includes("—" + "y".repeat(20))), "the token reached the log");
+    assert.ok(said.text().every((l) => !l.includes("—" + "y".repeat(20))), "the token reached the log");
 
     // Exactly 32 is a token.
     const h = await harness();
@@ -303,7 +305,7 @@ describe("its settings", () => {
   });
 
   it("hold it, with the cause, when the token cannot be read, send nothing, and go once it can be read again", async (t) => {
-    const lines = captureLeveledConsole(t);
+    const said = recordConsole(t);
     const h = await harness();
     let unreadable = true;
     Object.defineProperty(h.token, "value", {
@@ -317,7 +319,7 @@ describe("its settings", () => {
     assert.deepEqual(h.pub.status().lastError, { kind: "config", message: "The publishing token could not be read: EACCES: secrets.bin" });
     assert.equal(h.page.requests.length, 0, "something was sent with no token");
     // An error, not the "held" warning an address or a token the rules refuse gets: there is nothing to change, only to fix.
-    assert.deepEqual(lines.filter((l) => l.includes("[publish]")), ["error [publish] could not read the publishing token: EACCES: secrets.bin"]);
+    assert.deepEqual(said.lines.map((l) => `${l.level} ${l.text}`).filter((l) => l.includes("[publish]")), ["error [publish] could not read the publishing token: EACCES: secrets.bin"]);
 
     unreadable = false;
     await h.pub.apply();
@@ -327,7 +329,7 @@ describe("its settings", () => {
   });
 
   it("start a new run: the old one cannot send to the new address with the new token, and nothing of it is left on the card", async (t) => {
-    logs(t);
+    recordConsole(t);
     const a = await harness();
     const b = await FakeReceiver.start();
     try {
@@ -355,7 +357,7 @@ describe("its settings", () => {
   });
 
   it("start a new run with nothing of the old one on the card: when it was last sent and how many it holds", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness();
     await publishAll(h);
     assert.ok(h.pub.status().lastSentAt !== null && h.pub.status().counts.layouts === 2 && h.pub.status().counts.types === 2);
@@ -374,7 +376,7 @@ describe("its settings", () => {
   });
 
   it("ask the page being left to forget what it holds, with the token it was sent with, when publishing is switched off or moved to another address", async (t) => {
-    logs(t);
+    recordConsole(t);
     // Switched off.
     const off = await harness();
     await publishAll(off);
@@ -413,7 +415,7 @@ describe("its settings", () => {
   });
 
   it("say that the page may still hold its copy when there is no connection to it to ask through, or the page cannot be reached", async (t) => {
-    logs(t);
+    recordConsole(t);
     // Switched on with a token the rules refuse: there was never a run, so there is no token for the page.
     const none = await harness();
     none.token.value = "short";

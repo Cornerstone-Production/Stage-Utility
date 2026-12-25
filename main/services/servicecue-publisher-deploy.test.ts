@@ -7,7 +7,8 @@ import { describe, it } from "node:test";
 
 import { viewerBuildTag } from "../types/servicecue-publish.js";
 import type { DeployHook } from "./servicecue-deployer.js";
-import { harness, installPublisherHooks, logs, sleep } from "./fixtures/publisher-harness.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { harness, installPublisherHooks, sleep } from "./fixtures/publisher-harness.js";
 import { PAGE_STATUS, waitFor } from "./fixtures/publish-receiver.js";
 
 installPublisherHooks();
@@ -41,7 +42,7 @@ const protocol2 = (req: { method: string; path: string }) =>
 
 describe("the publisher and the deployer", () => {
   it("hands over the page's build on the first status read of a run, and again at each later one", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({ reconcileMs: 0 }, { deploy: hook });
     h.page.document = `<!doctype html>${viewerBuildTag("0123456789ab")}`;
@@ -53,7 +54,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("says there is no build when the Worker serves a page with none", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     h.page.document = null;
@@ -63,7 +64,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("hands over nothing when the page did not answer as the page does", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     h.page.respond = () => ({ status: 404 });
@@ -74,7 +75,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("tells it to stop when publishing stops, and when the settings change under it", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     await h.pub.start();
@@ -90,7 +91,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("hands a page of another protocol over with the build it serves, and is held", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     h.page.respond = protocol2;
@@ -101,7 +102,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("knows a Worker of an older protocol by its document when the status path is not there (a 404), and hands its build over", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     h.page.document = `<!doctype html>${viewerBuildTag(OLD_BUILD)}`;
@@ -116,7 +117,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("starts again once the page is deployed from this server, and waits out the old Worker for a while first", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({ deploySettleMs: 60_000 }, { deploy: hook });
     h.page.respond = protocol2;
@@ -135,7 +136,7 @@ describe("the publisher and the deployer", () => {
   });
 
   it("stays held by another protocol when nothing was deployed", async (t) => {
-    logs(t);
+    recordConsole(t);
     const hook = recorder();
     const h = await harness({}, { deploy: hook });
     h.page.respond = protocol2;
@@ -155,7 +156,7 @@ describe("what the old Worker refused, once the page is deployed", () => {
   const frames = (h: Awaited<ReturnType<typeof harness>>, channel: string) => h.page.frames().filter((f) => f.channel === channel).length;
 
   it("is sent again: a document, a rundown on its own schedule, an image and a frame", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const hook = recorder();
     const h = await harness({ deploySettleMs: 0 }, { deploy: hook });
     h.source.data.images.set("0123456789abcdef.png", { data: new Uint8Array([137, 80, 78, 71]), mime: "image/png" });
@@ -179,11 +180,11 @@ describe("what the old Worker refused, once the page is deployed", () => {
     assert.ok(h.page.docs.has("rundown-100-1002"), "a rundown the old Worker refused waited out its schedule after a deploy");
     assert.ok(h.page.assetNames.has("0123456789abcdef.png"), "an image the old Worker refused was not sent again after a deploy");
     assert.ok(frames(h, "pco:live") > liveBefore, "a frame the old Worker refused was not sent again after a deploy");
-    assert.ok(lines.some((l) => /^\[publish\] the page was deployed from this server, so 3 documents and 1 image it refused are sent again$/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /^\[publish\] the page was deployed from this server, so 3 documents and 1 image it refused are sent again$/.test(l)), JSON.stringify(said.text()));
   });
 
   it("is not remembered while the old Worker may still be answering, just after the deploy", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const hook = recorder();
     const h = await harness({ deploySettleMs: 60_000 }, { deploy: hook });
     h.source.data.images.set("0123456789abcdef.png", { data: new Uint8Array([137, 80, 78, 71]), mime: "image/png" });
@@ -209,6 +210,6 @@ describe("what the old Worker refused, once the page is deployed", () => {
     assert.ok(h.page.docs.has("servicecue-roles"), "a refusal from the old Worker just after the deploy kept the document off the page");
     assert.ok(h.page.assetNames.has("0123456789abcdef.png"), "a refusal from the old Worker just after the deploy kept the image off the page");
     assert.ok(frames(h, "pco:live") > liveBefore, "a refusal from the old Worker just after the deploy kept the frame off the page");
-    assert.equal(lines.filter((l) => /servicecue-roles, refused just after the page was deployed, so it is tried again/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /servicecue-roles, refused just after the page was deployed, so it is tried again/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 });
