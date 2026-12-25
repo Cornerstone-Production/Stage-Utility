@@ -342,7 +342,6 @@ const BASES: Base[] = [
       "renderer/components/target-name-fields.test.tsx",
       "renderer/components/wireless-connections-panel.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
-      "renderer/lib/api-channels.test.ts",
       "renderer/main/attendance-spl-hooks.test.tsx",
       "renderer/main/calendar-clock.test.tsx",
       "renderer/main/calendar-view.test.tsx",
@@ -418,7 +417,9 @@ const BASES: Base[] = [
       "scripts/docs-screenshots/docs-screenshots.test.ts",
       "scripts/verified-tree.test.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "renderer/lib/api-channels.test.ts": "calls every channel there is and answers all of their URLs alike: hundreds of paths, none of them the point",
+    },
   },
   {
     name: "the app's providers",
