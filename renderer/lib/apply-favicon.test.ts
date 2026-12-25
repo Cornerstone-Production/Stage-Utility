@@ -18,8 +18,12 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { JSDOM } from "jsdom";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 
+// Above installDom, whose teardown would take it out. A warning is read at the case that expects one.
+const said = recordConsole();
 const teardown = installDom();
 const { applyFavicon, STOCK_FAVICON, STOCK_FAVICON_TYPE, INK, CACHE_MAX, __resetForTests, __cacheSize } = await import("./apply-favicon.js");
 
@@ -72,22 +76,17 @@ function fakeScheme(dark: boolean) {
   };
 }
 
-/** What reached the server's /api/log/client. Stubbed so no test sends a request. */
-const posts: { tag: string; message: string }[] = [];
-const realFetch = globalThis.fetch;
+// The only request the tab icon makes is the line it sends to the server's log (`net.logs`).
+const net = fakeNetwork({});
 
 beforeEach(() => {
   for (const l of links()) l.remove();
   __resetForTests();
   delete (window as unknown as { matchMedia?: unknown }).matchMedia;
-  posts.length = 0;
-  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
-    if (String(url) === "/api/log/client") posts.push(JSON.parse(init?.body ?? "{}"));
-    return { ok: true };
-  }) as unknown as typeof fetch;
+  net.requests.length = 0;
+  said.lines.length = 0;
 });
 afterEach(() => {
-  globalThis.fetch = realFetch;
   mock.timers.reset();
   __resetForTests();
 });
@@ -216,8 +215,8 @@ describe("a custom tab and home-screen icon", () => {
     await tick();
     assert.equal(href(), STOCK_FAVICON, "a blank tab: the broken art URL was used as the icon");
     assert.equal(links()[0]?.getAttribute("type"), STOCK_FAVICON_TYPE);
-    assert.equal(posts.length, 1);
-    assert.match(posts[0]!.message, /the tab icon could not be drawn from the custom icon; using the built-in icon/);
+    assert.equal(net.logs.length, 1);
+    assert.match(net.logs[0]!.message, /the tab icon could not be drawn from the custom icon; using the built-in icon/);
   });
 
   test("removing it falls back to the logo with today's logic, then to the stock icon", async () => {
@@ -335,17 +334,11 @@ describe("applyFavicon with recoloring", () => {
 });
 
 describe("when the logo cannot be recolored", () => {
-  /** console.warn calls made while `fn` runs. */
+  /** The warnings written while `fn` runs. */
   async function warnings(fn: () => Promise<void> | void): Promise<string[]> {
-    const seen: string[] = [];
-    const real = console.warn;
-    console.warn = (...args: unknown[]) => void seen.push(args.map(String).join(" "));
-    try {
-      await fn();
-    } finally {
-      console.warn = real;
-    }
-    return seen;
+    said.lines.length = 0;
+    await fn();
+    return said.text("warn");
   }
 
   test("the real rasterizer, with no canvas, warns and shows the logo as uploaded", async () => {
@@ -398,9 +391,9 @@ describe("when the logo cannot be recolored", () => {
       applyFavicon(LOGO, true);
       await tick();
     });
-    assert.equal(posts.length, 1, `expected one /api/log/client post, got ${posts.length}`);
-    assert.equal(posts[0]?.tag, "branding");
-    assert.match(posts[0]?.message ?? "", /the tab icon could not be recolored.*failed to load/);
+    assert.equal(net.logs.length, 1, `expected one /api/log/client post, got ${net.logs.length}`);
+    assert.equal(net.logs[0]?.tag, "branding");
+    assert.match(net.logs[0]?.message ?? "", /the tab icon could not be recolored.*failed to load/);
   });
 
   describe("and tries again later", () => {
@@ -438,10 +431,7 @@ describe("when the logo cannot be recolored", () => {
     });
 
     test("and says so once however often it fails", async () => {
-      const seen: string[] = [];
-      const real = console.warn;
-      console.warn = (...args: unknown[]) => void seen.push(args.map(String).join(" "));
-      try {
+      const seen = await warnings(async () => {
         const r = await failedOnce();
         for (let i = 1; i <= 3; i++) {
           mock.timers.tick(61_000);
@@ -450,11 +440,9 @@ describe("when the logo cannot be recolored", () => {
           r.calls[i]?.reject(new Error("the logo image failed to load"));
           await tick();
         }
-      } finally {
-        console.warn = real;
-      }
+      });
       assert.equal(seen.length, 1, `a retried failure was reported ${seen.length} times`);
-      assert.equal(posts.length, 1, `a retried failure was sent to the server ${posts.length} times`);
+      assert.equal(net.logs.length, 1, `a retried failure was sent to the server ${net.logs.length} times`);
       assert.equal(href(), LOGO);
     });
   });
@@ -506,17 +494,9 @@ describe("the cache", () => {
   test("a cached failure still shows the logo with no declared type", async () => {
     const r = controlled();
     __resetForTests(r.fn);
-    await (async () => {
-      const real = console.warn;
-      console.warn = () => {};
-      try {
-        applyFavicon(LOGO, true);
-        r.calls[0]?.reject(new Error("the logo image failed to load"));
-        await tick();
-      } finally {
-        console.warn = real;
-      }
-    })();
+    applyFavicon(LOGO, true);
+    r.calls[0]?.reject(new Error("the logo image failed to load"));
+    await tick();
     applyFavicon(null, true);
     assert.equal(links()[0]?.getAttribute("type"), STOCK_FAVICON_TYPE, "the stock icon should declare its own type");
     applyFavicon(LOGO, true); // answered from the cache, inside the cool-down
