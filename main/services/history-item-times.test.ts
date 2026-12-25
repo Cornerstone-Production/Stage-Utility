@@ -17,6 +17,7 @@ import {
 } from "./history-item-times.js";
 import { rebuildTimelineRecord, type EventRow } from "./archive/rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import { timelineRecord } from "./fixtures/history-records.js";
 
 const START = "2026-09-17T20:15:00.000Z";
 const END = "2026-09-17T21:30:00.000Z";
@@ -36,7 +37,7 @@ function item(over: Partial<ServiceTimelineItem> & Pick<ServiceTimelineItem, "it
 }
 
 function record(items: ServiceTimelineItem[], edits?: ServiceTimeline["itemTimeEdits"]): ServiceTimeline {
-  const rec: ServiceTimeline = {
+  const rec = timelineRecord({
     serviceKey: "svc:plan:occ",
     serviceTypeId: "svc",
     planId: "plan",
@@ -48,7 +49,7 @@ function record(items: ServiceTimelineItem[], edits?: ServiceTimeline["itemTimeE
     startedAt: START,
     endedAt: END,
     items,
-  };
+  });
   if (edits) rec.itemTimeEdits = edits;
   return rec;
 }

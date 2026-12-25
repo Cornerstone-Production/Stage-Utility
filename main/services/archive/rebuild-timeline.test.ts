@@ -15,6 +15,7 @@ import { describe, it } from "node:test";
 import { rebuildTimelineRecord, type EventRow } from "./rebuild.js";
 import type { ServiceTimeline, ServiceTimelineItem } from "../../types/stage.js";
 import { captureConsoleDuring } from "../fixtures/capture-console.js";
+import { timelineRecord } from "../fixtures/history-records.js";
 
 /** at,detail — every `pco item` row of 18 Sep 2026, in the order written. */
 const EVENING: [string, string][] = [
@@ -64,11 +65,10 @@ function oldRows(range: [string, string][]): EventRow[] {
   return range.map(([at, detail]) => ({ at, source: "pco", kind: "item", detail }));
 }
 
+/** The 17 Sep evening's record, open and with no items; a test gives what it is about. */
 function record(over: Partial<ServiceTimeline> = {}): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: "st1:plan-1:t-1",
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
     planId: "plan-1",
     planTitle: "Sunday Gathering",
     seriesTitle: null,
@@ -79,7 +79,7 @@ function record(over: Partial<ServiceTimeline> = {}): ServiceTimeline {
     endedAt: null,
     items: [],
     ...over,
-  };
+  });
 }
 
 const shape = (items: ServiceTimelineItem[]) =>

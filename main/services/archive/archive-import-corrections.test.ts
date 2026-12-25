@@ -8,7 +8,9 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { ServiceTimelineItem } from "../../types/stage.js";
 
 tempDataDir("archive-import-corrections-");
 
@@ -21,15 +23,16 @@ const DATE = "2026-11-08";
 const at = (hm: string) => `${DATE}T${hm}:00.000Z`;
 
 type Edit = { itemId: string; sequence: number; startedAt?: string; endedAt?: string; editedAt: string };
-const run = (itemId: string, sequence: number, from: string, to: string | null) => ({
-  itemId, sequence, title: itemId === "song" ? "Great Are You Lord" : itemId, plannedLengthSec: 300, startedAt: at(from), endedAt: to == null ? null : at(to),
-  actualDurationSec: to == null ? null : (Date.parse(at(to)) - Date.parse(at(from))) / 1000,
-});
-const record = (key: string, items: unknown[], edits: Edit[], endedAt: string | null = at("10:00"), planTitle = "Plan") => ({
-  serviceKey: key, serviceTypeId: "st1", planId: "p1", planTitle, seriesTitle: null, serviceDate: DATE,
-  serviceTimeId: key.split(":")[2]!, serviceTimeStartsAt: null, startedAt: at("09:00"), endedAt, items,
-  ...(edits.length ? { itemTimeEdits: edits } : {}),
-});
+const run = (itemId: string, sequence: number, from: string, to: string | null) =>
+  timelineItem({
+    itemId, sequence, title: itemId === "song" ? "Great Are You Lord" : itemId, startedAt: at(from), endedAt: to == null ? null : at(to),
+    actualDurationSec: to == null ? null : (Date.parse(at(to)) - Date.parse(at(from))) / 1000,
+  });
+const record = (key: string, items: ServiceTimelineItem[], edits: Edit[], endedAt: string | null = at("10:00"), planTitle = "Plan") =>
+  timelineRecord({
+    serviceKey: key, planTitle, serviceDate: DATE, serviceTimeId: key.split(":")[2]!, serviceTimeStartsAt: null, startedAt: at("09:00"), endedAt, items,
+    ...(edits.length ? { itemTimeEdits: edits } : {}),
+  });
 const archiveLines = (lines: string[]) => lines.filter((l) => l.startsWith("[archive]") && l.includes("item time correction(s)"));
 
 /** Every correction on the stored record is one the edit route would take on it. */
@@ -63,9 +66,9 @@ function watchWrites(t: import("node:test").TestContext): () => void {
 
 /** An archive holding `theirs`, imported into a machine that holds `mine` (or nothing). */
 async function importOver(theirs: ReturnType<typeof record>, mine: ReturnType<typeof record> | null, mode: "merge" | "replace") {
-  await serviceTimelineStore.upsert(theirs as never);
+  await serviceTimelineStore.upsert(theirs);
   const zip = await buildArchive();
-  if (mine) await serviceTimelineStore.upsert(mine as never);
+  if (mine) await serviceTimelineStore.upsert(mine);
   else await serviceTimelineStore.delete(theirs.serviceKey);
   return importArchive(zip, { mode });
 }
@@ -81,7 +84,7 @@ for (const mode of ["merge", "replace"] as const) {
   test(`a service this machine does not have, imported with ${mode}, is written whole and keeps no correction the edit route refuses`, async (t) => {
     const lines = captureConsole(t, "log", "warn", "error");
     const key = `st1:p1:new-${mode}`;
-    await serviceTimelineStore.upsert(record(key, [run("song", 0, "09:10", "09:30"), run("talk", 1, "09:30", "09:50")], badEdits()) as never);
+    await serviceTimelineStore.upsert(record(key, [run("song", 0, "09:10", "09:30"), run("talk", 1, "09:30", "09:50")], badEdits()));
     const zip = await buildArchive();
     await serviceTimelineStore.delete(key);
     const checkWrites = watchWrites(t);
@@ -168,7 +171,7 @@ for (const mode of ["merge", "replace"] as const) {
     const lines = captureConsole(t, "log", "warn", "error");
     const key = `st1:p1:flagged-${mode}`;
     const res = await importOver(
-      { ...record(key, [null, run("song", 1, "09:10", "09:30")], [{ itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }]), itemTimeEdits: [null, { itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }] } as never,
+      { ...record(key, [], []), items: [null, run("song", 1, "09:10", "09:30")], itemTimeEdits: [null, { itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }] } as never,
       null,
       mode,
     );
