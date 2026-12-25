@@ -869,6 +869,8 @@ answered only the right one: assert what it matched on, read from `net.sent(…)
 
 Call it once at the top of the file when every test has the same routes, a route's
 function reading what the test set. Pass the test's own `t` when each test has its own.
+A held answer is rejected once its request is aborted, as a real fetch is. A test about a
+file that lands after that returns a `Response` whose body is held instead.
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
 

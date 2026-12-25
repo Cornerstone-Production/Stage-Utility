@@ -9,7 +9,8 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settleChain as settle } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { installRenderDom, settleChain as settle } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -20,11 +21,12 @@ const bay = (battery: number): ChargerBayDTO => ({
   online: true, battery, charging: true, cycles: null, health: null, tempC: null, timeToFullMinutes: null, fault: null, storageMode: null,
 });
 
-(globalThis as { fetch?: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  const body = isPlumbing(url) ? {} : url.includes("/api/integrations/wireless/chargers") ? [bay(40)] : {};
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+// The stage state is read as the page mounts (use-stage-state.ts); the server's answer
+// carries the same bay the widget's own read does.
+fakeNetwork({
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, chargerBays: [bay(40)] }),
+  "GET /api/integrations/wireless/chargers": () => [bay(40)],
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
