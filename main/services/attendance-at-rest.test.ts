@@ -15,11 +15,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { attendanceRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-attendance-at-rest-", { home: true });
-
-import type { ServiceAttendance } from "../types/history.js";
 
 const { attendanceStore } = await import("./attendance-store.js");
 const { historyRoutes } = await import("./routes/history-routes.js");
@@ -32,34 +31,22 @@ const T9 = Date.parse("2026-10-18T09:00:00.000Z");
 
 /** What an import made of two boxes' recordings before frames were aligned: A's
  *  samples on the minute, B's seven seconds later and twenty people low. */
-function sawTooth(): ServiceAttendance {
-  const samples = [];
+function sawTooth() {
+  const samples: { t: string; attendance: number; occupancy: number }[] = [];
   for (let m = 0; m <= 20; m++) {
     samples.push({ t: new Date(T9 + m * 60_000).toISOString(), attendance: 2 * m, occupancy: 300 });
     if (m >= 10) samples.push({ t: new Date(T9 + m * 60_000 + 7000).toISOString(), attendance: 2 * m - 20, occupancy: 300 });
   }
-  return {
+  return attendanceRecord({
     serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "p1",
-    planTitle: "Sunday",
-    seriesTitle: null,
     serviceDate: "2026-10-18",
-    serviceTimeId: "9am",
-    serviceTimeStartsAt: null,
     startedAt: new Date(T9).toISOString(),
     serviceStartedAt: new Date(T9).toISOString(),
     endedAt: new Date(T9 + 20 * 60_000).toISOString(),
     samples,
     attendanceBaseline: 500,
     totalAttendance: 540,
-    peakAttendance: 40,
-    peakOccupancy: 300,
-    minOccupancy: 300,
-    lastAttendance: 40,
-    lastOccupancy: 300,
-  };
+  });
 }
 
 /** Every file under the store's directory: name, bytes and modification time. */

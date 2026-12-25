@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { attendanceRecord, splRecord, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-spl-only-");
@@ -16,46 +17,15 @@ const { splHistoryStore } = await import("../spl-history-store.js");
 const { attendanceStore } = await import("../attendance-store.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 
-const DATE = "2026-11-01";
-const at = (hm: string) => `${DATE}T${hm}:00.000Z`;
 const stores = [serviceTimelineStore, attendanceStore, splHistoryStore];
 
-function base(key: string) {
-  return {
-    serviceKey: key,
-    serviceTypeId: "st1",
-    planId: "p1",
-    planTitle: "Plan",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: key.split(":")[2]!,
-    serviceTimeStartsAt: null,
-    startedAt: at("09:00"),
-    endedAt: at("10:00"),
-  };
-}
-
-const spl = (key: string) => ({ ...base(key), meterId: null, metricKey: null, items: [] });
-const timeline = (key: string) => ({ ...base(key), items: [] });
-const attendance = (key: string) => ({
-  ...base(key),
-  serviceStartedAt: at("09:00"),
-  samples: [{ t: at("09:05"), attendance: 10, occupancy: 9 }],
-  attendanceBaseline: 0,
-  totalAttendance: 10,
-  peakAttendance: 10,
-  peakOccupancy: 9,
-  minOccupancy: 9,
-  lastAttendance: 10,
-  lastOccupancy: 9,
-});
 
 /** An archive of these services, with this box holding none of them afterwards. */
 async function archiveOf(services: { key: string; also?: ("timeline" | "attendance")[] }[]): Promise<Uint8Array> {
   for (const { key, also = [] } of services) {
-    await splHistoryStore.upsert(spl(key) as never);
-    if (also.includes("timeline")) await serviceTimelineStore.upsert(timeline(key) as never);
-    if (also.includes("attendance")) await attendanceStore.upsert(attendance(key) as never);
+    await splHistoryStore.upsert(splRecord({ serviceKey: key }));
+    if (also.includes("timeline")) await serviceTimelineStore.upsert(timelineRecord({ serviceKey: key }));
+    if (also.includes("attendance")) await attendanceStore.upsert(attendanceRecord({ serviceKey: key }));
   }
   const zip = await buildArchive();
   for (const { key } of services) for (const store of stores) await store.delete(key);
@@ -98,7 +68,7 @@ test("a service this box already lists in History is not reported after a merge"
   const key = "st1:p1:h";
   const zip = await archiveOf([{ key }]);
   // This box holds a timeline of it, the archive only readings.
-  await serviceTimelineStore.upsert(timeline(key) as never);
+  await serviceTimelineStore.upsert(timelineRecord({ serviceKey: key }));
   t.after(async () => { for (const store of stores) await store.delete(key); });
   const res = await importArchive(zip, { mode: "merge" });
   assert.deepEqual(res.merged, [key]);
