@@ -127,7 +127,6 @@ const BASES: Base[] = [
     word: "planTitle",
     byHandIn: writesRecord,
     byHand: [
-      "main/services/history-edit.test.ts",
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/main/card-toggle-parity.test.tsx",
       "renderer/main/projected-end-widget.test.tsx",
