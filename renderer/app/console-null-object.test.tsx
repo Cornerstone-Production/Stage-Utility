@@ -62,8 +62,6 @@ describe("a console whose stored layout holds an entry that is not a layout obje
     fakeNetwork(
       {
         "GET /api/state": { views: [PAD], outputs: [], appName: "Stage Utility", pcoConfigured: true },
-        "GET /api/cues/manifest": { version: 1, switches: [], buttons: [] },
-        "GET /api/layout-groups": [],
         // Planning Center is on, so the settings hook lists its service types, and the page
         // hydrates the live plan; neither is under test, so each is empty.
         "GET /api/service-types": [],
