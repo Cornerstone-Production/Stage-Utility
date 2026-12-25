@@ -834,7 +834,7 @@ for one here and in the table above before writing setup.
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
-| What the code wrote to the console | `captureConsole` (`main/services/fixtures/capture-console.ts`) |
+| What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
 
@@ -858,6 +858,21 @@ Call it once at the top of the file when every test has the same routes, a route
 function reading what the test set. Pass the test's own `t` when each test has its own.
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
+
+`recordConsole` keeps every line at every level, in order, and prints none of them while
+the test passes. When a test fails, what it wrote is printed with its name, so a test
+that only wants the console quiet still shows what was said. Hand it the test's own `t`
+(a `beforeEach` hook's works too), or call it with none at the top of the file for all of
+its tests; a second one while the first is in throws. Read it at the assertion:
+
+- `text()` is every line, and `text("warn", "error")` the lines at those levels. Prefer
+  `assert.deepEqual(said.text(), [])` for "nothing was logged": it goes red on a line at
+  a level nobody thought of, and shows the line.
+- `matching("[updater]")` is the lines holding a tag or matching a pattern, at any level.
+- `lines` is all of it, each with its `level`, its `text` and the raw `args`. Empty it with
+  `lines.length = 0` to read only what the next call writes.
+
+A React act warning still fails the file while the console is recorded.
 
 `scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
 Its list of the files that still do only shrinks: moving a file to the base deletes its
