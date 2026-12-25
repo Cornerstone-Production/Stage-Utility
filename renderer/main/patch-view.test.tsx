@@ -725,7 +725,7 @@ describe("at desk width", () => {
           await mount();
           await tick(PATCH_REREAD.firstMs);
           await tick(PATCH_REREAD.firstMs * 2);
-          assert.equal(reads, 3, "the wait did not double");
+          assert.equal(reads, 3);
           assert.equal(f.logs.filter((l) => l.tag === "patch").length, 1, `the same failure was logged again: ${JSON.stringify(f.logs)}`);
           await tick(PATCH_REREAD.firstMs * 4);
           assert.equal(reads, 4);
@@ -733,6 +733,44 @@ describe("at desk width", () => {
           assert.equal(lines.length, 2, JSON.stringify(f.logs));
           assert.match(lines[1]!.message, /the disk is gone/);
           assert.match(alerts(), /the disk is gone/);
+        } finally {
+          f.restore();
+        }
+      });
+
+      test("each wait is twice the last, up to fifteen minutes", async (t) => {
+        t.mock.method(Math, "random", () => 0); // no jitter: each wait is its longest
+        mock.timers.enable({ apis: ["setTimeout"] });
+        let reads = 0;
+        const f = serve(() => (++reads, failRead()));
+        try {
+          await mount();
+          for (const [i, minutes] of [1, 2, 4, 8, 15, 15].entries()) {
+            await tick(minutes * 60_000 - 1);
+            assert.equal(reads, i + 1, `read again before ${minutes} min were up`);
+            await tick(1);
+            assert.equal(reads, i + 2, `no read again after ${minutes} min`);
+          }
+        } finally {
+          f.restore();
+        }
+      });
+
+      test("does not ask again when the read fails after a push has brought the patch", async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        let reads = 0;
+        let fail: (e: Error) => void = () => {};
+        const f = serve(() => (++reads, new Promise((_, reject) => (fail = reject))));
+        try {
+          await mount();
+          await act(async () => {
+            FakeEventSource.last!.push("patch:updated", FILE);
+          });
+          await settle();
+          await act(async () => fail(new TypeError("fetch failed")));
+          await settle();
+          await tick(PATCH_REREAD.maxMs);
+          assert.equal(reads, 1);
         } finally {
           f.restore();
         }
