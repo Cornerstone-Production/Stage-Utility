@@ -29,9 +29,10 @@
 // Every version and change line below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { installDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import type { ReleaseSection } from "@main/services/update/release-notes";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -52,15 +53,10 @@ fakeNetwork({
   "GET /api/update/notices": () => ({ justUpdated: notice }),
 });
 
-// After installDom(), never before: a static import evaluates first and React
-// would come up with no document.
-const { render, screen, cleanup } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, screen } = await appProviders();
 const { UpdateNotices } = await import("./update-notices.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); notice = null; });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
 
 async function mount(notes: ReleaseSection[]) {
   notice = {
@@ -70,10 +66,9 @@ async function mount(notes: ReleaseSection[]) {
     lines: [],
     at: "2020-01-01T00:00:00.000Z",
   };
-  const view = render(React.createElement(UpdateNotices));
+  render(<UpdateNotices />);
   await settle();
   await settle();
-  return view;
 }
 
 describe("the dialog says how much it is not showing", () => {
