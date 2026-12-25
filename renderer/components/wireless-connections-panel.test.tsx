@@ -25,6 +25,7 @@ const { wirelessSecretSlot } = await import("../../main/services/wireless-creden
 const { secretsStore } = await import("../../main/services/secrets.js");
 const { FORM_MASK } = await import("../../main/services/mask.js");
 const { installRealRoutesFetch } = await import("../test-fixtures/real-routes-fetch.js");
+const { fakeNetwork, reply } = await import("../../main/services/fixtures/fake-network.js");
 const bridge = installRealRoutesFetch(
   [
     { prefix: "/api/wireless/", handler: integrationRoutes },
@@ -33,6 +34,21 @@ const bridge = installRealRoutesFetch(
   callRoute,
 );
 
+// Every request the panel makes goes to the real routes through the bridge; what the
+// table adds is that one it does not name fails the test, and the one save a test holds.
+const viaBridge = globalThis.fetch;
+const real = (req: { url: string; init: RequestInit | undefined }) => viaBridge(req.url, req.init);
+/** When set, the save of this rate is held until the test answers it. */
+let stalledRate: { ms: number; answer: Promise<unknown> } | null = null;
+fakeNetwork({
+  "GET /api/wireless/providers": real,
+  "GET /api/wireless/connections": real,
+  "GET /api/wireless/meter-rate": real,
+  "PATCH /api/wireless/connections/:id": real,
+  "POST /api/log/client": real,
+  "POST /api/wireless/meter-rate": (req) => (stalledRate !== null && (req.body as { ms?: number }).ms === stalledRate.ms ? stalledRate.answer : real(req)),
+});
+
 const { appProviders } = await import("../test-fixtures/app-providers.js");
 const { render, screen, fireEvent, act } = await appProviders();
 const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
@@ -40,6 +56,7 @@ const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wirel
 after(teardown);
 afterEach(() => {
   bridge.holdWritesTo = null;
+  stalledRate = null;
 });
 
 async function mount(): Promise<void> {
@@ -312,25 +329,16 @@ describe("two polling interval saves out at once", () => {
       return all.at(-1)!;
     });
     let failFirst: (r: unknown) => void = () => {};
-    const stalled = new Promise((r) => (failFirst = r));
-    const viaBridge = globalThis.fetch;
-    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      if (String(url).includes("/api/wireless/meter-rate") && init?.method === "POST" && init.body === JSON.stringify({ ms: 1500 })) return stalled;
-      return viaBridge(url as string, init);
-    }) as typeof fetch;
-    try {
-      commit(input, "1500");
-      await settle({ turns: 3 });
-      commit(input, "2500");
-      await eventually(() => assert.equal(wirelessManager.getMeterRate(), 2500));
-      await settle({ turns: 3 });
-      failFirst({ ok: false, status: 500, statusText: "500", json: async () => ({ error: "timed out" }), text: async () => '{"error":"timed out"}' });
-      await eventually(() => assert.ok(screen.getByText(/Failed to set polling interval: timed out/)));
-      await settle({ turns: 3 });
-      assert.equal(input.value, "2500", "the field went back to the rate from before the later save");
-    } finally {
-      globalThis.fetch = viaBridge;
-    }
+    stalledRate = { ms: 1500, answer: new Promise((r) => (failFirst = r)) };
+    commit(input, "1500");
+    await settle({ turns: 3 });
+    commit(input, "2500");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 2500));
+    await settle({ turns: 3 });
+    failFirst(reply(500, { error: "timed out" }));
+    await eventually(() => assert.ok(screen.getByText(/Failed to set polling interval: timed out/)));
+    await settle({ turns: 3 });
+    assert.equal(input.value, "2500", "the field went back to the rate from before the later save");
   });
 });
 

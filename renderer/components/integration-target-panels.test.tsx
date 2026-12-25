@@ -14,32 +14,26 @@
 // operand on failure, and inspecting a live jsdom element does not terminate.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, mock, test } from "node:test";
+import { after, describe, mock, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, ok, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 // A push a test can deliver: the wireless panel listens on wireless:connections-changed.
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
 const { toggleIntegration } = await import("./integrations-panel.js");
 const { onNotification, __sseFallback } = await import("../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-const clients: InstanceType<typeof QueryClient>[] = [];
-afterEach(() => {
-  cleanup();
-  for (const c of clients.splice(0)) c.clear();
-});
+after(teardown);
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 const lastToast = () => {
@@ -47,36 +41,27 @@ const lastToast = () => {
   return all.length ? text(all[all.length - 1]) : "NO TOAST";
 };
 
-/** A fetch stub that answers reads from `reads` and records every write as "METHOD path". */
-function stub(reads: Record<string, unknown>, writes: Record<string, (init?: RequestInit) => unknown> = {}) {
-  const calls: string[] = [];
-  // A write answers with the whole list, as the server does.
-  const list = Object.entries(reads).find(([k, v]) => Array.isArray(v) && /targets|connections/.test(k))?.[1] ?? {};
-  const f = stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    if (method !== "GET") {
-      if (url.endsWith("/api/events/subscribe")) return ok({});
-      calls.push(`${method} ${url}`);
-      const hit = Object.entries(writes).find(([k]) => `${method} ${url}`.endsWith(k));
-      if (hit) return hit[1](init);
-      return ok(list);
-    }
-    const hit = Object.entries(reads).find(([suffix]) => url.endsWith(suffix));
-    return ok(hit ? hit[1] : {});
-  });
-  return { calls, logs: f.logs, restore: f.restore };
+/** A server that answers reads from `reads`, by path (a function answers as the route does). A write answers
+ *  from `writes`, by "METHOD path" (a bare path is a POST); a write the test did not name is not one the panel
+ *  should make. `calls` are the writes it sent, as "METHOD path". */
+function serve(t: TestContext, reads: Record<string, unknown>, writes: Record<string, Route> = {}) {
+  const table: Record<string, Route> = {};
+  for (const [path, answer] of Object.entries(reads)) table[`GET ${path}`] = answer as Route;
+  for (const [key, answer] of Object.entries(writes)) table[key.includes(" ") ? key : `POST ${key}`] = answer;
+  const net = fakeNetwork(table, t);
+  return {
+    net,
+    get calls(): string[] {
+      return net.requests.filter((r) => r.method !== "GET" && r.route !== null && !["POST /api/events/subscribe", "POST /api/log/client"].includes(r.route)).map((r) => `${r.method} ${r.url}`);
+    },
+    get logs() {
+      return net.logs;
+    },
+  };
 }
 
 async function mount(element: React.ReactElement): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  clients.push(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, element, React.createElement(Toaster)),
-    ),
-  );
+  render(element);
   await settle();
 }
 
@@ -119,157 +104,127 @@ const WL_READS = (conns: unknown[]) => ({
 });
 
 describe("the badge on an OSC target", () => {
-  test("says Active, Disabled, or the error", async () => {
-    const net = stub(
+  test("says Active, Disabled, or the error", async (t) => {
+    serve(t, 
       OSC_READS([
         OSC_TARGET({ id: "a", name: "A", connection: "connected" }),
         OSC_TARGET({ id: "b", name: "B", connection: "disconnected" }),
         OSC_TARGET({ id: "c", name: "C", connection: "error", message: "Host and port required" }),
       ]),
     );
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      await eventually(() => {
-        const body = text(document.body);
-        assert.match(body, /Active/);
-        assert.match(body, /Disabled/);
-        assert.match(body, /Host and port required/);
-      });
-    } finally {
-      net.restore();
-    }
+    await mount(React.createElement(OscTargetsPanel));
+    await eventually(() => {
+      const body = text(document.body);
+      assert.match(body, /Active/);
+      assert.match(body, /Disabled/);
+      assert.match(body, /Host and port required/);
+    });
   });
 });
 
 describe("the badge on a RossTalk target", () => {
-  test("says Connected, Disabled, or the error, and never the connected message", async () => {
-    const net = stub(
+  test("says Connected, Disabled, or the error, and never the connected message", async (t) => {
+    serve(t, 
       RT_READS([
         RT_TARGET({ id: "a", name: "A", connection: "connected", message: "Connected to 192.0.2.3:7788" }),
         RT_TARGET({ id: "b", name: "B", connection: "disconnected" }),
         RT_TARGET({ id: "c", name: "C", connection: "error", message: "ECONNREFUSED" }),
       ]),
     );
-    try {
-      await mount(React.createElement(RossTalkTargetsPanel));
-      await eventually(() => {
-        const body = text(document.body);
-        assert.match(body, /Connected/);
-        assert.match(body, /Disabled/);
-        assert.match(body, /ECONNREFUSED/);
-        assert.doesNotMatch(body, /192\.0\.2\.3:7788/, "the connected message reached the card");
-      });
-    } finally {
-      net.restore();
-    }
+    await mount(React.createElement(RossTalkTargetsPanel));
+    await eventually(() => {
+      const body = text(document.body);
+      assert.match(body, /Connected/);
+      assert.match(body, /Disabled/);
+      assert.match(body, /ECONNREFUSED/);
+      assert.doesNotMatch(body, /192\.0\.2\.3:7788/, "the connected message reached the card");
+    });
   });
 });
 
 describe("the OSC panel's add, edit, Test and remove", () => {
-  test("Add sends the POST and an edited host sends its PATCH", async () => {
-    const net = stub(OSC_READS([]));
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Add target/ })));
-      await settle();
-      assert.deepEqual(net.calls, ["POST /api/osc/targets"]);
-    } finally {
-      net.restore();
-    }
-    const net2 = stub(OSC_READS([OSC_TARGET()]));
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
-      fireEvent.change(host, { target: { value: " 192.0.2.9 " } });
-      fireEvent.blur(host);
-      await settle();
-      assert.deepEqual(net2.calls, ["PATCH /api/osc/targets/t1"]);
-    } finally {
-      net2.restore();
-    }
+  test("Add sends the POST and an edited host sends its PATCH", async (t) => {
+    // First with no target, then with one. A write answers with the whole list, as the server does.
+    let targets: unknown[] = [];
+    const list = () => targets;
+    const net = serve(t, { ...OSC_READS([]), "/api/osc/targets": list }, { "/api/osc/targets": list, "PATCH /api/osc/targets/t1": list });
+    await mount(React.createElement(OscTargetsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Add target/ })));
+    await settle();
+    assert.deepEqual(net.calls, ["POST /api/osc/targets"]);
+    cleanup();
+    net.net.requests.length = 0;
+    targets = [OSC_TARGET()];
+    await mount(React.createElement(OscTargetsPanel));
+    const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+    fireEvent.change(host, { target: { value: " 192.0.2.9 " } });
+    fireEvent.blur(host);
+    await settle();
+    assert.deepEqual(net.calls, ["PATCH /api/osc/targets/t1"]);
   });
 
-  test("Test draws the answer beside the button, and says Failed when there are no words", async () => {
+  test("Test draws the answer beside the button, and says Failed when there are no words", async (t) => {
     let answer: unknown = { ok: true, message: "Sent a ping" };
-    const net = stub(OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => ok(answer) });
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
-      await eventually(() => assert.match(text(document.body), /Sent a ping/));
-      answer = { ok: false };
-      fireEvent.click(screen.getByRole("button", { name: "Test" }));
-      await eventually(() => assert.match(text(document.body), /Failed/));
-      assert.doesNotMatch(text(document.body), /Sent a ping/, "the last answer stayed up beside the new one");
-    } finally {
-      net.restore();
-    }
+    serve(t, OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => ok(answer) });
+    await mount(React.createElement(OscTargetsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+    await eventually(() => assert.match(text(document.body), /Sent a ping/));
+    answer = { ok: false };
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await eventually(() => assert.match(text(document.body), /Failed/));
+    assert.doesNotMatch(text(document.body), /Sent a ping/, "the last answer stayed up beside the new one");
   });
 
-  test("a Test the server refuses draws the reason as a failed answer", async () => {
-    const net = stub(OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => reply(500, { error: "socket closed" }) });
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
-      await eventually(() => assert.match(text(document.body), /socket closed/));
-    } finally {
-      net.restore();
-    }
+  test("a Test the server refuses draws the reason as a failed answer", async (t) => {
+    serve(t, OSC_READS([OSC_TARGET()]), { "/api/osc/targets/t1/test": () => reply(500, { error: "socket closed" }) });
+    await mount(React.createElement(OscTargetsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+    await eventually(() => assert.match(text(document.body), /socket closed/));
   });
 
-  test("Remove sends the DELETE at once with no confirm; a refusal toasts and logs", async () => {
-    const net = stub(OSC_READS([OSC_TARGET()]), { "DELETE /api/osc/targets/t1": () => reply(500, { error: "Store is read-only" }) });
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Remove target" })));
-      await eventually(() => assert.match(lastToast(), /Failed to remove: Store is read-only/));
-      assert.deepEqual(net.calls, ["DELETE /api/osc/targets/t1"]);
-      assert.ok(net.logs.some((l) => l.tag === "osc" && /Store is read-only/.test(l.message)), JSON.stringify(net.logs));
-    } finally {
-      net.restore();
-    }
+  test("Remove sends the DELETE at once with no confirm; a refusal toasts and logs", async (t) => {
+    const net = serve(t, OSC_READS([OSC_TARGET()]), { "DELETE /api/osc/targets/t1": () => reply(500, { error: "Store is read-only" }) });
+    await mount(React.createElement(OscTargetsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Remove target" })));
+    await eventually(() => assert.match(lastToast(), /Failed to remove: Store is read-only/));
+    assert.deepEqual(net.calls, ["DELETE /api/osc/targets/t1"]);
+    assert.ok(net.logs.some((l) => l.tag === "osc" && /Store is read-only/.test(l.message)), JSON.stringify(net.logs));
   });
 });
 
 describe("the wireless panel's add, Test and remove", () => {
-  test("Add, Test, and Remove each send one request, with no confirm", async () => {
-    const net = stub(WL_READS([WL_CONN()]), { "/api/wireless/connections/w1/test": () => ok({ ok: true }) });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
-      await eventually(() => assert.match(text(document.body), /OK/));
-      fireEvent.click(screen.getByRole("button", { name: /Add connection/ }));
-      await settle();
-      fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
-      await settle();
-      assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/test", "POST /api/wireless/connections", "DELETE /api/wireless/connections/w1"]);
-    } finally {
-      net.restore();
-    }
+  test("Add, Test, and Remove each send one request, with no confirm", async (t) => {
+    // Add and Remove answer with the whole list, as the server does.
+    const net = serve(t, WL_READS([WL_CONN()]), {
+      "/api/wireless/connections/w1/test": () => ok({ ok: true }),
+      "/api/wireless/connections": [WL_CONN()],
+      "DELETE /api/wireless/connections/w1": [WL_CONN()],
+    });
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+    await eventually(() => assert.match(text(document.body), /OK/));
+    fireEvent.click(screen.getByRole("button", { name: /Add connection/ }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
+    await settle();
+    assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/test", "POST /api/wireless/connections", "DELETE /api/wireless/connections/w1"]);
   });
 
-  test("a Test that throws draws the reason and logs it under [wireless]", async () => {
-    const net = stub(WL_READS([WL_CONN()]), { "/api/wireless/connections/w1/test": () => reply(500, { error: "no route" }) });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
-      await eventually(() => assert.match(text(document.body), /no route/));
-      assert.ok(net.logs.some((l) => l.tag === "wireless" && /no route/.test(l.message)), JSON.stringify(net.logs));
-    } finally {
-      net.restore();
-    }
+  test("a Test that throws draws the reason and logs it under [wireless]", async (t) => {
+    const net = serve(t, WL_READS([WL_CONN()]), { "/api/wireless/connections/w1/test": () => reply(500, { error: "no route" }) });
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+    await eventually(() => assert.match(text(document.body), /no route/));
+    assert.ok(net.logs.some((l) => l.tag === "wireless" && /no route/.test(l.message)), JSON.stringify(net.logs));
   });
 
-  test("a refused remove toasts, logs, and leaves the row", async () => {
-    const net = stub(WL_READS([WL_CONN()]), { "DELETE /api/wireless/connections/w1": () => reply(500, { error: "busy" }) });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Remove connection" })));
-      await eventually(() => assert.match(lastToast(), /Failed to remove: busy/));
-      assert.ok(net.logs.some((l) => l.tag === "wireless" && /busy/.test(l.message)));
-      assert.ok(!(screen.getByRole("button", { name: "Remove connection" }) as HTMLButtonElement).disabled, "the button stayed disabled after a refusal");
-    } finally {
-      net.restore();
-    }
+  test("a refused remove toasts, logs, and leaves the row", async (t) => {
+    const net = serve(t, WL_READS([WL_CONN()]), { "DELETE /api/wireless/connections/w1": () => reply(500, { error: "busy" }) });
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Remove connection" })));
+    await eventually(() => assert.match(lastToast(), /Failed to remove: busy/));
+    assert.ok(net.logs.some((l) => l.tag === "wireless" && /busy/.test(l.message)));
+    assert.ok(!(screen.getByRole("button", { name: "Remove connection" }) as HTMLButtonElement).disabled, "the button stayed disabled after a refusal");
   });
 });
 
@@ -313,58 +268,48 @@ describe("the wireless panel's Spectera certificate", () => {
   };
   const expand = () => show(true);
 
-  test("the Certificate row says nothing is remembered, what is, and what is presented in its place", async () => {
+  test("the Certificate row says nothing is remembered, what is, and what is presented in its place", async (t) => {
+    let shown: unknown[] = [];
+    serve(t, { ...READS([]), "/api/wireless/connections": () => shown });
     for (const [conn, says] of [
       [SPECTERA({ certificate: null }), /Certificate.*Not remembered yet\s*Remembered on the next connection/],
       [SPECTERA(), /SHA-256 4F:2A:91:5C…0C:7E\s*Trusted since .*2026/],
       [changed(), /SHA-256 4F:2A:91:5C…0C:7E\s*Presented now: 8B:D3:07:E1…57:B2/],
     ] as const) {
-      const net = stub(READS([conn]));
-      try {
-        await mount(React.createElement(WirelessConnectionsPanel));
-        await expand();
-        assert.match(text(document.body), says);
-      } finally {
-        net.restore();
-        cleanup();
-      }
-    }
-  });
-
-  test("a remembered certificate that cannot be read reads as that, with Trust offered", async () => {
-    const unreadable = { ...CHANGE, rememberedSha256: "", rememberedAt: "" };
-    const net = stub(READS([SPECTERA({ certificate: null, connection: "error", certificateChange: unreadable })]));
-    try {
+      shown = [conn];
       await mount(React.createElement(WirelessConnectionsPanel));
       await expand();
-      assert.match(text(document.body), /Remembered certificate unreadable\s*Presented now: 8B:D3:07:E1…57:B2/);
-      fireEvent.click(screen.getByRole("button", { name: "Trust the new certificate…" }));
-      const dialog = await eventually(() => screen.getByRole("alertdialog"));
-      assert.match(text(dialog), /Trusted until now\s*Unreadable/);
-    } finally {
-      net.restore();
+      assert.match(text(document.body), says);
+      cleanup();
     }
   });
 
-  test("a host change that forgets the certificate says so with the password", async () => {
-    const net = stub(READS([SPECTERA()]), {
+  test("a remembered certificate that cannot be read reads as that, with Trust offered", async (t) => {
+    const unreadable = { ...CHANGE, rememberedSha256: "", rememberedAt: "" };
+    serve(t, READS([SPECTERA({ certificate: null, connection: "error", certificateChange: unreadable })]));
+    await mount(React.createElement(WirelessConnectionsPanel));
+    await expand();
+    assert.match(text(document.body), /Remembered certificate unreadable\s*Presented now: 8B:D3:07:E1…57:B2/);
+    fireEvent.click(screen.getByRole("button", { name: "Trust the new certificate…" }));
+    const dialog = await eventually(() => screen.getByRole("alertdialog"));
+    assert.match(text(dialog), /Trusted until now\s*Unreadable/);
+  });
+
+  test("a host change that forgets the certificate says so with the password", async (t) => {
+    serve(t, READS([SPECTERA()]), {
       "PATCH /api/wireless/connections/w1": () => ok([SPECTERA({ config: { host: "192.0.2.41", port: 443, password: "" }, certificate: null })]),
     });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      await expand();
-      const host = document.querySelector('input[value="192.0.2.40"]') as HTMLInputElement;
-      fireEvent.change(host, { target: { value: "192.0.2.41" } });
-      fireEvent.blur(host);
-      await eventually(() => assert.match(lastToast(), /cleared because it was entered for a different address or device.*The remembered certificate was forgotten too\./));
-    } finally {
-      net.restore();
-    }
+    await mount(React.createElement(WirelessConnectionsPanel));
+    await expand();
+    const host = document.querySelector('input[value="192.0.2.40"]') as HTMLInputElement;
+    fireEvent.change(host, { target: { value: "192.0.2.41" } });
+    fireEvent.blur(host);
+    await eventually(() => assert.match(lastToast(), /cleared because it was entered for a different address or device.*The remembered certificate was forgotten too\./));
   });
 
   /** Trust what the dialog shows, the server agreeing. */
-  async function trustOk() {
-    const net = stub(READS([changed()]), { "/api/wireless/connections/w1/trust-certificate": () => ok({ ok: true }) });
+  async function trustOk(t: TestContext) {
+    const net = serve(t, READS([changed()]), { "/api/wireless/connections/w1/trust-certificate": () => ok({ ok: true }) });
     await mount(React.createElement(WirelessConnectionsPanel));
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
@@ -377,20 +322,16 @@ describe("the wireless panel's Spectera certificate", () => {
     await settle();
   };
 
-  test("a trust toasts once the connection it reconnects is up", async () => {
-    const net = await trustOk();
-    try {
-      await pushConnection({ connection: "connecting" });
-      assert.ok(!text(document.body).includes("Reconnected."), "the toast came before the connection was up");
-      await pushConnection({ connection: "connected" });
-      await eventually(() => assert.match(lastToast(), /Spectera: new certificate trusted\. Reconnected\./));
-    } finally {
-      net.restore();
-    }
+  test("a trust toasts once the connection it reconnects is up", async (t) => {
+    await trustOk(t);
+    await pushConnection({ connection: "connecting" });
+    assert.ok(!text(document.body).includes("Reconnected."), "the toast came before the connection was up");
+    await pushConnection({ connection: "connected" });
+    await eventually(() => assert.match(lastToast(), /Spectera: new certificate trusted\. Reconnected\./));
   });
 
-  test("a trust whose reconnect fails does not toast when the connection comes up much later", async () => {
-    const net = await trustOk();
+  test("a trust whose reconnect fails does not toast when the connection comes up much later", async (t) => {
+    await trustOk(t);
     mock.timers.enable({ apis: ["Date"], now: Date.now() });
     try {
       await pushConnection({ connection: "error", message: "refused the API password (HTTP 401)" });
@@ -400,101 +341,76 @@ describe("the wireless panel's Spectera certificate", () => {
       assert.ok(!text(document.body).includes("new certificate trusted. Reconnected."), "a reconnect long after a failed one claimed the trust");
     } finally {
       mock.timers.reset();
-      net.restore();
     }
   });
 
-  test("Show full gives all 32 bytes", async () => {
-    const net = stub(READS([SPECTERA()]));
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      await expand();
-      assert.ok(!text(document.body).includes(REMEMBERED));
-      fireEvent.click(screen.getByRole("button", { name: "Show full" }));
-      await eventually(() => assert.ok(text(document.body).includes(REMEMBERED), "the full fingerprint did not appear"));
-    } finally {
-      net.restore();
-    }
+  test("Show full gives all 32 bytes", async (t) => {
+    serve(t, READS([SPECTERA()]));
+    await mount(React.createElement(WirelessConnectionsPanel));
+    await expand();
+    assert.ok(!text(document.body).includes(REMEMBERED));
+    fireEvent.click(screen.getByRole("button", { name: "Show full" }));
+    await eventually(() => assert.ok(text(document.body).includes(REMEMBERED), "the full fingerprint did not appear"));
   });
 
-  test("no Certificate row for a provider that remembers none", async () => {
-    const net = stub(WL_READS([WL_CONN()]));
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      await eventually(() => screen.getByRole("button", { name: "Test" }));
-      assert.ok(!/Certificate/.test(text(document.body)));
-    } finally {
-      net.restore();
-    }
+  test("no Certificate row for a provider that remembers none", async (t) => {
+    serve(t, WL_READS([WL_CONN()]));
+    await mount(React.createElement(WirelessConnectionsPanel));
+    await eventually(() => screen.getByRole("button", { name: "Test" }));
+    assert.ok(!/Certificate/.test(text(document.body)));
   });
 
-  test("a changed certificate shows the notice and the badge with the card collapsed", async () => {
-    const net = stub(READS([changed()]));
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      await show(false);
-      const body = text(document.body);
-      assert.match(body, /This base station's certificate changed/);
-      assert.match(body, /a different base station at 192\.0\.2\.40/);
-      assert.match(body, /Certificate changed/);
-      assert.equal(screen.queryByRole("button", { name: "Test" }), null, "precondition: the card is collapsed");
-    } finally {
-      net.restore();
-    }
+  test("a changed certificate shows the notice and the badge with the card collapsed", async (t) => {
+    serve(t, READS([changed()]));
+    await mount(React.createElement(WirelessConnectionsPanel));
+    await show(false);
+    const body = text(document.body);
+    assert.match(body, /This base station's certificate changed/);
+    assert.match(body, /a different base station at 192\.0\.2\.40/);
+    assert.match(body, /Certificate changed/);
+    assert.equal(screen.queryByRole("button", { name: "Test" }), null, "precondition: the card is collapsed");
   });
 
-  test("Trust asks first, with Cancel focused, and Cancel sends nothing", async () => {
-    const net = stub(READS([changed()]));
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
-      const dialog = await eventually(() => screen.getByRole("alertdialog"));
-      assert.match(text(dialog), /Trust the new certificate\?/);
-      assert.ok(text(dialog).includes(REMEMBERED) && text(dialog).includes(PRESENTED), "the dialog does not show both fingerprints in full");
-      assert.equal(document.activeElement?.textContent, "Cancel", "Cancel should have the focus, so Enter does not trust");
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settle();
-      assert.equal(screen.queryByRole("alertdialog"), null);
-      assert.deepEqual(net.calls, []);
-    } finally {
-      net.restore();
-    }
+  test("Trust asks first, with Cancel focused, and Cancel sends nothing", async (t) => {
+    const net = serve(t, READS([changed()]));
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+    const dialog = await eventually(() => screen.getByRole("alertdialog"));
+    assert.match(text(dialog), /Trust the new certificate\?/);
+    assert.ok(text(dialog).includes(REMEMBERED) && text(dialog).includes(PRESENTED), "the dialog does not show both fingerprints in full");
+    assert.equal(document.activeElement?.textContent, "Cancel", "Cancel should have the focus, so Enter does not trust");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    assert.equal(screen.queryByRole("alertdialog"), null);
+    assert.deepEqual(net.calls, []);
   });
 
-  test("Trust and reconnect sends the fingerprint the dialog showed", async () => {
+  test("Trust and reconnect sends the fingerprint the dialog showed", async (t) => {
     const bodies: unknown[] = [];
-    const net = stub(READS([changed()]), {
-      "/api/wireless/connections/w1/trust-certificate": (init) => {
-        bodies.push(JSON.parse(String(init?.body)));
+    const net = serve(t, READS([changed()]), {
+      "/api/wireless/connections/w1/trust-certificate": (req: FakeRequest) => {
+        bodies.push(req.body);
         return ok({ ok: true });
       },
     });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
-      await eventually(() => assert.equal(bodies.length, 1));
-      assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/trust-certificate"]);
-      assert.deepEqual(bodies[0], { sha256: PRESENTED });
-    } finally {
-      net.restore();
-    }
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
+    await eventually(() => assert.equal(bodies.length, 1));
+    assert.deepEqual(net.calls, ["POST /api/wireless/connections/w1/trust-certificate"]);
+    assert.deepEqual(bodies[0], { sha256: PRESENTED });
   });
 
-  test("a refused trust closes the dialog and toasts why", async () => {
-    const net = stub(READS([changed()]), {
+  test("a refused trust closes the dialog and toasts why", async (t) => {
+    const net = serve(t, READS([changed()]), {
       "/api/wireless/connections/w1/trust-certificate": () => reply(409, { error: "The base station is now showing a different certificate." }),
     });
-    try {
-      await mount(React.createElement(WirelessConnectionsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
-      await eventually(() => assert.match(lastToast(), /Spectera: The base station is now showing a different certificate/));
-      assert.equal(screen.queryByRole("alertdialog"), null);
-      assert.ok(net.logs.some((l) => l.tag === "wireless" && /different certificate/.test(l.message)));
-    } finally {
-      net.restore();
-    }
+    await mount(React.createElement(WirelessConnectionsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust the new certificate…" })));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Trust and reconnect" })));
+    await eventually(() => assert.match(lastToast(), /Spectera: The base station is now showing a different certificate/));
+    assert.equal(screen.queryByRole("alertdialog"), null);
+    assert.ok(net.logs.some((l) => l.tag === "wireless" && /different certificate/.test(l.message)));
   });
 });
 
@@ -529,10 +445,10 @@ describe("a save's reply read after a newer push", () => {
     },
   ];
   for (const p of panels) {
-    test(`in ${p.what} does not paint over it`, async () => {
+    test(`in ${p.what} does not paint over it`, async (t) => {
       let release = () => {};
       const held = new Promise<void>((r) => (release = r));
-      const net = stub(p.reads, {
+      const net = serve(t, p.reads, {
         [p.save]: async () => {
           await held;
           return ok(p.replied);
@@ -554,7 +470,6 @@ describe("a save's reply read after a newer push", () => {
         assert.ok(!body.includes(p.older), `the reply's older state replaced the push's: ${body}`);
       } finally {
         release();
-        net.restore();
       }
     });
   }
@@ -573,11 +488,11 @@ describe("an integration switched on", () => {
     ["leaves its reply when a push arrived while it was out", true, false, []],
     ["takes its reply when a push arrived and the stream then dropped while it was out", true, true, [STATE("connecting")]],
   ] as const) {
-    test(what, async () => {
+    test(what, async (t) => {
       const channel = "integrations:state-changed";
       let release = () => {};
       const held = new Promise<void>((r) => (release = r));
-      const net = stub({}, {
+      const net = serve(t, {}, {
         "POST /api/integrations/obs/enabled": async () => {
           await held;
           return ok(STATE("connecting"));
@@ -608,26 +523,21 @@ describe("an integration switched on", () => {
         off();
         // The stream reports the channel it dropped; let that land on the stub.
         await settle();
-        net.restore();
       }
     });
   }
 });
 
 describe("the RossTalk panel's Test", () => {
-  test("toasts the answer: Reachable by default, the server's words when it has them", async () => {
+  test("toasts the answer: Reachable by default, the server's words when it has them", async (t) => {
     let answer: unknown = { ok: true };
-    const net = stub(RT_READS([RT_TARGET()]), { "/api/rosstalk/targets/r1/test": () => ok(answer) });
-    try {
-      await mount(React.createElement(RossTalkTargetsPanel));
-      fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
-      await eventually(() => assert.match(lastToast(), /Reachable/));
-      answer = { ok: false, message: "No answer from 192.0.2.3" };
-      fireEvent.click(screen.getByRole("button", { name: "Test" }));
-      await eventually(() => assert.match(lastToast(), /No answer from 192\.0\.2\.3/));
-    } finally {
-      net.restore();
-    }
+    serve(t, RT_READS([RT_TARGET()]), { "/api/rosstalk/targets/r1/test": () => ok(answer) });
+    await mount(React.createElement(RossTalkTargetsPanel));
+    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Test" })));
+    await eventually(() => assert.match(lastToast(), /Reachable/));
+    answer = { ok: false, message: "No answer from 192.0.2.3" };
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await eventually(() => assert.match(lastToast(), /No answer from 192\.0\.2\.3/));
   });
 });
 
@@ -637,38 +547,30 @@ describe("an open OSC card follows a change made in another window", () => {
   // stale value over that edit. Each field follows its own saved value.
   const moved = { host: "192.0.2.77", port: 9001, subscribeAddress: "/xremote", subscribeIntervalSec: 5 };
 
-  test("each field shows what another window saved", async () => {
-    const net = stub(OSC_READS([OSC_TARGET()]));
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      await eventually(() => screen.getByRole("textbox", { name: "Host" }));
-      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
-      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: moved })]);
-      await settle({ turns: 3 });
-      const shown = (name: string) => (screen.getByRole("textbox", { name }) as HTMLInputElement).value;
-      assert.deepEqual(
-        [shown("Host"), shown("Port"), shown("Subscribe address"), shown("Subscribe interval seconds")],
-        ["192.0.2.77", "9001", "/xremote", "5"],
-      );
-    } finally {
-      net.restore();
-    }
+  test("each field shows what another window saved", async (t) => {
+    serve(t, OSC_READS([OSC_TARGET()]));
+    await mount(React.createElement(OscTargetsPanel));
+    await eventually(() => screen.getByRole("textbox", { name: "Host" }));
+    await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+    FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: moved })]);
+    await settle({ turns: 3 });
+    const shown = (name: string) => (screen.getByRole("textbox", { name }) as HTMLInputElement).value;
+    assert.deepEqual(
+      [shown("Host"), shown("Port"), shown("Subscribe address"), shown("Subscribe interval seconds")],
+      ["192.0.2.77", "9001", "/xremote", "5"],
+    );
   });
 
-  test("a field being typed in keeps its draft when another field changes elsewhere", async () => {
-    const net = stub(OSC_READS([OSC_TARGET()]));
-    try {
-      await mount(React.createElement(OscTargetsPanel));
-      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
-      await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
-      fireEvent.change(host, { target: { value: "192.0.2.99" } });
-      FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: { host: "192.0.2.2", port: 9001 } })]);
-      await settle({ turns: 3 });
-      assert.equal(host.value, "192.0.2.99", "another field's change put the saved host back");
-      assert.equal((screen.getByRole("textbox", { name: "Port" }) as HTMLInputElement).value, "9001");
-    } finally {
-      net.restore();
-    }
+  test("a field being typed in keeps its draft when another field changes elsewhere", async (t) => {
+    serve(t, OSC_READS([OSC_TARGET()]));
+    await mount(React.createElement(OscTargetsPanel));
+    const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+    await eventually(() => assert.ok(FakeEventSource.last, "the panel opened no stream"));
+    fireEvent.change(host, { target: { value: "192.0.2.99" } });
+    FakeEventSource.last!.push("osc:targets-changed", [OSC_TARGET({ config: { host: "192.0.2.2", port: 9001 } })]);
+    await settle({ turns: 3 });
+    assert.equal(host.value, "192.0.2.99", "another field's change put the saved host back");
+    assert.equal((screen.getByRole("textbox", { name: "Port" }) as HTMLInputElement).value, "9001");
   });
 });
 
@@ -677,39 +579,36 @@ describe("a field typed in while another save answers", () => {
   // from the server's copy whenever the target changed at all: a host typed but not
   // yet left snapped back to the saved one, and leaving it then saved nothing.
   /** A RossTalk list whose port the PATCH moves, as the server's would. */
-  function rossTalkNet() {
+  function rossTalkNet(t: TestContext) {
     let target = RT_TARGET();
     const patches: unknown[] = [];
-    const f = stubFetchWithLog((url, init) => {
-      const method = init?.method ?? "GET";
-      if (method === "PATCH" && url.endsWith("/api/rosstalk/targets/r1")) {
-        const body = JSON.parse(String(init?.body)) as { config?: Record<string, unknown> };
-        patches.push(body);
-        target = RT_TARGET({ config: { ...target.config, ...body.config }, connection: "connected" });
-        return ok({});
-      }
-      if (url.endsWith("/api/rosstalk/targets")) return ok({ targets: [target], simulate: false });
-      return ok({});
-    });
-    return { patches, restore: f.restore };
+    serve(
+      t,
+      { "/api/rosstalk/targets": () => ({ targets: [target], simulate: false }), "/api/rosstalk/commands": [] },
+      {
+        "PATCH /api/rosstalk/targets/r1": (req: FakeRequest) => {
+          const body = req.body as { config?: Record<string, unknown> };
+          patches.push(body);
+          target = RT_TARGET({ config: { ...target.config, ...body.config }, connection: "connected" });
+          return [target];
+        },
+      },
+    );
+    return { patches };
   }
 
-  test("RossTalk keeps a host typed when the port's save answers, and saves it when left", async () => {
-    const net = rossTalkNet();
-    try {
-      await mount(React.createElement(RossTalkTargetsPanel));
-      const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
-      fireEvent.change(host, { target: { value: "192.0.2.99" } });
-      const port = screen.getByRole("textbox", { name: "Port" });
-      fireEvent.change(port, { target: { value: "8443" } });
-      fireEvent.blur(port); // the port saves on commit, not per keystroke
-      await settle({ turns: 3 });
-      assert.equal(host.value, "192.0.2.99", "the port's save answering put the saved host back");
-      fireEvent.blur(host);
-      await settle({ turns: 3 });
-      assert.deepEqual(net.patches, [{ config: { port: 8443 } }, { config: { host: "192.0.2.99" } }]);
-    } finally {
-      net.restore();
-    }
+  test("RossTalk keeps a host typed when the port's save answers, and saves it when left", async (t) => {
+    const net = rossTalkNet(t);
+    await mount(React.createElement(RossTalkTargetsPanel));
+    const host = await eventually(() => screen.getByRole("textbox", { name: "Host" }) as HTMLInputElement);
+    fireEvent.change(host, { target: { value: "192.0.2.99" } });
+    const port = screen.getByRole("textbox", { name: "Port" });
+    fireEvent.change(port, { target: { value: "8443" } });
+    fireEvent.blur(port); // the port saves on commit, not per keystroke
+    await settle({ turns: 3 });
+    assert.equal(host.value, "192.0.2.99", "the port's save answering put the saved host back");
+    fireEvent.blur(host);
+    await settle({ turns: 3 });
+    assert.deepEqual(net.patches, [{ config: { port: 8443 } }, { config: { host: "192.0.2.99" } }]);
   });
 });

@@ -4,8 +4,9 @@
 // ground below it) is driven in a browser, not here.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { attentionInput, integration, mic } from "./test-input.js";
 
@@ -376,39 +377,28 @@ test("buttons go compact, then to the fix alone, then away, as the box narrows",
   assert.deepEqual(await at(200), { snooze: false, small: false, any: false });
 });
 
-// What the stubbed command route answers the next press.
+// What the command route answers the next press.
 let answer: Record<string, unknown> = { ok: true, detail: "record" };
 let answerStatus = 200;
 
-test("an in-place fix (Start recording) presses its command and does not navigate", async () => {
-  const posted: unknown[] = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => {
-    if (String(url).includes("/api/cues/")) posted.push(String(url).slice(String(url).lastIndexOf("/") + 1));
-    return new Response(JSON.stringify(answer), { status: answerStatus, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  try {
-    view({
-      mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
-      integrations: [integration("reaper")], integrationLabels: { reaper: "REAPER" },
-      reaper: { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
-    });
-    // Inside act, awaited: the press posts, and the answer redraws the card after it.
-    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Start recording" })));
-    await settle();
-    assert.deepEqual(posted, ["reaper_record_on"]);
-  } finally {
-    globalThis.fetch = orig;
-  }
+/** The pressed command's name, from the path of each press. */
+const pressed = (net: ReturnType<typeof fakeNetwork>) => net.sent("POST /api/cues/:name").map((r) => r.path.slice(r.path.lastIndexOf("/") + 1));
+
+test("an in-place fix (Start recording) presses its command and does not navigate", async (t) => {
+  const net = fakeNetwork({ "POST /api/cues/:name": () => reply(answerStatus, answer) }, t);
+  view({
+    mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
+    integrations: [integration("reaper")], integrationLabels: { reaper: "REAPER" },
+    reaper: { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
+  });
+  // Inside act, awaited: the press posts, and the answer redraws the card after it.
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Start recording" })));
+  await settle();
+  assert.deepEqual(pressed(net), ["reaper_record_on"]);
 });
 
-test("a Start recording that Simulate stops says so on the card", async () => {
-  const posted: unknown[] = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => {
-    if (String(url).includes("/api/cues/")) posted.push(String(url).slice(String(url).lastIndexOf("/") + 1));
-    return new Response(JSON.stringify(answer), { status: answerStatus, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
+test("a Start recording that Simulate stops says so on the card", async (t) => {
+  const net = fakeNetwork({ "POST /api/cues/:name": () => reply(answerStatus, answer) }, t);
   answer = { ok: true, detail: "would send record", simulated: true };
   try {
     view({
@@ -418,19 +408,15 @@ test("a Start recording that Simulate stops says so on the card", async () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
     await eventually(() => assert.match(screen.getByRole("alert").textContent ?? "", /Start recording failed/));
-    assert.deepEqual(posted, ["reaper_record_on"]);
+    assert.deepEqual(pressed(net), ["reaper_record_on"]);
     assert.match(screen.getByRole("alert").textContent ?? "", /Start recording failed: Simulated: nothing was sent/);
   } finally {
-    globalThis.fetch = orig;
     answer = { ok: true, detail: "record" };
   }
 });
 
-test("a failed fix's note clears itself", async () => {
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ ok: true, detail: "x", simulated: true }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
-  const { mock } = await import("node:test");
+test("a failed fix's note clears itself", async (t) => {
+  fakeNetwork({ "POST /api/cues/:name": { ok: true, detail: "x", simulated: true } }, t);
   try {
     view({
       mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
@@ -439,7 +425,6 @@ test("a failed fix's note clears itself", async () => {
     });
     mock.timers.enable({ apis: ["setTimeout"] });
     // The click inside the scope, so the press's whole promise chain lands in it.
-    const { act } = await import("@testing-library/react");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start recording" })); });
     // Mocked setTimeout would stall settle(); eventually() polls on the real timer it
     // captured at load, so it waits out the response without it.
@@ -448,7 +433,6 @@ test("a failed fix's note clears itself", async () => {
     assert.ok(screen.queryByRole("alert") === null, "the note must not outlive its moment");
   } finally {
     mock.timers.reset();
-    globalThis.fetch = orig;
   }
 });
 
