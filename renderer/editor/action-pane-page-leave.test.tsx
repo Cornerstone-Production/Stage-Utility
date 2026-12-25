@@ -11,31 +11,25 @@
 // page lifecycle). That was driven in Chrome against a real server over plain HTTP.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network.js";
 import type { LayoutObjectConfig } from "@main/types/views.js";
 import { eventually, installRenderDom } from "../test-dom.js";
-import { OWNER, owned, serve as serveButtons } from "../test-fixtures/button-server.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { OWNER, actionPaneReads, buttonServer, manifest, owned } from "../test-fixtures/button-server.js";
 
 // A render dom: the commands' option sources read the page's stage state, which opens the stream.
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ButtonInspector } = await import("./button-inspector.js");
 const { timing } = await import("./action-pane.js");
-const { manifest } = await import("../test-fixtures/button-server.js");
 type ButtonConfig = import("./button-inspector.js").ButtonConfig;
 
-after(() => {
-  cleanup();
-  teardown();
-});
-const restores: (() => void)[] = [];
+after(teardown);
 afterEach(() => {
-  cleanup();
-  while (restores.length) restores.pop()!();
   // The page "came back", so one test's tab close does not make the next test's writes keepalive.
   window.dispatchEvent(new window.Event("pageshow"));
 });
@@ -49,26 +43,23 @@ interface Sent {
   body: { owner: unknown; target: { action: { id: string; params: Record<string, unknown> } } };
 }
 
-function serve(opts: Parameters<typeof serveButtons>[0] = {}) {
-  const sent: Sent[] = [];
-  const requests: string[] = [];
-  const s = serveButtons({
-    ...opts,
-    extra: (url, init) => {
-      if (!url.includes("/api/log/client")) requests.push(`${init?.method ?? "GET"} ${url.replace(/^https?:\/\/[^/]+/, "")}`);
-      if (init?.method === "POST" && url.endsWith("/api/automation/owned-press")) {
-        sent.push({ keepalive: init.keepalive, body: JSON.parse(String(init.body)) });
-      }
-      return opts.extra?.(url, init);
+function serve(t: TestContext, opts: Parameters<typeof buttonServer>[0] = {}) {
+  const s = buttonServer(opts);
+  const net = fakeNetwork({ ...actionPaneReads(), ...s.routes }, t);
+  return {
+    ...s,
+    get sent(): Sent[] {
+      return net.sent("POST /api/automation/owned-press").map((r) => ({ keepalive: r.init?.keepalive, body: r.body as Sent["body"] }));
     },
-  });
-  restores.push(s.restore);
-  return { ...s, sent, requests };
+    /** Every request but the page's log lines, as "METHOD path?query". */
+    get requests(): string[] {
+      return net.requests.filter((r) => r.path !== "/api/log/client").map((r) => `${r.method} ${r.url}`);
+    },
+  };
 }
 
 function mount(initial: ButtonConfig) {
   const cues = manifest();
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   function Harness() {
     const [c, setC] = React.useState<ButtonConfig>(initial);
     return React.createElement(ButtonInspector as never, {
@@ -76,7 +67,7 @@ function mount(initial: ButtonConfig) {
       onConfig: (next: LayoutObjectConfig) => setC(next as ButtonConfig),
     });
   }
-  return render(React.createElement(QueryClientProvider as never, { client: qc }, React.createElement(Harness)));
+  return render(React.createElement(Harness));
 }
 
 const LOG_RULE = () => owned("btn_log", { id: "log.message", params: { message: "a" } });
@@ -85,8 +76,8 @@ const tick = async () => act(async () => { await new Promise((r) => setTimeout(r
 /** What the browser fires on a tab close, a reload or a navigation away. */
 const pagehide = () => act(() => { window.dispatchEvent(new window.Event("pagehide")); });
 
-test("closing the tab inside a typed field's delay sends the field, once, as a keepalive request", async () => {
-  const s = serve({ rules: [LOG_RULE()] });
+test("closing the tab inside a typed field's delay sends the field, once, as a keepalive request", async (t) => {
+  const s = serve(t, { rules: [LOG_RULE()] });
   const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
   await eventually(() => assert.ok(message(container)));
   fireEvent.change(message(container), { target: { value: "ab" } });
@@ -109,11 +100,11 @@ test("closing the tab inside a typed field's delay sends the field, once, as a k
   assert.equal(s.sent.length, 1, "the unmount sent it a second time");
 });
 
-test("a write still in flight does not hold back the one the closing tab sends", async () => {
+test("a write still in flight does not hold back the one the closing tab sends", async (t) => {
   timing.fieldWriteMs = 0;
   let release: () => void = () => {};
   const hold = new Promise<void>((r) => (release = r));
-  const s = serve({ rules: [LOG_RULE()], hold });
+  const s = serve(t, { rules: [LOG_RULE()], hold });
   const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
   await eventually(() => assert.ok(message(container)));
   fireEvent.change(message(container), { target: { value: "first" } });
@@ -130,8 +121,8 @@ test("a write still in flight does not hold back the one the closing tab sends",
   await tick();
 });
 
-test("a field that was never filled in is not sent when the tab closes", async () => {
-  const s = serve({ rules: [LOG_RULE()] });
+test("a field that was never filled in is not sent when the tab closes", async (t) => {
+  const s = serve(t, { rules: [LOG_RULE()] });
   const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
   await eventually(() => assert.ok(message(container)));
   fireEvent.change(message(container), { target: { value: "" } });

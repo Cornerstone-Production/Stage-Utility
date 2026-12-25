@@ -17,21 +17,21 @@
 //
 // Wired the way layout-editor-shelf.test.tsx wires the editor, with the Button tests' server.
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network.js";
 import type { LayoutObject, View } from "@main/types/views.js";
-import { eventually, installRenderDom, mountInAct, settle, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
-import { serve } from "../test-fixtures/button-server.js";
-import { reply } from "../test-fixtures/fetch-log.js";
+import { eventually, installRenderDom, mountInAct, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { actionPaneReads, buttonServer } from "../test-fixtures/button-server.js";
+import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, fireEvent } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { ViewLayoutEditor } = await import("./view-layout-editor.js");
 const { timing } = await import("./action-pane.js");
@@ -41,12 +41,11 @@ const testRouter = createRouter({
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => {
   timing.fieldWriteMs = 500;
 });
 afterEach(async () => {
-  cleanup();
   localStorage.clear();
   await resetClientCaches();
   timing.fieldWriteMs = 0;
@@ -65,54 +64,42 @@ const VIEW = {
 } as unknown as View;
 
 /** `opened`: mount the saved view's editor at this revision, recording the revision each Save sends. */
-async function mount(serveOpts: Parameters<typeof serve>[0] = {}, opened?: number, view: View = VIEW) {
-  const server = serve({
-    ...serveOpts,
-    extra: (url) => (url.includes("/api/layout-groups") ? reply(200, []) : undefined),
-  });
+async function mount(t: TestContext, serveOpts: Parameters<typeof buttonServer>[0] = {}, opened?: number, view: View = VIEW) {
+  const server = buttonServer(serveOpts);
+  fakeNetwork({ ...layoutEditorReads(), ...actionPaneReads(), ...server.routes, "GET /api/layout-groups": [] }, t);
   const saved: LayoutObject[][] = [];
   const sentRevs: (number | undefined)[] = [];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await mountInAct(render, 
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(Toaster),
-          opened === undefined
-            ? React.createElement(LayoutEditor, {
-                view,
-                templates: [],
-                startEditing: true,
-                onSave: async (layout: { objects: LayoutObject[] }) => {
-                  saved.push(layout.objects);
-                },
-                onSaveTemplate: async () => {},
-                onUpdateTemplate: async () => {},
-                onDeleteTemplate: async () => {},
-              })
-            : React.createElement(ViewLayoutEditor, {
-                view: { ...VIEW, layoutRev: opened },
-                templates: [],
-                startEditing: true,
-                handlers: {
-                  handleSetViewLayout: async (_id: string, layout: { objects: LayoutObject[] }, rev?: number) => {
-                    saved.push(layout.objects);
-                    sentRevs.push(rev);
-                    return { rev: (rev ?? 0) + 1, discarded: false };
-                  },
-                  handleSaveLayoutTemplate: async () => {},
-                  handleUpdateLayoutTemplate: async () => {},
-                  handleDeleteLayoutTemplate: async () => {},
-                } as never,
-              }),
-        ),
-      ),
+      opened === undefined
+        ? React.createElement(LayoutEditor, {
+            view,
+            templates: [],
+            startEditing: true,
+            onSave: async (layout: { objects: LayoutObject[] }) => {
+              saved.push(layout.objects);
+            },
+            onSaveTemplate: async () => {},
+            onUpdateTemplate: async () => {},
+            onDeleteTemplate: async () => {},
+          })
+        : React.createElement(ViewLayoutEditor, {
+            view: { ...VIEW, layoutRev: opened },
+            templates: [],
+            startEditing: true,
+            handlers: {
+              handleSetViewLayout: async (_id: string, layout: { objects: LayoutObject[] }, rev?: number) => {
+                saved.push(layout.objects);
+                sentRevs.push(rev);
+                return { rev: (rev ?? 0) + 1, discarded: false };
+              },
+              handleSaveLayoutTemplate: async () => {},
+              handleUpdateLayoutTemplate: async () => {},
+              handleDeleteLayoutTemplate: async () => {},
+            } as never,
+          }),
     ),
   );
   return { server, saved, sentRevs };
@@ -138,8 +125,8 @@ async function typeAMessage() {
 
 const cueOf = (objects: LayoutObject[]) => (objects[0]!.config as { cue: string }).cue;
 
-test("Save inside a typed field's delay waits for it, and stores the Button bound to its command", async () => {
-  const { server, saved } = await mount();
+test("Save inside a typed field's delay waits for it, and stores the Button bound to its command", async (t) => {
+  const { server, saved } = await mount(t);
   await typeAMessage();
   // Well inside the 500 ms the field waits before writing.
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -148,12 +135,12 @@ test("Save inside a typed field's delay waits for it, and stores the Button boun
   assert.match(cueOf(saved[0]!), /^btn_go/, "the layout was stored with the Button unbound");
 });
 
-test("Save waits for the write of a Button no longer selected, and stores it bound", async () => {
+test("Save waits for the write of a Button no longer selected, and stores it bound", async (t) => {
   let release: () => void = () => {};
   const hold = new Promise<void>((r) => (release = r));
   const second = { id: "o2", x: 0.5, y: 0.5, w: 0.3, h: 0.3, z: 0, config: { type: "cue-button", cue: "", label: "Second" }, style: {} };
   const view = { ...VIEW, layout: { ...VIEW.layout!, objects: [...VIEW.layout!.objects, second] } } as unknown as View;
-  const { server, saved } = await mount({ hold }, undefined, view);
+  const { server, saved } = await mount(t, { hold }, undefined, view);
   await typeAMessage();
   // Select the second Button: the first one's typed field is written as its inspector goes.
   const rows = screen.getAllByRole("button").filter((b) => b.getAttribute("draggable") === "true" && !b.getAttribute("aria-label"));
@@ -171,8 +158,8 @@ test("Save waits for the write of a Button no longer selected, and stores it bou
   assert.match(cueOf(saved[0]!), /^btn_go/, "the layout was stored with the first Button unbound");
 });
 
-test("Save stores nothing when the command could not be written", async () => {
-  const { server, saved } = await mount({ refuse: true });
+test("Save stores nothing when the command could not be written", async (t) => {
+  const { server, saved } = await mount(t, { refuse: true });
   await typeAMessage();
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(server.posts.length, 1));
@@ -184,8 +171,8 @@ test("Save stores nothing when the command could not be written", async () => {
   assert.equal(toasts.length, 1, "the refusal was not toasted exactly once");
 });
 
-test("the picking editor's Save carries the revision past its own bind, so it does not warn about itself", async () => {
-  const { saved, sentRevs } = await mount({ layoutRev: 4 }, 3);
+test("the picking editor's Save carries the revision past its own bind, so it does not warn about itself", async (t) => {
+  const { saved, sentRevs } = await mount(t, { layoutRev: 4 }, 3);
   await typeAMessage();
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(saved.length, 1));
@@ -193,9 +180,9 @@ test("the picking editor's Save carries the revision past its own bind, so it do
   assert.match(cueOf(saved[0]!), /^btn_go/);
 });
 
-test("a bind that is not the only change since this editor opened leaves its revision, so the Save is warned", async () => {
+test("a bind that is not the only change since this editor opened leaves its revision, so the Save is warned", async (t) => {
   // Someone else saved (4) before this pick's bind (5).
-  const { saved, sentRevs } = await mount({ layoutRev: 5 }, 3);
+  const { saved, sentRevs } = await mount(t, { layoutRev: 5 }, 3);
   await typeAMessage();
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(saved.length, 1));
