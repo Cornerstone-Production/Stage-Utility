@@ -10,10 +10,11 @@
 // push at all, and this asserts it does not.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, mock, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installDom } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -39,26 +40,18 @@ async function flush() {
   }
 }
 
-function stubLaneFetch() {
-  const calls: string[] = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) {
-      calls.push(url);
-      return new Response(JSON.stringify({ spans: [] }), { status: 200 });
-    }
-    return new Response(JSON.stringify({}), { status: 200 });
-  }) as typeof fetch;
-  return { calls, restore: () => { globalThis.fetch = original; } };
-}
+const net = fakeNetwork({ "GET /api/baptism/lane": { spans: [] } });
+/** The lane reads so far in this test. */
+const laneReads = () => net.sent("GET /api/baptism/lane");
+beforeEach(() => {
+  net.requests.length = 0;
+});
 
 const KEY = "st1:plan1:refetch-guard";
 
 describe("useSessionLane refetches on baptism:state, and only on it", () => {
   test("two pushes are exactly two refetches, and a minute of idle time is none", async (t) => {
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const f = stubLaneFetch();
     // A cached "baptism:state" frame is module-level state (see api.ts) and
     // would otherwise leak between tests in this file — a run order where the
     // replay test runs first would hand THIS test's first subscriber a
@@ -66,14 +59,13 @@ describe("useSessionLane refetches on baptism:state, and only on it", () => {
     const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
     __resetReplayCacheForTests();
     t.after(() => {
-      f.restore();
       mock.timers.reset();
       __resetReplayCacheForTests();
     });
 
     renderHook(() => useSessionLane(KEY));
     await flush();
-    assert.equal(f.calls.length, 1, "the mount hydrate never fetched the lane");
+    assert.equal(laneReads().length, 1, "the mount hydrate never fetched the lane");
 
     const es = FakeEventSource.last!;
     assert.ok(es, "useSessionLane did not open the event stream at all");
@@ -83,23 +75,23 @@ describe("useSessionLane refetches on baptism:state, and only on it", () => {
     // forward would rack up several extra calls here.
     act(() => mock.timers.tick(60_000));
     await flush();
-    assert.equal(f.calls.length, 1, "fetched the lane on a timer with no push at all — that is polling");
+    assert.equal(laneReads().length, 1, "fetched the lane on a timer with no push at all — that is polling");
 
     await act(async () => es.push("baptism:state", { phase: "testimony", personNumber: 1, serviceKey: KEY }));
     await flush();
-    assert.equal(f.calls.length, 2, "a live baptism:state push did not refetch the lane");
+    assert.equal(laneReads().length, 2, "a live baptism:state push did not refetch the lane");
 
     act(() => mock.timers.tick(60_000));
     await flush();
-    assert.equal(f.calls.length, 2, "idle time between two pushes fetched the lane again — that is polling");
+    assert.equal(laneReads().length, 2, "idle time between two pushes fetched the lane again — that is polling");
 
     await act(async () => es.push("baptism:state", { phase: "baptism", personNumber: 1, serviceKey: KEY }));
     await flush();
-    assert.equal(f.calls.length, 3, "a second push did not refetch the lane");
+    assert.equal(laneReads().length, 3, "a second push did not refetch the lane");
 
     act(() => mock.timers.tick(60_000));
     await flush();
-    assert.equal(f.calls.length, 3, "exactly two pushes must mean exactly two refetches beyond the mount hydrate");
+    assert.equal(laneReads().length, 3, "exactly two pushes must mean exactly two refetches beyond the mount hydrate");
   });
 
   // This hook also backs HistorySessionChart, the read-only PAST-service view
@@ -110,31 +102,29 @@ describe("useSessionLane refetches on baptism:state, and only on it", () => {
   // finished weeks ago.
   test("a push naming a DIFFERENT service's key never refetches this one's lane", async (t) => {
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const f = stubLaneFetch();
     const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
     __resetReplayCacheForTests();
     t.after(() => {
-      f.restore();
       mock.timers.reset();
       __resetReplayCacheForTests();
     });
 
     renderHook(() => useSessionLane(KEY));
     await flush();
-    assert.equal(f.calls.length, 1, "the mount hydrate never fetched the lane");
+    assert.equal(laneReads().length, 1, "the mount hydrate never fetched the lane");
     const es = FakeEventSource.last!;
 
     await act(async () =>
       es.push("baptism:state", { phase: "testimony", personNumber: 1, serviceKey: "st1:plan1:some-other-service" }),
     );
     await flush();
-    assert.equal(f.calls.length, 1, "a push for an unrelated service's own key refetched this one's lane");
+    assert.equal(laneReads().length, 1, "a push for an unrelated service's own key refetched this one's lane");
 
     // The SAME service's own key still must refetch — this is not "never
     // refetch on a push," only "never refetch on someone ELSE's push."
     await act(async () => es.push("baptism:state", { phase: "baptism", personNumber: 1, serviceKey: KEY }));
     await flush();
-    assert.equal(f.calls.length, 2, "a push naming this hook's own service must still refetch");
+    assert.equal(laneReads().length, 2, "a push naming this hook's own service must still refetch");
   });
 
   test("a late subscriber's replayed frame is not a second live push", async (t) => {
@@ -145,29 +135,27 @@ describe("useSessionLane refetches on baptism:state, and only on it", () => {
     // subscribers: the first's live push is what populates the cache, and the
     // second's own mount is what receives the replay.
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    const f = stubLaneFetch();
     const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
     __resetReplayCacheForTests();
     t.after(() => {
-      f.restore();
       mock.timers.reset();
       __resetReplayCacheForTests();
     });
 
     const a = renderHook(() => useSessionLane(KEY));
     await flush();
-    assert.equal(f.calls.length, 1, "A's own mount hydrate");
+    assert.equal(laneReads().length, 1, "A's own mount hydrate");
     const es = FakeEventSource.last!;
     await act(async () => es.push("baptism:state", { phase: "testimony", personNumber: 1, serviceKey: KEY }));
     await flush();
-    assert.equal(f.calls.length, 2, "A's live push refetched — see the first test");
+    assert.equal(laneReads().length, 2, "A's live push refetched — see the first test");
 
     // B mounts into a channel that already has a cached frame.
-    const before = f.calls.length;
+    const before = laneReads().length;
     renderHook(() => useSessionLane(KEY));
     await flush();
     assert.equal(
-      f.calls.length,
+      laneReads().length,
       before + 1,
       "a late subscriber's replay caused an extra fetch beyond its own mount hydrate",
     );
