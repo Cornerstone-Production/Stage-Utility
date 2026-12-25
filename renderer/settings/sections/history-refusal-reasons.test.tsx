@@ -168,8 +168,8 @@ describe("History: a refused edit says why", () => {
     [
       "unreadable (503)",
       {
-        recalc: { status: 503, error: "st1-plan-1-t-1.json in service-timeline could not be read (EACCES)" },
-        counted: { status: 503, error: "st1-plan-1-t-1.json in service-timeline could not be read (EACCES)" },
+        recalc: { status: 503, error: "st1-plan-1-t-1.json in attendance-history could not be read (EACCES)" },
+        counted: { status: 503, error: "st1-plan-1-t-1.json in attendance-history could not be read (EACCES)" },
         alone: false,
       },
     ],
