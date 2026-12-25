@@ -37,6 +37,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -84,43 +86,29 @@ const planRule = (name: string): Rule => ruleOf({
 });
 
 let RULES: Rule[] = [];
-let requests: { url: string; body: string | null }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (init?.method && init.method !== "GET") {
-    requests.push({ url, body: typeof init.body === "string" ? init.body : null });
-    // A write answers with the rules AS THEY NOW ARE, and the stub applies the
-    // patch — the section refetches after a save, and a stub that answered with
-    // the old rules would make every "it moved" assertion pass or fail on the
-    // refetch rather than on the write.
-    const id = url.split("/").pop() ?? "";
-    const patch = JSON.parse(init.body as string) as { trigger?: Rule["trigger"] };
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": { usage: {} },
+  "GET /api/integrations": {},
+  "GET /api/messaging": {},
+  "GET /api/osc/targets": { targets: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": {},
+  "PATCH /api/automation/rules/:id": (req) => {
+    // Apply the patch so the refetch after Save sees the saved rule.
+    const id = req.path.split("/").pop();
+    const patch = req.body as { trigger?: Rule["trigger"] };
     RULES = RULES.map((r) => (r.id === id ? { ...r, ...patch } : r));
-    if (init.method === "PATCH") {
-      // The real route's shape: the rule's own fields, flat, plus `issues` —
-      // not a { rule, issues } wrapper. Every stub rule here already carries
-      // every param its own action/trigger needs.
-      const rule = RULES.find((r) => r.id === id);
-      const answered = { ...rule, issues: [] };
-      return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
-    }
-  }
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/cues/states")) body = { ok: true, checkedAt: "x", states: {} };
-  else if (url.includes("/api/companion/pairs")) {
-    body = { ok: true, pairs: [], buttons: [], customVariables: [] };
-  } else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+    return { ...RULES.find((r) => r.id === id), issues: [] };
+  },
+});
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -202,7 +190,7 @@ const homeSwitchState = (): string =>
 
 beforeEach(() => {
   RULES = [];
-  requests = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -261,9 +249,9 @@ describe("the Commands list", () => {
       "Save",
     );
 
-    const saved = requests.find((r) => r.url.includes("/api/automation/rules/"));
+    const saved = net.sent("PATCH /api/automation/rules/:id")[0];
     assert.ok(saved, "nothing was saved");
-    assert.match(saved.body ?? "", /"homeAssistant":"hidden"/);
+    assert.match(String(saved.init?.body ?? ""), /"homeAssistant":"hidden"/);
     assert.ok(!badgesOf("Rule take_screens").includes("home-assistant"));
   });
 });
@@ -358,14 +346,14 @@ describe("a pair", () => {
     // BOTH halves are written, the ON half first: the flag lives there (see
     // cue-pairs.ts), and a failure on the second leaves the pair's own settings
     // saved rather than an off rule claiming settings the on rule lost.
-    const saved = requests.filter((r) => r.url.includes("/api/automation/rules/"));
+    const saved = net.sent("PATCH /api/automation/rules/:id");
     assert.deepEqual(
       saved.map((r) => r.url.split("/").pop()),
       ["rule-projectors_on", "rule-projectors_off"],
     );
-    assert.match(saved[0]?.body ?? "", /"homeAssistant":"hidden"/);
+    assert.match(String(saved[0]?.init?.body ?? ""), /"homeAssistant":"hidden"/);
     assert.equal(
-      /"homeAssistant":"hidden"/.test(saved[1]?.body ?? ""),
+      /"homeAssistant":"hidden"/.test(String(saved[1]?.init?.body ?? "")),
       false,
       "the off half was hidden too; the flag belongs on the on half alone",
     );
