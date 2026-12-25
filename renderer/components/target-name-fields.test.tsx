@@ -4,34 +4,27 @@
 //
 // The saved name does not change when a rename is refused, so nothing that follows
 // it would put the field back: it would show a name the server does not have until
-// the page was reloaded. Driven through the real panels with fetch stubbed.
+// the page was reloaded. Driven through the real panels over a fake network.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects its
 // operand on failure, and inspecting a live jsdom element does not terminate.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("./ui/index.js");
 const { OscTargetsPanel } = await import("./osc-targets-panel.js");
 const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { WirelessConnectionsPanel } = await import("./wireless-connections-panel.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-/** Every test's query client, cleared after it: an unmounted query keeps a garbage-collection timer that holds the process open for minutes. */
-const clients: InstanceType<typeof QueryClient>[] = [];
-afterEach(() => {
-  cleanup();
-  for (const c of clients.splice(0)) c.clear();
-});
+after(teardown);
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 const lastToast = () => {
@@ -45,7 +38,7 @@ interface Panel {
   label: string;
   saved: string;
   /** The list reads, by URL suffix. */
-  reads: Record<string, unknown>;
+  reads: Record<string, object>;
   /** The rename's PATCH URL. */
   update: string;
   /** The tag a refused save logs under. */
@@ -92,29 +85,17 @@ const PANELS: Panel[] = [
   },
 ];
 
-function stub(panel: Panel) {
-  const writes: unknown[] = [];
-  const f = stubFetchWithLog((url, init) => {
-    if (init?.method === "PATCH" && url.endsWith(panel.update)) {
-      writes.push(JSON.parse(String(init.body ?? "{}")));
-      return reply(400, { error: "That name is taken" });
-    }
-    const hit = Object.entries(panel.reads).find(([suffix]) => url.endsWith(suffix));
-    return ok(hit ? hit[1] : {});
-  });
-  return { writes, logs: f.logs, restore: f.restore };
+/** The panel's list reads, which answer as the server does. */
+const readsOf = (panel: Panel) => Object.fromEntries(Object.entries(panel.reads).map(([path, answer]) => [`GET ${path}`, answer]));
+
+/** A server that refuses the panel's rename. */
+function stub(t: TestContext, panel: Panel) {
+  const net = fakeNetwork({ ...readsOf(panel), [`PATCH ${panel.update}`]: reply(400, { error: "That name is taken" }) }, t);
+  return { writes: () => net.sent(`PATCH ${panel.update}`).map((r) => r.body), logs: () => net.logs };
 }
 
 async function mount(panel: Panel): Promise<HTMLInputElement> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  clients.push(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, panel.element(), React.createElement(Toaster)),
-    ),
-  );
+  render(panel.element());
   await settle();
   return eventually(() => {
     const input = screen.getByRole("textbox", { name: panel.label }) as HTMLInputElement;
@@ -132,33 +113,25 @@ async function typeAndLeave(input: HTMLInputElement, value: string) {
 
 for (const panel of PANELS) {
   describe(`the ${panel.name} name field`, () => {
-    test("a refused rename puts the saved name back and says why", async () => {
-      const net = stub(panel);
-      try {
-        const input = await mount(panel);
-        await typeAndLeave(input, "Renamed");
-        assert.equal(net.writes.length, 1, "the rename was never sent");
-        await eventually(() => assert.equal(input.value, panel.saved, "a refused name was left in the field"));
-        await eventually(() => assert.match(lastToast(), /That name is taken/));
-        assert.ok(
-          net.logs.some((l) => l.tag === panel.logTag && /That name is taken/.test(l.message)),
-          `no [${panel.logTag}] line for the refusal: ${JSON.stringify(net.logs)}`,
-        );
-      } finally {
-        net.restore();
-      }
+    test("a refused rename puts the saved name back and says why", async (t) => {
+      const net = stub(t, panel);
+      const input = await mount(panel);
+      await typeAndLeave(input, "Renamed");
+      assert.equal(net.writes().length, 1, "the rename was never sent");
+      await eventually(() => assert.equal(input.value, panel.saved, "a refused name was left in the field"));
+      await eventually(() => assert.match(lastToast(), /That name is taken/));
+      assert.ok(
+        net.logs().some((l) => l.tag === panel.logTag && /That name is taken/.test(l.message)),
+        `no [${panel.logTag}] line for the refusal: ${JSON.stringify(net.logs())}`,
+      );
     });
 
-    test("an emptied field is put back, and nothing is sent", async () => {
-      const net = stub(panel);
-      try {
-        const input = await mount(panel);
-        await typeAndLeave(input, "   ");
-        assert.equal(input.value, panel.saved, "an emptied name was left in the field");
-        assert.deepEqual(net.writes, [], "an emptied name was sent");
-      } finally {
-        net.restore();
-      }
+    test("an emptied field is put back, and nothing is sent", async (t) => {
+      const net = stub(t, panel);
+      const input = await mount(panel);
+      await typeAndLeave(input, "   ");
+      assert.equal(input.value, panel.saved, "an emptied name was left in the field");
+      assert.deepEqual(net.writes(), [], "an emptied name was sent");
     });
   });
 }
@@ -167,23 +140,20 @@ for (const panel of PANELS) {
 // no toast and nothing in /log. Remove and Add stand for the four.
 describe("the RossTalk panel's other writes", () => {
   const panel = PANELS.find((p) => p.name === "RossTalk")!;
-  test("a refused remove or add says why, and logs it", async () => {
-    const f = stubFetchWithLog((url, init) => {
-      if ((init?.method === "DELETE" && url.endsWith("/api/rosstalk/targets/r1")) || (init?.method === "POST" && url.endsWith("/api/rosstalk/targets"))) {
-        return reply(500, { error: "Store is read-only" });
-      }
-      const hit = Object.entries(panel.reads).find(([suffix]) => url.endsWith(suffix));
-      return ok(hit ? hit[1] : {});
-    });
-    try {
-      await mount(panel);
-      fireEvent.click(screen.getByRole("button", { name: "Remove target" }));
-      await eventually(() => assert.match(lastToast(), /Could not remove .*Store is read-only/));
-      fireEvent.click(screen.getByRole("button", { name: /Add target/ }));
-      await eventually(() => assert.match(lastToast(), /Could not add .*Store is read-only/));
-      assert.equal(f.logs.filter((l) => l.tag === "rosstalk" && /Store is read-only/.test(l.message)).length, 2, JSON.stringify(f.logs));
-    } finally {
-      f.restore();
-    }
+  test("a refused remove or add says why, and logs it", async (t) => {
+    const net = fakeNetwork(
+      {
+        ...readsOf(panel),
+        "DELETE /api/rosstalk/targets/r1": reply(500, { error: "Store is read-only" }),
+        "POST /api/rosstalk/targets": reply(500, { error: "Store is read-only" }),
+      },
+      t,
+    );
+    await mount(panel);
+    fireEvent.click(screen.getByRole("button", { name: "Remove target" }));
+    await eventually(() => assert.match(lastToast(), /Could not remove .*Store is read-only/));
+    fireEvent.click(screen.getByRole("button", { name: /Add target/ }));
+    await eventually(() => assert.match(lastToast(), /Could not add .*Store is read-only/));
+    assert.equal(net.logs.filter((l) => l.tag === "rosstalk" && /Store is read-only/.test(l.message)).length, 2, JSON.stringify(net.logs));
   });
 });

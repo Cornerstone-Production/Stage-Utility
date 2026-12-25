@@ -11,42 +11,50 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { installDom, settle } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState } = await import("../test-fixtures/integrations-harness.js");
+const { render, fireEvent, screen } = await appProviders();
+const { blankState } = await import("../test-fixtures/integrations-harness.js");
 const { RossTslFeedsPanel } = await import("./ross-tsl-feeds-panel.js");
 const { ProPresenterInstancesPanel } = await import("./propresenter-instances-panel.js");
-const { Toaster } = await import("./ui/index.js");
 
-let server = installFakeServer();
-beforeEach(() => {
-  cleanup();
-  server.restore();
-  server = installFakeServer();
+/** What the server answers a Save with; the saved state until a test sets a refusal. */
+let refusal: string | null = null;
+const saved = (id: string) => (req: { body: unknown }) =>
+  refusal ? reply(500, { error: refusal }) : blankState(id, { configured: true, config: (req.body as { config: Record<string, unknown> }).config });
+const net = fakeNetwork({
+  ...idleReads("GET /api/people/count"),
+  // The fresh install's one instance, which the ProPresenter panel lists its rows beside.
+  "GET /api/propresenter/instances": { list: [{ id: "default", name: "Main" }], status: {}, conn: {} },
+  "POST /api/integrations/ross-tsl/config": saved("ross-tsl"),
+  "POST /api/integrations/propresenter/config": saved("propresenter"),
 });
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+beforeEach(() => {
+  net.requests.length = 0;
+  refusal = null;
+});
+after(teardown);
 
 const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
 const button = (label: string) => screen.getByRole("button", { name: label }) as HTMLButtonElement;
 
 async function mountTsl(feeds: unknown[], onStateChange: (s: IntegrationState) => void = () => {}) {
-  render(withQueryClient(<><RossTslFeedsPanel state={blankState("ross-tsl", { config: { feeds } })} onStateChange={onStateChange} /><Toaster /></>));
+  render(<RossTslFeedsPanel state={blankState("ross-tsl", { config: { feeds } })} onStateChange={onStateChange} />);
   await settle();
 }
 async function mountProp(instances: unknown[], onStateChange: (s: IntegrationState) => void = () => {}) {
-  render(withQueryClient(<><ProPresenterInstancesPanel state={blankState("propresenter", { config: { instances } })} onStateChange={onStateChange} /><Toaster /></>));
+  render(<ProPresenterInstancesPanel state={blankState("propresenter", { config: { instances } })} onStateChange={onStateChange} />);
   await settle();
 }
 
-const savedBody = (id: string) => server.posts.filter((p) => p.path === `/api/integrations/${id}/config`).at(-1)?.body as { config: Record<string, unknown[]> } | undefined;
+const savedBody = (id: string) => net.sent(`POST /api/integrations/${id}/config`).at(-1)?.body as { config: Record<string, unknown[]> } | undefined;
 
 describe("the Ross TSL feeds panel", () => {
   test("a new feed is born with every key, an edit lands in the Save body, and the toast says so", async () => {
@@ -110,21 +118,14 @@ describe("a refused Save", () => {
     { name: "instances", tag: "propresenter", logTag: "propresenter", save: "Save instances", mount: (cb: () => void) => mountProp([{ id: "i1", name: "A", host: "h", port: 1025 }], cb) },
   ]) {
     test(`on the ${panel.name} panel toasts the reason, hands up no state, and leaves the button usable`, async () => {
-      const g = globalThis as unknown as { fetch: typeof fetch };
-      const inner = g.fetch;
-      g.fetch = (async (input: unknown, init?: { method?: string }) => {
-        if (String(input).endsWith(`/api/integrations/${panel.tag}/config`) && init?.method === "POST") {
-          return { ok: false, status: 500, statusText: "Error", json: async () => ({ error: "Disk is full" }) } as unknown as Response;
-        }
-        return inner(input as string, init as RequestInit);
-      }) as typeof fetch;
+      refusal = "Disk is full";
       let handedUp = 0;
       await panel.mount(() => handedUp++);
       fireEvent.click(button(panel.save));
       await settle();
       await settle();
       assert.match(text(), new RegExp(`Could not save ${panel.name}: Disk is full`));
-      assert.ok(server.posts.some((p) => p.path.endsWith("/api/log/client") && (p.body as { tag?: string }).tag === panel.logTag), `no [${panel.logTag}] line reached /log`);
+      assert.ok(net.logs.some((l) => l.tag === panel.logTag), `no [${panel.logTag}] line reached /log`);
       assert.equal(handedUp, 0, "a refused save handed new state up");
       assert.equal(button(panel.save).disabled, false, "Save stayed disabled after the refusal");
     });

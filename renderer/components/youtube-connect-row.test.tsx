@@ -5,7 +5,7 @@
 // into. A control that renders is not a control that does anything — this file
 // used to only render the four states and never once fire a click.
 //
-// `fetch` is stubbed directly rather than through installFakeServer — this
+// The network is faked directly rather than through installFakeServer — this
 // component talks to exactly three routes and the assertions are about STATE
 // TRANSITIONS and REQUESTS a mounted control drives itself into.
 //
@@ -17,54 +17,50 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, act, fireEvent } = await appProviders();
 const { YouTubeConnectRow } = await import("./youtube-connect-row.js");
 const React = await import("react");
 
 type Handler = (method: string, body: unknown) => unknown;
 
-const realFetch = globalThis.fetch;
+/** What the server answers each request with, set by the test. */
 let handler: Handler = () => ({ status: "idle" });
-let calls: { method: string; body: unknown }[] = [];
+const ROUTE = "/api/integrations/youtube/connect";
+const net = fakeNetwork({
+  [`GET ${ROUTE}`]: () => handler("GET", undefined),
+  [`POST ${ROUTE}`]: () => handler("POST", undefined),
+  [`DELETE ${ROUTE}`]: (req) => handler("DELETE", req.body),
+});
+const posts = () => net.sent(`POST ${ROUTE}`);
+const deletes = () => net.sent(`DELETE ${ROUTE}`);
 
-function installFetch(h: Handler): void {
+function answerWith(h: Handler): void {
   handler = h;
-  globalThis.fetch = (async (_input: unknown, init?: { method?: string; body?: string }) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    calls.push({ method, body });
-    const value = handler(method, body);
-    return { ok: true, status: 200, statusText: "OK", json: async () => value } as unknown as Response;
-  }) as typeof fetch;
 }
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
-  globalThis.fetch = realFetch;
-  calls = [];
+  handler = () => ({ status: "idle" });
+  net.requests.length = 0;
 });
 
-/** Mount the row, under a fresh query client with retries off, and let its
- *  initial GET settle. */
+/** Mount the row, and let its initial GET settle. */
 async function mount(props: Partial<React.ComponentProps<typeof YouTubeConnectRow>> = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const result = render(
-    <QueryClientProvider client={client}>
-      <YouTubeConnectRow
-        disabled={false}
-        disabledHint="Save the client ID and secret first"
-        rawValue=""
-        onRawChange={() => {}}
-        pollMs={10}
-        {...props}
-      />
-    </QueryClientProvider>,
+    <YouTubeConnectRow
+      disabled={false}
+      disabledHint="Save the client ID and secret first"
+      rawValue=""
+      onRawChange={() => {}}
+      pollMs={10}
+      {...props}
+    />,
   );
   await act(async () => {
     await new Promise((r) => setTimeout(r, 0));
@@ -75,7 +71,7 @@ async function mount(props: Partial<React.ComponentProps<typeof YouTubeConnectRo
 
 describe("the four states", () => {
   test("idle, enabled: Connect YouTube and 'Not connected'", async () => {
-    installFetch(() => ({ status: "idle" }));
+    answerWith(() => ({ status: "idle" }));
     const { container } = await mount();
     await eventually(() => {
       assert.match(container.textContent ?? "", /Not connected/);
@@ -86,7 +82,7 @@ describe("the four states", () => {
   });
 
   test("idle, disabled: the hint shows and the button cannot be pressed", async () => {
-    installFetch(() => ({ status: "idle" }));
+    answerWith(() => ({ status: "idle" }));
     const { container } = await mount({ disabled: true });
     await eventually(() => {
       assert.match(container.textContent ?? "", /Save the client ID and secret first/);
@@ -96,7 +92,7 @@ describe("the four states", () => {
   });
 
   test("pending: the code, the instruction, and a Cancel control", async () => {
-    installFetch(() => ({
+    answerWith(() => ({
       status: "pending",
       userCode: "GQVQ-SHNC",
       verificationUrl: "https://www.google.com/device",
@@ -112,7 +108,7 @@ describe("the four states", () => {
   });
 
   test("connected: the channel title and Reconnect / Disconnect", async () => {
-    installFetch(() => ({ status: "connected", channelTitle: "Grace Church" }));
+    answerWith(() => ({ status: "connected", channelTitle: "Grace Church" }));
     const { container } = await mount();
     await eventually(() => {
       const text = container.textContent ?? "";
@@ -124,7 +120,7 @@ describe("the four states", () => {
   });
 
   test("connected over a failing integration: the card's error, and still Reconnect / Disconnect", async () => {
-    installFetch(() => ({ status: "connected", channelTitle: "Grace Church" }));
+    answerWith(() => ({ status: "connected", channelTitle: "Grace Church" }));
     const { container } = await mount({ problem: "Token has been expired or revoked." });
     await eventually(() => {
       const text = container.textContent ?? "";
@@ -135,7 +131,7 @@ describe("the four states", () => {
   });
 
   test("error: the server's sentence and Try again", async () => {
-    installFetch(() => ({ status: "error", message: "You declined the request in Google" }));
+    answerWith(() => ({ status: "error", message: "You declined the request in Google" }));
     const { container } = await mount();
     await eventually(() => {
       const text = container.textContent ?? "";
@@ -147,7 +143,7 @@ describe("the four states", () => {
 
 describe("pressing the buttons", () => {
   test("Connect POSTs to the start route", async () => {
-    installFetch((method) =>
+    answerWith((method) =>
       method === "GET"
         ? { status: "idle" }
         : { status: "pending", userCode: "NEW-CODE", verificationUrl: "https://www.google.com/device", expiresAt: Date.now() + 60_000 },
@@ -158,13 +154,12 @@ describe("pressing the buttons", () => {
       fireEvent.click(button);
       await new Promise((r) => setTimeout(r, 0));
     });
-    await eventually(() => assert.ok(calls.some((c) => c.method === "POST"), "Connect sent nothing"));
-    const posts = calls.filter((c) => c.method === "POST");
-    assert.equal(posts.length, 1, "Connect must POST exactly once to the start route");
+    await eventually(() => assert.ok(posts().length > 0, "Connect sent nothing"));
+    assert.equal(posts().length, 1, "Connect must POST exactly once to the start route");
   });
 
   test("Cancel DELETEs with no disconnect flag", async () => {
-    installFetch((method) =>
+    answerWith((method) =>
       method === "DELETE"
         ? { status: "idle" }
         : { status: "pending", userCode: "GQVQ-SHNC", verificationUrl: "https://www.google.com/device", expiresAt: Date.now() + 30 * 60_000 },
@@ -179,14 +174,13 @@ describe("pressing the buttons", () => {
       fireEvent.click(cancelButton);
       await new Promise((r) => setTimeout(r, 0));
     });
-    await eventually(() => assert.ok(calls.some((c) => c.method === "DELETE"), "Cancel sent nothing"));
-    const deletes = calls.filter((c) => c.method === "DELETE");
-    assert.equal(deletes.length, 1, "Cancel must DELETE exactly once");
-    assert.equal(deletes[0].body, undefined, "a bare Cancel must not carry a disconnect body");
+    await eventually(() => assert.ok(deletes().length > 0, "Cancel sent nothing"));
+    assert.equal(deletes().length, 1, "Cancel must DELETE exactly once");
+    assert.equal(deletes()[0].body, undefined, "a bare Cancel must not carry a disconnect body");
   });
 
   test("Disconnect DELETEs with { disconnect: true }", async () => {
-    installFetch((method) => (method === "DELETE" ? { status: "idle" } : { status: "connected", channelTitle: "Grace Church" }));
+    answerWith((method) => (method === "DELETE" ? { status: "idle" } : { status: "connected", channelTitle: "Grace Church" }));
     const { container } = await mount();
     const disconnectButton = await eventually(() => {
       const found = [...container.querySelectorAll("button")].find((b) => b.textContent === "Disconnect");
@@ -197,16 +191,15 @@ describe("pressing the buttons", () => {
       fireEvent.click(disconnectButton);
       await new Promise((r) => setTimeout(r, 0));
     });
-    await eventually(() => assert.ok(calls.some((c) => c.method === "DELETE"), "Disconnect sent nothing"));
-    const deletes = calls.filter((c) => c.method === "DELETE");
-    assert.equal(deletes.length, 1, "Disconnect must DELETE exactly once");
-    assert.deepEqual(deletes[0].body, { disconnect: true });
+    await eventually(() => assert.ok(deletes().length > 0, "Disconnect sent nothing"));
+    assert.equal(deletes().length, 1, "Disconnect must DELETE exactly once");
+    assert.deepEqual(deletes()[0].body, { disconnect: true });
   });
 });
 
 describe("the paste-a-token disclosure", () => {
   test("opens a password input wired to onRawChange, closed by default", async () => {
-    installFetch(() => ({ status: "idle" }));
+    answerWith(() => ({ status: "idle" }));
     let changedTo: string | null = null;
     const { container } = await mount({ onRawChange: (v: string) => (changedTo = v) });
 
@@ -233,7 +226,7 @@ describe("the paste-a-token field over a stored token", () => {
   // Controlled, as the integrations panel holds it: the form state is the parent's, and a save
   // re-seeds it with the mask.
   async function controlled() {
-    installFetch(() => ({ status: "idle" }));
+    answerWith(() => ({ status: "idle" }));
     const sent: string[] = [];
     let set: (v: string) => void = () => {};
     function Parent() {
@@ -241,8 +234,7 @@ describe("the paste-a-token field over a stored token", () => {
       set = setRaw;
       return <YouTubeConnectRow disabled={false} disabledHint="" rawValue={raw} onRawChange={(v) => { sent.push(v); setRaw(v); }} pollMs={10} />;
     }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    const { container } = render(<QueryClientProvider client={client}><Parent /></QueryClientProvider>);
+    const { container } = render(<Parent />);
     const toggle = await eventually(() => {
       const found = [...container.querySelectorAll("button")].find((b) => /Paste a token instead/.test(b.textContent ?? ""));
       assert.ok(found, "no disclosure toggle");
@@ -281,20 +273,20 @@ describe("the paste-a-token field over a stored token", () => {
 
 describe("polling", () => {
   test("starts once pending and keeps asking the status route", async () => {
-    installFetch(() => ({
+    answerWith(() => ({
       status: "pending",
       userCode: "GQVQ-SHNC",
       verificationUrl: "https://www.google.com/device",
       expiresAt: Date.now() + 30 * 60_000,
     }));
     await mount({ pollMs: 10 });
-    const afterMount = calls.length;
-    await eventually(() => assert.ok(calls.length > afterMount, "no further GET was made while pending"));
+    const afterMount = net.requests.length;
+    await eventually(() => assert.ok(net.requests.length > afterMount, "no further GET was made while pending"));
   });
 
   test("stops once connected, even if a stray timer is already queued", async () => {
     let n = 0;
-    installFetch(() => {
+    answerWith(() => {
       n++;
       // pending on the first read, connected from the second read onward — the
       // shape of an attempt finishing between two polls.
@@ -307,10 +299,10 @@ describe("polling", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 80));
     });
-    const countWhenConnected = calls.length;
+    const countWhenConnected = net.requests.length;
     await act(async () => {
       await new Promise((r) => setTimeout(r, 80));
     });
-    assert.equal(calls.length, countWhenConnected, "polling continued after the row reported connected");
+    assert.equal(net.requests.length, countWhenConnected, "polling continued after the row reported connected");
   });
 });
