@@ -1,8 +1,8 @@
 // A Home tile's own action: Start and Stop on a recorder, Prev and Next on the
 // live timer.
 //
-// There is no fake Reaper in this repository, so the command press is a stubbed
-// fetch that records every request. What is asserted is the request the press
+// There is no fake Reaper in this repository, so the command press is a fake
+// network that records every request. What is asserted is the request the press
 // makes (or does not make) and what the tile then says; REAPER's own answer
 // arrives as the `chosen` prop, which is what `reaper:status` feeds in the app.
 //
@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
@@ -27,24 +27,21 @@ const { RecordingAction, StepAction, STOP_CONFIRM_MS, ACTION_NOTE_MS, CONFIRM_GI
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
-interface Req { url: string; body: unknown }
-let requests: Req[] = [];
-let answer: (url: string) => unknown = () => ok({ ok: true, detail: "" });
-const realFetch = globalThis.fetch;
+/** What the server answers a command with, when the test sets it; each route says "done" otherwise. */
+let answer: (() => unknown) | null = null;
+const net = fakeNetwork({
+  "POST /api/cues/:name": () => answer?.() ?? { ok: true, detail: "" },
+  "POST /api/live/next": () => answer?.() ?? { ok: true },
+  "POST /api/live/previous": () => answer?.() ?? { ok: true },
+});
 
 beforeEach(() => {
-  requests = [];
-  answer = () => ok({ ok: true, detail: "" });
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    requests.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
-    return answer(url);
-  }) as unknown as typeof fetch;
+  net.requests.length = 0;
+  answer = null;
 });
 afterEach(() => {
   cleanup();
   mock.timers.reset();
-  globalThis.fetch = realFetch;
 });
 
 const reaper = (over: Partial<{ connected: boolean; recording: boolean }> = {}) => ({
@@ -52,8 +49,8 @@ const reaper = (over: Partial<{ connected: boolean; recording: boolean }> = {}) 
 });
 // The tile presses the built-in recorder commands, by name, through the same
 // route a Button, Companion or Home Assistant uses.
-const invokes = () => requests.filter((r) => r.url.includes("/api/cues/"));
-const pressed = () => invokes().map((r) => r.url.slice(r.url.lastIndexOf("/") + 1));
+const invokes = () => net.sent("POST /api/cues/:name");
+const pressed = () => invokes().map((r) => r.path.slice(r.path.lastIndexOf("/") + 1));
 
 function tile(chosen: ReturnType<typeof reaper>[]) {
   return React.createElement(RecordingAction, { chosen });
@@ -265,14 +262,14 @@ describe("Prev and Next", () => {
     render(React.createElement(StepAction, { showPrev: true }));
     fireEvent.click(screen.getByRole("button", { name: /Next/ }));
     await settle();
-    assert.equal(requests.filter((r) => r.url.endsWith("/api/live/next")).length, 1);
+    assert.equal(net.sent("POST /api/live/next").length, 1);
   });
 
   test("Prev is there at medium and up, and absent on a small tile", async () => {
     render(React.createElement(StepAction, { showPrev: true }));
     fireEvent.click(screen.getByRole("button", { name: /Prev/ }));
     await settle();
-    assert.equal(requests.filter((r) => r.url.endsWith("/api/live/previous")).length, 1);
+    assert.equal(net.sent("POST /api/live/previous").length, 1);
     cleanup();
     render(React.createElement(StepAction, { showPrev: false }));
     assert.ok(screen.queryByRole("button", { name: /Prev/ }) === null);
@@ -286,8 +283,7 @@ describe("Prev and Next", () => {
     await settle();
     assert.match(screen.getByRole("alert").textContent ?? "", /PCO next failed/);
     // The note is gone in a few seconds; /log is what an operator reads afterwards.
-    const lines = requests.filter((r) => r.url.endsWith("/api/log/client")).map((r) => r.body);
-    assert.deepEqual(lines, [{ tag: "live", message: "could not step PCO Live to the next item: fetch failed" }]);
+    assert.deepEqual(net.logs, [{ tag: "live", message: "could not step PCO Live to the next item: fetch failed" }]);
   });
 });
 
