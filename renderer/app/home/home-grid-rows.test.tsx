@@ -75,9 +75,8 @@ test("editing: the whole grid, empty rows and the two spare rows included", () =
   assert.match(template, /^repeat\(9, /, template);
 });
 
-// The grid tells the cards it is being arranged. Needs attention reads that to
-// keep "+N more" a count under the editor (its own test wraps a provider by
-// hand, so only this sees the grid's). Five offline screens and a missing view:
+// The grid draws its cards as not interactive while it is arranged, which is what
+// keeps "+N more" a count, and a tile from expanding, under the editor. Five offline screens and a missing view:
 // more problems than the three rows an unmeasured card draws.
 const attention = {
   id: "att", x: 0, y: 0, w: 0.5, h: 0.2, z: 1,
@@ -112,4 +111,23 @@ async function moreIsAButton(chrome?: () => null): Promise<boolean> {
 test("Needs attention's '+N more' is a control when reading and a count while editing", async () => {
   assert.equal(await moreIsAButton(), true, "reading");
   assert.equal(await moreIsAButton(() => null), false, "editing");
+});
+
+test("a tile that expands has its control when reading and none while editing", () => {
+  const wireless = { ...clock("w", 1), config: { type: "wireless-summary" } } as unknown as LayoutObject;
+  const expands = (chrome?: () => null) => {
+    const { container, unmount } = render(
+      React.createElement(HomeGridView, {
+        layout: { version: 1, canvas: { width: 1920, height: 1080, background: null, fit: "responsive" }, objects: [wireless] },
+        cards: [wireless],
+        chrome,
+        ctx: makeRenderCtx({ home: true, interactive: true }),
+      } as never),
+    );
+    const found = container.querySelector('button[aria-label^="Expand"]') !== null;
+    unmount();
+    return found;
+  };
+  assert.equal(expands(), true, "reading");
+  assert.equal(expands(() => null), false, "editing");
 });

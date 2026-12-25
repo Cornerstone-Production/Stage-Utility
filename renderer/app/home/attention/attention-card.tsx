@@ -7,7 +7,7 @@
 // beneath, or drops out when there is no room; buttons shrink and then go as the
 // box narrows; text truncates. See fit.ts for the arithmetic.
 
-import { useContext, useState, type ReactNode, type SyntheticEvent } from "react";
+import { useState, type ReactNode, type SyntheticEvent } from "react";
 
 import { AppLink } from "../../app-link";
 import { flashTarget } from "../../flash";
@@ -18,7 +18,6 @@ import { useExpand } from "../../../main/expand-overlay";
 import { pressCommand } from "../../../lib/command-answer";
 import { errorMessage } from "@main/services/errors";
 import type { HomeSnooze } from "@main/types/home-snoozes";
-import { HomeEditing } from "../home-editing";
 import { homeMode } from "../home-mode";
 import { useTransientNote } from "../card-actions";
 import { collectAttention } from "./collect";
@@ -190,11 +189,9 @@ export function AttentionView({
   // The same overlay the Screens card opens (main/expand-overlay.tsx), opened from
   // "+N more" instead of a corner button. Gated as ExpandableTile gates it:
   // interactive surfaces only, so a wall gets a plain count as it gets no expand
-  // control on any card, and not while Home is being arranged. The section is
-  // the tile, so the panel grows out of the card as Screens' does.
-  const editing = useContext(HomeEditing);
-  const expandable = interactive && !editing;
-  const { tileRef, overlay, open, controlRef } = useExpand<HTMLElement>(expandable);
+  // control on any card, and so does Home while it is being arranged. The section
+  // is the tile, so the panel grows out of the card as Screens' does.
+  const { tileRef, overlay, open, controlRef } = useExpand<HTMLElement>(interactive);
   // 0x0 until measured, which fit.ts reads as "not measured": a default, not nothing.
   const size = useElementSize(tileRef);
   // A failure, a fix's or a snooze's, clears itself as a failed Start does on the
@@ -386,7 +383,7 @@ export function AttentionView({
         </div>
       )}
       {hidden > 0 && fit.rows > 0 && (
-        expandable ? (
+        interactive ? (
           <button
             ref={controlRef}
             type="button"

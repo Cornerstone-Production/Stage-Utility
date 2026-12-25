@@ -199,7 +199,11 @@ function hasTopBar(c: HTMLElement): boolean {
  * behind it, and the run hangs for twenty seconds and then dies naming the FILE
  * instead of the test. Found by mutating the resolver to watch these bite.
  */
-const hasInertControls = (c: HTMLElement) => !!c.querySelector(".pointer-events-none.w-full");
+function hasInertControls(c: HTMLElement): boolean {
+  const next = c.querySelector<HTMLButtonElement>('button[aria-label="Next timer item"]');
+  assert.ok(next !== null, "the screen drew no Next button, so it says nothing about whether one works");
+  return next.disabled;
+}
 
 // ---- lifecycle --------------------------------------------------------------
 
@@ -513,11 +517,10 @@ describe("StageView says when a previewed View is gone", () => {
 });
 
 describe("StageView keeps controls dead unless the screen shows a console", () => {
-  // The observable is the class, not a click: a `live-controls` object renders
-  // the same buttons either way, and what changes is whether a press can reach
-  // them. `pointer-events-none` is what the renderer puts there, and it is the
-  // one thing standing between a wall screen and the service advancing because
-  // somebody leaned on it. A screen is a control surface exactly when the view it
+  // The observable is the button being disabled: a `live-controls` object renders
+  // the same buttons either way, and what changes is whether a press does
+  // anything, from a finger or a keyboard. That nothing is then sent is
+  // controls-send-only-when-live.test.tsx. A screen is a control surface exactly when the view it
   // shows is a console, so the fixture's `surface` is the whole of the switch.
   const withControls = (surface: "display" | "console" = "display") => stageState({
     views: [{
@@ -563,6 +566,16 @@ describe("StageView keeps controls dead unless the screen shows a console", () =
     const c = await showScreen("/preview-v1", withControls("console"));
     assert.equal(hasInertControls(c), true, "a preview's controls were live");
   });
+
+  // The two built-in kinds that draw Previous and Next themselves.
+  for (const kind of ["dashboard", "stage"]) {
+    test(`a preview of a ${kind} view is inert, and a screen showing one is not`, async () => {
+      const state = { ...ofKind(kind), views: [{ id: "v1", name: "The view", kind }] };
+      assert.equal(hasInertControls(await showScreen("/preview-v1", state)), true, "a preview's controls were live");
+      cleanup();
+      assert.equal(hasInertControls(await showScreen("/display-1", state)), false, "the screen's own controls were left inert");
+    });
+  }
 });
 
 describe("viewCanBeControlSurface is what the arms actually render", () => {

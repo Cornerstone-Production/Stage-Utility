@@ -75,8 +75,8 @@ after(async () => {
 
 const VIEWS = {
   "ServiceCue": () => React.createElement(ServiceCue, { showHeader: true }),
-  "Dashboard": () => React.createElement(DashboardView),
-  "Stage display": () => React.createElement(StageDisplayView),
+  "Dashboard": () => React.createElement(DashboardView, { interactive: true }),
+  "Stage display": () => React.createElement(StageDisplayView, { interactive: true }),
   "SPL rundown": () => React.createElement(SplRundownView, { displayId: "d1" }),
 } as const;
 

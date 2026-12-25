@@ -308,7 +308,7 @@ test("the layout renderer offers Listen on Home and nowhere else: not a wall, a 
     const o: LayoutObject = { ...makeObject("a").o };
     const cases: { home: boolean; interactive: boolean; shows: boolean; why: string }[] = [
       { home: true, interactive: true, shows: true, why: "a Home card" },
-      { home: true, interactive: false, shows: false, why: "Home in the layout editor's preview" },
+      { home: true, interactive: false, shows: true, why: "a Home card while the page is arranged" },
       { home: false, interactive: true, shows: false, why: "an interactive console" },
       { home: false, interactive: false, shows: false, why: "a wall or kiosk" },
     ];
