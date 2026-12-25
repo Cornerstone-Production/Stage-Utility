@@ -342,7 +342,6 @@ const BASES: Base[] = [
       "renderer/components/target-name-fields.test.tsx",
       "renderer/components/wireless-connections-panel.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
-      "renderer/editor/layout-editor-group-write-fails.test.tsx",
       "renderer/editor/layout-editor-late-history.test.tsx",
       "renderer/editor/layout-editor-names.test.tsx",
       "renderer/editor/layout-editor-save-undo.test.tsx",

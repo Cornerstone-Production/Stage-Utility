@@ -14,13 +14,17 @@
 // object is pre-selected so the inspector's "Save as group" button is already
 // on screen, and every route this heavy component subscribes to (the editor
 // enables every integration's channel, per useLayoutData's own comment) is
-// answered with an empty 200 except the one under test.
+// answered with what an idle server sends, except the one under test.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { alerts, ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { SCORES_OFFLINE } from "@main/types/scores";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
+import { baptismState } from "../test-fixtures/baptism-state.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
@@ -63,23 +67,58 @@ const VIEW: View = {
   },
 } as unknown as View;
 
+/** What a server with nothing set up answers to the live reads the layout editor opens for every integration. */
+const IDLE = {
+  "GET /api/attendance/history/current": null,
+  "GET /api/baptism": baptismState(),
+  "GET /api/displays/presence": { connected: [], rev: 0, lastSeen: [] },
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/integrations/wireless/statuses": [],
+  "GET /api/messages": { rev: 0, serverNow: 0, groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
+  "GET /api/obs/status": { connected: false, recording: false, recordPaused: false, streaming: false, virtualCam: false, recordAnchorMs: null, recordSampledAt: null },
+  "GET /api/osc/feedback": { values: {} },
+  "GET /api/pco/live": null,
+  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
+  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
+  "GET /api/prodcom/transcript": [],
+  "GET /api/propresenter/instances": { list: [], status: {}, conn: {} },
+  "GET /api/propresenter/status": {
+    connected: false, currentItem: null, nextItem: null, slideIndex: null, slideCount: null, slidesRemaining: null,
+    currentSlideText: null, nextSlideText: null, currentNotes: null, nextNotes: null, currentSection: null, nextSection: null,
+    nextArrangementSection: null, nextGroupText: null, playOrderGroups: [], playOrderGroupIndex: null,
+    currentServiceItem: null, nextServiceItem: null, timers: [], slidePreviewKey: null,
+  },
+  "GET /api/pvp/status": { connected: false, layers: [], sampledAt: null, imageDurationSec: null },
+  "GET /api/reaper/status": { connected: false, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
+  "GET /api/resi/status": { connected: false, live: false, startedAt: null, detail: null },
+  "GET /api/scores/status": SCORES_OFFLINE,
+  "GET /api/service-timeline/current": null,
+  "GET /api/spl/metrics": { connected: false, apiVersion: null, meters: {}, rev: 0 },
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/youtube/status": { connected: false, live: false, startedAt: null, detail: null, viewers: null, scheduledStartAt: null },
+};
+
 type Answer = "fail" | LayoutGroup[];
 
 // useCueLive's manifest read needs switches/buttons arrays to iterate over —
 // an empty {} throws inside fromManifest and takes the whole editor down.
 const CUE_MANIFEST = { version: 1, switches: [], buttons: [] };
 
-function stubFetch(onLayoutGroups: (method: string) => Answer) {
-  return stubFetchWithLog((url, init) => {
-    if (url.includes("/api/layout-groups")) {
-      const method = init?.method ?? "GET";
-      const answer = onLayoutGroups(method);
-      if (answer === "fail") throw new TypeError("fetch failed");
-      return ok(answer);
-    }
-    if (url.includes("/api/cues/manifest")) return ok(CUE_MANIFEST);
-    return ok({});
-  });
+function stubFetch(t: TestContext, onLayoutGroups: (method: string) => Answer) {
+  return fakeNetwork(
+    {
+      ...IDLE,
+      "GET /api/layout-groups": () => answerFor("GET"),
+      "POST /api/layout-groups": () => answerFor("POST", 201),
+      "GET /api/cues/manifest?all": CUE_MANIFEST,
+    },
+    t,
+  );
+  function answerFor(method: string, status = 200) {
+    const answer = onLayoutGroups(method);
+    if (answer === "fail") throw new TypeError("fetch failed");
+    return reply(status, answer);
+  }
 }
 
 async function mount(): Promise<void> {
@@ -114,83 +153,73 @@ async function mount(): Promise<void> {
 
 const settleAct = async () => act(async () => settle());
 
-test("a failed save leaves the name dialog open, toasts, and reaches the log", async () => {
-  const f = stubFetch((method) => (method === "POST" ? "fail" : []));
-  try {
-    await mount();
-    const saveAsGroup = await eventually(() => screen.getByRole("button", { name: "Save as group" }));
-    fireEvent.click(saveAsGroup);
-    await settleAct();
+test("a failed save leaves the name dialog open, toasts, and reaches the log", async (t) => {
+  const f = stubFetch(t, (method) => (method === "POST" ? "fail" : []));
+  await mount();
+  const saveAsGroup = await eventually(() => screen.getByRole("button", { name: "Save as group" }));
+  fireEvent.click(saveAsGroup);
+  await settleAct();
 
-    const nameInput = (await eventually(() => screen.getByRole("dialog"))).querySelector("input")!;
-    fireEvent.change(nameInput, { target: { value: "Lower third" } });
-    await settleAct();
+  const nameInput = (await eventually(() => screen.getByRole("dialog"))).querySelector("input")!;
+  fireEvent.change(nameInput, { target: { value: "Lower third" } });
+  await settleAct();
 
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save" })));
-    await settleAct();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save" })));
+  await settleAct();
 
-    // The toast is the failure having been handled; the dialog is read after it.
-    await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't save the group/i));
-    assert.equal(!!screen.queryByRole("dialog"), true, "a failed save closed the name dialog");
-    await eventually(() =>
-      assert.ok(
-        f.logs.some((l) => l.tag === "layout-editor" && /couldn't save a group/i.test(l.message)),
-        `expected a [layout-editor] line naming the failed save — got ${JSON.stringify(f.logs)}`,
-      ),
-    );
-  } finally {
-    f.restore();
-  }
+  // The toast is the failure having been handled; the dialog is read after it.
+  await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't save the group/i));
+  assert.equal(!!screen.queryByRole("dialog"), true, "a failed save closed the name dialog");
+  await eventually(() =>
+    assert.ok(
+      f.logs.some((l) => l.tag === "layout-editor" && /couldn't save a group/i.test(l.message)),
+      `expected a [layout-editor] line naming the failed save — got ${JSON.stringify(f.logs)}`,
+    ),
+  );
 });
 
-test("control: a save that succeeds closes the dialog and adds the group", async () => {
-  const f = stubFetch((method) => (method === "POST" ? [{ id: "g1", name: "Lower third", object: {} } as unknown as LayoutGroup] : []));
-  try {
-    await mount();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save as group" })));
-    await settleAct();
-    const nameInput = (await eventually(() => screen.getByRole("dialog"))).querySelector("input")!;
-    fireEvent.change(nameInput, { target: { value: "Lower third" } });
-    await settleAct();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save" })));
-    await settleAct();
+test("control: a save that succeeds closes the dialog and adds the group", async (t) => {
+  stubFetch(t, (method) => (method === "POST" ? [{ id: "g1", name: "Lower third", object: {} } as unknown as LayoutGroup] : []));
+  await mount();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save as group" })));
+  await settleAct();
+  const nameInput = (await eventually(() => screen.getByRole("dialog"))).querySelector("input")!;
+  fireEvent.change(nameInput, { target: { value: "Lower third" } });
+  await settleAct();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Save" })));
+  await settleAct();
 
-    await eventually(() => assert.equal(!!screen.queryByRole("dialog"), false, "a successful save left the name dialog open"));
-    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true, "the saved group did not appear in the library"));
-    assert.equal(alerts(), "");
-  } finally {
-    f.restore();
-  }
+  await eventually(() => assert.equal(!!screen.queryByRole("dialog"), false, "a successful save left the name dialog open"));
+  await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true, "the saved group did not appear in the library"));
+  assert.equal(alerts(), "");
 });
 
 let groupsAfterFailedDelete: LayoutGroup[] = [{ id: "g1", name: "Lower third", object: {} } as unknown as LayoutGroup];
 
-test("a failed delete leaves the group in the list, toasts, and reaches the log", async () => {
-  const f = stubFetchWithLog((url, init) => {
-    if (url.includes("/api/layout-groups")) {
-      const method = init?.method ?? "GET";
-      if (method === "GET") return ok(groupsAfterFailedDelete);
-      if (method === "DELETE") throw new TypeError("fetch failed");
-    }
-    if (url.includes("/api/cues/manifest")) return ok(CUE_MANIFEST);
-    return ok({});
-  });
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true, "the group was not offered to delete"));
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Delete group" })));
-    await settleAct();
+test("a failed delete leaves the group in the list, toasts, and reaches the log", async (t) => {
+  const f = fakeNetwork(
+    {
+      ...IDLE,
+      "GET /api/layout-groups": groupsAfterFailedDelete,
+      "DELETE /api/layout-groups/:id": () => {
+        throw new TypeError("fetch failed");
+      },
+      "GET /api/cues/manifest?all": CUE_MANIFEST,
+    },
+    t,
+  );
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true, "the group was not offered to delete"));
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Delete group" })));
+  await settleAct();
 
-    // The toast is the failure having been handled; the list is read after it.
-    await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't delete the group/i));
-    assert.equal(!!screen.queryByText("Lower third"), true, "a failed delete removed the group from view");
-    await eventually(() =>
-      assert.ok(
-        f.logs.some((l) => l.tag === "layout-editor" && /couldn't delete a group/i.test(l.message)),
-        `expected a [layout-editor] line naming the failed delete — got ${JSON.stringify(f.logs)}`,
-      ),
-    );
-  } finally {
-    f.restore();
-  }
+  // The toast is the failure having been handled; the list is read after it.
+  await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't delete the group/i));
+  assert.equal(!!screen.queryByText("Lower third"), true, "a failed delete removed the group from view");
+  await eventually(() =>
+    assert.ok(
+      f.logs.some((l) => l.tag === "layout-editor" && /couldn't delete a group/i.test(l.message)),
+      `expected a [layout-editor] line naming the failed delete — got ${JSON.stringify(f.logs)}`,
+    ),
+  );
 });
