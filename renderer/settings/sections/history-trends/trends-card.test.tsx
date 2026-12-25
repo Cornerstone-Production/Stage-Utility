@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom } from "../../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -36,7 +37,13 @@ type TrendClock = import("./trends.js").TrendClock;
 const { TooltipProvider } = await import("../../../components/ui/index.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 
+/** What the milestone read answers in the running test: the operator's marks, or a throw. */
+let milestones: () => unknown = () => [];
+// The one read the card makes is the operator's milestones.
+fakeNetwork({ "GET /api/history/milestones": () => milestones() });
+
 afterEach(() => {
+  milestones = () => [];
   cleanup();
   // The series toggle is a localStorage preference; one test's untick would
   // otherwise be the next test's starting state.
@@ -1154,12 +1161,9 @@ async function renderCard(
   recordings: TrendRecording[],
   opts: { milestones?: "fail"; clock?: TrendClock; loading?: boolean } = {},
 ) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    if (String(input) === "/api/history/milestones") {
-      if (opts.milestones === "fail") throw new Error("nope");
-      return { ok: true, status: 200, json: async () => [], text: async () => "[]" };
-    }
-    return { ok: true, status: 200, json: async () => null, text: async () => "null" };
+  milestones = () => {
+    if (opts.milestones === "fail") throw new Error("nope");
+    return [];
   };
   let view!: ReturnType<typeof render>;
   await act(async () => {
@@ -1175,13 +1179,7 @@ async function renderCard(
  *  fixture, then hands the view to `check`. */
 async function withCard(check: (view: ReturnType<typeof render>) => void | Promise<void>) {
   const recs = alternating();
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const body =
-      String(input) === "/api/history/milestones"
-        ? [{ id: "m1", date: recs[10].serviceDate, label: "Youth moved", serviceTypeId: "weekend" }]
-        : null;
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  };
+  milestones = () => [{ id: "m1", date: recs[10].serviceDate, label: "Youth moved", serviceTypeId: "weekend" }];
   let view!: ReturnType<typeof render>;
   await act(async () => {
     view = render(

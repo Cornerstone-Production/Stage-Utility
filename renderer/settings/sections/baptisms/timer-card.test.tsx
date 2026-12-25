@@ -15,10 +15,12 @@
 // element to build a failure message does not finish in any useful time.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -53,23 +55,52 @@ function failedSave(reason: string, sessionStartedAt = FINISHED.sessionStartedAt
   return [{ sessionId: baptismSessionId(sessionStartedAt), serviceKey: null, reason }];
 }
 
-/** BaptismTriggersPanel, inside the card, reads the plan and its bindings; an
- *  empty answer leaves it rendering nothing, which is all this test needs. */
-const emptyFetch = (async () =>
-  ({ ok: true, status: 200, json: async () => ({}), text: async () => "" })) as unknown as typeof fetch;
+/** What the server answers in the running test. `live` answers GET /api/history/live;
+ *  `rebuildAnswer` answers POST /api/baptism/rebuild, or is the body of its 4xx/5xx
+ *  answer when `rebuildStatus` is set. */
+interface Answers {
+  live?: boolean;
+  rebuildAnswer?: unknown;
+  rebuildStatus?: number;
+}
+let answers: Answers = {};
+
+const net = fakeNetwork({
+  "GET /api/history/live?serviceKey": () => ({ live: answers.live ?? false }),
+  "POST /api/baptism/rebuild": () => {
+    if (answers.rebuildStatus && answers.rebuildStatus >= 400) {
+      const a = answers.rebuildAnswer as { error?: string; code?: string } | undefined;
+      const errBody: { error: string; code?: string } = { error: a?.error ?? "Rebuild refused" };
+      if (a?.code) errBody.code = a.code;
+      return reply(answers.rebuildStatus, errBody);
+    }
+    // restoredIds is a REQUIRED field on the real BaptismRebuildOutcome
+    // (history-edit.ts), and runBaptismRebuild reads it.
+    return (
+      answers.rebuildAnswer ?? { rows: 1, sessions: 1, updated: 0, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [] }
+    );
+  },
+  // What BaptismTriggersPanel, inside the card, reads: the stage state, and the followed plan's
+  // rundown, which is empty with no plan followed. It then renders nothing, which is all
+  // these tests need.
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
+  // The timer's own routes answer with the state they leave it in.
+  "POST /api/baptism/dismiss-save-error": () => baptismState(),
+  "POST /api/baptism/finish": () => baptismState(),
+});
+
+beforeEach(() => {
+  answers = {};
+  net.requests.length = 0;
+});
 
 async function mount(state: BaptismState): Promise<HTMLElement> {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = emptyFetch;
-  try {
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(TimerCard, { state, onFinished: () => {}, onRebuilt: () => {} })),
-    );
-    await settle();
-    return view.container;
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const view = render(
+    React.createElement(TooltipProvider, null, React.createElement(TimerCard, { state, onFinished: () => {}, onRebuilt: () => {} })),
+  );
+  await settle();
+  return view.container;
 }
 
 const alertText = (root: ParentNode): string | null => {
@@ -91,46 +122,26 @@ test("a save that did not fail claims nothing", async () => {
   assert.equal(alertText(root), null, "no alert when saveErrors is empty");
 });
 
-/** Mount with a fetch that records every request and stays installed until
- *  `restore` — a click after mount goes through the real invoke() to it. */
-async function mountRecording(state: BaptismState): Promise<{ root: HTMLElement; calls: string[]; restore: () => void }> {
-  const calls: string[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
-  }) as unknown as typeof fetch;
-  const view = render(
-    React.createElement(TooltipProvider, null, React.createElement(TimerCard, { state, onFinished: () => {}, onRebuilt: () => {} })),
-  );
-  await settle();
-  return { root: view.container, calls, restore: () => void (globalThis.fetch = realFetch) };
-}
-
 const buttonNamed = (root: ParentNode, label: string) =>
   [...root.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === label);
 
 test("the note has its own Dismiss, and pressing it asks the server to clear the failure", async () => {
-  const { root, calls, restore } = await mountRecording({ ...FINISHED, saveErrors: failedSave(DISK) });
-  try {
-    const dismiss = buttonNamed(root, "Dismiss");
-    assert.equal(!!dismiss, true, "expected a Dismiss control on the note");
-    assert.equal(!!dismiss!.closest('[role="alert"]'), true, "it belongs to the note, not to the row of timer controls");
-    fireEvent.click(dismiss!);
-    await settle();
-    assert.ok(
-      calls.some((c) => c.startsWith("POST ") && c.endsWith("/api/baptism/dismiss-save-error")),
-      `expected a POST to /api/baptism/dismiss-save-error, got ${JSON.stringify(calls)}`,
-    );
-  } finally {
-    restore();
-  }
+  const root = await mount({ ...FINISHED, saveErrors: failedSave(DISK) });
+  const dismiss = buttonNamed(root, "Dismiss");
+  assert.equal(!!dismiss, true, "expected a Dismiss control on the note");
+  assert.equal(!!dismiss!.closest('[role="alert"]'), true, "it belongs to the note, not to the row of timer controls");
+  fireEvent.click(dismiss!);
+  await settle();
+  assert.ok(
+    net.sent("POST /api/baptism/dismiss-save-error").length > 0,
+    `expected a POST to /api/baptism/dismiss-save-error, got ${JSON.stringify(net.requests.map((r) => `${r.method} ${r.url}`))}`,
+  );
 });
 
 test("after the workflow toggle the state holds nobody, and Dismiss is the only thing that clears the note", async () => {
   // setMode() carries saveErrors into a fresh idle state: no people, nothing
   // finished. The card renders no Reset and no Undo there.
-  const { root, restore } = await mountRecording({
+  const root = await mount({
     ...FINISHED,
     mode: "per-person",
     personNumber: 0,
@@ -139,14 +150,10 @@ test("after the workflow toggle the state holds nobody, and Dismiss is the only 
     people: [],
     saveErrors: failedSave(DISK),
   });
-  try {
-    assert.notEqual(alertText(root), null, "the note is up");
-    assert.equal(!!buttonNamed(root, "Reset"), false, "sanity: no Reset in an empty idle state");
-    assert.equal(!!buttonNamed(root, "Undo"), false, "sanity: no Undo either");
-    assert.equal(!!buttonNamed(root, "Dismiss"), true, "so the note needs a control of its own");
-  } finally {
-    restore();
-  }
+  assert.notEqual(alertText(root), null, "the note is up");
+  assert.equal(!!buttonNamed(root, "Reset"), false, "sanity: no Reset in an empty idle state");
+  assert.equal(!!buttonNamed(root, "Undo"), false, "sanity: no Undo either");
+  assert.equal(!!buttonNamed(root, "Dismiss"), true, "so the note needs a control of its own");
 });
 
 test("the note stays up while the next session runs, since Start carries the failure", async () => {
@@ -196,46 +203,11 @@ test("two failed sessions both show their own line, naming their own reason", as
 // header.test.tsx already proves for the header's own Rebuild button, reused
 // rather than re-derived.
 
-function stubRebuildFetch(
-  opts: { live?: boolean; rebuildAnswer?: unknown; rebuildStatus?: number } = {},
-) {
-  const calls: { url: string; body: unknown }[] = [];
-  const fetchFn = (async (input: string, init?: RequestInit) => {
-    const url = String(input);
-    const ok = (json: unknown, status = 200) => ({
-      ok: status < 400,
-      status,
-      json: async () => json,
-      text: async () => JSON.stringify(json),
-    });
-    const body = init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined;
-    calls.push({ url, body });
-    if (url.includes("/api/history/live")) return ok({ live: opts.live ?? false });
-    if (url.includes("/api/baptism/rebuild")) {
-      if (opts.rebuildStatus && opts.rebuildStatus >= 400) {
-        const a = opts.rebuildAnswer as { error?: string; code?: string } | undefined;
-        const errBody: { error: string; code?: string } = { error: a?.error ?? "Rebuild refused" };
-        if (a?.code) errBody.code = a.code;
-        return ok(errBody, opts.rebuildStatus);
-      }
-      // restoredIds is a REQUIRED field on the real BaptismRebuildOutcome
-      // (history-edit.ts), and runBaptismRebuild reads it.
-      return ok(
-        opts.rebuildAnswer ?? { rows: 1, sessions: 1, updated: 0, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [] },
-      );
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
-  return { fetchFn, calls };
-}
-
 async function mountWithRebuild(
   state: BaptismState,
-  opts: Parameters<typeof stubRebuildFetch>[0] = {},
-): Promise<{ root: HTMLElement; calls: { url: string; body: unknown }[]; rebuiltCount: () => number; restore: () => void }> {
-  const { fetchFn, calls } = stubRebuildFetch(opts);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = fetchFn;
+  opts: Answers = {},
+): Promise<{ root: HTMLElement; rebuiltCount: () => number }> {
+  answers = opts;
   let rebuiltCount = 0;
   const view = render(
     React.createElement(
@@ -256,13 +228,12 @@ async function mountWithRebuild(
   await settle(); // one more turn for the per-entry live-check's own fetch to resolve
   return {
     root: view.container,
-    calls,
     rebuiltCount: () => rebuiltCount,
-    restore: () => {
-      globalThis.fetch = realFetch;
-    },
   };
 }
+
+/** The rebuild POSTs so far in this test. */
+const rebuildPosts = () => net.sent("POST /api/baptism/rebuild");
 
 const findInBody = (label: string) =>
   [...document.body.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === label) as HTMLElement | undefined;
@@ -297,7 +268,7 @@ async function pressEntryRebuild(root: ParentNode): Promise<void> {
 }
 
 test("a failed entry with a serviceKey offers its own Rebuild from raw; one with none is disabled and says why", async () => {
-  const { root, restore } = await mountWithRebuild(
+  const { root } = await mountWithRebuild(
     {
       ...FINISHED,
       saveErrors: [
@@ -307,23 +278,19 @@ test("a failed entry with a serviceKey offers its own Rebuild from raw; one with
     },
     { live: false },
   );
-  try {
-    // Each entry's live check is a read of its own; the offer is usable once it lands.
-    const buttons = await eventually(() => {
-      const found = rebuildButtonsIn(root);
-      assert.equal(found.length, 2, "expected one Rebuild action per failed entry");
-      assert.equal(found[0]!.disabled, false, "an entry with a serviceKey, not live, must be usable");
-      return found;
-    });
-    assert.equal(buttons[1]!.disabled, true, "an entry with no serviceKey has no raw rows to rebuild from");
-    assert.match(
-      await tooltipTextOf(buttons[1]!),
-      /no service open.*no raw rows/i,
-      "expected the disabled entry's own tooltip to say WHY, not just that it is off",
-    );
-  } finally {
-    restore();
-  }
+  // Each entry's live check is a read of its own; the offer is usable once it lands.
+  const buttons = await eventually(() => {
+    const found = rebuildButtonsIn(root);
+    assert.equal(found.length, 2, "expected one Rebuild action per failed entry");
+    assert.equal(found[0]!.disabled, false, "an entry with a serviceKey, not live, must be usable");
+    return found;
+  });
+  assert.equal(buttons[1]!.disabled, true, "an entry with no serviceKey has no raw rows to rebuild from");
+  assert.match(
+    await tooltipTextOf(buttons[1]!),
+    /no service open.*no raw rows/i,
+    "expected the disabled entry's own tooltip to say WHY, not just that it is off",
+  );
 });
 
 test("the offer is disabled while THAT entry's own service is live", async () => {
@@ -331,19 +298,15 @@ test("the offer is disabled while THAT entry's own service is live", async () =>
   // already, on its own, disabled by the no-service branch — { live: true }
   // is never even consulted for it, so hard-coding "not-live" in the real
   // useServiceLive check would stay green here for the wrong reason.
-  const { root, restore } = await mountWithRebuild(
+  const { root } = await mountWithRebuild(
     { ...FINISHED, saveErrors: [{ sessionId: baptismSessionId("2026-09-13T15:00:00.000Z"), serviceKey: "svc-live", reason: DISK }] },
     { live: true },
   );
-  try {
-    await eventually(() => {
-      const buttons = rebuildButtonsIn(root);
-      assert.equal(buttons.length, 1);
-      assert.equal(buttons[0]!.disabled, true, "the server's own 'live' answer must disable this entry's own action");
-    });
-  } finally {
-    restore();
-  }
+  await eventually(() => {
+    const buttons = rebuildButtonsIn(root);
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]!.disabled, true, "the server's own 'live' answer must disable this entry's own action");
+  });
 });
 
 test("clicking an entry's Rebuild confirms, then posts for THAT entry's serviceKey — never state.serviceKey", async () => {
@@ -351,7 +314,7 @@ test("clicking an entry's Rebuild confirms, then posts for THAT entry's serviceK
   // baptismSubline) — exactly what this must NOT target.
   const entryStartedAt = "2026-09-13T15:00:00.000Z";
   const sessionId = baptismSessionId(entryStartedAt);
-  const { root, calls, rebuiltCount, restore } = await mountWithRebuild(
+  const { root, rebuiltCount } = await mountWithRebuild(
     {
       ...FINISHED,
       serviceKey: "svc-next-session",
@@ -364,27 +327,23 @@ test("clicking an entry's Rebuild confirms, then posts for THAT entry's serviceK
       rebuildAnswer: { rows: 1, sessions: 1, updated: 0, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [sessionId] },
     },
   );
-  try {
-    await pressEntryRebuild(root);
-    await eventually(() => assert.match(document.body.textContent ?? "", /Rebuild from raw\?/, "expected the shared confirm dialog to open"));
-    fireEvent.click(await inBody("Rebuild"));
-    await settle();
-    await settle();
-    const rebuild = await eventually(() => {
-      const found = calls.find((c) => c.url.includes("/api/baptism/rebuild"));
-      assert.ok(found, "expected a POST to /api/baptism/rebuild");
-      return found;
-    });
-    assert.deepEqual(rebuild.body, { serviceKey: "svc-failed" }, "must target the FAILED entry's own serviceKey");
-    await eventually(() => assert.equal(rebuiltCount(), 1, "onRebuilt must fire so Past sessions/Trends can reload"));
-  } finally {
-    restore();
-  }
+  await pressEntryRebuild(root);
+  await eventually(() => assert.match(document.body.textContent ?? "", /Rebuild from raw\?/, "expected the shared confirm dialog to open"));
+  fireEvent.click(await inBody("Rebuild"));
+  await settle();
+  await settle();
+  const rebuild = await eventually(() => {
+    const found = rebuildPosts()[0];
+    assert.ok(found, "expected a POST to /api/baptism/rebuild");
+    return found;
+  });
+  assert.deepEqual(rebuild.body, { serviceKey: "svc-failed" }, "must target the FAILED entry's own serviceKey");
+  await eventually(() => assert.equal(rebuiltCount(), 1, "onRebuilt must fire so Past sessions/Trends can reload"));
 });
 
 test("a NO-OP entry rebuild (nothing restored) calls onRebuilt directly — no push will ever follow it", async () => {
   const entryStartedAt = "2026-09-06T15:00:00.000Z";
-  const { root, rebuiltCount, restore } = await mountWithRebuild(
+  const { root, rebuiltCount } = await mountWithRebuild(
     {
       ...FINISHED,
       serviceKey: "svc-next-session",
@@ -395,15 +354,11 @@ test("a NO-OP entry rebuild (nothing restored) calls onRebuilt directly — no p
       rebuildAnswer: { rows: 1, sessions: 1, updated: 0, added: 0, unchanged: 1, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [] },
     },
   );
-  try {
-    await pressEntryRebuild(root);
-    fireEvent.click(await inBody("Rebuild"));
-    await settle();
-    await settle();
-    await eventually(() => assert.equal(rebuiltCount(), 1, "a no-op rebuild's onRebuilt is the ONLY reload it gets"));
-  } finally {
-    restore();
-  }
+  await pressEntryRebuild(root);
+  fireEvent.click(await inBody("Rebuild"));
+  await settle();
+  await settle();
+  await eventually(() => assert.equal(rebuiltCount(), 1, "a no-op rebuild's onRebuilt is the ONLY reload it gets"));
 });
 
 test("a rebuild that restored nothing for THIS session warns plainly instead of reporting success", async () => {
@@ -415,7 +370,7 @@ test("a rebuild that restored nothing for THIS session warns plainly instead of 
   // "N updated, M added" success toast meant for the service as a whole.
   const entryStartedAt = "2026-09-13T15:00:00.000Z";
   const sessionId = baptismSessionId(entryStartedAt);
-  const { root, restore } = await mountWithRebuild(
+  const { root } = await mountWithRebuild(
     {
       ...FINISHED,
       saveErrors: [{ sessionId, serviceKey: "svc-never-finished", reason: DISK }],
@@ -428,83 +383,65 @@ test("a rebuild that restored nothing for THIS session warns plainly instead of 
       },
     },
   );
-  try {
-    await pressEntryRebuild(root);
-    fireEvent.click(await inBody("Rebuild"));
-    await settle();
-    await settle();
-    await eventually(() => {
-      const body = document.body.textContent ?? "";
-      assert.match(body, /The raw rows hold no finished copy of this session — copy the report now/, `expected the plain warning, got: ${body}`);
-    });
-    assert.doesNotMatch(document.body.textContent ?? "", /0 updated, 0 added/i, "must not also show the generic success toast");
-  } finally {
-    restore();
-  }
+  await pressEntryRebuild(root);
+  fireEvent.click(await inBody("Rebuild"));
+  await settle();
+  await settle();
+  await eventually(() => {
+    const body = document.body.textContent ?? "";
+    assert.match(body, /The raw rows hold no finished copy of this session — copy the report now/, `expected the plain warning, got: ${body}`);
+  });
+  assert.doesNotMatch(document.body.textContent ?? "", /0 updated, 0 added/i, "must not also show the generic success toast");
 });
 
 test("cancelling the confirm reaches neither the server nor onRebuilt", async () => {
-  const { root, calls, rebuiltCount, restore } = await mountWithRebuild(
+  const { root, rebuiltCount } = await mountWithRebuild(
     {
       ...FINISHED,
       saveErrors: [{ sessionId: baptismSessionId("2026-09-13T15:00:00.000Z"), serviceKey: "svc-a", reason: DISK }],
     },
     { live: false },
   );
-  try {
-    await pressEntryRebuild(root);
-    fireEvent.click(await inBody("Cancel"));
-    await settle();
-    assert.equal(calls.some((c) => c.url.includes("/api/baptism/rebuild")), false);
-    assert.equal(rebuiltCount(), 0);
-  } finally {
-    restore();
-  }
+  await pressEntryRebuild(root);
+  fireEvent.click(await inBody("Cancel"));
+  await settle();
+  assert.equal(rebuildPosts().length > 0, false);
+  assert.equal(rebuiltCount(), 0);
 });
 
 test("a live 409 the recheck did not catch shows the same refusal the header shows, and the entry stays", async () => {
-  const { root, calls, restore } = await mountWithRebuild(
+  const { root } = await mountWithRebuild(
     {
       ...FINISHED,
       saveErrors: [{ sessionId: baptismSessionId("2026-09-13T15:00:00.000Z"), serviceKey: "svc-a", reason: DISK }],
     },
     { live: false, rebuildStatus: 409, rebuildAnswer: { error: "That service is recording right now.", code: "live" } },
   );
-  try {
-    await pressEntryRebuild(root);
-    fireEvent.click(await inBody("Rebuild"));
-    await act(async () => {
-      await settle();
-      await settle();
-    });
-    await eventually(() => assert.ok(calls.some((c) => c.url.includes("/api/baptism/rebuild")), "the POST must still have been attempted"));
-    await eventually(() => {
-      const body = document.body.textContent ?? "";
-      assert.match(
-        body,
-        /This service started recording again — rebuild once it ends/,
-        `expected the same live-refusal toast the header's own Rebuild shows, got: ${body}`,
-      );
-    });
-    // The entry itself is drawn from `state.saveErrors`, which this refused
-    // rebuild never changed — a real clear only ever arrives as a NEW state
-    // prop, on the server's own push (see baptism-rebuild-clears-save-error
-    // .test.ts). Nothing client-side may remove it optimistically.
-    assert.equal(rebuildButtonsIn(root).length, 1, "a refused rebuild must leave the entry, and its action, in place");
-  } finally {
-    restore();
-  }
+  await pressEntryRebuild(root);
+  fireEvent.click(await inBody("Rebuild"));
+  await act(async () => {
+    await settle();
+    await settle();
+  });
+  await eventually(() => assert.ok(rebuildPosts().length > 0, "the POST must still have been attempted"));
+  await eventually(() => {
+    const body = document.body.textContent ?? "";
+    assert.match(
+      body,
+      /This service started recording again — rebuild once it ends/,
+      `expected the same live-refusal toast the header's own Rebuild shows, got: ${body}`,
+    );
+  });
+  // The entry itself is drawn from `state.saveErrors`, which this refused
+  // rebuild never changed — a real clear only ever arrives as a NEW state
+  // prop, on the server's own push (see baptism-rebuild-clears-save-error
+  // .test.ts). Nothing client-side may remove it optimistically.
+  assert.equal(rebuildButtonsIn(root).length, 1, "a refused rebuild must leave the entry, and its action, in place");
 });
 
 // ── a Finish the server accepted is never reported as failed ───────────────
 
 test("a Finish that succeeded does not read as failed when the reload after it throws", async () => {
-  const posts: { url: string; body: unknown }[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    posts.push({ url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }) as unknown as typeof fetch;
   const warn = console.warn;
   console.warn = () => {};
   try {
@@ -530,14 +467,13 @@ test("a Finish that succeeded does not read as failed when the reload after it t
       await settle();
       await settle();
     });
-    assert.ok(posts.some((c) => c.url.endsWith("/api/baptism/finish")), `sanity: the Finish POST went out, got ${JSON.stringify(posts.map((c) => c.url))}`);
+    assert.ok(net.sent("POST /api/baptism/finish").length > 0, `sanity: the Finish POST went out, got ${JSON.stringify(net.requests.map((r) => r.url))}`);
     assert.doesNotMatch(document.body.textContent ?? "", /Action failed/, "the server accepted the Finish, so no failure toast");
-    const logged = posts.find((c) => c.url.endsWith("/api/log/client"));
+    const [logged] = net.logs;
     assert.ok(logged, "the reload failure still reaches /log");
-    assert.match(String((logged!.body as { message: string }).message), /reload exploded/);
-    assert.equal((logged!.body as { tag: string }).tag, "baptism");
+    assert.match(logged.message, /reload exploded/);
+    assert.equal(logged.tag, "baptism");
   } finally {
     console.warn = warn;
-    globalThis.fetch = realFetch;
   }
 });

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom } from "../../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -50,10 +51,10 @@ function recordings(): TrendRecording[] {
   }));
 }
 
+// The one read the card makes on mount: the operator's milestones, none.
+fakeNetwork({ "GET /api/history/milestones": [] });
+
 async function renderCard(recs: TrendRecording[]) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async () => ({
-    ok: true, status: 200, json: async () => [], text: async () => "[]",
-  });
   let view!: ReturnType<typeof render>;
   await act(async () => {
     view = render(React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings: recs, clock: null, loading: false })));
