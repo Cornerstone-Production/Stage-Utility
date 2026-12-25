@@ -3,7 +3,7 @@
 //
 // The section renders nothing until a device is heard, so a scan that never
 // started looked exactly like a network with nothing on it. Driven through the
-// real component with a stubbed fetch. No DOM node is passed as an assert
+// real component with a stand-in for the network. No DOM node is passed as an assert
 // operand (see recent-services-reads.test.tsx for why).
 
 import { strict as assert } from "node:assert";
@@ -24,7 +24,7 @@ afterEach(() => cleanup());
 
 const NOTHING_HEARD = { scanning: false, seen: [], matches: {}, bound: [], health: [], updates: [], updatesListeningFor: null };
 
-/** What starting or stopping a scan answers. */
+/** What starting a scan answers; nothing here reads the answer to a stop. */
 const SCANNING = { scanning: true };
 
 test("a scan that cannot start says so, rather than reading as an empty network", async (t) => {

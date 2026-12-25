@@ -14,8 +14,8 @@
 //
 // The switch is optimistic: the Screens page and the rail read one state, kept in
 // the operator app's query cache, so the row leaves the rail the moment it is
-// flipped and comes back if the server refuses. Driven through the app's own
-// client (router.tsx), which is where the store is told to keep the state.
+// flipped and comes back if the server refuses. The rail tests share the store with
+// the test's own client; that the app shares it with its own (router.tsx) is the last test.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test, type TestContext } from "node:test";
@@ -44,7 +44,7 @@ const { client, render, act } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { Rail } = await import("./rail.js");
-const { shareStageState } = await import("../main/use-stage-state.js");
+const { reloadStageState, shareStageState, STAGE_STATE_KEY } = await import("../main/use-stage-state.js");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { setViewShowInSidebar } = await import("./set-view-show-in-sidebar.js");
 
@@ -179,4 +179,13 @@ describe("the real rail", () => {
       }
     });
   }
+});
+
+test("the app keeps the stage state in its own query cache, where an optimistic switch writes it", async (t) => {
+  fakeNetwork({ "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, views: VIEWS }) }, t);
+  const { queryClient } = await import("./router.js");
+  // Emptied at the end: a client that still holds an entry keeps the file open.
+  t.after(() => queryClient.clear());
+  await reloadStageState();
+  assert.equal(queryClient.getQueryData(STAGE_STATE_KEY) !== undefined, true, "the store keeps its state somewhere the app's switches do not write");
 });

@@ -1,7 +1,7 @@
 // The Screens page's "Not set up yet" list when a Mac running the output helper
 // has been heard: one machine, one row per output, and what each row offers.
 //
-// Driven through the real component with a stubbed fetch, and clicked the way an
+// Driven through the real component with a stand-in for the network, and clicked the way an
 // operator clicks. Layout (the dashed card, the dimmed rows) is not asserted: jsdom
 // loads no stylesheet, so that is checked in a browser.
 

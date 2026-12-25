@@ -100,7 +100,6 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
-
 async function mountScreens() {
   const root = createRootRoute({ component: () => React.createElement(Outlet) });
   const screens = createRoute({ getParentRoute: () => root, path: "/screens", component: ScreensRoute });

@@ -1,8 +1,8 @@
 // The Transcription colors panel: every ProdCom channel, spoken or not, and the
 // "Follow ProdCom's channel colors" switch.
 //
-// Driven with the real fetch/EventSource wiring faked (installDom + a stub
-// EventSource + a fake /api/*), the same shape as use-stage-state.test.tsx and
+// Driven with the network and the live stream faked (fakeNetwork + a stub
+// EventSource), the same shape as use-stage-state.test.tsx and
 // companion-status-line.test.tsx, so the panel, useStageState, useTranscript and
 // useProdcomChannels all run for real — only the network is a stand-in.
 
