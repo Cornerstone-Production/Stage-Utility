@@ -17,6 +17,8 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 
@@ -77,21 +79,28 @@ function arriving(key: string): ServiceAttendance {
 }
 
 type Held = "timeline" | "attendance";
-/** A fetch whose list reads answer only when released, with what they knew
- *  when they were SENT. */
-function installFetch(answers: { timeline: ServiceTimeline[]; attendance: ServiceAttendance[] }): Record<Held, () => void> {
-  const gates = new Map<Held, () => void>();
-  const held = (which: Held) => new Promise<void>((resolve) => gates.set(which, resolve));
-  const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const url = String(input);
-    if (url === "/api/service-timeline") return held("timeline").then(() => ok(answers.timeline));
-    if (url === "/api/attendance/history?summary=1") return held("attendance").then(() => ok(answers.attendance));
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url.startsWith("/api/baptism/lane")) return ok({ spans: [] });
-    return ok(null);
-  };
+/** The list reads answer only when released, with what they knew when they were SENT. */
+const gates = new Map<Held, () => void>();
+const held = (which: Held) => new Promise<void>((resolve) => gates.set(which, resolve));
+let answers: { timeline: ServiceTimeline[]; attendance: ServiceAttendance[] } = { timeline: [], attendance: [] };
+
+const net = fakeNetwork({
+  "GET /api/service-timeline": () => held("timeline").then(() => answers.timeline),
+  "GET /api/attendance/history?summary": () => held("attendance").then(() => answers.attendance),
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  // What the page reads besides the lists: the stage state, the Trends settings, the
+  // operator's milestones and, for each service it opens, its sound record, none.
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/history/:key": null,
+});
+
+function installFetch(next: typeof answers): Record<Held, () => void> {
+  answers = next;
+  gates.clear();
+  net.requests.length = 0;
   const release = (which: Held) => () => {
     const go = gates.get(which);
     assert.ok(go, `the ${which} read was never sent`);
@@ -109,6 +118,8 @@ const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
+  // The route names its parameter and not its value: the list is read as a summary.
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
 });
 after(() => unmountAndTeardown(cleanup, teardown));
 
