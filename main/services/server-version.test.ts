@@ -40,6 +40,13 @@ describe("computeServerVersion", () => {
     assert.equal(computeServerVersion(repo), sha);
   });
 
+  // git answers with the real path of the checkout, whatever path the install was started by.
+  it("still reports the sha when the checkout is reached through a link", (t) => {
+    const link = path.join(scratchDir(t), "link");
+    fs.symlinkSync(tmpRepo(t), link);
+    assert.match(computeServerVersion(link), /^[0-9a-f]{7,}$/);
+  });
+
   it("reports 'unknown' when there is neither a checkout nor a build", (t) => {
     assert.equal(computeServerVersion(scratchDir(t)), "unknown");
   });

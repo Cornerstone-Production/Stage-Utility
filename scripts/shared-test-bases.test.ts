@@ -14,7 +14,7 @@
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
 // …`), not one handed to a function or read back off an object, it takes a
 // provider given another name for one used by hand, and it does not see what is done in a
-// helper that is not a *.test.ts.
+// helper that is not a *.test.ts, or a temporary folder made under a fixed name.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
 // `exceptions` is for a file the base can never serve, with the reason.

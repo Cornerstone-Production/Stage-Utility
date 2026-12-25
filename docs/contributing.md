@@ -885,13 +885,13 @@ the fields it is about, and always sets a field it asserts on, even where the bu
 value happens to match.
 
 `scratchDir(t)` returns a new empty folder that is removed when its test ends, after the
-test's own teardown, so a server stopped in `t.after()` still has it. `scratchDir()`, with
-no context, lasts until the file has ended. A test removes nothing itself. The path is the
-real one, so it equals what a child process or git reports on a Mac, and it is short enough
-to hold a unix socket. A folder that needs a name of its own is made inside. One that cannot
-be removed, because a mode was not put back or a process is still writing in it, is named
-on stderr and fails the file. `tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA`
-points into.
+test's own teardown, so a server stopped in `t.after()` still has it, unless the test
+ran out of time. `scratchDir()`, with no context, lasts until the file has ended. A test
+removes nothing itself. The path is the real one, so it equals what a child process or
+git reports on a Mac, and it is short enough to hold a unix socket. A folder that needs
+a name of its own is made inside. One that cannot be removed, because a mode was not put
+back or a process is still writing in it, is named on stderr and fails the file.
+`tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA` points into.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it

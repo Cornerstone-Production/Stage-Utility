@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { SuiteContext, TestContext } from "node:test";
 
 /** How long a removal is tried for: a child killed as the test ended may still be writing.
- *  Not rmSync's own maxRetries, which gives up at once on a folder that is filling. */
+ *  Not rmSync's own maxRetries, which does not keep to its delay. */
 const TRIES = 20;
 const PAUSE_MS = 50;
 

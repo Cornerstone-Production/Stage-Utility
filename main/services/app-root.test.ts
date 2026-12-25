@@ -53,8 +53,8 @@ function warningsFrom(dir: string, env: Record<string, string> = {}): string {
   return `${res.stderr ?? ""}${res.stdout ?? ""}`;
 }
 
-// macOS puts temp dirs behind a /var -> /private/var symlink. The module returns a
-// resolved path, not a real path, so both sides are normalised before comparing.
+// The module returns a resolved path, not a real path, so both sides are normalised
+// before comparing.
 const same = (a: string, b: string) => assert.equal(fs.realpathSync(a), fs.realpathSync(b));
 
 test("an explicit override wins over anything on disk", () => {
