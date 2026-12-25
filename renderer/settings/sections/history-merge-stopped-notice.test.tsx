@@ -56,6 +56,11 @@ const net = fakeNetwork({
   "POST /api/history/merge": () => reply(outcome.status, outcome.body),
 });
 
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
+
 function setMergeFailure(status: number, body: unknown, titles: [string, string] = ["Evening", "Early Service"]) {
   outcome = { status, body };
   target = record(TARGET, titles[0], "20:15:00", "20:20:00");

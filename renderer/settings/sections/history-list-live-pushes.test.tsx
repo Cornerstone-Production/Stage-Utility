@@ -110,7 +110,7 @@ function splRecording(): ServiceSplHistory {
   } as unknown as ServiceSplHistory;
 }
 
-fakeNetwork({
+const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
   "GET /api/history/milestones": [],
@@ -136,6 +136,11 @@ afterEach(() => {
   // one on connect. Without this, a payload pushed in one case is replayed
   // into the next case's freshly-mounted page.
   __resetReplayCacheForTests();
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 // Unmount, let React finish, THEN take the DOM away: the unmount's own effects
 // flush after a bare teardown, onto a window that is gone, and fail the file.
