@@ -17,7 +17,7 @@
 
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
-import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
+import { fakeNetwork, type FakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 // Both before the store is imported: it resolves its data directory on load, and
@@ -66,17 +66,7 @@ const TEAMS: ScoreFavourite[] = [
 ];
 
 /**
- * The wire, with the reordering a browser gives for free.
- *
- * The FIRST save is the slow one and every later save is instant, so a panel
- * that fires its writes without waiting has its second and third reach the store
- * ahead of its first — and the first, carrying the shortest list, lands last and
- * wins. A panel that serializes never has two in flight, so the delay changes
- * nothing but the wall clock.
- */
-let posts = 0;
-/**
- * How many of those POSTs have actually LANDED in the store, as opposed to
+ * How many POSTs have actually LANDED in the store, as opposed to
  * merely been sent. The wait after a burst polls this rather than the store's
  * current content: the whole point of the test is that an EARLIER write can
  * still be in flight and overtake a later one, so a poll that stopped as soon
@@ -85,12 +75,22 @@ let posts = 0;
  * fixed sleep it replaces, only self-inflicted instead of a guessed duration.
  */
 let completed = 0;
-fakeNetwork({
+
+/**
+ * The wire, with the reordering a browser gives for free.
+ *
+ * The FIRST save is the slow one and every later save is instant, so a panel
+ * that fires its writes without waiting has its second and third reach the store
+ * ahead of its first — and the first, carrying the shortest list, lands last and
+ * wins. A panel that serializes never has two in flight, so the delay changes
+ * nothing but the wall clock.
+ */
+const net: FakeNetwork = fakeNetwork({
   "GET /api/scores/teams?league": () => TEAMS,
   "GET /api/scores/favourites": () => scoresFavourites.load(),
   "POST /api/scores/favourites": async (req) => {
     const { favourites } = req.body as { favourites: ScoreFavourite[] };
-    const slow = ++posts === 1;
+    const slow = net.sent("POST /api/scores/favourites").length === 1;
     await new Promise((r) => setTimeout(r, slow ? 40 : 0));
     const result = await setFavourites(favourites);
     completed++;
@@ -108,7 +108,7 @@ const settle = async (ms = 200): Promise<void> => {
 describe("following several teams in one burst", () => {
   test("THE GUARD: every team ticked survives, and the panel matches the store", async () => {
     await setFavourites([]);
-    posts = 0;
+    net.requests.length = 0;
     completed = 0;
 
     const ui = render(<ScoresTeamsPanel />);
@@ -176,7 +176,7 @@ describe("following several teams in one burst", () => {
   test("un-ticking mid-burst is honoured, not lost to an earlier write", async () => {
     await setFavourites([]);
     client().setQueryData(["scores:getFavourites"], { favourites: [] });
-    posts = 0;
+    net.requests.length = 0;
     completed = 0;
 
     const ui = render(<ScoresTeamsPanel />);
