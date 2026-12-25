@@ -13,10 +13,11 @@
 // live jsdom element does not finish in any useful time.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { alerts, ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { alerts } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
@@ -30,14 +31,16 @@ afterEach(() => cleanup());
 
 const GROUP = { id: "g1", name: "Lower third", object: { id: "o1" } } as unknown as LayoutGroup;
 
-function stubFetch(answer: "fail" | LayoutGroup[]) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/layout-groups")) {
-      if (answer === "fail") throw new TypeError("fetch failed");
-      return ok(answer);
-    }
-    return ok({});
-  });
+function stubFetch(t: TestContext, answer: "fail" | LayoutGroup[]) {
+  return fakeNetwork(
+    {
+      "GET /api/layout-groups": () => {
+        if (answer === "fail") throw new TypeError("fetch failed");
+        return answer;
+      },
+    },
+    t,
+  );
 }
 
 /** The editor's wiring, plus a button standing in for a save: saveSelectedAsGroup
@@ -60,77 +63,59 @@ async function mount(): Promise<void> {
 
 const FIRST_RUN_HINT = /save it as a reusable group/i;
 
-test("a failed library read says so, never the first-run hint, and reaches the log", async () => {
-  const f = stubFetch("fail");
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the saved groups/i));
-    assert.equal(!!screen.queryByText(FIRST_RUN_HINT), false, "a failed read is not an empty library");
-    await eventually(() => assert.ok(
-      f.logs.some((l) => l.tag === "layout-editor" && /saved groups/i.test(l.message)),
-      `expected a [layout-editor] line naming the saved groups — got ${JSON.stringify(f.logs)}`,
-    ));
-  } finally {
-    f.restore();
-  }
+test("a failed library read says so, never the first-run hint, and reaches the log", async (t) => {
+  const f = stubFetch(t, "fail");
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the saved groups/i));
+  assert.equal(!!screen.queryByText(FIRST_RUN_HINT), false, "a failed read is not an empty library");
+  await eventually(() => assert.ok(
+    f.logs.some((l) => l.tag === "layout-editor" && /saved groups/i.test(l.message)),
+    `expected a [layout-editor] line naming the saved groups — got ${JSON.stringify(f.logs)}`,
+  ));
 });
 
-test("a save after a failed read shows the list it answered with, and stops alerting", async () => {
-  const f = stubFetch("fail");
-  try {
-    await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load the saved groups/i));
-    fireEvent.click(screen.getByRole("button", { name: "simulate a save" }));
-    await settle();
-    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
-    await eventually(() => assert.equal(alerts(), "", "the library is known now"));
-  } finally {
-    f.restore();
-  }
+test("a save after a failed read shows the list it answered with, and stops alerting", async (t) => {
+  stubFetch(t, "fail");
+  await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load the saved groups/i));
+  fireEvent.click(screen.getByRole("button", { name: "simulate a save" }));
+  await settle();
+  await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
+  await eventually(() => assert.equal(alerts(), "", "the library is known now"));
 });
 
-test("control: an empty library shows the first-run hint, with no alert", async () => {
-  const f = stubFetch([]);
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText(FIRST_RUN_HINT), true));
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+test("control: an empty library shows the first-run hint, with no alert", async (t) => {
+  const f = stubFetch(t, []);
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText(FIRST_RUN_HINT), true));
+  assert.equal(alerts(), "");
+  assert.deepEqual(f.logs, []);
 });
 
-test("control: a library that loads lists its groups", async () => {
-  const f = stubFetch([GROUP]);
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
-    assert.equal(alerts(), "");
-  } finally {
-    f.restore();
-  }
+test("control: a library that loads lists its groups", async (t) => {
+  stubFetch(t, [GROUP]);
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
+  assert.equal(alerts(), "");
 });
 
-test("a save made while the first read is still out is not overwritten by it", async () => {
+test("a save made while the first read is still out is not overwritten by it", async (t) => {
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
-  const real = stubFetchWithLog(async (url) => {
-    if (url.includes("/api/layout-groups")) {
-      await held;
-      return ok([]);
-    }
-    return ok({});
-  });
-  try {
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "simulate a save" }));
-    await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
-    release();
-    await settle();
-    await settle();
-    assert.equal(!!screen.queryByText("Lower third"), true, "the stale empty list did not replace the saved group");
-  } finally {
-    real.restore();
-  }
+  fakeNetwork(
+    {
+      "GET /api/layout-groups": async () => {
+        await held;
+        return [];
+      },
+    },
+    t,
+  );
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: "simulate a save" }));
+  await eventually(() => assert.equal(!!screen.queryByText("Lower third"), true));
+  release();
+  await settle();
+  await settle();
+  assert.equal(!!screen.queryByText("Lower third"), true, "the stale empty list did not replace the saved group");
 });

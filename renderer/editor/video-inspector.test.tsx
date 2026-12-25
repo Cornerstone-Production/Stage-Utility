@@ -10,7 +10,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 
 const teardown = installRenderDom();
@@ -49,13 +49,10 @@ const FEEDS_STATE = {
   screens: [],
 };
 
-/** Stubs /api/video/state (and /api/state, for the full Inspector);
- *  everything else is an empty 200. */
-function stubVideoState() {
-  return stubFetchWithLog((url) =>
-    url.includes("/api/video/state") ? ok(FEEDS_STATE) : url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE) : ok({}),
-  );
-}
+fakeNetwork({
+  "GET /api/video/state": FEEDS_STATE,
+  "GET /api/state": DEFAULT_STAGE_STATE,
+});
 
 async function mount(config: Config, onConfig: (c: LayoutObjectConfig) => void) {
   const utils = render(
@@ -79,53 +76,33 @@ async function mount(config: Config, onConfig: (c: LayoutObjectConfig) => void) 
 
 describe("VideoConfig — Feed", () => {
   test("offers 'Choose a feed' plus every feed from video:state", async () => {
-    const f = stubVideoState();
-    try {
-      const { container } = await mount(DEFAULT_CONFIG, () => {});
-      const selects = container.querySelectorAll("select");
-      const feedSelect = selects[0];
-      const optionLabels = [...feedSelect.querySelectorAll("option")].map((o) => o.textContent);
-      assert.deepEqual(optionLabels, ["Choose a feed", "Program (IMAG)", "Lobby cam"]);
-    } finally {
-      f.restore();
-    }
+    const { container } = await mount(DEFAULT_CONFIG, () => {});
+    const selects = container.querySelectorAll("select");
+    const feedSelect = selects[0];
+    const optionLabels = [...feedSelect.querySelectorAll("option")].map((o) => o.textContent);
+    assert.deepEqual(optionLabels, ["Choose a feed", "Program (IMAG)", "Lobby cam"]);
   });
 
   test("a stored feed id shows that feed selected once the read lands", async () => {
-    const f = stubVideoState();
-    try {
-      const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "lobby" }, () => {});
-      const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
-      assert.equal(feedSelect.value, "lobby");
-    } finally {
-      f.restore();
-    }
+    const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "lobby" }, () => {});
+    const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
+    assert.equal(feedSelect.value, "lobby");
   });
 
   test("picking a feed patches feedId and nothing else", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { container } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
-      const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
-      fireEvent.change(feedSelect, { target: { value: "program" } });
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, feedId: "program" });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { container } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
+    const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
+    fireEvent.change(feedSelect, { target: { value: "program" } });
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, feedId: "program" });
   });
 
   test("'Choose a feed' stores null, not an empty id", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "program" }, (c) => { patched = c; });
-      const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
-      fireEvent.change(feedSelect, { target: { value: "" } });
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, feedId: null });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "program" }, (c) => { patched = c; });
+    const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
+    fireEvent.change(feedSelect, { target: { value: "" } });
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, feedId: null });
   });
 
   test("a deleted feed renders without throwing, still offering 'Choose a feed' and the live feeds", async () => {
@@ -135,21 +112,16 @@ describe("VideoConfig — Feed", () => {
     // handles a stored value with no matching option by synthesising one
     // labelled "<value> · not found" rather than silently resetting the field
     // or throwing, so this is a real behaviour to pin, not a defensive guess.
-    const f = stubVideoState();
-    try {
-      const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "deleted-feed" }, () => {});
-      const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
-      const optionLabels = [...feedSelect.querySelectorAll("option")].map((o) => o.textContent);
-      assert.deepEqual(optionLabels, [
-        "Choose a feed",
-        "Program (IMAG)",
-        "Lobby cam",
-        "deleted-feed · not found",
-      ]);
-      assert.equal(feedSelect.value, "deleted-feed", "the missing feed's binding was silently cleared");
-    } finally {
-      f.restore();
-    }
+    const { container } = await mount({ ...DEFAULT_CONFIG, feedId: "deleted-feed" }, () => {});
+    const feedSelect = container.querySelectorAll("select")[0] as HTMLSelectElement;
+    const optionLabels = [...feedSelect.querySelectorAll("option")].map((o) => o.textContent);
+    assert.deepEqual(optionLabels, [
+      "Choose a feed",
+      "Program (IMAG)",
+      "Lobby cam",
+      "deleted-feed · not found",
+    ]);
+    assert.equal(feedSelect.value, "deleted-feed", "the missing feed's binding was silently cleared");
   });
 });
 
@@ -159,20 +131,15 @@ describe("VideoConfig — laid out as the approved design", () => {
   // DOM can show: the Feed description is on the page in full, not behind an
   // (i) that has to be clicked, and every label is there whole.
   test("the Feed description is shown in full, not behind an info button", async () => {
-    const f = stubVideoState();
-    try {
-      const { queryByText, queryByRole } = await mount(DEFAULT_CONFIG, () => {});
-      assert.equal(
-        !!queryByText("Feeds are set up once on the Video feeds page. Change a feed there and every layout using it follows."),
-        true,
-        "the Feed description is hidden",
-      );
-      assert.equal(!!queryByRole("button", { name: "More info" }), false);
-      for (const label of ["Feed", "Fit", "Show feed name", "When the feed is offline"]) {
-        assert.equal(!!queryByText(label, { exact: true }), true, label);
-      }
-    } finally {
-      f.restore();
+    const { queryByText, queryByRole } = await mount(DEFAULT_CONFIG, () => {});
+    assert.equal(
+      !!queryByText("Feeds are set up once on the Video feeds page. Change a feed there and every layout using it follows."),
+      true,
+      "the Feed description is hidden",
+    );
+    assert.equal(!!queryByRole("button", { name: "More info" }), false);
+    for (const label of ["Feed", "Fit", "Show feed name", "When the feed is offline"]) {
+      assert.equal(!!queryByText(label, { exact: true }), true, label);
     }
   });
 });
@@ -182,71 +149,46 @@ describe("VideoConfig — Fit", () => {
   // the RED case below) and this must go red — see the commit body for the
   // failing message observed in this session.
   test("clicking 'Fill the box' patches exactly { fit: \"cover\" }", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { getByRole } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
-      fireEvent.click(getByRole("button", { name: "Fill the box" }));
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, fit: "cover" });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { getByRole } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
+    fireEvent.click(getByRole("button", { name: "Fill the box" }));
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, fit: "cover" });
   });
 
   test("clicking 'Fit whole picture' patches back to contain", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { getByRole } = await mount({ ...DEFAULT_CONFIG, fit: "cover" }, (c) => { patched = c; });
-      fireEvent.click(getByRole("button", { name: "Fit whole picture" }));
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, fit: "contain" });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { getByRole } = await mount({ ...DEFAULT_CONFIG, fit: "cover" }, (c) => { patched = c; });
+    fireEvent.click(getByRole("button", { name: "Fit whole picture" }));
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, fit: "contain" });
   });
 });
 
 describe("VideoConfig — Show feed name", () => {
   test("defaults on, and toggling off patches showLabel: false only", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { getByRole } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
-      const sw = getByRole("switch");
-      assert.equal(sw.getAttribute("aria-checked"), "true");
-      fireEvent.click(sw);
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, showLabel: false });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { getByRole } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
+    const sw = getByRole("switch");
+    assert.equal(sw.getAttribute("aria-checked"), "true");
+    fireEvent.click(sw);
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, showLabel: false });
   });
 });
 
 describe("VideoConfig — When the feed is offline", () => {
   test("defaults to 'Say it is offline', and picking 'Show nothing' patches whenOffline only", async () => {
-    const f = stubVideoState();
-    try {
-      let patched: LayoutObjectConfig | null = null;
-      const { container } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
-      const offlineSelect = container.querySelectorAll("select")[1] as HTMLSelectElement;
-      assert.equal(offlineSelect.value, "message");
-      fireEvent.change(offlineSelect, { target: { value: "nothing" } });
-      assert.deepEqual(patched, { ...DEFAULT_CONFIG, whenOffline: "nothing" });
-    } finally {
-      f.restore();
-    }
+    let patched: LayoutObjectConfig | null = null;
+    const { container } = await mount(DEFAULT_CONFIG, (c) => { patched = c; });
+    const offlineSelect = container.querySelectorAll("select")[1] as HTMLSelectElement;
+    assert.equal(offlineSelect.value, "message");
+    fireEvent.change(offlineSelect, { target: { value: "nothing" } });
+    assert.deepEqual(patched, { ...DEFAULT_CONFIG, whenOffline: "nothing" });
   });
 });
 
 describe("VideoConfig — the callout", () => {
   test("always says the widget is muted, with no controls", async () => {
-    const f = stubVideoState();
-    try {
-      const { getByText } = await mount(DEFAULT_CONFIG, () => {});
-      assert.ok(getByText(/Always muted, with no controls/));
-    } finally {
-      f.restore();
-    }
+    const { getByText } = await mount(DEFAULT_CONFIG, () => {});
+    assert.ok(getByText(/Always muted, with no controls/));
   });
 });
 
@@ -296,24 +238,14 @@ describe("the full Inspector, for a Video object", () => {
   }
 
   test("renders the Video section", async () => {
-    const f = stubVideoState();
-    try {
-      const { queryByRole } = await mountInspector();
-      assert.equal(!!queryByRole("button", { name: "Fill the box" }), true, "the Video section is missing from the Inspector");
-    } finally {
-      f.restore();
-    }
+    const { queryByRole } = await mountInspector();
+    assert.equal(!!queryByRole("button", { name: "Fill the box" }), true, "the Video section is missing from the Inspector");
   });
 
   test("offers no text styling for a picture", async () => {
-    const f = stubVideoState();
-    try {
-      const { queryByText } = await mountInspector();
-      for (const label of ["Font size", "Weight", "Color"]) {
-        assert.equal(!!queryByText(label, { exact: true }), false, `a Video object offers "${label}"`);
-      }
-    } finally {
-      f.restore();
+    const { queryByText } = await mountInspector();
+    for (const label of ["Font size", "Weight", "Color"]) {
+      assert.equal(!!queryByText(label, { exact: true }), false, `a Video object offers "${label}"`);
     }
   });
 });

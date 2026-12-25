@@ -24,6 +24,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom, settle } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -34,8 +35,8 @@ class StubEventSource {
   close(): void {}
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () =>
-  ({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
+// The card asks for nothing: a request from it fails the test.
+fakeNetwork({});
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

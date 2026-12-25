@@ -20,15 +20,12 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({
-  ok: true,
-  status: 200,
-  json: async () => ({}),
-  text: async () => "{}",
-});
+fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
 class FakeEventSource {
   static readonly CLOSED = 2;
   readyState = 1;

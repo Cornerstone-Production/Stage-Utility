@@ -14,7 +14,8 @@ import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -41,20 +42,18 @@ const RENAMED = [
   { id: "svl2", name: "Video Team", slug: "video", order: 1, columnRoles: [] },
 ];
 
-function stubFetch() {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok(RENAMED);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/config")) return ok({ serviceTypeIds: ["st1"] });
-    if (url.includes("/api/servicecue/rundown")) {
-      return ok({ serviceTypeId: "st1", planId: "p1", planTitle: "Sunday", planSeriesTitle: null, planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true });
-    }
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
-}
+fakeNetwork({
+  "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+  "GET /api/servicecue/layouts": RENAMED,
+  "GET /api/servicecue/roles": [],
+  "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
+  "GET /api/servicecue/rundown?serviceTypeId": { serviceTypeId: "st1", planId: "p1", planTitle: "Sunday", planSeriesTitle: null, planDates: null, items: [], noteCategories: [], serviceTimes: [], timeZone: null, isActivePlan: false, isDefaultPlan: true },
+  "GET /api/pco/live": null,
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+  // The plan switcher's list and the live SPL recording, which the rundown page also reads: nothing upcoming, nothing recording.
+  "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+  "GET /api/spl/history/current": null,
+});
 
 /** A page load at `href`: a new router over the app's own ServiceCue pages. */
 async function loadPage(href: string) {
@@ -80,24 +79,14 @@ async function loadPage(href: string) {
 }
 
 test("the launcher opens a renamed layout at its stored address", async () => {
-  const f = stubFetch();
-  try {
-    await loadPage("/servicecue");
-    const link = await eventually(() => screen.getByRole("link", { name: "Open Weekend" }));
-    assert.equal(new URL(link.getAttribute("href") ?? "", "http://x").pathname, "/servicecue/weekend/audio");
-  } finally {
-    f.restore();
-  }
+  await loadPage("/servicecue");
+  const link = await eventually(() => screen.getByRole("link", { name: "Open Weekend" }));
+  assert.equal(new URL(link.getAttribute("href") ?? "", "http://x").pathname, "/servicecue/weekend/audio");
 });
 
 test("the rundown's layout switcher goes to a renamed layout's stored address", async () => {
-  const f = stubFetch();
-  try {
-    const router = await loadPage("/servicecue/weekend/audio");
-    const select = await eventually(() => screen.getByRole("combobox", { name: "Layout" }) as HTMLSelectElement);
-    await act(async () => { fireEvent.change(select, { target: { value: "svl2" } }); });
-    await eventually(() => assert.equal(router.state.location.pathname, "/servicecue/weekend/video"));
-  } finally {
-    f.restore();
-  }
+  const router = await loadPage("/servicecue/weekend/audio");
+  const select = await eventually(() => screen.getByRole("combobox", { name: "Layout" }) as HTMLSelectElement);
+  await act(async () => { fireEvent.change(select, { target: { value: "svl2" } }); });
+  await eventually(() => assert.equal(router.state.location.pathname, "/servicecue/weekend/video"));
 });

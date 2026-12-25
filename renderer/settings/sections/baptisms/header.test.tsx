@@ -26,11 +26,12 @@
 // backstop against the REAL recorders rather than a stub).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -65,77 +66,73 @@ function session(overrides: Partial<BaptismSession> = {}): BaptismSession {
   };
 }
 
-interface FetchCall {
-  url: string;
-  body: unknown;
-}
-
-/** `live` answers GET /api/history/live (a plain boolean, a function of the
- *  requested serviceKey, or a function returning `null` to leave that request
- *  hanging until `releaseLive` below fires it) — a plain boolean or per-key
+/** What the server answers in the running test. `live` answers GET /api/history/live (a plain
+ *  boolean, a function of the requested serviceKey, or a function returning `null` to leave that
+ *  request hanging until `releasePendingLive` below fires it) — a plain boolean or per-key
  *  function resolves IMMEDIATELY, which is what most tests want; `null` lets a
  *  test observe the "checking" state before choosing when the answer lands.
- *  `rebuildAnswer` answers POST /api/baptism/rebuild, or throws its value as a
- *  4xx/5xx body when `rebuildStatus` is set — including its own `code`, the
- *  same machine-readable field the real `error()` helper puts on the wire for
+ *  `liveRefused` answers it 503 instead. `rebuildAnswer` answers POST /api/baptism/rebuild,
+ *  or is the body of its 4xx/5xx answer when `rebuildStatus` is set — including its own
+ *  `code`, the same machine-readable field the real `error()` helper puts on the wire for
  *  ServiceIsLiveError ("live") and NoRawRowsError ("no-raw-rows"), which are
  *  BOTH 409s and must not be told apart by status alone. */
-function stubFetch(
-  opts: {
-    live?: boolean | ((serviceKey: string) => boolean | null);
-    rebuildAnswer?: unknown;
-    rebuildStatus?: number;
-  } = {},
-) {
-  const calls: FetchCall[] = [];
-  const pendingLive: (() => void)[] = [];
-  const fetchFn = (async (input: string, init?: RequestInit) => {
-    const url = String(input);
-    const ok = (json: unknown, status = 200) => ({
-      ok: status < 400,
-      status,
-      json: async () => json,
-      text: async () => JSON.stringify(json),
-    });
-    const body = init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined;
-    calls.push({ url, body });
-    if (url.includes("/api/history/live")) {
-      const key = new URL(url, "http://localhost").searchParams.get("serviceKey") ?? "";
-      const live = typeof opts.live === "function" ? opts.live(key) : (opts.live ?? false);
-      if (live === null) {
-        return new Promise<ReturnType<typeof ok>>((resolve) => {
-          pendingLive.push(() => resolve(ok({ live: false })));
-        });
-      }
-      return ok({ live });
-    }
-    if (url.includes("/api/baptism/rebuild")) {
-      if (opts.rebuildStatus && opts.rebuildStatus >= 400) {
-        const a = opts.rebuildAnswer as { error?: string; code?: string } | undefined;
-        const errBody: { error: string; code?: string } = { error: a?.error ?? "Rebuild refused" };
-        if (a?.code) errBody.code = a.code;
-        return ok(errBody, opts.rebuildStatus);
-      }
-      // restoredIds is a REQUIRED field on the real BaptismRebuildOutcome
-      // (history-edit.ts) — omitting it here used to go unnoticed because
-      // runBaptismRebuild called onRebuilt() before ever reading it; now that
-      // it decides whether to call onRebuilt() at all, an outcome missing it
-      // threw and read as "Rebuild failed" instead of the intended default.
-      return ok(opts.rebuildAnswer ?? { rows: 3, sessions: 1, updated: 1, added: 0, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, restoredIds: [] });
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
-  return { fetchFn, calls, releasePendingLive: () => { while (pendingLive.length) pendingLive.shift()!(); } };
+interface Answers {
+  live?: boolean | ((serviceKey: string) => boolean | null);
+  liveRefused?: boolean;
+  rebuildAnswer?: unknown;
+  rebuildStatus?: number;
 }
+
+let answers: Answers = {};
+const pendingLive: (() => void)[] = [];
+const releasePendingLive = () => {
+  while (pendingLive.length) pendingLive.shift()!();
+};
+
+const net = fakeNetwork({
+  "GET /api/history/live?serviceKey": (req) => {
+    if (answers.liveRefused) return reply(503, { error: "Service Unavailable" });
+    const key = req.query.get("serviceKey") ?? "";
+    const live = typeof answers.live === "function" ? answers.live(key) : (answers.live ?? false);
+    if (live === null) {
+      return new Promise((resolve) => {
+        pendingLive.push(() => resolve({ live: false }));
+      });
+    }
+    return { live };
+  },
+  "POST /api/baptism/rebuild": () => {
+    if (answers.rebuildStatus && answers.rebuildStatus >= 400) {
+      const a = answers.rebuildAnswer as { error?: string; code?: string } | undefined;
+      const errBody: { error: string; code?: string } = { error: a?.error ?? "Rebuild refused" };
+      if (a?.code) errBody.code = a.code;
+      return reply(answers.rebuildStatus, errBody);
+    }
+    // restoredIds is a REQUIRED field on the real BaptismRebuildOutcome
+    // (history-edit.ts) — omitting it here used to go unnoticed because
+    // runBaptismRebuild called onRebuilt() before ever reading it; now that
+    // it decides whether to call onRebuilt() at all, an outcome missing it
+    // threw and read as "Rebuild failed" instead of the intended default.
+    return answers.rebuildAnswer ?? { rows: 3, sessions: 1, updated: 1, added: 0, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [] };
+  },
+});
+
+beforeEach(() => {
+  answers = {};
+  pendingLive.length = 0;
+  net.requests.length = 0;
+});
+
+/** The rebuild POSTs and the live reads so far in this test. */
+const rebuildPosts = () => net.sent("POST /api/baptism/rebuild");
+const liveReads = () => net.sent("GET /api/history/live?serviceKey");
 
 async function mount(
   state: BaptismState,
   sessions: BaptismSession[] = [],
-  opts: Parameters<typeof stubFetch>[0] & { sessionsLoadFailed?: boolean } = {},
+  opts: Answers & { sessionsLoadFailed?: boolean } = {},
 ) {
-  const { fetchFn, calls, releasePendingLive } = stubFetch(opts);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = fetchFn;
+  answers = opts;
   let rebuiltCount = 0;
   const view = render(
     React.createElement(
@@ -157,12 +154,7 @@ async function mount(
   await settle(); // one more turn for the live-check's own fetch to resolve and re-render
   return {
     view,
-    calls,
-    releasePendingLive,
     rebuiltCount: () => rebuiltCount,
-    restore: () => {
-      globalThis.fetch = realFetch;
-    },
   };
 }
 
@@ -209,97 +201,73 @@ async function flush(): Promise<void> {
 }
 
 test("nothing recorded yet disables the action, with no server round trip needed to know that", async () => {
-  const { view, calls, restore } = await mount(IDLE, []);
-  try {
-    assert.equal(rebuildButton(view.container).disabled, true);
-    fireEvent.click(rebuildButton(view.container));
-    await settle();
-    assert.equal(calls.some((c) => c.url.includes("/api/baptism/rebuild")), false, "a disabled button must not reach the server");
-  } finally {
-    restore();
-  }
+  const { view } = await mount(IDLE, []);
+  assert.equal(rebuildButton(view.container).disabled, true);
+  fireEvent.click(rebuildButton(view.container));
+  await settle();
+  assert.equal(rebuildPosts().length > 0, false, "a disabled button must not reach the server");
 });
 
 test("targets the current session's serviceKey when the page is showing one", async () => {
   const state: BaptismState = { ...IDLE, phase: "idle", finishedAt: "2026-09-20T15:17:23.000Z", serviceKey: "svc-current" };
-  const { view, calls, restore } = await mount(state, [session({ serviceKey: "svc-old" })], { live: false });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    const rebuild = await eventually(() => {
-      const found = calls.find((c) => c.url.includes("/api/baptism/rebuild"));
-      assert.ok(found, "expected a POST to /api/baptism/rebuild");
-      return found;
-    });
-    assert.deepEqual(rebuild.body, { serviceKey: "svc-current" });
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [session({ serviceKey: "svc-old" })], { live: false });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  const rebuild = await eventually(() => {
+    const found = rebuildPosts()[0];
+    assert.ok(found, "expected a POST to /api/baptism/rebuild");
+    return found;
+  });
+  assert.deepEqual(rebuild.body, { serviceKey: "svc-current" });
 });
 
 test("falls back to the most recent past session's serviceKey when state.serviceKey is null", async () => {
-  const { view, calls, restore } = await mount(IDLE, [session({ serviceKey: "svc-past" })], { live: false });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    const rebuild = await eventually(() => {
-      const found = calls.find((c) => c.url.includes("/api/baptism/rebuild"));
-      assert.ok(found, "expected a POST to /api/baptism/rebuild");
-      return found;
-    });
-    assert.deepEqual(rebuild.body, { serviceKey: "svc-past" });
-  } finally {
-    restore();
-  }
+  const { view } = await mount(IDLE, [session({ serviceKey: "svc-past" })], { live: false });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  const rebuild = await eventually(() => {
+    const found = rebuildPosts()[0];
+    assert.ok(found, "expected a POST to /api/baptism/rebuild");
+    return found;
+  });
+  assert.deepEqual(rebuild.body, { serviceKey: "svc-past" });
 });
 
 test("disabled while the SERVER says the target is live", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-live" };
-  const { view, restore } = await mount(state, [], { live: true });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, true, "the server's own 'live' answer must disable the action rather than only error on click"));
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: true });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, true, "the server's own 'live' answer must disable the action rather than only error on click"));
 });
 
 test("a DIFFERENT service being live does not disable this one", async () => {
   const state: BaptismState = { ...IDLE, phase: "idle", finishedAt: "2026-09-20T15:17:23.000Z", serviceKey: "svc-finished" };
-  const { view, restore } = await mount(state, [], { live: (key) => key === "svc-someone-else-is-recording" });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: (key) => key === "svc-someone-else-is-recording" });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false));
 });
 
 test("cancelling the confirm reaches neither the server nor onRebuilt", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, calls, rebuiltCount, restore } = await mount(state, [], { live: false });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(findButton(document.body, "Cancel")!);
-    await settle();
-    assert.equal(calls.some((c) => c.url.includes("/api/baptism/rebuild")), false);
-    assert.equal(rebuiltCount(), 0);
-  } finally {
-    restore();
-  }
+  const { view, rebuiltCount } = await mount(state, [], { live: false });
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(findButton(document.body, "Cancel")!);
+  await settle();
+  assert.equal(rebuildPosts().length > 0, false);
+  assert.equal(rebuiltCount(), 0);
 });
 
 // A rebuild that restored something also brings the server's own
@@ -307,44 +275,36 @@ test("cancelling the confirm reaches neither the server nor onRebuilt", async ()
 // a push lost to an SSE reconnect must not leave Past sessions stale.
 test("confirming a rebuild that restored something calls onRebuilt from its own answer", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, rebuiltCount, restore } = await mount(state, [], {
+  const { view, rebuiltCount } = await mount(state, [], {
     live: false,
-    rebuildAnswer: { rows: 5, sessions: 2, updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, restoredIds: ["restored-1"] },
+    rebuildAnswer: { rows: 5, sessions: 2, updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: ["restored-1"] },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await eventually(() => assert.equal(rebuiltCount(), 1, "onRebuilt must fire so Past sessions/Trends reload, push or no push"));
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await eventually(() => assert.equal(rebuiltCount(), 1, "onRebuilt must fire so Past sessions/Trends reload, push or no push"));
 });
 
 test("confirming a NO-OP rebuild (nothing restored) calls onRebuilt directly — no push will ever follow it", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, rebuiltCount, restore } = await mount(state, [], {
+  const { view, rebuiltCount } = await mount(state, [], {
     live: false,
-    rebuildAnswer: { rows: 5, sessions: 2, updated: 0, added: 0, unchanged: 2, newer: 0, disagreeing: 0, invalid: 0, kept: 0, restoredIds: [] },
+    rebuildAnswer: { rows: 5, sessions: 2, updated: 0, added: 0, unchanged: 2, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: [] },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await eventually(() => assert.equal(rebuiltCount(), 1, "a no-op rebuild's onRebuilt is the ONLY reload it gets — history-edit.ts never broadcasts for it"));
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await eventually(() => assert.equal(rebuiltCount(), 1, "a no-op rebuild's onRebuilt is the ONLY reload it gets — history-edit.ts never broadcasts for it"));
 });
 
 test("describeBaptismRebuild names updated, added, newer, disagreeing and kept — never just a bare count", () => {
@@ -406,45 +366,33 @@ test("describeBaptismRebuild names a full store only when it turned any session 
 
 test("the target service has ENDED (server says not live) — the button is usable", async () => {
   const state: BaptismState = { ...IDLE, finishedAt: "2026-09-20T15:17:23.000Z", serviceKey: "svc-done" };
-  const { view, restore } = await mount(state, [], { live: false });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "disabled for a service the server says has ended"));
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: false });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "disabled for a service the server says has ended"));
 });
 
 test("target LIVE, then an unrelated push arrives — stays disabled (a push is a hint to re-ask, not an answer)", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-live" };
-  const { view, calls, restore } = await mount(state, [], { live: (key) => key === "svc-live" });
-  try {
-    assert.equal(rebuildButton(view.container).disabled, true, "precondition: live");
-    const before = calls.filter((c) => c.url.includes("/api/history/live")).length;
-    await act(async () => {
-      FakeEventSource.last?.push("service-timeline:history", { serviceKey: "svc-last-week", endedAt: "2026-09-13T16:30:00.000Z" });
-    });
-    await settle();
-    const after = calls.filter((c) => c.url.includes("/api/history/live")).length;
-    assert.ok(after > before, "a push must trigger a re-ask, not be read as the answer");
-    assert.equal(rebuildButton(view.container).disabled, true, "still live — an unrelated broadcast must not enable it");
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: (key) => key === "svc-live" });
+  assert.equal(rebuildButton(view.container).disabled, true, "precondition: live");
+  const before = liveReads().length;
+  await act(async () => {
+    FakeEventSource.last?.push("service-timeline:history", { serviceKey: "svc-last-week", endedAt: "2026-09-13T16:30:00.000Z" });
+  });
+  await settle();
+  const after = liveReads().length;
+  assert.ok(after > before, "a push must trigger a re-ask, not be read as the answer");
+  assert.equal(rebuildButton(view.container).disabled, true, "still live — an unrelated broadcast must not enable it");
 });
 
 test("target finished last week; a push about THAT service arrives — the re-ask confirms it is still not live", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-last-week", finishedAt: "2026-09-13T15:17:23.000Z" };
-  const { view, restore } = await mount(state, [], { live: false });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: not live"));
-    await act(async () => {
-      FakeEventSource.last?.push("service-timeline:history", { serviceKey: "svc-last-week", endedAt: "2026-09-13T16:30:00.000Z" });
-    });
-    await settle();
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "a push about a long-finished service must not disable it"));
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: false });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: not live"));
+  await act(async () => {
+    FakeEventSource.last?.push("service-timeline:history", { serviceKey: "svc-last-week", endedAt: "2026-09-13T16:30:00.000Z" });
+  });
+  await settle();
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "a push about a long-finished service must not disable it"));
 });
 
 // ── A target change drops the previous key's answer, rather than inherit it ─
@@ -452,42 +400,38 @@ test("target finished last week; a push about THAT service arrives — the re-as
 test("a target change reads as 'checking', never the previous key's own answer, until its own answer arrives", async () => {
   const opts = {
     // A reads as not-live immediately; B's own answer is held open (see
-    // stubFetch's own `null` contract) so the test can observe the gap.
+    // `live`'s own `null` contract) so the test can observe the gap.
     live: (key: string) => (key === "svc-b" ? null : false),
   };
-  const { view, restore } = await mount({ ...IDLE, serviceKey: "svc-a" }, [], opts);
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: A reads as not live"));
-    const beforeSwitch = await tooltipTextOf(rebuildButton(view.container));
-    assert.doesNotMatch(beforeSwitch, /[Cc]hecking/, "precondition: not already showing 'checking'");
+  const { view } = await mount({ ...IDLE, serviceKey: "svc-a" }, [], opts);
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: A reads as not live"));
+  const beforeSwitch = await tooltipTextOf(rebuildButton(view.container));
+  assert.doesNotMatch(beforeSwitch, /[Cc]hecking/, "precondition: not already showing 'checking'");
 
-    // Re-render with a DIFFERENT target while B's own answer is still held
-    // open — if the previous key's "not live" survived the switch, the
-    // button would read enabled here, which is exactly the race a click
-    // could turn into a 409.
-    const { rerender } = view;
-    const React2 = React;
-    rerender(
-      React2.createElement(
-        TooltipProvider,
-        null,
-        React2.createElement(BaptismHeader, {
-          state: { ...IDLE, serviceKey: "svc-b" },
-          sessions: [],
-          onRebuilt: () => {},
-        }),
-        React2.createElement(ConfirmHost),
-        React2.createElement(Toaster),
-      ),
-    );
-    await settle();
+  // Re-render with a DIFFERENT target while B's own answer is still held
+  // open — if the previous key's "not live" survived the switch, the
+  // button would read enabled here, which is exactly the race a click
+  // could turn into a 409.
+  const { rerender } = view;
+  const React2 = React;
+  rerender(
+    React2.createElement(
+      TooltipProvider,
+      null,
+      React2.createElement(BaptismHeader, {
+        state: { ...IDLE, serviceKey: "svc-b" },
+        sessions: [],
+        onRebuilt: () => {},
+      }),
+      React2.createElement(ConfirmHost),
+      React2.createElement(Toaster),
+    ),
+  );
+  await settle();
 
-    assert.equal(rebuildButton(view.container).disabled, true, "a target change must not read as enabled before its OWN answer arrives");
-    const shown = await tooltipTextOf(rebuildButton(view.container));
-    assert.match(shown, /[Cc]hecking/, `expected a 'checking' reason during the gap, got: ${shown}`);
-  } finally {
-    restore();
-  }
+  assert.equal(rebuildButton(view.container).disabled, true, "a target change must not read as enabled before its OWN answer arrives");
+  const shown = await tooltipTextOf(rebuildButton(view.container));
+  assert.match(shown, /[Cc]hecking/, `expected a 'checking' reason during the gap, got: ${shown}`);
 });
 
 // The BACKSTOP's own ask has no cancellation on the in-flight promise once
@@ -499,7 +443,7 @@ test("a target change reads as 'checking', never the previous key's own answer, 
 test("A's late backstop answer landing after the target has moved to B does not strand B at 'checking'", async () => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   let askedAOnce = false;
-  const { fetchFn, releasePendingLive } = stubFetch({
+  answers = {
     live: (key) => {
       if (key !== "svc-a") return false; // B always resolves not-live immediately
       if (!askedAOnce) {
@@ -508,9 +452,7 @@ test("A's late backstop answer landing after the target has moved to B does not 
       }
       return null; // A's backstop tick: held open until released below
     },
-  });
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = fetchFn;
+  };
   try {
     const view = render(
       React.createElement(TooltipProvider, null,
@@ -543,7 +485,6 @@ test("A's late backstop answer landing after the target has moved to B does not 
       "B's own correct answer must not be overwritten by A's late, stale backstop answer",
     );
   } finally {
-    globalThis.fetch = realFetch;
     mock.timers.reset();
   }
 });
@@ -551,36 +492,24 @@ test("A's late backstop answer landing after the target has moved to B does not 
 // ── A failed ask gets its own reason, and does not silently pass as "live" ──
 
 test("a failed live check disables the button with its OWN reason, not a silent 'still recording'", async () => {
-  const calls: string[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    calls.push(String(input));
-    if (String(input).includes("/api/history/live")) {
-      return { ok: false, status: 503, json: async () => ({ error: "Service Unavailable" }), text: async () => "{}" };
-    }
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }) as unknown as typeof fetch;
-  try {
-    const state: BaptismState = { ...IDLE, finishedAt: "2026-09-13T15:17:23.000Z", serviceKey: "svc-last-week" };
-    const view = render(
-      React.createElement(TooltipProvider, null,
-        React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
-        React.createElement(ConfirmHost)),
-    );
-    await settle();
-    await settle();
-    await settle();
-    assert.equal(rebuildButton(view.container).disabled, true, "an ask failure must not read as usable");
-    const shown = await tooltipTextOf(rebuildButton(view.container));
-    assert.match(shown, /[Cc]ould not check/, `expected the ask-failure's own reason, got: ${shown}`);
-    assert.notEqual(
-      shown,
-      "This service is still recording — rebuild once it ends",
-      "an ask failure must not read as though the server itself said 'live'",
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  answers = { liveRefused: true };
+  const state: BaptismState = { ...IDLE, finishedAt: "2026-09-13T15:17:23.000Z", serviceKey: "svc-last-week" };
+  const view = render(
+    React.createElement(TooltipProvider, null,
+      React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
+      React.createElement(ConfirmHost)),
+  );
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(rebuildButton(view.container).disabled, true, "an ask failure must not read as usable");
+  const shown = await tooltipTextOf(rebuildButton(view.container));
+  assert.match(shown, /[Cc]ould not check/, `expected the ask-failure's own reason, got: ${shown}`);
+  assert.notEqual(
+    shown,
+    "This service is still recording — rebuild once it ends",
+    "an ask failure must not read as though the server itself said 'live'",
+  );
 });
 
 // ── The slow backstop interval, for a "live" answer with no push behind it ──
@@ -588,9 +517,7 @@ test("a failed live check disables the button with its OWN reason, not a silent 
 test("re-asks on a slow interval while live, and stops once the answer is not live", async () => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   let live = true;
-  const { fetchFn, calls } = stubFetch({ live: () => live });
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = fetchFn;
+  answers = { live: () => live };
   try {
     const state: BaptismState = { ...IDLE, serviceKey: "svc-live" };
     render(
@@ -599,7 +526,7 @@ test("re-asks on a slow interval while live, and stops once the answer is not li
         React.createElement(ConfirmHost)),
     );
     await flush();
-    const asksAt = () => calls.filter((c) => c.url.includes("/api/history/live")).length;
+    const asksAt = () => liveReads().length;
     const afterMount = asksAt();
 
     await act(async () => { mock.timers.tick(30_000); });
@@ -618,7 +545,6 @@ test("re-asks on a slow interval while live, and stops once the answer is not li
     await flush();
     assert.equal(asksAt(), afterWentNotLive, "the interval must be cleared once the answer is 'not live', not keep polling forever");
   } finally {
-    globalThis.fetch = realFetch;
     mock.timers.reset();
   }
 });
@@ -632,17 +558,13 @@ test("the confirm names the target service's title and date", async () => {
     sessionStartedAt: "2026-09-20T15:00:00.000Z",
     serviceTitle: "Sunday Gathering",
   };
-  const { view, restore } = await mount(state, [], { live: false });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    const dialog = text(document.body);
-    assert.match(dialog, /Sunday Gathering/, `the confirm did not name the service: ${dialog}`);
-    assert.match(dialog, /Sep 20/, `the confirm named the service but not its date: ${dialog}`);
-    fireEvent.click(findButton(document.body, "Cancel")!);
-  } finally {
-    restore();
-  }
+  const { view } = await mount(state, [], { live: false });
+  await clickRebuild(view.container);
+  await settle();
+  const dialog = text(document.body);
+  assert.match(dialog, /Sunday Gathering/, `the confirm did not name the service: ${dialog}`);
+  assert.match(dialog, /Sep 20/, `the confirm named the service but not its date: ${dialog}`);
+  fireEvent.click(findButton(document.body, "Cancel")!);
 });
 
 test("baptismRebuildDisabledReason tells all six states apart, never one bleeding into another's text", () => {
@@ -669,28 +591,24 @@ test("baptismRebuildDisabledReason tells all six states apart, never one bleedin
 
 test("a successful rebuild toasts what changed", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false,
-    rebuildAnswer: { rows: 5, sessions: 2, updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, restoredIds: ["restored-1"] },
+    rebuildAnswer: { rows: 5, sessions: 2, updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: ["restored-1"] },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => {
-      const shown = lastToast();
-      assert.notEqual(shown, "NO TOAST", "expected a toast after a successful rebuild");
-      assert.match(shown, /1 updated, 1 added/, `the toast did not report what changed: ${shown}`);
-    });
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => {
+    const shown = lastToast();
+    assert.notEqual(shown, "NO TOAST", "expected a toast after a successful rebuild");
+    assert.match(shown, /1 updated, 1 added/, `the toast did not report what changed: ${shown}`);
+  });
 });
 
 // A 409 specifically gets its own message (see "a 409 the recheck did not
@@ -699,83 +617,71 @@ test("a successful rebuild toasts what changed", async () => {
 // silent no-op.
 test("a refused rebuild toasts the failure, not a silent no-op", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false,
     rebuildStatus: 500,
     rebuildAnswer: { error: "That recording could not be rebuilt, and nothing was changed. The log says why." },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => {
-      const shown = lastToast();
-      assert.notEqual(shown, "NO TOAST", "expected a toast after a refused rebuild");
-      assert.match(shown, /Rebuild failed/, `a refusal must not read as silent success: ${shown}`);
-    });
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => {
+    const shown = lastToast();
+    assert.notEqual(shown, "NO TOAST", "expected a toast after a refused rebuild");
+    assert.match(shown, /Rebuild failed/, `a refusal must not read as silent success: ${shown}`);
+  });
 });
 
 test("a confirm left open across the target starting to record again does not post — the pre-post recheck catches it", async () => {
   let raceToLive = false;
-  const { view, calls, restore } = await mount({ ...IDLE, serviceKey: "svc-a" }, [], { live: () => raceToLive });
-  try {
-    await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: not live when the confirm opens"));
-    await clickRebuild(view.container);
-    await settle();
-    // The operator reads the confirm; meanwhile the target starts recording.
-    raceToLive = true;
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    assert.equal(calls.some((c) => c.url.includes("/api/baptism/rebuild")), false, "the recheck must stop this from posting into a 409");
-    await eventually(() => {
-      const shown = lastToast();
-      assert.notEqual(shown, "NO TOAST", "expected a refusal toast");
-      assert.match(shown, /started recording again/, `expected the race-specific refusal, got: ${shown}`);
-    });
-  } finally {
-    restore();
-  }
+  const { view } = await mount({ ...IDLE, serviceKey: "svc-a" }, [], { live: () => raceToLive });
+  await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: not live when the confirm opens"));
+  await clickRebuild(view.container);
+  await settle();
+  // The operator reads the confirm; meanwhile the target starts recording.
+  raceToLive = true;
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  assert.equal(rebuildPosts().length > 0, false, "the recheck must stop this from posting into a 409");
+  await eventually(() => {
+    const shown = lastToast();
+    assert.notEqual(shown, "NO TOAST", "expected a refusal toast");
+    assert.match(shown, /started recording again/, `expected the race-specific refusal, got: ${shown}`);
+  });
 });
 
 test("a 409 the recheck did not catch still refuses cleanly and marks the target live", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-a" };
-  const { view, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false, // the recheck itself says not-live — the POST is what refuses
     rebuildStatus: 409,
     rebuildAnswer: { error: "That service is recording right now — it cannot be rebuilt until it ends.", code: "live" },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => {
-      const shown = lastToast();
-      assert.match(shown, /started recording again/, `expected the 409-specific refusal, not a generic one: ${shown}`);
-      assert.equal(rebuildButton(view.container).disabled, true, "a 409 the client did not predict must still mark the target live");
-    });
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => {
+    const shown = lastToast();
+    assert.match(shown, /started recording again/, `expected the 409-specific refusal, not a generic one: ${shown}`);
+    assert.equal(rebuildButton(view.container).disabled, true, "a 409 the client did not predict must still mark the target live");
+  });
 });
 
 // A session recorded before the raw layer existed has a timeline record but
@@ -788,7 +694,7 @@ test("a 409 the recheck did not catch still refuses cleanly and marks the target
 // on the next click.
 test("a no-raw-rows 409 shows the server's own sentence and leaves the button enabled — not 'started recording again'", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-pre-raw-layer" };
-  const { view, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false,
     rebuildStatus: 409,
     rebuildAnswer: {
@@ -796,30 +702,26 @@ test("a no-raw-rows 409 shows the server's own sentence and leaves the button en
       code: "no-raw-rows",
     },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => {
-      const shown = lastToast();
-      assert.notEqual(shown, "NO TOAST", "expected a toast naming the actual refusal");
-      assert.match(shown, /No raw rows exist/, `expected the server's own sentence, got: ${shown}`);
-      assert.doesNotMatch(shown, /started recording again/, "a no-raw-rows refusal is not a liveness problem");
-    });
-    assert.equal(
-      rebuildButton(view.container).disabled,
-      false,
-      "a no-raw-rows refusal must not flip the button to 'still recording'",
-    );
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => {
+    const shown = lastToast();
+    assert.notEqual(shown, "NO TOAST", "expected a toast naming the actual refusal");
+    assert.match(shown, /No raw rows exist/, `expected the server's own sentence, got: ${shown}`);
+    assert.doesNotMatch(shown, /started recording again/, "a no-raw-rows refusal is not a liveness problem");
+  });
+  assert.equal(
+    rebuildButton(view.container).disabled,
+    false,
+    "a no-raw-rows refusal must not flip the button to 'still recording'",
+  );
 });
 
 // An open record that no tick has come for is refused with 409 and its own code
@@ -829,28 +731,24 @@ test("a no-raw-rows 409 shows the server's own sentence and leaves the button en
 test("a recording-open 409 shows the server's sentence as a refusal: no 'Rebuild failed', no client log line, button left enabled", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-open-record" };
   const sentence = "This service is still being recorded and Planning Center is not answering. It can be edited once Planning Center is back.";
-  const { view, calls, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false,
     rebuildStatus: 409,
     rebuildAnswer: { error: sentence, code: "recording-open" },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a toast naming the refusal"));
-    assert.equal(lastToast(), sentence, "a refusal is shown as the server's own sentence");
-    assert.equal(rebuildButton(view.container).disabled, false, "an open-record refusal must not flip the button to 'still recording'");
-    assert.deepEqual(calls.filter((c) => c.url.includes("/api/log/client")), [], "a refusal was logged as a client failure");
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a toast naming the refusal"));
+  assert.equal(lastToast(), sentence, "a refusal is shown as the server's own sentence");
+  assert.equal(rebuildButton(view.container).disabled, false, "an open-record refusal must not flip the button to 'still recording'");
+  assert.deepEqual(net.logs, [], "a refusal was logged as a client failure");
 });
 
 // The refusal is the server's 409 and nothing else: the same code on a 400 is a
@@ -858,25 +756,21 @@ test("a recording-open 409 shows the server's sentence as a refusal: no 'Rebuild
 test("a recording-open code on a 400 is a failure: 'Rebuild failed', one client log line", async () => {
   const state: BaptismState = { ...IDLE, serviceKey: "svc-open-record-400" };
   const sentence = "This service is still being recorded and Planning Center is not answering.";
-  const { view, calls, restore } = await mount(state, [], {
+  const { view } = await mount(state, [], {
     live: false,
     rebuildStatus: 400,
     rebuildAnswer: { error: sentence, code: "recording-open" },
   });
-  try {
-    await clickRebuild(view.container);
-    await settle();
-    fireEvent.click(await eventually(() => {
-      const found = findButton(document.body, "Rebuild");
-      assert.ok(found, "the confirm dialog offered no Rebuild button");
-      return found;
-    }));
-    await settle();
-    await settle();
-    await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a failure toast"));
-    assert.equal(lastToast(), `Rebuild failed: ${sentence}`, "a recording-open code off a 409 was shown as a refusal");
-    assert.equal(calls.filter((c) => c.url.includes("/api/log/client")).length, 1, "the failure was not logged once");
-  } finally {
-    restore();
-  }
+  await clickRebuild(view.container);
+  await settle();
+  fireEvent.click(await eventually(() => {
+    const found = findButton(document.body, "Rebuild");
+    assert.ok(found, "the confirm dialog offered no Rebuild button");
+    return found;
+  }));
+  await settle();
+  await settle();
+  await eventually(() => assert.notEqual(lastToast(), "NO TOAST", "expected a failure toast"));
+  assert.equal(lastToast(), `Rebuild failed: ${sentence}`, "a recording-open code off a 409 was shown as a refusal");
+  assert.equal(net.logs.length, 1, "the failure was not logged once");
 });

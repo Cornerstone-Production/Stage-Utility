@@ -23,6 +23,8 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, unmountAndTeardown } from "../../test-dom.js";
 import { routerWithBaptismDestination } from "../../test-fixtures/router.js";
+import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = class {
@@ -132,29 +134,54 @@ const SPL = {
   ],
 } as unknown as ServiceSplHistory;
 
-/** The real api.ts, routed by URL — the same approach history-arriving does. */
-function installFetch(opts: { extra?: ServiceTimeline[]; baptisms?: BaptismSession[] } = {}): void {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const url = String(input);
-    const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-    if (url === "/api/service-timeline") return ok([NINE, ELEVEN, ...(opts.extra ?? [])]);
-    if (url === "/api/attendance/history?summary=1") return ok(ATT);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok(opts.baptisms ?? []);
-    if (url.startsWith("/api/baptism/lane")) return ok({ spans: [] });
+/** What the server answers in the running test, and which of its reads fail. */
+let served: { extra?: ServiceTimeline[]; baptisms?: BaptismSession[] } = {};
+let failing: (url: string) => boolean = () => false;
+
+/** Each route answers as `route` says, except where the test has made its read fail. */
+const unlessFailing = (routes: Record<string, (req: FakeRequest) => unknown>): Record<string, Route> =>
+  Object.fromEntries(
+    Object.entries(routes).map(([key, route]) => [
+      key,
+      (req: FakeRequest) => {
+        if (failing(req.url)) throw new Error("socket hang up");
+        return route(req);
+      },
+    ]),
+  );
+
+const net = fakeNetwork(
+  unlessFailing({
+    "GET /api/service-timeline": () => [NINE, ELEVEN, ...(served.extra ?? [])],
+    "GET /api/attendance/history?summary": () => ATT,
+    "GET /api/spl/summary": () => [],
+    "GET /api/baptism/sessions": () => served.baptisms ?? [],
+    "GET /api/baptism/lane?serviceKey": () => ({ spans: [] }),
     // Opening a row's detail page reads its own record back by key — the
     // same [NINE, ELEVEN] the list itself was built from, so the detail
     // page's own Baptisms card can be checked against the SAME
     // fixture the list row's count came from.
-    if (url === `/api/service-timeline/${encodeURIComponent(NINE.serviceKey)}`) return ok(NINE);
-    if (url === `/api/service-timeline/${encodeURIComponent(ELEVEN.serviceKey)}`) return ok(ELEVEN);
-    if (url.startsWith("/api/service-timeline/")) return ok(null);
+    "GET /api/service-timeline/:key": (req) => [NINE, ELEVEN].find((t) => req.url === `/api/service-timeline/${encodeURIComponent(t.serviceKey)}`) ?? null,
     // The 11 o'clock recorded sound; the 9 did not. One row must print a real
     // dB figure and the other the reason there is none.
-    if (url === `/api/spl/history/${encodeURIComponent(ELEVEN.serviceKey)}`) return ok(SPL);
-    if (url.startsWith("/api/spl/history/")) return ok(null);
-    return ok(null);
-  };
+    "GET /api/spl/history/:key": (req) => (req.url === `/api/spl/history/${encodeURIComponent(ELEVEN.serviceKey)}` ? SPL : null),
+    // A service page also reads its attendance record, none, and the sound series behind its
+    // level, which the server answers 404 for a service with no raw rows.
+    "GET /api/attendance/history/:key": () => null,
+    "GET /api/spl/history/:key/series?metric&bucketSec": () => reply(404, { error: "no raw SPL rows for this service" }),
+    // What the page reads besides the lists: the stage state, the Trends settings and the
+    // operator's milestones.
+    "GET /api/state": () => DEFAULT_STAGE_STATE,
+    "GET /api/history/trends-prefs": () => ({ rev: 0, soundMetric: null }),
+    "GET /api/history/milestones": () => [],
+  }),
+);
+
+/** Serve the fixtures, with every read answering. */
+function installFetch(opts: { extra?: ServiceTimeline[]; baptisms?: BaptismSession[] } = {}): void {
+  served = opts;
+  failing = () => false;
+  net.requests.length = 0;
 }
 
 const { render, cleanup, act } = await import("@testing-library/react");
@@ -170,7 +197,11 @@ const { RouterContextProvider } = await import("@tanstack/react-router");
 // same mechanism past-sessions.test.tsx and history-service-page.test.tsx use
 // for their own cross-links.
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // The attendance list is read as a summary; the route names its parameter and not its value.
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
+});
 // Unmount, let React finish, THEN take the DOM away: the unmount's own effects
 // flush after a bare teardown, onto a window that is gone, and fail the file.
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -504,11 +535,7 @@ describe("the level figure on a row", () => {
     console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
     try {
       installFetch();
-      const real = (globalThis as unknown as { fetch: (i: unknown) => Promise<unknown> }).fetch;
-      (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-        if (String(input).startsWith("/api/spl/history/")) throw new Error("socket hang up");
-        return real(input);
-      };
+      failing = (url) => url.startsWith("/api/spl/history/");
       const view = await renderList();
       const row = view.container.querySelector(`[data-history-row="${ELEVEN.serviceKey}"]`)!;
       assert.equal(
@@ -529,20 +556,17 @@ describe("the level figure on a row", () => {
 });
 
 describe("a history load that failed, rather than came back empty", () => {
-  /** Renders with `failing` URLs throwing, and collects the log lines. */
-  async function withFailures(failing: (url: string) => boolean) {
+  /** Renders with the URLs `failsRead` names throwing, and collects the log lines. */
+  async function withFailures(failsRead: (url: string) => boolean) {
     const warned: string[] = [];
     const realWarn = console.warn;
     console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
     installFetch();
-    const real = (globalThis as unknown as { fetch: (i: unknown) => Promise<unknown> }).fetch;
     const thrown = new Set<string>();
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-      if (failing(String(input))) {
-        thrown.add(String(input));
-        throw new Error("socket hang up");
-      }
-      return real(input);
+    failing = (url) => {
+      if (!failsRead(url)) return false;
+      thrown.add(url);
+      return true;
     };
     try {
       const view = await renderList(false, undefined, { rows: false });

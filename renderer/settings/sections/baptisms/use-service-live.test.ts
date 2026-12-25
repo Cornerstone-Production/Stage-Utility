@@ -18,6 +18,7 @@ import { after, afterEach, mock, test } from "node:test";
 
 import { installDom } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -44,20 +45,11 @@ const KEY = "st1:plan1:service-live-guard";
 
 test("a replayed service-timeline:history frame does not ask history:live a second time", async (t) => {
   mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  let liveCalls = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/api/history/live")) {
-      liveCalls += 1;
-      return new Response(JSON.stringify({ live: false }), { status: 200 });
-    }
-    return new Response(JSON.stringify({}), { status: 200 });
-  }) as typeof fetch;
+  const net = fakeNetwork({ "GET /api/history/live?serviceKey": { live: false } }, t);
+  const liveCalls = () => net.sent("GET /api/history/live?serviceKey").length;
   const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
   __resetReplayCacheForTests();
   t.after(() => {
-    globalThis.fetch = realFetch;
     mock.timers.reset();
     __resetReplayCacheForTests();
   });
@@ -66,23 +58,23 @@ test("a replayed service-timeline:history frame does not ask history:live a seco
   // populates service-timeline:history's hydrate cache.
   const a = renderHook(() => useServiceLive(KEY));
   await flush();
-  assert.equal(liveCalls, 1, "sanity: A's own mount asked history:live once");
+  assert.equal(liveCalls(), 1, "sanity: A's own mount asked history:live once");
   const es = FakeEventSource.last!;
   await act(async () => es.push("service-timeline:history", { serviceKey: KEY }));
   await flush();
-  assert.equal(liveCalls, 2, "sanity: A's own live push re-asked history:live");
+  assert.equal(liveCalls(), 2, "sanity: A's own live push re-asked history:live");
   a.unmount();
 
   // Second instance, same key: its OWN mount ask, PLUS the replayed
   // connect-time cache it is handed right alongside that mount (queueMicrotask)
   // — this must NOT be treated as a second live push.
-  const before = liveCalls;
+  const before = liveCalls();
   renderHook(() => useServiceLive(KEY));
   await flush();
   assert.equal(
-    liveCalls,
+    liveCalls(),
     before + 1,
-    `a replayed service-timeline:history frame asked history:live again (calls went ${before} -> ${liveCalls}, expected ${before + 1})`,
+    `a replayed service-timeline:history frame asked history:live again (calls went ${before} -> ${liveCalls()}, expected ${before + 1})`,
   );
 });
 
@@ -90,19 +82,18 @@ test("two asks for the same key resolving out of order: the LATEST ask's answer 
   // The answer gates the destructive Rebuild button, so an older ask that
   // resolves last must not overwrite a newer one.
   const pending: Array<(live: boolean) => void> = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (String(input).includes("/api/history/live")) {
-      return new Promise<Response>((resolve) => {
-        pending.push((live) => resolve(new Response(JSON.stringify({ live }), { status: 200 })));
-      });
-    }
-    return new Response(JSON.stringify({}), { status: 200 });
-  }) as typeof fetch;
+  fakeNetwork(
+    {
+      "GET /api/history/live?serviceKey": () =>
+        new Promise((resolve) => {
+          pending.push((live) => resolve({ live }));
+        }),
+    },
+    t,
+  );
   const { __resetReplayCacheForTests } = await import("../../../lib/api.js");
   __resetReplayCacheForTests();
   t.after(() => {
-    globalThis.fetch = realFetch;
     __resetReplayCacheForTests();
   });
 
