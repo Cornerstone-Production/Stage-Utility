@@ -26,6 +26,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -54,29 +56,24 @@ const REGISTRY = {
 };
 
 let RULES: Rule[] = [];
-/** Every request the stub was handed, so a PATCH body can be read back. */
-let requests: { url: string; method: string; body: string | null }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  requests.push({
-    url,
-    method: init?.method ?? "GET",
-    body: typeof init?.body === "string" ? init.body : null,
-  });
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES, settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  // An ARRAY: this endpoint answers a bare list, and an object here crashes the
-  // section's option memo rather than failing an assertion.
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const servedRules = () => ({ rules: RULES, settings: { simulate: true, disarmed: false } });
+
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": servedRules,
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/rule-1": servedRules,
+});
 
 const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -121,7 +118,7 @@ const chips = (): string =>
   document.querySelector("[data-cue-former-list]")?.getAttribute("data-cue-former-list") ?? "";
 
 beforeEach(() => {
-  requests = [];
+  net.requests.length = 0;
   RULES = [renamed()];
 });
 afterEach(async () => {
@@ -182,14 +179,14 @@ describe("the rule editor", () => {
     await settle();
     assert.equal(chips(), "beamers_on", "the draft did not change");
 
-    requests = [];
+    net.requests.length = 0;
     fireEvent.click(screen.getByText("Save"));
     await settle();
 
-    const patch = requests.find((r) => r.method === "PATCH");
-    assert.ok(patch, `no PATCH was sent; got ${requests.map((r) => `${r.method} ${r.url}`).join(", ")}`);
+    const patch = net.sent("PATCH /api/automation/rules/rule-1")[0];
+    assert.ok(patch, `no PATCH was sent; got ${net.requests.map((r) => `${r.method} ${r.url}`).join(", ")}`);
     assert.ok(patch.url.endsWith("/api/automation/rules/rule-1"), patch.url);
-    const sent = JSON.parse(patch.body ?? "{}") as {
+    const sent = patch.body as {
       trigger: { params: { aliases: string; name: string } };
     };
     assert.equal(sent.trigger.params.aliases, "beamers_on");
@@ -204,9 +201,9 @@ describe("the rule editor", () => {
     fireEvent.click(screen.getByText("Save"));
     await settle();
 
-    const patch = requests.find((r) => r.method === "PATCH");
+    const patch = net.sent("PATCH /api/automation/rules/rule-1")[0];
     assert.ok(patch, "no PATCH was sent");
-    const sent = JSON.parse(patch.body ?? "{}") as { trigger: { params: { aliases: string } } };
+    const sent = patch.body as { trigger: { params: { aliases: string } } };
     assert.equal(sent.trigger.params.aliases, "");
   });
 
