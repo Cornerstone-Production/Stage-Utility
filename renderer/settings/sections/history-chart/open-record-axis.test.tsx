@@ -145,21 +145,31 @@ describe("a chart that really is live across 109 days", () => {
   });
 });
 
+/** The recorder's read of its current record, answered when the test says. The hook keeps
+ *  the channel's word over the read's, so a read that lands after the push is the case
+ *  that fails when the channel is ignored; answered at once, it would carry the test alone. */
+function heldRead() {
+  let answer: (body: unknown) => void = () => {};
+  const promise = new Promise<unknown>((resolve) => (answer = resolve));
+  return { promise, answer };
+}
+
 describe("a record left open that no recorder is writing", () => {
   test("ends its axis at its last sample when the recorder is writing another record", async (context) => {
-    fakeNetwork({
-      "GET /api/attendance/history/current": () => {
-        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
-      },
-    }, context);
+    // The recorder's own read and its channel say the same: another record is open.
+    const other = { ...staleRecord("gathering:plan-10:time-1"), startedAt: new Date().toISOString() };
+    const read = heldRead();
+    fakeNetwork({ "GET /api/attendance/history/current": () => read.promise }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
-    await recorderSays({ ...staleRecord("gathering:plan-10:time-1"), startedAt: new Date().toISOString() });
+    await recorderSays(other);
     const t = ticks();
     assert.ok(t.length > 0, "no axis");
     assert.ok(Math.max(...t) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...t)).toISOString()}, after the last sample`);
     assert.equal(liveEdge(), 0, "drawn as live");
+    read.answer(other);
+    await settle();
   });
 
   // The case of every weekday: the recorder holds the record it last closed, and
@@ -178,25 +188,21 @@ describe("a record left open that no recorder is writing", () => {
   });
 
   test("ends its axis at its last sample when the recorder is writing nothing", async (context) => {
-    fakeNetwork({
-      "GET /api/attendance/history/current": () => {
-        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
-      },
-    }, context);
+    const read = heldRead();
+    fakeNetwork({ "GET /api/attendance/history/current": () => read.promise }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
     await recorderSays(null);
     assert.ok(Math.max(...ticks()) <= LAST_SAMPLE);
     assert.equal(liveEdge(), 0);
+    read.answer(null);
+    await settle();
   });
 
   test("still runs to now while the recorder names it as the record it is writing", async (context) => {
-    fakeNetwork({
-      "GET /api/attendance/history/current": () => {
-        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
-      },
-    }, context);
+    const read = heldRead();
+    fakeNetwork({ "GET /api/attendance/history/current": () => read.promise }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
@@ -205,6 +211,8 @@ describe("a record left open that no recorder is writing", () => {
     assert.ok(t.length <= MAX_TIME_TICKS, `${t.length} ticks`);
     assert.ok(Math.max(...t) > Date.now() - 7 * DAY, "a live record's axis stopped short of now");
     assert.equal(liveEdge(), 1);
+    read.answer(staleRecord());
+    await settle();
   });
 });
 
