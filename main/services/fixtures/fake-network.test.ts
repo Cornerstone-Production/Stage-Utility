@@ -163,6 +163,27 @@ describe("matching", () => {
     assert.equal(net.sent("GET /api/spl?metric&bucketSec").length, 1);
   });
 
+  it("refuses a request fetch would send wrongly: no leading slash, patch in lower case, an object for a body", () => {
+    const { failed, output } = runFile(`
+      const routes = { "GET /api/x": {}, "PATCH /api/x": {}, "DELETE /api/x": {} };
+      const send = (url, init) => fetch(url, init).catch(() => {});
+      test("no slash", (t) => { fakeNetwork(routes, t); return send("api/x"); });
+      test("patch", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "patch", body: "{}" }); });
+      test("an object", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: { a: 1 } }); });
+      test("a list", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: [1] }); });
+      test("delete, which fetch puts in capitals", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "delete" }); });
+      test("a form", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: new URLSearchParams("a=1") }); });`);
+    assert.ok(failed);
+    assert.deepEqual([...output.matchAll(/^(not ok|ok) \d+ - (.*)$/gm)].map((m) => `${m[1]}: ${m[2]}`), [
+      "not ok: no slash",
+      "not ok: patch",
+      "not ok: an object",
+      "not ok: a list",
+      "ok: delete, which fetch puts in capitals",
+      "ok: a form",
+    ]);
+  });
+
   it("refuses a request with a parameter missing, or one too many, and names the routes there are", () => {
     const { failed, output } = runFile(`
       test("missing", (t) => { fakeNetwork({ "GET /api/lane?serviceKey": {} }, t); return appRead("/api/lane"); });

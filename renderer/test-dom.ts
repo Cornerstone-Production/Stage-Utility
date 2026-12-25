@@ -18,6 +18,8 @@ import { format } from "node:util";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 
+import type { WatchingMethod } from "../main/services/fixtures/console-record.js";
+
 // The router's CLIENT build, the one Vite bundles for the browser.
 // `@tanstack/router-core/isServer` picks its build by export condition, and
 // plain Node matches "node" and gets the server build, where `isServer` is a
@@ -221,13 +223,19 @@ export function installDom(
   // With the flag on, React reports an update that escaped act() with console.error
   // and nothing else, which scrolls past in a 16,000-test log. Record them, and fail
   // the file when its DOM comes down, so a new one is red instead of quiet.
-  const realConsoleError = console.error;
+  // `hears` keeps that true in a test that records the console (recordConsole).
+  const realConsoleError: WatchingMethod = console.error;
   const actWarnings: string[] = [];
-  console.error = (...args: unknown[]) => {
+  const keepActWarning = (...args: unknown[]): void => {
     const message = format(...args);
     if (ACT_WARNING.test(message)) actWarnings.push(message);
+  };
+  const watching: WatchingMethod = (...args) => {
+    keepActWarning(...args);
     realConsoleError.apply(console, args);
   };
+  watching.hears = keepActWarning;
+  console.error = watching;
 
   return () => {
     console.error = realConsoleError;

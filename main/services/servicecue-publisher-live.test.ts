@@ -11,9 +11,10 @@ import { describe, it } from "node:test";
 import { broadcast } from "./broadcaster.js";
 import { FRAME_CHANNELS, FRAME_DOCS } from "../types/servicecue-publish.js";
 import type { PcoLiveDTO } from "../types/live.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureState, HIDDEN, LIVE, SPL } from "./fixtures/publish-source.js";
-import { framesOf, harness, installPublisherHooks, logs, publishAll, sleep } from "./fixtures/publisher-harness.js";
+import { framesOf, harness, installPublisherHooks, publishAll, sleep } from "./fixtures/publisher-harness.js";
 import { PUBLIC_LIVE_FIELDS } from "./servicecue-publish-docs.js";
 
 installPublisherHooks();
@@ -318,7 +319,7 @@ describe("a frame is the document", () => {
   });
 
   it("says once that the page refused a frame, does not repeat it, and says so again when a later one is refused after one was taken", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.page.respond = (req) => (req.path.endsWith("/frame") ? { status: 400 } : h.page.worker(req));
     await publishAll(h);
@@ -326,7 +327,7 @@ describe("a frame is the document", () => {
     await h.pub.runCycle();
     assert.equal(h.pub.status().state, "publishing", "a refused frame was read as a failing page");
     assert.equal(framesOf(h, "stage:state-changed").length, 1, "the state's frame was sent again with the same text");
-    assert.equal(lines.filter((l) => /refused a stage:state-changed frame — .*refused it \(400\)/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /refused a stage:state-changed frame — .*refused it \(400\)/.test(l)).length, 1, JSON.stringify(said.text()));
     assert.ok(h.page.putKeys().includes("servicecue-config"), "the documents were held back by a frame");
 
     const live = (i: number) => {
@@ -335,11 +336,11 @@ describe("a frame is the document", () => {
       return h.pub.flush();
     };
     for (let i = 0; i < 3; i++) await live(i);
-    assert.equal(lines.filter((l) => /refused a pco:live frame/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /refused a pco:live frame/.test(l)).length, 1, JSON.stringify(said.text()));
     h.page.respond = (req) => h.page.worker(req);
     await live(10);
     h.page.respond = (req) => (req.path.endsWith("/frame") ? { status: 400 } : h.page.worker(req));
     await live(11);
-    assert.equal(lines.filter((l) => /refused a pco:live frame/.test(l)).length, 2, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /refused a pco:live frame/.test(l)).length, 2, JSON.stringify(said.text()));
   });
 });

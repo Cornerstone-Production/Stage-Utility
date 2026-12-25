@@ -21,6 +21,9 @@
 // the test it was sent in fails when it ends; one sent when no test is running fails
 // the next test, or the file. A test about a route that is missing or down declares it,
 // as a route that throws. (So a bug in a route's own function reads as a dead network.)
+// So does one that fetch would send wrongly: a path with no leading "/", which goes to
+// a different address from each page, a method like "patch", which fetch leaves in lower
+// case and a server refuses, or an object for a body, which goes out as "[object Object]".
 //
 // SO DOES ONE WITH A PARAMETER MISSING, OR ONE TOO MANY. A route names the parameters its
 // request carries, and not their values: the server often answers 400 without one, or sends
@@ -187,14 +190,17 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
   const receive = (input: unknown, init?: RequestInit): { req: FakeRequest; answer: Route } => {
     if (typeof input !== "string" && !(input instanceof URL)) return refuse(`${input instanceof Request ? `Request for ${input.url}` : typeof input}: the app hands fetch a string or a URL`);
     const url = String(input);
-    const method = (init?.method ?? "GET").toUpperCase();
+    let method = init?.method ?? "GET";
+    if (!/^(\/|https?:\/\/)/.test(url)) return refuse(`${method} ${url}, which has no leading "/"`);
     let parsed: URL, headers: Headers;
     try {
+      method = new Request("http://stub.invalid", { method }).method; // in capitals only where fetch puts it so
       parsed = new URL(url, "http://stub.invalid");
       headers = new Headers(init?.headers);
     } catch (e) {
       return refuse(`${method} ${url}, which fetch cannot send: ${(e as Error).message}`);
     }
+    if (/^\[object (Object|Array)\]$/.test(Object.prototype.toString.call(init?.body))) return refuse(`${method} ${url}, whose body is an object and not JSON`);
     const target = `${method} ${parsed.origin === "http://stub.invalid" ? "" : parsed.origin}${parsed.pathname}`;
     const open = over ? table.filter((r) => r.key in PLUMBING) : table;
     const names = named(parsed.searchParams.keys());

@@ -15,9 +15,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { rundownKey } from "../types/servicecue-publish.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { applyThenLose, assertTook, waitFor, type Answer, type Lost } from "./fixtures/publish-receiver.js";
 import { fixtureState, LAYOUTS, LIVE } from "./fixtures/publish-source.js";
-import { harness, installPublisherHooks, logs, publishAll, sleep, type Harness } from "./fixtures/publisher-harness.js";
+import { harness, installPublisherHooks, publishAll, sleep, type Harness } from "./fixtures/publisher-harness.js";
 
 installPublisherHooks();
 
@@ -54,7 +55,7 @@ const OTHER_LOGO = "fedcba9876543210.webp";
 for (const loss of LOSSES) {
   describe(`a request the page applied when ${loss.name}`, () => {
     it("a document changed back to what it was before is sent again, and nothing else is", async (t) => {
-      const lines = logs(t);
+      const said = recordConsole(t);
       const h = await harness(loss.timings);
       await publishAll(h);
       const layouts = () => doc(h, "servicecue-layouts") as unknown[];
@@ -71,11 +72,11 @@ for (const loss of LOSSES) {
       assert.deepEqual(layouts(), before);
       // Only the request with no answer was forgotten: what the page answered is not sent again.
       for (const key of ["servicecue-config", "servicecue-roles"]) assert.equal(h.page.puts().filter((p) => p.key === key).length, 1, `${key} was sent again`);
-      assert.equal(lines.filter((l) => /^\[publish\] no answer to the document servicecue-layouts, which the page may have taken all the same; it is sent again/.test(l)).length, 1, JSON.stringify(lines));
+      assert.equal(said.text().filter((l) => /^\[publish\] no answer to the document servicecue-layouts, which the page may have taken all the same; it is sent again/.test(l)).length, 1, JSON.stringify(said.text()));
     });
 
     it("a rundown read on its own schedule is read and sent again at once, not when it is next due", async (t) => {
-      logs(t);
+      recordConsole(t);
       const h = await harness({ ...loss.timings, slowEveryMs: 20 });
       await publishAll(h);
       const key = rundownKey("100", "1002")!;
@@ -97,7 +98,7 @@ for (const loss of LOSSES) {
     });
 
     it("a live frame changed back is sent again, so the page does not go on showing a service that has ended", async (t) => {
-      logs(t);
+      recordConsole(t);
       const h = await harness(loss.timings);
       h.source.data.live = null;
       await publishAll(h);
@@ -116,7 +117,7 @@ for (const loss of LOSSES) {
     });
 
     it("a list of what to keep is sent again, and what it removed is sent again when it is wanted back", async (t) => {
-      logs(t);
+      recordConsole(t);
       const h = await harness(loss.timings);
       await publishAll(h);
       const key = rundownKey("200")!;
@@ -133,7 +134,7 @@ for (const loss of LOSSES) {
     });
 
     it("a document that is no longer wanted is taken off the page, though its answer was lost before any list named it", async (t) => {
-      logs(t);
+      recordConsole(t);
       const h = await harness(loss.timings);
       h.source.data.landing = ["100"];
       await publishAll(h);
@@ -152,7 +153,7 @@ for (const loss of LOSSES) {
     });
 
     it("an image that is no longer wanted is taken off the page, though its answer was lost", async (t) => {
-      logs(t);
+      recordConsole(t);
       const h = await harness(loss.timings);
       h.source.data.images.set(LOGO, { data: new Uint8Array([1]), mime: "image/png" });
       h.source.data.images.set(OTHER_LOGO, { data: new Uint8Array([2]), mime: "image/webp" });
@@ -176,21 +177,21 @@ for (const loss of LOSSES) {
 describe("a request that keeps losing its answer", () => {
   it("is said once, not once per retry, though something else gets through between the retries", async (t) => {
     // As in production: the heartbeat that ends each wait goes through, and the wait is longer than an outage takes to settle.
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness({ outageSettleMs: 30, backoffMinMs: 60, backoffMaxMs: 60 });
     await publishAll(h);
     applyThenLose(h.page, "drop", (req) => req.path === docPath("servicecue-layouts"));
     h.source.data.layouts = [...LAYOUTS, { id: "svl9", name: "Lights", order: 2, columnRoles: [] }];
     await h.pub.runCycle();
     await waitFor(() => h.page.puts().filter((p) => p.key === "servicecue-layouts").length >= 5, "four retries of the document", 5000);
-    assert.equal(lines.filter((l) => /^\[publish\] no answer to the document servicecue-layouts/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /^\[publish\] no answer to the document servicecue-layouts/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 });
 
 describe("a document the page took in a pass that stopped before its list of what to keep", () => {
   it("is taken off the page once it is no longer wanted", async (t) => {
     // Not a lost answer: the page answered, and a later request in the same pass failed, so no list named it.
-    logs(t);
+    recordConsole(t);
     const h = await harness();
     h.source.data.landing = ["100"];
     await publishAll(h);
@@ -209,7 +210,7 @@ describe("a document the page took in a pass that stopped before its list of wha
 
 describe("a request the page answered", () => {
   it("is not taken as one that may have landed: a refused document is not sent again until it changes", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness();
     await publishAll(h);
     h.page.respond = (req) => (req.path === docPath("servicecue-layouts") ? { status: 413 } : h.page.worker(req));
@@ -222,7 +223,7 @@ describe("a request the page answered", () => {
   });
 
   it("is not taken as one that may have landed when the page is limiting requests (429)", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     await publishAll(h);
     const tries = () => h.page.requests.filter((r) => r.path === docPath("servicecue-layouts")).length;
@@ -235,6 +236,6 @@ describe("a request the page answered", () => {
     await waitFor(() => h.pub.status().state === "publishing", "the wait after the 429 to end", 3000);
     // What the page holds is what it held before the 429, and the layouts are that again: nothing to send.
     assert.equal(tries(), after, "a 429 was taken as a request the page may have stored");
-    assert.ok(!lines.some((l) => /no answer to/.test(l)), JSON.stringify(lines));
+    assert.ok(!said.text().some((l) => /no answer to/.test(l)), JSON.stringify(said.text()));
   });
 });
