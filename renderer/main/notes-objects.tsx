@@ -185,6 +185,7 @@ export function ChecklistObject({
   const { rows, fromPlan } = checklistRows(own, plan.rows);
 
   function toggle(id: string) {
+    if (!editable) return;
     if (fromPlan) { void plan.toggle(id, !rows.find((r) => r.id === id)?.done); return; }
     save({ ...content, items: own.map((i) => (i.id === id ? { ...i, done: !i.done } : i)) });
   }

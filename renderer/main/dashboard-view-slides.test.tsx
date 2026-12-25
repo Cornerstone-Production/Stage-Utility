@@ -35,7 +35,7 @@ function stub(pro: Record<string, unknown>) {
 
 async function mount(pro: Record<string, unknown>) {
   globalThis.fetch = stub(pro);
-  return render(React.createElement(DashboardView));
+  return render(React.createElement(DashboardView, { interactive: true }));
 }
 const bars = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("span.bg-fg")];
 

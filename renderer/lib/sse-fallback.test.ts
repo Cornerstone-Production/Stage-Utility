@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installDom } from "../test-dom.js";
 
@@ -36,7 +36,13 @@ after(() => teardown());
 // path while the previous fallback is still wired up. Rebuilding the wrappers
 // then leaves two per channel, and every event is handled twice.
 describe("shared SSE worker fallback bookkeeping", () => {
-  beforeEach(() => __sseFallback.reset());
+  // A fallback arms a retry of the shared stream half a minute out. Nothing here waits for it,
+  // and left on the real clock it keeps this process up until it fires.
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    __sseFallback.reset();
+  });
+  afterEach(() => mock.timers.reset());
 
   test("a fallback actually builds wrappers, so the checks below are not vacuous", () => {
     // Asserting on listener COUNT instead of wrapper count hid a broken test:

@@ -15,7 +15,6 @@ const { render, screen, cleanup, fireEvent, act } = await import("@testing-libra
 const React = await import("react");
 const { AttentionView } = await import("./attention-card.js");
 const { ACTION_NOTE_MS } = await import("../card-actions.js");
-const { HomeEditing } = await import("../home-editing.js");
 const { RouterContextProvider, createRootRoute, createRouter, createMemoryHistory } = await import("@tanstack/react-router");
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -29,24 +28,20 @@ const stateOf = (outputs: unknown[]) =>
   ({ pcoConfigured: true, planId: "p", views: [{ id: "home" }, { id: "a" }, { id: "b" }], outputs }) as unknown as StageState;
 
 type Snooze = import("@main/types/home-snoozes").HomeSnooze;
-type On = { interactive?: boolean; editing?: boolean; snooze?: (key: string, sev: string) => Promise<unknown>; unsnooze?: (key: string) => Promise<unknown> };
+type On = { interactive?: boolean; snooze?: (key: string, sev: string) => Promise<unknown>; unsnooze?: (key: string) => Promise<unknown> };
 
 /** The card as a test draws it, so a test can draw it again with new input. */
 function card(over: Parameters<typeof attentionInput>[0], snoozes: Snooze[] = [], on: On = {}) {
   return React.createElement(
     RouterContextProvider as never,
     { router },
-    React.createElement(
-      HomeEditing,
-      { value: on.editing ?? false },
-      React.createElement(AttentionView, {
-        input: attentionInput(over),
-        snoozes,
-        interactive: on.interactive ?? true,
-        onSnooze: (i: { key: string; severity: string }) => (on.snooze ?? (async () => {}))(i.key, i.severity),
-        onUnsnooze: on.unsnooze ?? (async () => {}),
-      }),
-    ),
+    React.createElement(AttentionView, {
+      input: attentionInput(over),
+      snoozes,
+      interactive: on.interactive ?? true,
+      onSnooze: (i: { key: string; severity: string }) => (on.snooze ?? (async () => {}))(i.key, i.severity),
+      onUnsnooze: on.unsnooze ?? (async () => {}),
+    }),
   );
 }
 
@@ -260,19 +255,12 @@ test("'+N more' counts the problems left out, not the snoozed ones", async () =>
   assert.equal(screen.getByRole("dialog").querySelectorAll('button[aria-label^="Snooze"]').length, 4);
 });
 
-test("while Home is being arranged '+N more' is a count, so Tab cannot open the overlay under the editor", async () => {
-  const { container } = view({ mood: "idle", state: stateOf(OUTPUTS), onlineOutputIds: [] }, [], { editing: true });
-  await settle();
-  assert.ok(/\+2 more/.test(text(container)), text(container));
-  assert.ok(screen.queryByRole("button", { name: "+2 more" }) === null, "a control to Tab to while editing");
-});
-
 // The overlay grows out of the card (useExpand's FLIP starts from the section,
 // which is its tileRef). Not tested here: jsdom has no layout, so the panel
 // measures 0x0 and the FLIP returns before it moves anything. It is driven in a
 // browser, reading the panel's transform as it opens.
 
-test("off Home '+N more' stays a count, with no control and no overlay", async () => {
+test("off Home, and while Home is being arranged, '+N more' stays a count, with no control and no overlay", async () => {
   const { container } = view({ mood: "idle", state: stateOf(OUTPUTS), onlineOutputIds: [] }, [], { interactive: false });
   await settle();
   assert.ok(/\+2 more/.test(text(container)));

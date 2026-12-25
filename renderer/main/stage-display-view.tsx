@@ -77,8 +77,11 @@ export function SectionChip({ section, size = "md" }: { section: ProSection | nu
  * working version from the collapsed one, and every stage display in a building
  * is downstream of the answer. calendar-view.tsx has no vmin at all and its
  * header says why: it is an office display read from a desk, at absolute sizes.
+ *
+ * `interactive` is whether its Previous and Next may send: on a real screen they
+ * do; in a preview, and in a tile whose surface has no live controls, they do not.
  */
-export function StageDisplayView() {
+export function StageDisplayView({ interactive }: { interactive: boolean }) {
   const { state, isLoading, error, pcoLive, pcoLiveKnown } = useDashboardState();
   const { value: propresenter, known: propresenterKnown } = useProPresenterStatus();
   const transcript = useTranscript();
@@ -258,7 +261,7 @@ export function StageDisplayView() {
           );
         })()}
 
-        <LiveControls live={!!pcoLive && inLiveItem(pcoLive)} />
+        <LiveControls live={!!pcoLive && inLiveItem(pcoLive)} interactive={interactive} />
       </div>
     </div>
   );

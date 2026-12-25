@@ -738,13 +738,13 @@ function RoutedView({
     case "dashboard":
       return (
         <KioskFrame state={state} screen={screen} kind={kind}>
-          <DashboardView />
+          <DashboardView interactive={!isPreview} />
         </KioskFrame>
       );
     case "stage":
       return (
         <KioskFrame state={state} screen={screen} kind={kind}>
-          <StageDisplayView />
+          <StageDisplayView interactive={!isPreview} />
         </KioskFrame>
       );
     case "transcription":
