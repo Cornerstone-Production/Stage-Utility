@@ -7,6 +7,7 @@
 //   const net = fakeNetwork({
 //     "GET /api/patch": () => FILE,
 //     "POST /api/boards": (req) => reply(409, { error: `no ${(req.body as Board).name}` }),
+//     "GET /api/plans?serviceTypeId": (req) => plansOf(req.query.get("serviceTypeId")),
 //     "GET /api/state": () => { throw new TypeError("fetch failed"); },
 //   });
 //   …
@@ -20,6 +21,11 @@
 // the test it was sent in fails when it ends; one sent when no test is running fails
 // the next test, or the file. A test about a route that is missing or down declares it,
 // as a route that throws. (So a bug in a route's own function reads as a dead network.)
+//
+// SO DOES ONE WITH A PARAMETER MISSING, OR ONE TOO MANY. A route names the parameters its
+// request carries, and not their values: the server often answers 400 without one, or sends
+// far more than was wanted. Two requests that differ in their parameters are two routes. A
+// test about a value reads it: `net.sent("GET /api/plans?serviceTypeId")[0].query`.
 //
 // No DOM and no Testing Library here (its `screen` binds to `document` when first
 // imported): main, renderer and scripts tests all import this.
@@ -104,16 +110,24 @@ const PLUMBING: Record<string, Route> = {
 
 const isResponse = (v: unknown): boolean => typeof v === "object" && v !== null && "status" in v && typeof (v as { json?: unknown }).json === "function";
 
+/** The names of a request's parameters, as a key ends with them. */
+const named = (names: Iterable<string>): string => [...new Set(names)].sort().map((name, i) => (i === 0 ? "?" : "&") + name).join("");
+
 /** `METHOD /path`, or `METHOD https://host/path` for a request to another host, where
- *  a `:name` segment is any one segment. */
-function matcher(key: string): (target: string) => boolean {
-  if (!/^[A-Z]+ (https?:\/\/[^/?#\s]+)?\/[^?#\s]*$/.test(key)) {
-    throw new Error(`fakeNetwork: "${key}" is not a route: write "GET /path" or "GET https://host/path", with no query`);
+ *  a `:name` segment is any one segment; then `?name&name` for the parameters it carries. */
+function parsedKey(key: string): { target: string; names: string; matches: (target: string) => boolean } {
+  const [, target, , names] = /^([A-Z]+ (https?:\/\/[^/?#\s]+)?\/[^?#\s]*)(?:\?([^=&#\s]+(?:&[^=&#\s]+)*))?$/.exec(key) ?? [];
+  if (target === undefined) {
+    throw new Error(`fakeNetwork: "${key}" is not a route: write "GET /path" or "GET https://host/path", then "?name&name" for the parameters it carries, with no values`);
   }
-  const want = key.split("/");
-  return (target) => {
-    const got = target.split("/");
-    return got.length === want.length && want.every((part, i) => (part.startsWith(":") ? got[i] !== "" : part === got[i]));
+  const want = target.split("/");
+  return {
+    target,
+    names: named(names?.split("&") ?? []),
+    matches: (asked) => {
+      const got = asked.split("/");
+      return got.length === want.length && want.every((part, i) => (part.startsWith(":") ? got[i] !== "" : part === got[i]));
+    },
   };
 }
 
@@ -153,8 +167,8 @@ function untilExit(): void {
 }
 
 /**
- * Replace fetch with `routes`, keyed by method and path (`"GET /api/state"`). The
- * query is not matched on; the function gets it. A key written out beats a pattern.
+ * Replace fetch with `routes`, keyed by method, path and the names of the parameters
+ * (`"GET /api/state"`, `"GET /api/plans?serviceTypeId"`). A path written out beats a pattern.
  *
  * Without `t` it stands for the whole file: call it once, at the top. With `t`, a
  * test's context or a beforeEach hook's, it is that test's alone: the next test puts in
@@ -162,7 +176,7 @@ function untilExit(): void {
  */
 export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | SuiteContext): FakeNetwork {
   if (installed) throw new Error("fakeNetwork is already installed: one table for a file, or one for a test, not both");
-  const table = Object.entries({ ...PLUMBING, ...routes }).map(([key, answer]) => ({ key, answer, matches: matcher(key) }));
+  const table = Object.entries({ ...PLUMBING, ...routes }).map(([key, answer]) => ({ key, answer, ...parsedKey(key) }));
 
   const requests: FakeRequest[] = [];
 
@@ -183,7 +197,10 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
     }
     const target = `${method} ${parsed.origin === "http://stub.invalid" ? "" : parsed.origin}${parsed.pathname}`;
     const open = over ? table.filter((r) => r.key in PLUMBING) : table;
-    const route = open.find((r) => r.key === target) ?? open.find((r) => r.matches(target));
+    const names = named(parsed.searchParams.keys());
+    const here = open.filter((r) => r.matches(target));
+    const fits = here.filter((r) => r.names === names);
+    const route = fits.find((r) => r.target === target) ?? fits[0];
     const req: FakeRequest = {
       method,
       url,
@@ -196,7 +213,7 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
       route: route?.key ?? null,
     };
     requests.push(req);
-    if (!route) return refuse(`${method} ${url}`);
+    if (!route) return refuse(`${method} ${url}${here.length > 0 ? `, whose parameters are not those of ${here.map((r) => `"${r.key}"`).join(" or ")}` : ""}`);
     return { req, answer: route.answer };
   };
 

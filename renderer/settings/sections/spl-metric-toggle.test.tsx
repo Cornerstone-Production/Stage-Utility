@@ -89,7 +89,7 @@ const DETAIL = {
 /** The series answers 404: this record has no raw rows, so the per-item fallback
  *  draws. The section writes nothing server-wide, so no write is declared, and one
  *  sent would fail the test. */
-const net = fakeNetwork({ "GET /api/spl/history/:key/series": () => reply(404, {}) });
+const net = fakeNetwork({ "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, {}) });
 
 async function mount(detail: unknown = DETAIL): Promise<void> {
   await mountInAct(render, 
