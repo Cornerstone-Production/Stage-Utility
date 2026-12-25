@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
+import { splRecord } from "../fixtures/history-records.js";
 
 tempDataDir("rebuild-");
 
@@ -155,13 +156,9 @@ test("samples inside one run stay in one entry however many there are", async ()
 
 /** A stored record with `items`, for the rebuildSplRecord cases below. */
 function priorRecord(ctx: { serviceKey: string; serviceDate: string }, items: unknown[]) {
-  return {
+  return splRecord({
     serviceKey: ctx.serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
     planTitle: "A Plan",
-    seriesTitle: null,
     serviceDate: ctx.serviceDate,
     serviceTimeId: "t1",
     serviceTimeStartsAt: null,
@@ -169,8 +166,8 @@ function priorRecord(ctx: { serviceKey: string; serviceDate: string }, items: un
     metricKey: "SPL A Slow",
     startedAt: "2026-09-18T23:23:00.000Z",
     endedAt: null,
-    items,
-  };
+    items: items as never,
+  });
 }
 
 function priorItem(over: Record<string, unknown>) {
@@ -192,7 +189,7 @@ function priorItem(over: Record<string, unknown>) {
 test("a rebuilt re-run keeps a unique sequence even when the prior record had one entry", async () => {
   const ctx = { serviceKey: "st1:rerun:t1", serviceDate: "2026-09-18" };
   const record = priorRecord(ctx, [priorItem({ sequence: 0 })]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].itemType, "item", "the first run pairs with the prior entry");
   assert.equal(out.items[0].sequence, 0);
@@ -212,7 +209,7 @@ test("a second run takes its own prior entry's item type, not the first run's", 
     // what a reprise of a song inside a media block looks like.
     priorItem({ sequence: 1, itemType: "media" }),
   ]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].itemType, "item");
   assert.equal(out.items[1].itemType, "media", "the second run was given the first run's item type");
@@ -229,7 +226,7 @@ test("runs are numbered in the order they happened, whatever the prior record nu
     priorItem({ sequence: 9 }),
     priorItem({ sequence: 4 }),
   ]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.deepEqual(
     out.items.map((i) => i.sequence),
     [0, 1],
@@ -245,13 +242,9 @@ test("a service with no archive rebuilds to null rather than an empty record", a
 });
 
 test("rebuilding a record keeps its identity and the fields samples cannot carry", async () => {
-  const record = {
+  const record = splRecord({
     serviceKey: CTX.serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
     planTitle: "A Plan",
-    seriesTitle: null,
     serviceDate: CTX.serviceDate,
     serviceTimeId: "t9",
     serviceTimeStartsAt: null,
@@ -261,9 +254,9 @@ test("rebuilding a record keeps its identity and the fields samples cannot carry
     endedAt: "2026-07-26T10:15:00.000Z",
     items: [
       { itemId: "i1", title: "Welcome", itemType: "song", sequence: 0, metrics: {}, maxSpl: null, avgSpl: null, sampleCount: 0, startedAt: "", endedAt: null },
-    ],
-  };
-  const out = (await rebuildSplRecord(record as never))!;
+    ] as never,
+  });
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.planTitle, "A Plan", "identity is not in the samples and is preserved");
   assert.equal(out.serviceTimeId, "t9");
   assert.equal(out.items[0].itemType, "song", "item type comes from the plan, carried from the prior record");
@@ -339,8 +332,8 @@ test("a rebuild from fewer readings than the record holds keeps the record and s
   // The record holds the earlier item too, whose rows are no longer in this folder.
   const earlier = priorItem({ itemId: "doors", metrics: stat(40), sampleCount: 40 });
   const later = priorItem({ itemId: "song", title: "Song", sequence: 1, metrics: stat(1), sampleCount: 1 });
-  assert.equal(await rebuildSplRecord(priorRecord(ctx, [earlier, later]) as never), null, "rebuilt from fewer readings than stored");
+  assert.equal(await rebuildSplRecord(priorRecord(ctx, [earlier, later])), null, "rebuilt from fewer readings than stored");
   assert.match(lines.join("\n"), /st1:shrunk:t1: its raw rows hold 1 reading\(s\), fewer than the 41 its record holds/);
   // As many as stored, or more: rebuilt.
-  assert.ok(await rebuildSplRecord(priorRecord(ctx, [later]) as never), "a rebuild from as many readings was refused");
+  assert.ok(await rebuildSplRecord(priorRecord(ctx, [later])), "a rebuild from as many readings was refused");
 });
