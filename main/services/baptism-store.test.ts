@@ -12,6 +12,7 @@ import { describe, it, beforeEach } from "node:test";
 import type { BaptismSession } from "../types/stage.js";
 import { captureLog, dropSessions } from "./baptism-save-harness.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { baptismSession } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-baptism-store-", { home: true });
@@ -19,12 +20,7 @@ tempDataDir("stage-baptism-store-", { home: true });
 const { baptismStore, MAX_SESSIONS } = await import("./baptism-store.js");
 
 const session = (n: number): BaptismSession =>
-  ({
-    id: `bap-${n}`,
-    startedAt: new Date(Date.UTC(2026, 0, 1) + n * 86_400_000).toISOString(),
-    finishedAt: null,
-    people: [],
-  }) as unknown as BaptismSession;
+  baptismSession({ id: `bap-${n}`, startedAt: new Date(Date.UTC(2026, 0, 1) + n * 86_400_000).toISOString() });
 
 describe("baptism sessions", () => {
   beforeEach(async () => {

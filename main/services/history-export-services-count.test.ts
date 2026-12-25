@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 
 import readXlsxFile from "read-excel-file/node";
+import { attendanceRecord, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-export-count-", { home: true });
@@ -17,37 +18,11 @@ const { buildHistoryWorkbook } = await import("./history-export.js");
 const { attendanceStore } = await import("./attendance-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 
-const DATE = "2026-09-06";
-
-function identity(serviceKey: string, startsAt: string) {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: serviceKey,
-    planTitle: serviceKey,
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: serviceKey,
-    serviceTimeStartsAt: startsAt,
-    startedAt: startsAt,
-    endedAt: null,
-  };
-}
+const DATE = "2026-10-04";
 
 before(async () => {
-  await serviceTimelineStore.upsert({ ...identity("recorded", "2026-09-06T14:00:00.000Z"), items: [] });
-  await attendanceStore.upsert({
-    ...identity("attendance-only", "2026-09-06T16:00:00.000Z"),
-    samples: [{ t: "2026-09-06T16:05:00.000Z", attendance: 30, occupancy: 30 }],
-    attendanceBaseline: 0,
-    totalAttendance: 30,
-    peakAttendance: 30,
-    peakOccupancy: 30,
-    minOccupancy: 30,
-    lastAttendance: 30,
-    lastOccupancy: 30,
-  });
+  await serviceTimelineStore.upsert(timelineRecord({ serviceKey: "recorded", serviceDate: DATE }));
+  await attendanceStore.upsert(attendanceRecord({ serviceKey: "attendance-only", serviceDate: DATE }));
 });
 
 describe("Services in range", () => {

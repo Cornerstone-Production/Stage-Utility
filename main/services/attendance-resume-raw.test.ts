@@ -11,6 +11,7 @@ import { it, mock } from "node:test";
 
 import type { ServiceAttendance } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { attendanceRecord } from "./fixtures/history-records.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -33,14 +34,12 @@ const KEY = `75953:${planId}:occ-a`;
 
 function rec(key: string, baseline: number | null, raws: number[], startMs: number): ServiceAttendance {
   const off = baseline ?? 0;
-  return {
-    serviceKey: key, serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "R", seriesTitle: null,
-    serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0),
+  return attendanceRecord({
+    serviceKey: key, serviceTypeId: "75953", planId, serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0),
     startedAt: iso(startMs), serviceStartedAt: iso(startMs), endedAt: iso(startMs + raws.length * MIN),
     samples: raws.map((raw, i) => ({ t: iso(startMs + i * MIN), attendance: raw - off, occupancy: 100 })),
-    attendanceBaseline: baseline, totalAttendance: raws.at(-1)!, peakAttendance: 0, peakOccupancy: 100, minOccupancy: 100,
-    lastAttendance: 0, lastOccupancy: 100,
-  } as unknown as ServiceAttendance;
+    attendanceBaseline: baseline, totalAttendance: raws.at(-1)!,
+  });
 }
 
 it("a merged raw-count record that goes live again keeps every raw count", async (t) => {
@@ -76,7 +75,7 @@ it("a merged raw-count record that goes live again keeps every raw count", async
 // that holds raw counts already is in the raw frame, and the moved counts join
 // it as raw counts, never re-based on the first of them.
 it("arrival counts moved into a raw-count record land as raw counts", () => {
-  const from = { ...rec("from-rec", 500, [500, 600, 610], T0 - 10 * MIN) };
+  const from = rec("from-rec", 500, [500, 600, 610], T0 - 10 * MIN);
   from.samples = from.samples.map((s, i) => (i ? { ...s, phase: "pre" as const } : s));
   const into = rec("into-rec", null, [700, 710], T0 + 10 * MIN);
   const take = (attendanceRecorder as unknown as {

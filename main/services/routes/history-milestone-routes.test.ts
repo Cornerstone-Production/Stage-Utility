@@ -7,8 +7,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import type { ServiceTimeline } from "../../types/history.js";
 
 tempDataDir("stage-milestone-routes-", { home: true });
 
@@ -21,20 +21,7 @@ await historyMilestonesStore.init();
 
 // One recorded service, so there is exactly one known service type id. A
 // milestone scoped to anything else must be refused.
-await serviceTimelineStore.upsert({
-  serviceKey: "weekend:plan-1:0900",
-  serviceTypeId: "weekend",
-  serviceTypeName: "Weekend",
-  planId: "plan-1",
-  planTitle: "Sunday",
-  seriesTitle: "Rooted",
-  serviceDate: "2026-09-06",
-  serviceTimeId: "0900",
-  serviceTimeStartsAt: "2026-09-06T14:00:00.000Z",
-  startedAt: "2026-09-06T14:00:00.000Z",
-  endedAt: "2026-09-06T15:20:00.000Z",
-  items: [],
-} as unknown as ServiceTimeline);
+await serviceTimelineStore.upsert(timelineRecord({ serviceKey: "weekend:p1:t1", serviceTypeId: "weekend" }));
 
 const post = (body: unknown) =>
   callRoute(historyRoutes, "/api/history/milestones", { method: "POST", body });

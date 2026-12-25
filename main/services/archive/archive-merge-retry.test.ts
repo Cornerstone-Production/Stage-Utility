@@ -25,7 +25,7 @@ import { syncBuiltinESMExports } from "node:module";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 
-import type { ServiceAttendance, ServiceTimeline } from "../../types/stage.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -53,39 +53,28 @@ const T0 = Date.parse(`${DATE}T14:00:00.000Z`);
 const iso = (min: number) => new Date(T0 + min * 60_000).toISOString();
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const identity = (key: string, startMin: number) => ({
-  serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
-  serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: iso(0), startedAt: iso(startMin), endedAt: iso(startMin + 20),
-});
+const span = (key: string, startMin: number) => ({ serviceKey: key, serviceDate: DATE, startedAt: iso(startMin), endedAt: iso(startMin + 20) });
 
-function timeline(key: string, startMin: number, ids: string[]): ServiceTimeline {
-  return {
-    ...identity(key, startMin),
-    items: ids.map((itemId, i) => ({
-      itemId, title: itemId, sequence: i, plannedLengthSec: 300,
-      startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5), actualDurationSec: 300,
-    })),
-  } as unknown as ServiceTimeline;
-}
+const timeline = (key: string, startMin: number, ids: string[]) =>
+  timelineRecord({
+    ...span(key, startMin),
+    items: ids.map((itemId, i) => timelineItem({ itemId, sequence: i, startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5) })),
+  });
 
-function attendance(key: string, startMin: number): ServiceAttendance {
-  return {
-    ...identity(key, startMin),
+const attendance = (key: string, startMin: number) =>
+  attendanceRecord({
+    ...span(key, startMin),
     serviceStartedAt: iso(startMin),
     samples: [0, 1, 2].map((i) => ({ t: iso(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
-    attendanceBaseline: 0, totalAttendance: 20, peakAttendance: 20, peakOccupancy: 20, minOccupancy: 0, lastAttendance: 20, lastOccupancy: 20,
-  } as unknown as ServiceAttendance;
-}
+    attendanceBaseline: 0,
+    totalAttendance: 20,
+  });
 
-function splRecord(key: string, startMin: number, ids: string[]) {
-  return {
-    ...identity(key, startMin), meterId: "m", metricKey: "dbA",
-    items: ids.map((itemId, i) => ({
-      itemId, title: itemId, sequence: i, metrics: { dbA: { max: 90, avg: null, leq: 85, count: 2 } },
-      maxSpl: 90, leqSpl: 85, sampleCount: 2, startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5),
-    })),
-  };
-}
+const spl = (key: string, startMin: number, ids: string[]) =>
+  splRecord({
+    ...span(key, startMin),
+    items: ids.map((itemId, i) => splItem({ itemId, sequence: i, startedAt: iso(startMin + 5 * i), endedAt: iso(startMin + 5 * i + 5) })),
+  });
 
 /** Raw files per side: every base the merge moves (ARCHIVE_SOURCES), each side's spl rolled. */
 const RAW: Record<"a" | "t", Record<string, string>> = {
@@ -122,8 +111,8 @@ async function pair(prefix: string, aExtra: Record<string, string> = {}) {
   await serviceTimelineStore.upsert(timeline(A, 20, ["a1", "a2"]));
   await attendanceStore.upsert(attendance(T, 0));
   await attendanceStore.upsert(attendance(A, 20));
-  await splHistoryStore.upsert(splRecord(T, 0, ["t1", "t2"]) as never);
-  await splHistoryStore.upsert(splRecord(A, 20, ["a1", "a2"]) as never);
+  await splHistoryStore.upsert(spl(T, 0, ["t1", "t2"]));
+  await splHistoryStore.upsert(spl(A, 20, ["a1", "a2"]));
   const aDir = serviceDirPath(A, DATE), tDir = serviceDirPath(T, DATE);
   for (const [dir, files] of [[aDir, { ...RAW.a, ...aExtra }], [tDir, RAW.t]] as const) {
     await fsp.mkdir(dir, { recursive: true });

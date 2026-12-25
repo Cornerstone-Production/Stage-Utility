@@ -15,6 +15,7 @@ import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { attendanceRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -36,13 +37,10 @@ const SETTLE_MS = 50;
 
 function rec(key: string, startMin: number) {
   const t = (m: number) => new Date(Date.parse(`${DATE}T14:00:00.000Z`) + m * 60_000).toISOString();
-  return {
-    serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
-    serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: t(0), startedAt: t(startMin), serviceStartedAt: t(startMin),
-    endedAt: t(startMin + 2),
-    samples: [0, 1].map((i) => ({ t: t(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
-    attendanceBaseline: 0, totalAttendance: 10, peakAttendance: 10, peakOccupancy: 10, minOccupancy: 0, lastAttendance: 10, lastOccupancy: 10,
-  } as never;
+  return attendanceRecord({
+    serviceKey: key, serviceDate: DATE, startedAt: t(startMin), serviceStartedAt: t(startMin), endedAt: t(startMin + 2),
+    samples: [0, 1].map((i) => ({ t: t(startMin + i), attendance: 10 * i, occupancy: 10 * i })), attendanceBaseline: 0, totalAttendance: 10,
+  });
 }
 
 async function seed(key: string, file: string, lines: string[]) {
@@ -189,9 +187,7 @@ test("an archive import started during a merge waits for it, and both finish", a
   const zip = await buildArchive(); // A with 3 rows, 55 among them
   // This box later lost row 55 (say, restored from an older backup); the operator re-imports to get it back.
   await seed(A, "attendance.csv", [HDR, `${DATE}T14:10:00.000Z,0,0,0`, `${DATE}T14:11:00.000Z,10,10,10`]);
-  const r = rec(A, 10) as any;
-  r.planTitle = "Sunday (edited)";
-  await attendanceStore.upsert(r);
+  await attendanceStore.upsert({ ...rec(A, 10), planTitle: "Sunday (edited)" });
   const tDir = await seed(T, "attendance.csv", [HDR, `${DATE}T14:00:00.000Z,0,0,0`, `${DATE}T14:01:00.000Z,10,10,10`]);
   let importing: Promise<unknown> | null = null;
   const undo = afterRead(path.join(aDir, "attendance.csv"), async () => {
@@ -374,7 +370,7 @@ for (const [label, date] of [["an empty", ""], ["a null", null]] as const) {
   test(`a merge whose source has ${label} service date merges the records and leaves both raw folders as they were`, async (t) => {
     const lines = captureConsole(t, "log", "warn");
     const { A, T, aDir, tDir } = await pair(`nd-${label.split(" ")[1]}`);
-    await attendanceStore.upsert({ ...(rec(A, 10) as object), serviceDate: date } as never);
+    await attendanceStore.upsert({ ...rec(A, 10), serviceDate: date } as never);
     const outcome = await mergeServiceRecords(A, T);
     assert.deepEqual(outcome, { merged: ["attendance"], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold: [] });
     assert.equal(await attendanceStore.get(A), null, "the source record was kept");

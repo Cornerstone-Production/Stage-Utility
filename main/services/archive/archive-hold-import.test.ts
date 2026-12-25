@@ -12,6 +12,7 @@ import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -24,11 +25,9 @@ const { readArchiveRows } = await import("./archive-rows.js");
 
 const KEY = "st1:pL:t1", DATE = "2026-10-04";
 const SETTLE_MS = 50;
-function record(planTitle: string) {
-  return { serviceKey: KEY, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
-    serviceDate: DATE, serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: null,
-    startedAt: `${DATE}T09:00:00.000Z`, endedAt: null, items: [] } as never;
-}
+/** The service, still recording. */
+const record = (planTitle: string) =>
+  splRecord({ serviceKey: KEY, serviceDate: DATE, planTitle, startedAt: `${DATE}T09:00:00.000Z`, endedAt: null, items: [] });
 const ctx = { serviceKey: KEY, serviceDate: DATE };
 const spl = (v: number) => sampleArchive.recordSpl(ctx, "i1", "Song", { dbA: v });
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -80,12 +79,12 @@ test("an import holds one service's folder at a time: another service's row land
   captureConsole(t, "log", "warn", "error");
   const keys = ["st1:pX:t1", "st1:pY:t1"];
   for (const k of keys) {
-    await splHistoryStore.upsert({ ...(record("Plan") as object), serviceKey: k } as never);
+    await splHistoryStore.upsert({ ...record("Plan"), serviceKey: k });
     sampleArchive.recordSpl({ serviceKey: k, serviceDate: DATE }, "i1", "Song", { dbA: 60 });
   }
   await sampleArchive.flush();
   const zip = await buildArchive();
-  for (const k of keys) await splHistoryStore.upsert({ ...(record("Plan (edited)") as object), serviceKey: k } as never);
+  for (const k of keys) await splHistoryStore.upsert({ ...record("Plan (edited)"), serviceKey: k });
 
   const dirs = keys.map((k) => serviceDirPath(k, DATE));
   const realRename = fsp.rename;
