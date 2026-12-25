@@ -15,8 +15,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -47,21 +48,38 @@ afterEach(() => {
   for (const c of clients.splice(0)) c.clear();
 });
 
-/** A fetch that holds every write until `release`, then answers `reply`. */
-function holdWrites(reply: unknown, status = 200) {
+// Every write is held until a test releases it, then answered with what that test chose.
+let held: Promise<void> = Promise.resolve();
+let writeBody: unknown = {};
+let writeStatus = 200;
+const writeAnswer = async () => {
+  await held;
+  return reply(writeStatus, writeBody);
+};
+fakeNetwork({
+  "GET /api/state": () => named("Before"),
+  // What the settings hook reads on mount; none of it is under test, so each is empty.
+  "GET /api/integrations/wireless/channels": [],
+  "GET /api/layout-templates": [],
+  "GET /api/presets": [],
+  "GET /api/update/status": {
+    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+  },
+  "PATCH /api/views/:id": writeAnswer,
+  "POST /api/bar-items": writeAnswer,
+  "POST /api/views": writeAnswer,
+  "POST /api/views/:id/duplicate": writeAnswer,
+  "POST /api/outputs": writeAnswer,
+});
+
+/** Hold every write until `release`, then answer it with `body` and `status`. */
+function holdWrites(body: unknown, status = 200) {
   let release = () => {};
-  const held = new Promise<void>((r) => (release = r));
-  const real = globalThis.fetch;
-  const answer = (body: unknown, code = 200) => ({ ok: code < 400, status: code, statusText: "", json: async () => body, text: async () => "" }) as unknown as Response;
-  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (isPlumbing(url) || url.endsWith("/events/subscribe")) return answer({});
-    if (url.endsWith("/api/state")) return answer(named("Before"));
-    if ((init?.method ?? "GET") === "GET") return answer([]);
-    await held;
-    return answer(reply, status);
-  }) as typeof fetch;
-  return { release, restore: () => (globalThis.fetch = real) };
+  held = new Promise<void>((r) => (release = r));
+  writeBody = body;
+  writeStatus = status;
+  return { release };
 }
 
 function mount() {
@@ -100,7 +118,6 @@ describe("a stage-state write's reply read after a newer push", () => {
         assert.equal(nameIn(m.client), "Pushed", "the reply's older state replaced the push");
       } finally {
         net.release();
-        net.restore();
       }
     });
   }
@@ -120,7 +137,6 @@ describe("a stage-state write's reply read after a newer push", () => {
       assert.equal(nameIn(m.client), "Replied");
     } finally {
       net.release();
-      net.restore();
     }
   });
 });
@@ -152,7 +168,6 @@ describe("an optimistic write that is refused after a newer push", () => {
         assert.equal(view.showInSidebar, showing, "the optimistic value was left on screen");
       } finally {
         net.release();
-        net.restore();
       }
     });
   }
@@ -186,7 +201,6 @@ describe("an optimistic write that is refused after telemetry moved", () => {
       assert.equal((state.slotsByView.v1![0] as { device?: { battery?: number } }).device?.battery, 42, "the rollback dropped telemetry merged while the write was out");
     } finally {
       net.release();
-      net.restore();
     }
   });
 });
@@ -222,7 +236,6 @@ describe("a write that makes a view or a screen, answered after a push that pred
         check(m);
       } finally {
         net.release();
-        net.restore();
       }
     });
   }
