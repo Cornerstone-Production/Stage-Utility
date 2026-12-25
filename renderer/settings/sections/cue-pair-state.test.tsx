@@ -30,6 +30,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -74,43 +76,28 @@ let STATES: Record<string, unknown> = {};
 let CUSTOM_VARIABLES: string[] = [];
 /** When set, /api/cues/states answers this status with this `error` body. */
 let STATES_FAILS: { status: number; error: string } | null = null;
-/** Every URL the stub was asked for, so the gate can be asserted. */
-let urls: string[] = [];
-let requests: { url: string; body: string | null }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  urls.push(url);
-  if (init?.method && init.method !== "GET") {
-    requests.push({ url, body: typeof init.body === "string" ? init.body : null });
-  }
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES, settings: { simulate: false, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/cues/states")) {
-    if (STATES_FAILS) {
-      const failure = STATES_FAILS;
-      return {
-        ok: false,
-        status: failure.status,
-        statusText: "Internal Server Error",
-        json: async () => ({ error: failure.error }),
-        text: async () => JSON.stringify({ error: failure.error }),
-      };
-    }
-    body = { ok: true, checkedAt: "x", states: STATES };
-  }
-  else if (url.includes("/api/companion/pairs")) {
-    body = { ok: true, pairs: [], buttons: [], customVariables: CUSTOM_VARIABLES };
-  } else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const servedRules = () => ({ rules: RULES, settings: { simulate: false, disarmed: false } });
+
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": servedRules,
+  "GET /api/companion/pairs": () => ({ ok: true, pairs: [], buttons: [], customVariables: CUSTOM_VARIABLES }),
+  "GET /api/cues/states": () => STATES_FAILS
+    ? reply(STATES_FAILS.status, { error: STATES_FAILS.error })
+    : { ok: true, checkedAt: "x", states: STATES },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/rule-amps_on": servedRules,
+});
 
 const { render, cleanup, act, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -206,8 +193,7 @@ beforeEach(() => {
   STATES = {};
   CUSTOM_VARIABLES = [];
   STATES_FAILS = null;
-  urls = [];
-  requests = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -404,7 +390,7 @@ describe("the poll is gated on there being a binding", () => {
     RULES = [cue("projectors_on"), cue("projectors_off")];
     await mount();
     assert.equal(
-      urls.some((u) => u.includes("/api/cues/states")),
+      net.sent("GET /api/cues/states").length > 0,
       false,
       "an install with no state bindings polled Companion anyway",
     );
@@ -414,7 +400,7 @@ describe("the poll is gated on there being a binding", () => {
   test("a bound pair does request it", async () => {
     RULES = [cue("projectors_on", { stateVariable: "projectors_state" }), cue("projectors_off")];
     await mount();
-    assert.equal(urls.filter((u) => u.includes("/api/cues/states")).length, 1);
+    assert.equal(net.sent("GET /api/cues/states").length, 1);
   });
 });
 
@@ -519,9 +505,9 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = requests.find((r) => r.url.includes("/api/automation/rules/rule-amps_on"));
-    assert.equal(typeof patch?.body, "string");
-    const params = (JSON.parse(String(patch?.body)) as {
+    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    assert.equal(typeof patch?.init?.body, "string");
+    const params = (JSON.parse(String(patch?.init?.body)) as {
       trigger: { params: Record<string, string> };
     }).trigger.params;
     assert.deepEqual(
@@ -551,8 +537,8 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = requests.find((r) => r.url.includes("/api/automation/rules/rule-amps_on"));
-    const params = (JSON.parse(String(patch?.body)) as {
+    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    const params = (JSON.parse(String(patch?.init?.body)) as {
       trigger: { params: Record<string, string> };
     }).trigger.params;
     assert.deepEqual(
@@ -634,9 +620,9 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = requests.find((r) => r.url.includes("/api/automation/rules/rule-amps_on"));
+    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
     const params = (
-      JSON.parse(String(patch?.body)) as { trigger: { params: Record<string, string> } }
+      JSON.parse(String(patch?.init?.body)) as { trigger: { params: Record<string, string> } }
     ).trigger.params;
     assert.deepEqual(
       {
@@ -669,10 +655,10 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = requests.find((r) => r.url.includes("/api/automation/rules/rule-amps_on"));
-    assert.equal(typeof patch?.body, "string");
+    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    assert.equal(typeof patch?.init?.body, "string");
     assert.equal(
-      JSON.parse(String(patch?.body)).trigger.params.stateVariable,
+      JSON.parse(String(patch?.init?.body)).trigger.params.stateVariable,
       "amps_state",
     );
   });
