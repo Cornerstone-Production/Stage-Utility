@@ -404,7 +404,6 @@ const BASES: Base[] = [
       "renderer/main/layout-photo-follows-scale.test.tsx",
       "renderer/main/lyrics-live-data.test.tsx",
       "renderer/main/no-resize-observer.test.tsx",
-      "renderer/main/notes-object.test.tsx",
       "renderer/main/patch-view.test.tsx",
       "renderer/main/people-graph-recorded-reads.test.tsx",
       "renderer/main/plan-attachment-retry.test.tsx",
