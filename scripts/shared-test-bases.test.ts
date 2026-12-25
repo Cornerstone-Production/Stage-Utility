@@ -403,8 +403,6 @@ const BASES: Base[] = [
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/app/automation-tab-routes.test.tsx",
-      "renderer/app/home/button-press-sheet.test.tsx",
-      "renderer/app/home/home-route-saves.test.tsx",
       "renderer/app/mic-slots/board-dialogs.test.tsx",
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
       "renderer/app/rail-host-names-count.test.tsx",
@@ -967,7 +965,6 @@ const BASES: Base[] = [
       "publish/servicecue/src/build.test.ts",
       "publish/servicecue/src/handle.test.ts",
       "publish/servicecue/src/stageplots.test.ts",
-      "renderer/app/home/home-route-saves.test.tsx",
       "renderer/app/live-wiring-pco-connect.test.tsx",
       "renderer/app/screens/kept-screens.test.tsx",
       "renderer/components/ui/error-boundary-view.test.tsx",
