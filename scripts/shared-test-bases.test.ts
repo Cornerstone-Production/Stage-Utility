@@ -426,7 +426,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/advanced-section-ids.test.tsx",
       "renderer/settings/sections/automation-rows-characterisation.test.tsx",
       "renderer/settings/sections/automation-run-button.test.tsx",
-      "renderer/settings/sections/baptisms/header.test.tsx",
       "renderer/settings/sections/baptisms/history-session-chart.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
       "renderer/settings/sections/baptisms/timer-card.test.tsx",
