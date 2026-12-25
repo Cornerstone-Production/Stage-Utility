@@ -9,30 +9,27 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installDom();
 
-let calls: string[] = [];
 let releaseMint: (() => void) | null = null;
 let mintGate: Promise<void> | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  const json = (v: unknown) => ({ ok: true, status: 200, json: async () => v, text: async () => JSON.stringify(v) });
-  const method = init?.method ?? "GET";
-  if (url === "/api/log/client") return json({ ok: true });
-  if (url === "/api/cues/tokens" && method === "POST") {
-    calls.push("mint");
-    const n = calls.length;
+const net = fakeNetwork({
+  "DELETE /api/cues/tokens/t1": { ok: true },
+  "GET /api/cues/tokens": { tokens: [{ id: "t1", label: "Home Assistant", lastUsedAt: null }] },
+  "POST /api/cues/tokens": async () => {
+    const n = tokenCalls().length;
     if (mintGate) await mintGate;
-    return json({ secret: `secret-${n}`, id: "t1" });
-  }
-  if (url === "/api/cues/tokens") return json({ tokens: [{ id: "t1", label: "Home Assistant", lastUsedAt: null }] });
-  if (url === "/api/cues/tokens/t1" && method === "DELETE") {
-    calls.push("revoke");
-    return json({ ok: true });
-  }
-  throw new Error(`unexpected request ${method} ${url}`);
-};
+    return { secret: `secret-${n}`, id: "t1" };
+  },
+});
+const tokenCalls = () => net.requests
+  .filter((r) => r.route === "POST /api/cues/tokens" || r.route === "DELETE /api/cues/tokens/t1")
+  .map((r) => r.method === "POST" ? "mint" : "revoke");
+
 class FakeEventSource {
   static readonly CLOSED = 2;
   readyState = 1;
@@ -53,7 +50,7 @@ const { withQueryClient, actUntil } = await import("../../test-fixtures/integrat
 const text = () => document.body.textContent ?? "";
 
 beforeEach(() => {
-  calls = [];
+  net.requests.length = 0;
   mintGate = null;
   releaseMint = null;
 });
@@ -78,12 +75,12 @@ describe("revoking a token", () => {
     await settle();
     assert.match(text(), /Revoke Home Assistant\?/);
     assert.match(text(), /stops working/i);
-    assert.deepEqual(calls, [], "revoked before anyone said yes");
+    assert.deepEqual(tokenCalls(), [], "revoked before anyone said yes");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     });
-    await actUntil(() => calls.includes("revoke"), () => "confirming never revoked");
+    await actUntil(() => tokenCalls().includes("revoke"), () => "confirming never revoked");
   });
 
   test("cancelling revokes nothing", async () => {
@@ -97,7 +94,7 @@ describe("revoking a token", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     });
     await settle();
-    assert.deepEqual(calls, []);
+    assert.deepEqual(tokenCalls(), []);
   });
 });
 
@@ -110,13 +107,14 @@ describe("minting a token", () => {
       fireEvent.click(mintButton());
       fireEvent.click(mintButton());
     });
-    releaseMint?.();
+    await act(async () => releaseMint?.());
     await actUntil(() => /secret-\d/.test(text()), () => "the minted secret never appeared");
-    assert.deepEqual(calls, ["mint"], "a double click minted two tokens");
+    assert.deepEqual(tokenCalls(), ["mint"], "a double click minted two tokens");
   });
 
-  test("the label box stops at the 80 characters the server accepts", () => {
+  test("the label box stops at the 80 characters the server accepts", async () => {
     mount();
+    await settle();
     assert.equal((document.querySelector("input") as HTMLInputElement).maxLength, 80);
   });
 });
