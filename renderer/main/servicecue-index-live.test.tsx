@@ -11,11 +11,13 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { alerts, ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
-import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
+import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -34,22 +36,25 @@ afterEach(async () => {
 type Read = "types" | "layouts" | "config";
 
 /** Counts what the launcher asked for; `failing` and `layouts` are read at call time. */
-function stubFetch(live: { failing: Read[]; layouts: { id: string; name: string; order: number }[] }) {
-  const asked: Record<Read, number> = { types: 0, layouts: 0, config: 0 };
-  const f = stubFetchWithLog((url) => {
-    if (isPlumbing(url)) return ok({});
-    const read = (name: Read, json: unknown) => {
-      asked[name]++;
-      if (live.failing.includes(name)) throw new TypeError("fetch failed");
-      return ok(json);
-    };
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    if (url.includes("/api/service-types")) return read("types", [{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return read("layouts", live.layouts);
-    if (url.includes("/api/servicecue/config")) return read("config", { serviceTypeIds: ["st1"] });
-    return ok({});
-  });
-  return { ...f, asked };
+function stubFetch(t: TestContext, live: { failing: Read[]; layouts: { id: string; name: string; order: number }[] }) {
+  const read = (name: Read, json: unknown) => {
+    if (live.failing.includes(name)) throw new TypeError("fetch failed");
+    return json;
+  };
+  const net = fakeNetwork(
+    {
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+      "GET /api/service-types": () => read("types", [{ id: "st1", name: "Weekend" }]),
+      "GET /api/servicecue/layouts": () => read("layouts", live.layouts),
+      "GET /api/servicecue/config": () => read("config", { serviceTypeIds: ["st1"] }),
+    },
+    t,
+  );
+  return {
+    get asked(): Record<Read, number> {
+      return { types: net.sent("GET /api/service-types").length, layouts: net.sent("GET /api/servicecue/layouts").length, config: net.sent("GET /api/servicecue/config").length };
+    },
+  };
 }
 
 async function mount(): Promise<HTMLElement> {
@@ -69,67 +74,51 @@ const options = (c: HTMLElement) => [...c.querySelectorAll("option")].map((o) =>
 test("a service types read that failed at boot is tried again, and the rows replace the error", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const live = { failing: ["types"] as Read[], layouts: [] };
-  const f = stubFetch(live);
-  try {
-    const c = await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
-    assert.equal(f.asked.types, 1);
-    live.failing = [];
-    await act(async () => t.mock.timers.tick(60_000));
-    await settle();
-    await eventually(() => assert.equal(f.asked.types, 2, "the failed read was never tried again"));
-    await eventually(() => assert.ok(text(c).includes("Weekend"), `expected the row, got ${JSON.stringify(text(c))}`));
-    assert.equal(alerts(), "", "the error outlived the read that answered it");
-  } finally {
-    f.restore();
-  }
+  const f = stubFetch(t, live);
+  const c = await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
+  assert.equal(f.asked.types, 1);
+  live.failing = [];
+  await act(async () => t.mock.timers.tick(60_000));
+  await settle();
+  await eventually(() => assert.equal(f.asked.types, 2, "the failed read was never tried again"));
+  await eventually(() => assert.ok(text(c).includes("Weekend"), `expected the row, got ${JSON.stringify(text(c))}`));
+  assert.equal(alerts(), "", "the error outlived the read that answered it");
 });
 
 test("a layouts read that failed at boot is tried again", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const live = { failing: ["layouts"] as Read[], layouts: [{ id: "svl-a", name: "Audio", order: 0 }] };
-  const f = stubFetch(live);
-  try {
-    const c = await mount();
-    await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
-    live.failing = [];
-    await act(async () => t.mock.timers.tick(60_000));
-    await settle();
-    await eventually(() => assert.ok(options(c).includes("Audio"), `expected the layout offered, got ${options(c)}`));
-    assert.equal(alerts(), "");
-  } finally {
-    f.restore();
-  }
+  stubFetch(t, live);
+  const c = await mount();
+  await eventually(() => assert.match(alerts(), /Couldn't load ServiceCue's service types and layouts/i));
+  live.failing = [];
+  await act(async () => t.mock.timers.tick(60_000));
+  await settle();
+  await eventually(() => assert.ok(options(c).includes("Audio"), `expected the layout offered, got ${options(c)}`));
+  assert.equal(alerts(), "");
 });
 
 test("a layout saved while the launcher is open is offered on the server's frame", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const live = { failing: [] as Read[], layouts: [{ id: "svl-a", name: "Audio", order: 0 }] };
-  const f = stubFetch(live);
-  try {
-    const c = await mount();
-    await eventually(() => assert.ok(options(c).includes("Audio")));
-    live.layouts = [...live.layouts, { id: "svl-b", name: "Lighting", order: 1 }];
-    await act(async () => FakeEventSource.last?.push("servicecue:lists", { epoch: "e1", seq: 1 }));
-    await settle();
-    await eventually(() => assert.ok(options(c).includes("Lighting"), `the saved layout never appeared: ${options(c)}`));
-  } finally {
-    f.restore();
-  }
+  stubFetch(t, live);
+  const c = await mount();
+  await eventually(() => assert.ok(options(c).includes("Audio")));
+  live.layouts = [...live.layouts, { id: "svl-b", name: "Lighting", order: 1 }];
+  await act(async () => FakeEventSource.last?.push("servicecue:lists", { epoch: "e1", seq: 1 }));
+  await settle();
+  await eventually(() => assert.ok(options(c).includes("Lighting"), `the saved layout never appeared: ${options(c)}`));
 });
 
 test("a healthy launcher reads nothing on the timer", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const live = { failing: [] as Read[], layouts: [{ id: "svl-a", name: "Audio", order: 0 }] };
-  const f = stubFetch(live);
-  try {
-    const c = await mount();
-    await eventually(() => assert.ok(text(c).includes("Weekend")));
-    const before = { ...f.asked };
-    for (let i = 0; i < 5; i++) await act(async () => t.mock.timers.tick(60_000));
-    await settle();
-    assert.deepEqual(f.asked, before, "a launcher that read fine polled anyway");
-  } finally {
-    f.restore();
-  }
+  const f = stubFetch(t, live);
+  const c = await mount();
+  await eventually(() => assert.ok(text(c).includes("Weekend")));
+  const before = { ...f.asked };
+  for (let i = 0; i < 5; i++) await act(async () => t.mock.timers.tick(60_000));
+  await settle();
+  assert.deepEqual(f.asked, before, "a launcher that read fine polled anyway");
 });
