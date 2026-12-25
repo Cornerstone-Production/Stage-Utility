@@ -20,11 +20,12 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -69,14 +70,20 @@ afterEach(async () => {
 });
 
 type Brand = { emptySlotLogo?: string | null; appLogo?: string | null; appLogoMonochrome?: boolean };
-function stub(setup: { pcoConfigured: boolean; shown: string[]; brand?: Brand }) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ pcoConfigured: setup.pcoConfigured, appLogoMonochrome: false, ...setup.brand });
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/config")) return ok({ serviceTypeIds: setup.shown });
-    return ok({});
-  });
+function stub(t: TestContext, setup: { pcoConfigured: boolean; shown: string[]; brand?: Brand }) {
+  const state = { ...DEFAULT_STAGE_STATE, pcoConfigured: setup.pcoConfigured, appLogoMonochrome: false, ...setup.brand };
+  return fakeNetwork(
+    // Without Planning Center the launcher reads nothing but the state.
+    setup.pcoConfigured
+      ? {
+          "GET /api/state": state,
+          "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+          "GET /api/servicecue/layouts": [],
+          "GET /api/servicecue/config": { serviceTypeIds: setup.shown },
+        }
+      : { "GET /api/state": state },
+    t,
+  );
 }
 async function mount(standalone = false): Promise<void> {
   // The optional props object defeats createElement's inference; the cast names the one prop.
@@ -86,62 +93,49 @@ async function mount(standalone = false): Promise<void> {
 }
 const hrefOf = (name: RegExp) => screen.getByRole("link", { name }).getAttribute("href");
 
-test("Planning Center not connected: Connect Planning Center links to Integrations, and Edit layouts is centred", async () => {
-  const f = stub({ pcoConfigured: false, shown: [] });
-  try {
-    await mount();
-    await eventually(() => assert.equal(hrefOf(/^Connect Planning Center$/), "/settings/integrations"));
-    assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue\./);
-    assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
-  } finally {
-    f.restore();
-  }
+test("Planning Center not connected: Connect Planning Center links to Integrations, and Edit layouts is centred", async (t) => {
+  stub(t, { pcoConfigured: false, shown: [] });
+  await mount();
+  await eventually(() => assert.equal(hrefOf(/^Connect Planning Center$/), "/settings/integrations"));
+  assert.match(document.body.textContent ?? "", /Connect Planning Center to use ServiceCue\./);
+  assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
 });
 
-test("no service types enabled: the sentence links to the layouts page with Landing page open", async () => {
-  const f = stub({ pcoConfigured: true, shown: [] });
-  try {
-    await mount();
-    await eventually(() => assert.equal(hrefOf(/^Choose them on the ServiceCue layouts page, under Landing page\.$/), "/servicecue/presets#landing"));
-    assert.match(document.body.textContent ?? "", /No service types enabled\. Choose them/);
-    assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
-  } finally {
-    f.restore();
-  }
+test("no service types enabled: the sentence links to the layouts page with Landing page open", async (t) => {
+  stub(t, { pcoConfigured: true, shown: [] });
+  await mount();
+  await eventually(() => assert.equal(hrefOf(/^Choose them on the ServiceCue layouts page, under Landing page\.$/), "/servicecue/presets#landing"));
+  assert.match(document.body.textContent ?? "", /No service types enabled\. Choose them/);
+  assert.match(screen.getByRole("link", { name: "Edit layouts" }).className, /\bself-center\b/);
 });
 
-test("with service types listed, Edit layouts stays at the left and no message links appear", async () => {
-  const f = stub({ pcoConfigured: true, shown: ["st1"] });
-  try {
-    await mount();
-    await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
-    const cls = screen.getByRole("link", { name: "Edit layouts" }).className;
-    assert.match(cls, /\bself-start\b/);
-    assert.doesNotMatch(cls, /self-center/);
-    assert.equal(!!screen.queryByRole("link", { name: /Connect Planning Center/ }), false);
-  } finally {
-    f.restore();
-  }
+test("with service types listed, Edit layouts stays at the left and no message links appear", async (t) => {
+  stub(t, { pcoConfigured: true, shown: ["st1"] });
+  await mount();
+  await eventually(() => assert.equal(!!screen.queryByText("Weekend"), true));
+  const cls = screen.getByRole("link", { name: "Edit layouts" }).className;
+  assert.match(cls, /\bself-start\b/);
+  assert.doesNotMatch(cls, /self-center/);
+  assert.equal(!!screen.queryByRole("link", { name: /Connect Planning Center/ }), false);
 });
 
-test("while the service types are still loading, Edit layouts is already at the left, so it does not jump when the rows arrive", async () => {
+test("while the service types are still loading, Edit layouts is already at the left, so it does not jump when the rows arrive", async (t) => {
   // The spinner is not a message: the link was centred under it and moved left with the list.
-  const real = globalThis.fetch;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    if (url.includes("/api/service-types")) return new Promise(() => {});
-    return ok([]);
-  });
-  try {
-    render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex)));
-    for (let i = 0; i < 4; i++) await settle();
-    const cls = screen.getByRole("link", { name: "Edit layouts" }).className;
-    assert.match(cls, /\bself-start\b/);
-    assert.doesNotMatch(cls, /self-center/);
-  } finally {
-    f.restore();
-    globalThis.fetch = real;
-  }
+  fakeNetwork(
+    {
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+      // Never answered: the service types are still loading.
+      "GET /api/service-types": () => new Promise(() => {}),
+      "GET /api/servicecue/layouts": [],
+      "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
+    },
+    t,
+  );
+  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCueIndex)));
+  for (let i = 0; i < 4; i++) await settle();
+  const cls = screen.getByRole("link", { name: "Edit layouts" }).className;
+  assert.match(cls, /\bself-start\b/);
+  assert.doesNotMatch(cls, /self-center/);
 });
 
 // ── The brand image and the heading ───────────────────────────────────────────
@@ -150,7 +144,7 @@ const EMPTY = "/branding-images/0123456789abcdef.png";
 const LOGO = "/branding-images/fedcba9876543210.svg";
 const LEDE = "Pick a service and a layout to open its rundown.";
 
-const brand = (b: Brand) => stub({ pcoConfigured: true, shown: ["st1"], brand: b });
+const brand = (t: TestContext, b: Brand) => stub(t, { pcoConfigured: true, shown: ["st1"], brand: b });
 /** The chromeless page (or the shell's copy), once its one row is listed. */
 async function mountListed(standalone = true): Promise<void> {
   await mount(standalone);
@@ -161,120 +155,89 @@ const logoHtml = (): string | null => document.querySelector("[data-landing-logo
 const headingClass = (): string => screen.getByRole("heading", { name: "ServiceCue" }).className;
 const ledeShown = (): boolean => (document.body.textContent ?? "").includes(LEDE);
 
-test("the empty slot image is drawn above the list, recoloured to the theme, and the heading is only for screen readers", async () => {
+test("the empty slot image is drawn above the list, recoloured to the theme, and the heading is only for screen readers", async (t) => {
   images.set(EMPTY, { w: 300, h: 100 });
   images.set(LOGO, { w: 100, h: 100 });
-  const f = brand({ emptySlotLogo: EMPTY, appLogo: LOGO, appLogoMonochrome: false });
-  try {
-    await mountListed();
-    await eventually(() => assert.notEqual(logoHtml(), null));
-    const html = logoHtml() ?? "";
-    // The empty slot image wins over the app logo, and is always one colour, as on a slot.
-    assert.match(html, /mask-image: url\(&quot;\/branding-images\/0123456789abcdef\.png&quot;\)/);
-    assert.doesNotMatch(html, /fedcba9876543210/);
-    assert.match(html, /aspect-ratio: 3/);
-    assert.match(headingClass(), /\bsr-only\b/);
-    assert.equal(ledeShown(), false);
-    // The list still works under it.
-    assert.equal(screen.getByRole("link", { name: "Open Weekend" }).getAttribute("href")?.startsWith("/servicecue/weekend/"), true);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: EMPTY, appLogo: LOGO, appLogoMonochrome: false });
+  await mountListed();
+  await eventually(() => assert.notEqual(logoHtml(), null));
+  const html = logoHtml() ?? "";
+  // The empty slot image wins over the app logo, and is always one colour, as on a slot.
+  assert.match(html, /mask-image: url\(&quot;\/branding-images\/0123456789abcdef\.png&quot;\)/);
+  assert.doesNotMatch(html, /fedcba9876543210/);
+  assert.match(html, /aspect-ratio: 3/);
+  assert.match(headingClass(), /\bsr-only\b/);
+  assert.equal(ledeShown(), false);
+  // The list still works under it.
+  assert.equal(screen.getByRole("link", { name: "Open Weekend" }).getAttribute("href")?.startsWith("/servicecue/weekend/"), true);
 });
 
-test("no empty slot image: the app logo is drawn instead, as uploaded when it is not set to recolour", async () => {
+test("no empty slot image: the app logo is drawn instead, as uploaded when it is not set to recolour", async (t) => {
   images.set(LOGO, { w: 100, h: 100 });
-  const f = brand({ emptySlotLogo: null, appLogo: LOGO, appLogoMonochrome: false });
-  try {
-    await mountListed();
-    await eventually(() => assert.notEqual(logoHtml(), null));
-    assert.match(logoHtml() ?? "", /<img[^>]+src="\/branding-images\/fedcba9876543210\.svg"/);
-    assert.match(headingClass(), /\bsr-only\b/);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: null, appLogo: LOGO, appLogoMonochrome: false });
+  await mountListed();
+  await eventually(() => assert.notEqual(logoHtml(), null));
+  assert.match(logoHtml() ?? "", /<img[^>]+src="\/branding-images\/fedcba9876543210\.svg"/);
+  assert.match(headingClass(), /\bsr-only\b/);
 });
 
-test("a recolouring app logo is drawn in the theme's colour", async () => {
+test("a recolouring app logo is drawn in the theme's colour", async (t) => {
   images.set(LOGO, { w: 100, h: 100 });
-  const f = brand({ emptySlotLogo: null, appLogo: LOGO, appLogoMonochrome: true });
-  try {
-    await mountListed();
-    await eventually(() => assert.notEqual(logoHtml(), null));
-    assert.match(logoHtml() ?? "", /mask-image: url\(&quot;\/branding-images\/fedcba9876543210\.svg&quot;\)/);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: null, appLogo: LOGO, appLogoMonochrome: true });
+  await mountListed();
+  await eventually(() => assert.notEqual(logoHtml(), null));
+  assert.match(logoHtml() ?? "", /mask-image: url\(&quot;\/branding-images\/fedcba9876543210\.svg&quot;\)/);
 });
 
-test("no image set: nothing is drawn, and the heading and its line stay at the top", async () => {
-  const f = brand({ emptySlotLogo: null, appLogo: null });
-  try {
-    await mountListed();
-    assert.equal(logoHtml(), null);
-    assert.doesNotMatch(headingClass(), /sr-only/);
-    assert.match(headingClass(), /\btext-title2\b/);
-    assert.equal(ledeShown(), true);
-  } finally {
-    f.restore();
-  }
+test("no image set: nothing is drawn, and the heading and its line stay at the top", async (t) => {
+  brand(t, { emptySlotLogo: null, appLogo: null });
+  await mountListed();
+  assert.equal(logoHtml(), null);
+  assert.doesNotMatch(headingClass(), /sr-only/);
+  assert.match(headingClass(), /\btext-title2\b/);
+  assert.equal(ledeShown(), true);
 });
 
-test("an image that fails to load leaves no broken image and no gap, and the heading comes back", async () => {
+test("an image that fails to load leaves no broken image and no gap, and the heading comes back", async (t) => {
   images.set(EMPTY, "fail");
-  const f = brand({ emptySlotLogo: EMPTY, appLogo: null });
-  try {
-    await mountListed();
-    await eventually(() => assert.equal(ledeShown(), true));
-    assert.equal(logoHtml(), null);
-    assert.equal(document.querySelectorAll("img").length, 0);
-    assert.doesNotMatch(headingClass(), /sr-only/);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: EMPTY, appLogo: null });
+  await mountListed();
+  await eventually(() => assert.equal(ledeShown(), true));
+  assert.equal(logoHtml(), null);
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.doesNotMatch(headingClass(), /sr-only/);
 });
 
-test("the operator's copy in the shell draws neither the image nor a heading", async () => {
+test("the operator's copy in the shell draws neither the image nor a heading", async (t) => {
   images.set(EMPTY, { w: 100, h: 100 });
-  const f = brand({ emptySlotLogo: EMPTY, appLogo: null });
-  try {
-    await mountListed(false);
-    for (let i = 0; i < 3; i++) await settle();
-    assert.equal(logoHtml(), null);
-    assert.equal(!!screen.queryByRole("heading", { name: "ServiceCue" }), false);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: EMPTY, appLogo: null });
+  await mountListed(false);
+  for (let i = 0; i < 3; i++) await settle();
+  assert.equal(logoHtml(), null);
+  assert.equal(!!screen.queryByRole("heading", { name: "ServiceCue" }), false);
 });
 
-test("until the state answers, a branded page draws neither the heading nor an image, so nothing flashes", async () => {
-  const real = globalThis.fetch;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return new Promise(() => {});
-    return ok([]);
-  });
-  try {
-    await mount(true);
-    assert.equal(ledeShown(), false);
-    assert.match(headingClass(), /\bsr-only\b/);
-    assert.equal(logoHtml(), null);
-  } finally {
-    f.restore();
-    globalThis.fetch = real;
-  }
+test("until the state answers, a branded page draws neither the heading nor an image, so nothing flashes", async (t) => {
+  fakeNetwork(
+    {
+      // Never answered.
+      "GET /api/state": () => new Promise(() => {}),
+    },
+    t,
+  );
+  await mount(true);
+  assert.equal(ledeShown(), false);
+  assert.match(headingClass(), /\bsr-only\b/);
+  assert.equal(logoHtml(), null);
 });
 
-test("while the image is still loading, neither it nor the heading is drawn", async () => {
+test("while the image is still loading, neither it nor the heading is drawn", async (t) => {
   // EMPTY is given no answer, so its load never settles.
-  const f = brand({ emptySlotLogo: EMPTY, appLogo: null });
-  try {
-    await mountListed();
-    assert.equal(logoHtml(), null);
-    assert.equal(ledeShown(), false);
-    assert.match(headingClass(), /\bsr-only\b/);
-  } finally {
-    f.restore();
-  }
+  brand(t, { emptySlotLogo: EMPTY, appLogo: null });
+  await mountListed();
+  assert.equal(logoHtml(), null);
+  assert.equal(ledeShown(), false);
+  assert.match(headingClass(), /\bsr-only\b/);
 });
 
 test("an image's load is keyed by its address: a new address is loading, never the last one's result", async () => {
