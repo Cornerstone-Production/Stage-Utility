@@ -1,7 +1,7 @@
 // automation-tab-routes.test.tsx — Automation, from the URL to the tab.
 //
 // Mounts the real Automation routes, through the real section and api.ts, against
-// a stub fetch standing in for the server, inside a real router.
+// the shared fake network standing in for the server, inside a real router.
 //
 // Bare /automation replaces itself with the Commands tab's URL and KEEPS the query
 // string, because /automation?new=manual is a link other pages hold and opens the
@@ -15,10 +15,10 @@
 // underline and the right-aligned Search tab, which are stylesheet.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -45,20 +45,25 @@ const REGISTRY = {
   actions: [{ id: "log.message", label: "Write a log message", params: [] }],
 };
 
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
-beforeEach(() => {
-  fetchStub = stubFetchWithLog((url) => {
-    if (url.includes("/api/automation/registry")) return ok(REGISTRY);
-    if (url.includes("/api/automation/rules")) return ok({ rules: [], settings: { simulate: true, disarmed: false } });
-    if (url.includes("/api/automation/log")) return ok({ entries: [] });
-    if (url.includes("/api/cues/tokens")) return ok({ tokens: [] });
-    if (url.includes("/api/cues/usage")) return ok({});
-    return ok({});
-  });
+fakeNetwork({
+  "GET /api/automation/log": { entries: [] },
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": { rules: [], settings: { simulate: true, disarmed: false } },
+  "GET /api/cues/tokens": { tokens: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
 });
+
 afterEach(async () => {
   cleanup();
-  fetchStub.restore();
   __resetReplayCacheForTests();
   await settle();
 });

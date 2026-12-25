@@ -136,7 +136,6 @@ const BASES: Base[] = [
       "main/services/youtube-free-fields.test.ts",
       "main/services/youtube-oauth-request.test.ts",
       "renderer/app/advanced-tab-routes.test.tsx",
-      "renderer/app/automation-tab-routes.test.tsx",
       "renderer/app/bar-editor.test.tsx",
       "renderer/app/console-null-object.test.tsx",
       "renderer/app/console-route.test.tsx",
