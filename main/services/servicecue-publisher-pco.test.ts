@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
 import { FakeReceiver } from "./fixtures/publish-receiver.js";
@@ -109,8 +109,10 @@ beforeEach(async () => {
   });
 });
 
+// Each case makes its own: one left running keeps this process up for its next cycle, a minute away.
+afterEach(() => pub?.stop());
+
 after(async () => {
-  pub?.stop();
   globalThis.fetch = realFetch;
   await page.close();
 });
