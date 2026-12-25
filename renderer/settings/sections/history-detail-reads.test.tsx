@@ -138,6 +138,7 @@ const net = fakeNetwork({
     return summary;
   }),
   "GET /api/spl/summary": [],
+  // Which record the sound recorder holds open: none, so the open sound record here is not live.
   "GET /api/spl/history/current": null,
   "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
   "GET /api/service-timeline/:key": (req) => {
@@ -155,6 +156,8 @@ const net = fakeNetwork({
 });
 
 afterEach(() => {
+  // The route names `summary`, not its value; the server sends every sample of every record without "1".
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
   setup = {};
   net.requests.length = 0;
 });
@@ -474,4 +477,6 @@ test("control: every read loads, the service's page has no alert and no [history
   );
   assert.equal(alerts(), "");
   assert.deepEqual(historyLines(net.logs), []);
+  // One list read, and it asked for the summaries (the afterEach holds every other test to the same).
+  assert.deepEqual(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")), ["1"]);
 });
