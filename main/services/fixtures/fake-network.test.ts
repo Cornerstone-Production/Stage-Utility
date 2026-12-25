@@ -91,6 +91,22 @@ describe("a request no route answers", () => {
     assert.match(output, /unexpected GET \/api\/held/);
   });
 
+  it("does not answer the next test from the last one's table", () => {
+    const { failed, output } = runFile(`
+      test("has a table", async (t) => { fakeNetwork({ "GET /x": { from: "a" } }, t); await appRead("/x"); });
+      test("has none", async () => { console.log("GOT " + JSON.stringify(await appRead("/x"))); });`);
+    assert.ok(failed, output);
+    assert.match(output, /GOT null/);
+    assert.match(output, /unexpected GET \/x/);
+  });
+
+  it("fails it for an answer JSON cannot carry, a mistake in the test", () => {
+    const { failed, output } = runFile(`
+      test("x", async (t) => { fakeNetwork({ "GET /x": { n: 1n } }, t); await appRead("/x"); });`);
+    assert.ok(failed, output);
+    assert.match(output, /unexpected answer, which no server can send: .*BigInt/);
+  });
+
   it("fails it for what fetch is not handed here, or could not send", () => {
     for (const [call, said] of [
       ['new Request("https://h.invalid/x")', /unexpected Request for https:\/\/h\.invalid\/x/],
@@ -198,7 +214,8 @@ describe("what a route answers", () => {
       first.rows.push(2);
       assert.deepEqual(await (await fetch(path)).json(), { rows: [1], at: "1970-01-01T00:00:00.000Z" }, path);
     }
-    assert.equal(await (await fetch("/nothing")).text(), "");
+    const nothing = await fetch("/nothing");
+    assert.deepEqual([await nothing.text(), nothing.body], ["", null]);
   });
 
   it("has what a real response has beside its JSON", async (t) => {

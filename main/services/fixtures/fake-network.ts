@@ -13,7 +13,7 @@
 //   assert.equal(net.sent("GET /api/patch").length, 1);
 //
 // EVERY REQUEST IS RECORDED, in full and in order: the page's log lines, its channel
-// reports and the refused ones too. A test reads the part it needs.
+// reports and the ones no route answers too. A test reads the part it needs.
 //
 // AN UNEXPECTED REQUEST FAILS THE TEST. Rejecting is not enough: the app catches a
 // failed read and draws on, so the test passes. The request is remembered too, and
@@ -36,7 +36,12 @@ export interface ClientLogLine {
  *  Each read parses its own copy, as each real answer does: one shared object hides
  *  a page that changes what it was given. */
 export function reply(status: number, json: unknown) {
-  const text = JSON.stringify(json) ?? "";
+  let text: string;
+  try {
+    text = JSON.stringify(json) ?? "";
+  } catch (e) {
+    return refuse(`answer, which no server can send: ${(e as Error).message}`);
+  }
   return {
     ok: status >= 200 && status < 300,
     status,
@@ -47,7 +52,7 @@ export function reply(status: number, json: unknown) {
     arrayBuffer: () => new Response(text).arrayBuffer(),
     blob: () => new Response(text).blob(),
     get body() {
-      return new Response(text).body;
+      return text === "" ? null : new Response(text).body;
     },
   };
 }
@@ -127,6 +132,14 @@ let real: typeof fetch | null = null;
 /** What no route answered, until a test or the file has failed for it. */
 const refused: string[] = [];
 
+function refuse(said: string): never {
+  refused.push(said);
+  const why = `fakeNetwork: unexpected ${said}`;
+  // Said now as well: a test that has already failed does not report its hooks' errors.
+  process.stderr.write(`${why}\n`);
+  throw new Error(why);
+}
+
 /** Put in when the first table is. On exit, not in after(): the file's own teardown
  *  still unmounts and stops services, and a request sent from there, or by a timer a
  *  test left running, must not reach a real network either. */
@@ -144,8 +157,8 @@ function untilExit(): void {
  * query is not matched on; the function gets it. A key written out beats a pattern.
  *
  * Without `t` it stands for the whole file: call it once, at the top. With `t`, a
- * test's context or a beforeEach hook's, it is that test's: the next test puts in its
- * own. Either way the real fetch is back only when the file is done.
+ * test's context or a beforeEach hook's, it is that test's alone: the next test puts in
+ * its own, or has every request refused. Either way the real fetch is back only when the file is done.
  */
 export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | SuiteContext): FakeNetwork {
   if (installed) throw new Error("fakeNetwork is already installed: one table for a file, or one for a test, not both");
@@ -153,13 +166,8 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
 
   const requests: FakeRequest[] = [];
 
-  const refuse = (said: string): never => {
-    refused.push(said);
-    const why = `fakeNetwork: unexpected ${said}`;
-    // Said now as well: a test that has already failed does not report its hooks' errors.
-    process.stderr.write(`${why}\n`);
-    throw new Error(why);
-  };
+  /** The test this table belongs to has ended: its routes answer nobody else. */
+  let over = false;
 
   /** Record the request and find its route, or refuse it. */
   const receive = (input: unknown, init?: RequestInit): { req: FakeRequest; answer: Route } => {
@@ -174,7 +182,8 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
       return refuse(`${method} ${url}, which fetch cannot send: ${(e as Error).message}`);
     }
     const target = `${method} ${parsed.origin === "http://stub.invalid" ? "" : parsed.origin}${parsed.pathname}`;
-    const route = table.find((r) => r.key === target) ?? table.find((r) => r.matches(target));
+    const open = over ? table.filter((r) => r.key in PLUMBING) : table;
+    const route = open.find((r) => r.key === target) ?? open.find((r) => r.matches(target));
     const req: FakeRequest = {
       method,
       url,
@@ -211,11 +220,12 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
   const failOnRefused = (): void => {
     if (refused.length === 0) return;
     const said = refused.splice(0).map((r) => `  ${r}`);
-    throw new Error(`the test made ${said.length} request(s) no route answers:\n${said.join("\n")}\nThe routes it declares:\n${table.map((r) => `  ${r.key}`).join("\n")}`);
+    throw new Error(`the test made ${said.length} request(s) no route answers:\n${said.join("\n")}\n(or an earlier test left something running that did)\nThe routes it declares:\n${table.map((r) => `  ${r.key}`).join("\n")}`);
   };
   if (t) {
     (t as TestContext).after(() => {
       installed = false;
+      over = true;
       failOnRefused();
     });
   } else {
