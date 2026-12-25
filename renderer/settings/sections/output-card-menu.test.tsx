@@ -15,13 +15,17 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, mountInAct, settle } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async () => {
-  const payload = { scanning: false, seen: [], matches: {}, bound: [], error: null };
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+// What a card reads on mount: the devices heard on the network, none, so no "machine showing
+// this screen" strip draws, and the stage state, which its icon tint reaches for.
+fakeNetwork({
+  "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: 0, matches: {} },
+  "GET /api/state": DEFAULT_STAGE_STATE,
+});
 
 const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

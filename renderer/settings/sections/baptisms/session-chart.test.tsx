@@ -1,7 +1,7 @@
 // session-chart.test.tsx — the Session card's three honest states: no session
 // known at all, a session with no raw rows, and one with a lane to draw.
 //
-// Driven through the real component with a stubbed fetch, the same shape
+// Driven through the real component with the network stood in for, the same shape
 // baptism-operator-armed.test.tsx uses — not a unit test of the branches in
 // isolation, because what matters is what the OPERATOR sees on each of the
 // three. The lane's own geometry (positions, labels, colours) is
@@ -10,12 +10,12 @@
 // baptism-operator-armed.test.tsx's note on why.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
-import { ok } from "../../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -43,26 +43,27 @@ afterEach(() => cleanup());
 
 const BASE: BaptismState = baptismState();
 
-function stubFetch(lane: { spans: unknown[] }) {
-  return (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) return ok(lane);
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) return ok(null);
-    return ok({});
-  }) as unknown as typeof fetch;
-}
+/** What the lane and the plan timeline read answer in the running test. */
+let laneAnswer: () => unknown = () => ({ spans: [] });
+let timelineAnswer: () => unknown = () => null;
+const net = fakeNetwork({
+  "GET /api/baptism/lane?serviceKey": () => laneAnswer(),
+  // The live timeline, which is null with no service live.
+  "GET /api/service-timeline/current": null,
+  "GET /api/service-timeline/:key": () => timelineAnswer(),
+});
 
-async function mount(state: BaptismState, lane: { spans: unknown[] } = { spans: [] }): Promise<void> {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = stubFetch(lane);
-  try {
-    render(React.createElement(SessionChart, { state }));
-    await settle();
-    await settle();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+beforeEach(() => {
+  laneAnswer = () => ({ spans: [] });
+  timelineAnswer = () => null;
+  net.requests.length = 0;
+});
+
+async function mount(state: BaptismState, answer: { spans: unknown[] } = { spans: [] }): Promise<void> {
+  laneAnswer = () => answer;
+  render(React.createElement(SessionChart, { state }));
+  await settle();
+  await settle();
 }
 
 test("no service open — no serviceKey at all — says so and draws nothing", async () => {
@@ -244,51 +245,38 @@ test("plan items before and after the session are left off the chart, not just s
       { itemId: "i5", title: "Closing", sequence: 5, plannedLengthSec: 300, startedAt: "2026-09-20T16:26:00.000Z", endedAt: "2026-09-20T16:31:00.000Z", actualDurationSec: 300, preService: false },
     ],
   };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) {
-      return ok({
-        spans: [
-          { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:26:00.000Z" },
-          { kind: "testimony", person: 2, startedAt: "2026-09-20T15:26:00.000Z", endedAt: "2026-09-20T15:32:00.000Z" },
-          { kind: "baptism", person: 1, startedAt: "2026-09-20T15:35:00.000Z", endedAt: "2026-09-20T15:40:00.000Z" },
-          { kind: "baptism", person: 2, startedAt: "2026-09-20T15:40:00.000Z", endedAt: "2026-09-20T15:47:00.000Z" },
-        ],
-      });
-    }
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) return ok(timeline);
-    return ok({});
-  }) as unknown as typeof fetch;
+  laneAnswer = () => ({
+    spans: [
+      { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:26:00.000Z" },
+      { kind: "testimony", person: 2, startedAt: "2026-09-20T15:26:00.000Z", endedAt: "2026-09-20T15:32:00.000Z" },
+      { kind: "baptism", person: 1, startedAt: "2026-09-20T15:35:00.000Z", endedAt: "2026-09-20T15:40:00.000Z" },
+      { kind: "baptism", person: 2, startedAt: "2026-09-20T15:40:00.000Z", endedAt: "2026-09-20T15:47:00.000Z" },
+    ],
+  });
+  timelineAnswer = () => timeline;
+  render(
+    React.createElement(SessionChart, {
+      state: {
+        ...BASE,
+        serviceKey: "st1:plan1:realistic",
+        sessionStartedAt: "2026-09-20T15:20:00.000Z",
+        finishedAt: "2026-09-20T15:47:00.000Z",
+      },
+    }),
+  );
+  await settle();
+  await settle();
 
-  try {
-    render(
-      React.createElement(SessionChart, {
-        state: {
-          ...BASE,
-          serviceKey: "st1:plan1:realistic",
-          sessionStartedAt: "2026-09-20T15:20:00.000Z",
-          finishedAt: "2026-09-20T15:47:00.000Z",
-        },
-      }),
-    );
-    await settle();
-    await settle();
-
-    assert.equal(
-      document.querySelectorAll("[data-plan-segment]").length,
-      3,
-      "only the 3 plan items overlapping the session should draw — Countdown, Sermon and Closing must not",
-    );
-    assert.equal(
-      document.querySelectorAll("[data-gap]").length,
-      1,
-      "exactly the one real internal gap (15:32-15:35) — no trailing gap out to the sermon/closing",
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  assert.equal(
+    document.querySelectorAll("[data-plan-segment]").length,
+    3,
+    "only the 3 plan items overlapping the session should draw — Countdown, Sermon and Closing must not",
+  );
+  assert.equal(
+    document.querySelectorAll("[data-gap]").length,
+    1,
+    "exactly the one real internal gap (15:32-15:35) — no trailing gap out to the sermon/closing",
+  );
 });
 
 // The Session card's own design has a Customize control, built on History's
@@ -322,21 +310,13 @@ test("Customize toggles the plan lane off, and the choice persists across a remo
       },
     ],
   };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) {
-      return ok({
-        spans: [
-          { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
-          { kind: "baptism", person: 1, startedAt: "2026-09-20T15:05:00.000Z", endedAt: "2026-09-20T15:05:42.000Z" },
-        ],
-      });
-    }
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) return ok(timeline);
-    return ok({});
-  }) as unknown as typeof fetch;
+  laneAnswer = () => ({
+    spans: [
+      { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
+      { kind: "baptism", person: 1, startedAt: "2026-09-20T15:05:00.000Z", endedAt: "2026-09-20T15:05:42.000Z" },
+    ],
+  });
+  timelineAnswer = () => timeline;
 
   try {
     const state: BaptismState = {
@@ -377,7 +357,6 @@ test("Customize toggles the plan lane off, and the choice persists across a remo
       "the choice persisted across a remount, not just within the same mount",
     );
   } finally {
-    globalThis.fetch = realFetch;
     localStorage.removeItem(SESSION_LANES_STORAGE_KEY);
   }
 });
@@ -388,145 +367,112 @@ test("Customize toggles the plan lane off, and the choice persists across a remo
 // or a server restart, with the real cause sitting in a devtools console
 // nobody has open.
 test("a failed lane fetch shows its own note, not 'no timing detail', and reaches the log", async () => {
-  const logCalls: { tag: string; message: string }[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    const url = String(input);
-    if (url.includes("/api/log/client")) {
-      logCalls.push(JSON.parse(String(init?.body ?? "{}")));
-      return ok({});
-    }
-    if (url.includes("/api/baptism/lane")) throw new Error("network down");
-    return ok(null);
-  }) as unknown as typeof fetch;
+  laneAnswer = () => {
+    throw new Error("network down");
+  };
 
-  try {
-    render(
-      React.createElement(SessionChart, {
-        state: {
-          ...BASE,
-          serviceKey: "st1:plan1:fetch-fails",
-          finishedAt: "2026-09-20T15:10:00.000Z",
-          sessionStartedAt: "2026-09-20T15:00:00.000Z",
-        },
-      }),
-    );
-    await settle();
-    await settle();
+  render(
+    React.createElement(SessionChart, {
+      state: {
+        ...BASE,
+        serviceKey: "st1:plan1:fetch-fails",
+        finishedAt: "2026-09-20T15:10:00.000Z",
+        sessionStartedAt: "2026-09-20T15:00:00.000Z",
+      },
+    }),
+  );
+  await settle();
+  await settle();
 
-    assert.equal(!!screen.queryByText(/Couldn't load the timing lane/i), true, "expected the fetch-failure note");
-    // This session is finished: no baptism:state push arrives until somebody
-    // presses something, so nothing will retry the fetch by itself.
-    assert.equal(
-      !!screen.queryByText(/retrying|next update|next press/i),
-      false,
-      "a finished session's note must not promise a retry that no push will trigger",
-    );
-    assert.equal(!!screen.queryByText(/Reload the page to try again/i), true, "it says what does retry: a reload");
-    assert.equal(
-      !!screen.queryByText(/No timing detail was recorded/i),
-      false,
-      "a failed fetch must not read as a session that recorded nothing",
-    );
-    assert.equal(
-      !!screen.queryByText(/No session recorded yet/i),
-      false,
-      "a failed fetch must not read as no session at all either",
-    );
-    assert.ok(
-      logCalls.some((c) => c.tag === "baptism" && /session lane fetch failed/i.test(c.message)),
-      `expected a logToServer("baptism", ...) call naming the lane fetch — got ${JSON.stringify(logCalls)}`,
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  assert.equal(!!screen.queryByText(/Couldn't load the timing lane/i), true, "expected the fetch-failure note");
+  // This session is finished: no baptism:state push arrives until somebody
+  // presses something, so nothing will retry the fetch by itself.
+  assert.equal(
+    !!screen.queryByText(/retrying|next update|next press/i),
+    false,
+    "a finished session's note must not promise a retry that no push will trigger",
+  );
+  assert.equal(!!screen.queryByText(/Reload the page to try again/i), true, "it says what does retry: a reload");
+  assert.equal(
+    !!screen.queryByText(/No timing detail was recorded/i),
+    false,
+    "a failed fetch must not read as a session that recorded nothing",
+  );
+  assert.equal(
+    !!screen.queryByText(/No session recorded yet/i),
+    false,
+    "a failed fetch must not read as no session at all either",
+  );
+  assert.ok(
+    net.logs.some((c) => c.tag === "baptism" && /session lane fetch failed/i.test(c.message)),
+    `expected a logToServer("baptism", ...) call naming the lane fetch — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
 test("a failed lane fetch on a live session says the next press tries again", async () => {
   // Live, every press pushes baptism:state and the lane refetches on each push
   // — session-chart-refetch.test.tsx proves that plumbing.
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    if (String(input).includes("/api/baptism/lane")) throw new Error("network down");
-    return ok(null);
-  }) as unknown as typeof fetch;
-  try {
-    render(
-      React.createElement(SessionChart, {
-        state: {
-          ...BASE,
-          phase: "testimony",
-          personNumber: 1,
-          serviceKey: "st1:plan1:fetch-fails-live",
-          sessionStartedAt: "2026-09-20T15:00:00.000Z",
-          segmentStartedAt: "2026-09-20T15:00:00.000Z",
-        },
-      }),
-    );
-    await settle();
-    await settle();
-    assert.equal(!!screen.queryByText(/tries again at the next press/i), true, "expected the live wording");
-    assert.equal(!!screen.queryByText(/Reload the page/i), false, "a live session retries by itself; no reload needed");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  laneAnswer = () => {
+    throw new Error("network down");
+  };
+  render(
+    React.createElement(SessionChart, {
+      state: {
+        ...BASE,
+        phase: "testimony",
+        personNumber: 1,
+        serviceKey: "st1:plan1:fetch-fails-live",
+        sessionStartedAt: "2026-09-20T15:00:00.000Z",
+        segmentStartedAt: "2026-09-20T15:00:00.000Z",
+      },
+    }),
+  );
+  await settle();
+  await settle();
+  assert.equal(!!screen.queryByText(/tries again at the next press/i), true, "expected the live wording");
+  assert.equal(!!screen.queryByText(/Reload the page/i), false, "a live session retries by itself; no reload needed");
 });
 
 // A finished session's plan-timeline fetch failing used to only log and
 // return [], so the plan lane drew empty with no explanation at all — the
 // timer lane still drew correctly, since this is a plan-only fetch failure.
 test("a failed plan-timeline fetch shows its own note, and still reaches the log", async () => {
-  const logCalls: { tag: string; message: string }[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    const url = String(input);
-    if (url.includes("/api/log/client")) {
-      logCalls.push(JSON.parse(String(init?.body ?? "{}")));
-      return ok({});
-    }
-    if (url.includes("/api/baptism/lane")) {
-      return ok({
-        spans: [
-          { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
-        ],
-      });
-    }
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) throw new Error("network down");
-    return ok({});
-  }) as unknown as typeof fetch;
+  laneAnswer = () => ({
+    spans: [
+      { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },
+    ],
+  });
+  timelineAnswer = () => {
+    throw new Error("network down");
+  };
 
-  try {
-    render(
-      React.createElement(SessionChart, {
-        state: {
-          ...BASE,
-          serviceKey: "st1:plan1:plan-fetch-fails",
-          finishedAt: "2026-09-20T15:10:00.000Z",
-          sessionStartedAt: "2026-09-20T15:00:00.000Z",
-        },
-      }),
-    );
-    await settle();
-    await settle();
+  render(
+    React.createElement(SessionChart, {
+      state: {
+        ...BASE,
+        serviceKey: "st1:plan1:plan-fetch-fails",
+        finishedAt: "2026-09-20T15:10:00.000Z",
+        sessionStartedAt: "2026-09-20T15:00:00.000Z",
+      },
+    }),
+  );
+  await settle();
+  await settle();
 
-    assert.equal(
-      !!screen.queryByText(/Plan items could not be loaded/i),
-      true,
-      "expected the plan-timeline fetch's own note",
-    );
-    assert.equal(
-      !!screen.queryByRole("img", { name: /Baptism session timeline/i }),
-      true,
-      "the timer lane still draws — only the plan fetch failed",
-    );
-    assert.ok(
-      logCalls.some((c) => c.tag === "baptism" && /plan timeline fetch failed/i.test(c.message)),
-      `expected a logToServer("baptism", ...) call naming the plan timeline fetch — got ${JSON.stringify(logCalls)}`,
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  assert.equal(
+    !!screen.queryByText(/Plan items could not be loaded/i),
+    true,
+    "expected the plan-timeline fetch's own note",
+  );
+  assert.equal(
+    !!screen.queryByRole("img", { name: /Baptism session timeline/i }),
+    true,
+    "the timer lane still draws — only the plan fetch failed",
+  );
+  assert.ok(
+    net.logs.some((c) => c.tag === "baptism" && /plan timeline fetch failed/i.test(c.message)),
+    `expected a logToServer("baptism", ...) call naming the plan timeline fetch — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
 // hoveredKey (the effect's own dependency for reporting hoverFigs up to the
@@ -544,71 +490,58 @@ test("hovering the running segment keeps moving, not frozen at whatever duration
   mock.timers.setTime(T0 + 30_000);
   t.after(() => mock.timers.reset());
 
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) {
-      return ok({
-        spans: [{ kind: "testimony", person: 1, startedAt: new Date(T0).toISOString(), endedAt: null }],
-      });
-    }
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) return ok(null);
-    return ok({});
-  }) as unknown as typeof fetch;
+  laneAnswer = () => ({
+    spans: [{ kind: "testimony", person: 1, startedAt: new Date(T0).toISOString(), endedAt: null }],
+  });
 
   const seen: (StatFigure[] | null)[] = [];
-  try {
-    await act(async () => {
-      render(
-        React.createElement(SessionChart, {
-          state: {
-            ...BASE,
-            phase: "testimony",
-            personNumber: 1,
-            serviceKey: "svc-hover-freeze",
-            sessionStartedAt: new Date(T0).toISOString(),
-            segmentStartedAt: new Date(T0).toISOString(),
-          },
-          onHover: (figs: StatFigure[] | null) => seen.push(figs),
-        }),
-      );
-      await settle();
-      await settle();
-    });
-
-    const svg = await eventually(() => screen.getByRole("img", { name: /Baptism session timeline/i })) as unknown as SVGSVGElement;
-    // Inside the plot area (session-chart.tsx's own PAD_L=46/PAD_R=14), near
-    // the live edge where a running segment (open-ended, drawn to "now")
-    // sits.
-    await act(async () => {
-      fireEvent.pointerMove(svg, { clientX: SVG_W - 20, clientY: 20 });
-      await settle();
-    });
-
-    const first = seen.at(-1);
-    assert.ok(first, `expected a hover readout for the running segment; saw ${JSON.stringify(seen)}`);
-    const firstPhase = first!.find((f) => f.key === "hoverPhase");
-    assert.ok(firstPhase, "expected the Testimony/Baptism duration figure");
-
-    // 5 seconds pass with the pointer resting in place — no new pointer
-    // event at all, exactly what a still mouse leaves behind. The component
-    // re-renders every second regardless (useServerNow(1000, live)).
-    await act(async () => {
-      mock.timers.tick(5000);
-      await settle();
-    });
-
-    const later = seen.at(-1);
-    const laterPhase = later!.find((f) => f.key === "hoverPhase");
-    assert.notEqual(
-      laterPhase!.value,
-      firstPhase!.value,
-      `hover duration froze at ${firstPhase!.value} through 5 seconds of a still-running segment`,
+  await act(async () => {
+    render(
+      React.createElement(SessionChart, {
+        state: {
+          ...BASE,
+          phase: "testimony",
+          personNumber: 1,
+          serviceKey: "svc-hover-freeze",
+          sessionStartedAt: new Date(T0).toISOString(),
+          segmentStartedAt: new Date(T0).toISOString(),
+        },
+        onHover: (figs: StatFigure[] | null) => seen.push(figs),
+      }),
     );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+    await settle();
+    await settle();
+  });
+
+  const svg = await eventually(() => screen.getByRole("img", { name: /Baptism session timeline/i })) as unknown as SVGSVGElement;
+  // Inside the plot area (session-chart.tsx's own PAD_L=46/PAD_R=14), near
+  // the live edge where a running segment (open-ended, drawn to "now")
+  // sits.
+  await act(async () => {
+    fireEvent.pointerMove(svg, { clientX: SVG_W - 20, clientY: 20 });
+    await settle();
+  });
+
+  const first = seen.at(-1);
+  assert.ok(first, `expected a hover readout for the running segment; saw ${JSON.stringify(seen)}`);
+  const firstPhase = first!.find((f) => f.key === "hoverPhase");
+  assert.ok(firstPhase, "expected the Testimony/Baptism duration figure");
+
+  // 5 seconds pass with the pointer resting in place — no new pointer
+  // event at all, exactly what a still mouse leaves behind. The component
+  // re-renders every second regardless (useServerNow(1000, live)).
+  await act(async () => {
+    mock.timers.tick(5000);
+    await settle();
+  });
+
+  const later = seen.at(-1);
+  const laterPhase = later!.find((f) => f.key === "hoverPhase");
+  assert.notEqual(
+    laterPhase!.value,
+    firstPhase!.value,
+    `hover duration froze at ${firstPhase!.value} through 5 seconds of a still-running segment`,
+  );
 });
 
 // The window's own live end (win.endMs) was `now` alone — a once-a-second
@@ -630,66 +563,55 @@ test("a press's own new span draws immediately, even before the next second's cl
   const PRESS_ISO = new Date(T0 + 300).toISOString();
 
   let lane = { spans: [{ kind: "testimony", person: 1, startedAt: T0_ISO, endedAt: null as string | null }] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) return ok(lane);
-    if (url.includes("/api/service-timeline/current")) return ok(null);
-    if (url.includes("/api/service-timeline/")) return ok(null);
-    return ok({});
-  }) as unknown as typeof fetch;
+  laneAnswer = () => lane;
 
-  try {
-    await act(async () => {
-      render(
-        React.createElement(SessionChart, {
-          state: {
-            ...BASE,
-            phase: "testimony",
-            personNumber: 1,
-            serviceKey: "svc-press-drop",
-            sessionStartedAt: T0_ISO,
-            segmentStartedAt: T0_ISO,
-          },
-        }),
-      );
-      await settle();
-      await settle();
-    });
-
-    await eventually(() =>
-      assert.equal(
-        document.querySelectorAll("[data-timer-segment]").length,
-        1,
-        "sanity: the first (open) segment drew before the press",
-      ),
+  await act(async () => {
+    render(
+      React.createElement(SessionChart, {
+        state: {
+          ...BASE,
+          phase: "testimony",
+          personNumber: 1,
+          serviceKey: "svc-press-drop",
+          sessionStartedAt: T0_ISO,
+          segmentStartedAt: T0_ISO,
+        },
+      }),
     );
+    await settle();
+    await settle();
+  });
 
-    // The operator presses "Next person in": person 1's testimony closes at
-    // the press instant, and person 1's baptism opens there — a real push
-    // the server sends on every press, well before `now`'s next 1s tick.
-    lane = {
-      spans: [
-        { kind: "testimony", person: 1, startedAt: T0_ISO, endedAt: PRESS_ISO },
-        { kind: "baptism", person: 1, startedAt: PRESS_ISO, endedAt: null },
-      ],
-    };
-    await act(async () => {
-      FakeEventSource.last!.push("baptism:state", { phase: "baptism", personNumber: 1, serviceKey: "svc-press-drop" });
-      await settle();
-      await settle();
-    });
+  await eventually(() =>
+    assert.equal(
+      document.querySelectorAll("[data-timer-segment]").length,
+      1,
+      "sanity: the first (open) segment drew before the press",
+    ),
+  );
 
-    // The clock is mocked here, so nothing ticks: what draws is the lane
-    // re-read the push caused, and only that.
-    await eventually(() =>
-      assert.equal(
-        document.querySelectorAll("[data-timer-segment]").length,
-        2,
-        "the span the press just started must draw immediately, not wait for the next second's tick",
-      ),
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // The operator presses "Next person in": person 1's testimony closes at
+  // the press instant, and person 1's baptism opens there — a real push
+  // the server sends on every press, well before `now`'s next 1s tick.
+  lane = {
+    spans: [
+      { kind: "testimony", person: 1, startedAt: T0_ISO, endedAt: PRESS_ISO },
+      { kind: "baptism", person: 1, startedAt: PRESS_ISO, endedAt: null },
+    ],
+  };
+  await act(async () => {
+    FakeEventSource.last!.push("baptism:state", { phase: "baptism", personNumber: 1, serviceKey: "svc-press-drop" });
+    await settle();
+    await settle();
+  });
+
+  // The clock is mocked here, so nothing ticks: what draws is the lane
+  // re-read the push caused, and only that.
+  await eventually(() =>
+    assert.equal(
+      document.querySelectorAll("[data-timer-segment]").length,
+      2,
+      "the span the press just started must draw immediately, not wait for the next second's tick",
+    ),
+  );
 });
