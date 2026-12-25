@@ -17,14 +17,18 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
 
 const REGISTRY = {
+  reservedCueNames: [],
   triggers: [{ id: "pco.service-started", label: "A service starts", channel: "pco:live", params: [] }],
   conditions: [],
   actions: [{ id: "log.message", label: "Write a log message", params: [] }],
@@ -41,57 +45,37 @@ const rule = (over: Partial<Rule> = {}): Rule => ruleOf({
 
 let RULES: Rule[] = [];
 let DISARMED = false;
-let requests: { method: string; url: string; body: string | null }[] = [];
 /** What POST .../run answers with. */
 let RUN: { status: number; body: unknown } = { status: 200, body: { outcome: "fired", detail: "x" } };
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  let status = 200;
-  let body: unknown = {};
-  if (method === "POST" && url.endsWith("/api/automation/settings")) {
-    const patch = JSON.parse(String(init?.body ?? "{}")) as { disarmed?: boolean };
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: false, disarmed: DISARMED } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [], simulate: false },
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: false },
+  "POST /api/automation/settings": (req) => {
+    const patch = req.body as { disarmed?: boolean };
     if (typeof patch.disarmed === "boolean") DISARMED = patch.disarmed;
-  } else if (method === "POST" && url.endsWith("/run")) {
-    requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    status = RUN.status;
-    body = RUN.body;
-  } else if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: false, disarmed: DISARMED } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return {
-    ok: status < 400,
-    status,
-    statusText: String(status),
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  };
-};
+    return { simulate: false, disarmed: DISARMED };
+  },
+  "POST /api/automation/rules/:id/run": () => reply(RUN.status, RUN.body),
+});
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, act, fireEvent, client } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 async function mount(tab: "rules" | "commands" = "rules") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+  const view = render(React.createElement(AutomationSection, { tab }));
   await settle();
   return view;
 }
@@ -102,7 +86,7 @@ const runState = (): string => runButton()?.getAttribute("data-run-button") ?? "
 const resultTone = (): string =>
   document.querySelector("[data-run-result]")?.getAttribute("data-run-result") ?? "none";
 const resultText = (): string => document.querySelector("[data-run-result]")?.textContent?.trim() ?? "";
-const runs = () => requests.filter((r) => r.url.endsWith("/run"));
+const runs = () => net.sent("POST /api/automation/rules/:id/run");
 
 async function press() {
   fireEvent.click(runButton()!);
@@ -112,20 +96,11 @@ async function press() {
 beforeEach(() => {
   RULES = [rule()];
   DISARMED = false;
-  requests = [];
+  net.requests.length = 0;
   RUN = { status: 200, body: { outcome: "fired", detail: "x" } };
 });
-afterEach(async () => {
-  mock.timers.reset();
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+afterEach(() => mock.timers.reset());
+after(teardown);
 
 describe("Run on the rules list", () => {
   test("every rule row has one, and pressing it posts to the run route", async () => {
@@ -134,10 +109,10 @@ describe("Run on the rules list", () => {
     assert.equal(document.querySelectorAll("[data-run-button]").length, 2, "a disabled rule can be run too");
     await press();
     assert.deepEqual(
-      runs().map((r) => r.url.split("/").slice(-2).join("/")),
+      runs().map((r) => r.path.split("/").slice(-2).join("/")),
       ["rule-1/run"],
     );
-    assert.deepEqual(JSON.parse(runs()[0]!.body ?? "{}"), { confirmed: false });
+    assert.deepEqual(runs()[0]!.body, { confirmed: false });
   });
 
   test("done reads as the ok tone, with the time", async () => {
@@ -215,7 +190,7 @@ describe("a rule marked confirm before running", () => {
     await press();
     await press();
     assert.equal(runs().length, 1);
-    assert.deepEqual(JSON.parse(runs()[0]!.body ?? "{}"), { confirmed: true });
+    assert.deepEqual(runs()[0]!.body, { confirmed: true });
     assert.equal(runState(), "idle");
   });
 
@@ -228,7 +203,7 @@ describe("a rule marked confirm before running", () => {
       assert.ok(b, `no ${name} button`);
       fireEvent.click(b);
       await settle();
-      await client!.invalidateQueries();
+      await client().invalidateQueries();
       await settle();
     };
     await pressSwitch("Disarm all");
@@ -293,12 +268,12 @@ describe("a pair's row", () => {
     await mount("commands");
     await click("rule-off");
     assert.deepEqual(
-      runs().map((r) => r.url.split("/").at(-2)),
+      runs().map((r) => r.path.split("/").at(-2)),
       ["rule-off"],
     );
     await click("rule-on");
     assert.deepEqual(
-      runs().map((r) => r.url.split("/").at(-2)),
+      runs().map((r) => r.path.split("/").at(-2)),
       ["rule-off", "rule-on"],
     );
     const lines = [...document.querySelectorAll("[data-run-half]")].map((n) => n.textContent ?? "");
@@ -320,7 +295,7 @@ describe("a pair's row", () => {
     assert.equal(runs().length, 1);
     assert.equal(button("rule-on")?.getAttribute("data-run-button"), "armed");
     await click("rule-on");
-    assert.deepEqual(JSON.parse(runs()[1]!.body ?? "{}"), { confirmed: true });
+    assert.deepEqual(runs()[1]!.body, { confirmed: true });
   });
 
   test("both are disabled while disarmed", async () => {

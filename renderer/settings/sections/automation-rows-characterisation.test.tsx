@@ -15,11 +15,14 @@
 // loads no stylesheet and reports every offsetHeight as 0.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
@@ -27,6 +30,7 @@ const teardown = installRenderDom();
 const CALL_TRIGGER_ID = "call.by-name";
 
 const REGISTRY = {
+  reservedCueNames: [],
   triggers: [
     {
       id: CALL_TRIGGER_ID,
@@ -121,113 +125,37 @@ const cue = (name: string, params: Record<string, string | number> = {}): Rule =
 });
 
 let RULES: Rule[] = [];
-let requests: { method: string; url: string; body: string | null }[] = [];
-/** What GET /api/cues/usage answers: the Buttons that name each command. */
-let USAGE: Record<string, unknown[]> = {};
-/** A rule id the server refuses to update, as it refuses a duplicate cue name. */
-let REFUSE: { id: string; error: string } | null = null;
-/** Answer POST .../run the way the server does for a confirm rule: 428 until the
- *  body says `confirmed: true`. */
-let RUN_NEEDS_CONFIRM = false;
-/** A rule id the server fails to delete, once: the next DELETE of it succeeds. */
-let FAIL_DELETE: string | null = null;
-/** Answer POST .../run with a 503, as a server whose engine has not started does. */
-let FAIL_RUN = false;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  if (method !== "GET") {
-    requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    const id = url.split("/").pop() ?? "";
-    if (method === "PATCH" && REFUSE?.id === id) {
-      const refusal = REFUSE;
-      return {
-        ok: false,
-        status: 400,
-        statusText: "Bad Request",
-        json: async () => ({ error: refusal.error }),
-        text: async () => JSON.stringify({ error: refusal.error }),
-      };
-    }
-    if (method === "PATCH") {
-      const patch = JSON.parse(String(init?.body)) as Partial<Rule>;
-      RULES = RULES.map((r) => (r.id === id ? { ...r, ...patch } : r));
-      // The real route's shape: the rule's own fields, flat, plus `issues` —
-      // the SAME shape GET's list items carry, not a { rule, issues } wrapper.
-      // Every stub rule here already carries every param its own action/
-      // trigger needs, so issues is always empty — the seeding and validation
-      // tests read the PATCH's SENT body, not this response.
-      const rule = RULES.find((r) => r.id === id);
-      const answered = { ...rule, issues: [] };
-      return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
-    }
-    if (method === "POST" && url.endsWith("/run") && FAIL_RUN) {
-      const failure = { error: "engine is not ready" };
-      return {
-        ok: false,
-        status: 503,
-        statusText: "Service Unavailable",
-        json: async () => failure,
-        text: async () => JSON.stringify(failure),
-      };
-    }
-    if (method === "POST" && url.endsWith("/run")) {
-      const confirmed = (JSON.parse(String(init?.body ?? "{}")) as { confirmed?: boolean }).confirmed === true;
-      if (RUN_NEEDS_CONFIRM && !confirmed) {
-        const refusal = { error: "marked confirm before running" };
-        return {
-          ok: false,
-          status: 428,
-          statusText: "Precondition Required",
-          json: async () => refusal,
-          text: async () => JSON.stringify(refusal),
-        };
-      }
-      const done = { outcome: "fired", detail: "ran" };
-      return { ok: true, status: 200, json: async () => done, text: async () => JSON.stringify(done) };
-    }
-    if (method === "DELETE" && FAIL_DELETE === id) {
-      FAIL_DELETE = null;
-      const failure = { error: "could not save the rules file" };
-      return {
-        ok: false,
-        status: 500,
-        statusText: "Internal Server Error",
-        json: async () => failure,
-        text: async () => JSON.stringify(failure),
-      };
-    }
-    // The real route answers a DELETE of an id it no longer has with 200 and the
-    // list (AutomationEngine.removeRule), so a retry over a half already gone is safe.
-    if (method === "DELETE") RULES = RULES.filter((r) => r.id !== id);
-  }
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/usage")) body = USAGE;
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/cues/states")) body = { ok: true, checkedAt: "x", states: {} };
-  else if (url.includes("/api/companion/pairs")) {
-    body = { ok: true, pairs: [], buttons: [], customVariables: [] };
-  } else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/states": { ok: true, checkedAt: "2026-01-01T00:00:00.000Z", states: {} },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [], simulate: false },
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: false },
+  "PATCH /api/automation/rules/:id": (req) => {
+    const id = req.path.split("/").pop() ?? "";
+    RULES = RULES.map((r) => (r.id === id ? { ...r, ...(req.body as Partial<Rule>) } : r));
+    // The real route's shape: the rule's own fields, flat, plus `issues` —
+    // the SAME shape GET's list items carry, not a { rule, issues } wrapper.
+    // Every stub rule here already carries every param its own action/
+    // trigger needs, so issues is always empty — the seeding and validation
+    // tests read the PATCH's SENT body, not this response.
+    return { ...RULES.find((r) => r.id === id), issues: [] };
+  },
+});
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { Toaster } = await import("../../components/ui/index.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
-
-let client: InstanceType<typeof QueryClient> | null = null;
 
 /**
  * The Automation page is tabs now: commands (called-by-name rules) on one, every
@@ -237,23 +165,7 @@ let client: InstanceType<typeof QueryClient> | null = null;
  */
 async function mount() {
   const tab = RULES.some((r) => r.trigger.id === CALL_TRIGGER_ID) || RULES.length === 0 ? "commands" : "rules";
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  // ConfirmHost as well as the section: the app mounts one beside the toaster,
-  // and Delete asks through it. Without it the promise never resolves and the
-  // delete silently does nothing — which is what the operator would see.
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AutomationSection, { tab }),
-        React.createElement(ConfirmHost, {}),
-        React.createElement(Toaster),
-      ),
-    ),
-  );
+  const view = render(React.createElement(AutomationSection, { tab }));
   await settle();
   return view;
 }
@@ -291,27 +203,13 @@ async function typeIn(el: HTMLInputElement | null, value: string, what: string) 
   await settle();
 }
 
-const writes = () => requests.filter((r) => r.url.includes("/api/automation/rules/"));
+const writes = () => net.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/automation/rules/"));
 
 beforeEach(() => {
   RULES = [];
-  USAGE = {};
-  REFUSE = null;
-  RUN_NEEDS_CONFIRM = false;
-  FAIL_DELETE = null;
-  FAIL_RUN = false;
-  requests = [];
+  net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 type Patch = {
   enabled?: boolean;
@@ -321,7 +219,7 @@ type Patch = {
   trigger?: { id: string; params: Record<string, string | number> };
   action?: { id: string; params: Record<string, string | number> };
 };
-const lastPatch = (): Patch => JSON.parse(writes().at(-1)?.body ?? "{}") as Patch;
+const lastPatch = (): Patch => (writes().at(-1)?.body ?? {}) as Patch;
 const flip = (label: string) => press(document.querySelector(`[aria-label="${label}"]`), `the ${label} switch`);
 
 describe("the editor's switches", () => {
@@ -405,7 +303,7 @@ describe("a pair's state variable", () => {
     await openPair("the projectors");
     await typeIn(field("State variable"), "  projectors_state ", "State variable");
     await press(button("Save"), "Save");
-    const bodies = writes().map((r) => JSON.parse(String(r.body)) as Patch);
+    const bodies = writes().map((r) => r.body as Patch);
     assert.equal(bodies.length, 2);
     assert.equal(bodies[0]?.trigger?.params.stateVariable, "projectors_state");
   });
@@ -418,7 +316,7 @@ describe("a pair's state variable typed as only spaces", () => {
     await openPair("the projectors");
     await typeIn(field("State variable"), "   ", "State variable");
     await press(button("Save"), "Save");
-    const on = JSON.parse(String(writes()[0]?.body)) as Patch;
+    const on = writes()[0]?.body as Patch;
     assert.deepEqual(
       [on.trigger?.params.stateVariable, on.trigger?.params.stateOnValue, on.trigger?.params.stateOffValue],
       ["", "", ""],
