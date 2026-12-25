@@ -13,13 +13,14 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 
 import type { PublishedPlot, PublishedVenue } from "@main/types/stageplots";
 
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle, mountInAct } from "../test-dom.js";
 
 installRenderDom({ matchMedia: true });
 
 const SECRET = "A".repeat(42) + "E";
 let STORED: Map<string, unknown>;
-let asked: string[] = [];
 /** Keys that answer 500, as a read the Worker could not serve. */
 let FAILING = new Set<string>();
 /** While set, the next index read answers what was stored when it was asked, once this resolves: a slow read. */
@@ -51,20 +52,22 @@ function plot(id: string, name: string, hash: string | null): PublishedPlot {
   };
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const path = new URL(String(url), "https://plots.example.workers.dev").pathname;
-  asked.push(path);
-  const prefix = `/stageplots/${SECRET}/`;
-  if (path.startsWith(prefix) && FAILING.has(path.slice(prefix.length))) return { ok: false, status: 500, json: async () => ({}), text: async () => "{}" };
-  const value = path.startsWith(prefix) ? STORED.get(path.slice(prefix.length)) : undefined;
-  if (INDEX_HOLD && path === `${prefix}index`) {
+/** What the Worker answers for `key` under the secret: what is stored, a 404 for what is not, or a 500. */
+async function serve(key: string) {
+  if (FAILING.has(key)) return reply(500, {});
+  const value = STORED.get(key);
+  if (INDEX_HOLD && key === "index") {
     const hold = INDEX_HOLD;
     INDEX_HOLD = null;
     await hold;
   }
-  if (value === undefined) return { ok: false, status: 404, json: async () => ({ error: "Not found" }), text: async () => '{"error":"Not found"}' };
-  return { ok: true, status: 200, json: async () => value, text: async () => JSON.stringify(value) };
-};
+  return value === undefined ? reply(404, { error: "Not found" }) : reply(200, value);
+}
+
+const net = fakeNetwork({
+  [`GET /stageplots/${SECRET}/index`]: () => serve("index"),
+  [`GET /stageplots/${SECRET}/plot/:id`]: (req) => serve(`plot/${req.path.split("/").pop()}`),
+});
 
 const { render, cleanup, screen, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -82,7 +85,7 @@ beforeEach(() => {
     ["plot/p-1", plot("p-1", "Standard", "0000000000000001")],
     ["plot/p-2", plot("p-2", "Special", null)],
   ]);
-  asked = [];
+  net.requests.length = 0;
   FAILING = new Set();
   INDEX_HOLD = null;
 });
@@ -117,7 +120,7 @@ describe("the published stage plots page", () => {
     assert.equal(screen.getByRole("tab", { selected: true }).textContent, "Special");
     assert.equal(screen.getByTestId("plan-badge").textContent, "For this plan · Sun 15 Nov");
     assert.match(document.body.textContent ?? "", /Side door, then left\./);
-    assert.ok(asked.every((p) => p.startsWith(`/stageplots/${SECRET}/`)), `asked for something outside the secret: ${asked.join(", ")}`);
+    assert.ok(net.requests.every((r) => r.path.startsWith(`/stageplots/${SECRET}/`)), `asked for something outside the secret: ${net.requests.map((r) => r.path).join(", ")}`);
     assert.equal(document.title, "Room One · Stage plots");
   });
 
@@ -271,21 +274,16 @@ describe("the published stage plots page", () => {
     }
   });
 
-  test("a plot that still throws while it is drawn says the plots could not be loaded, and a good read brings them back", async () => {
+  test("a plot that still throws while it is drawn says the plots could not be loaded, and a good read brings them back", async (t) => {
     // Item fields are the drawing's to read; one it cannot draw is caught around it.
     const cable = { id: "c-1", type: "cable", x: 0, y: 0, w: 1, h: 1, rotation: 0, label: "", color: null, notes: "", inputs: [], points: 5, dashed: false };
     STORED.set("plot/p-2", { ...plot("p-2", "Special", null), items: [cable] });
-    const errors = console.error;
-    console.error = () => {};
-    try {
-      await mount();
-      assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./);
-      STORED.set("plot/p-2", plot("p-2", "Special", null));
-      await comeBack();
-      assert.ok(document.querySelector('[data-id="i-p-2"]'), "a good read after a bad one did not draw the plot");
-    } finally {
-      console.error = errors;
-    }
+    recordConsole(t);
+    await mount();
+    assert.match(document.body.textContent ?? "", /The stage plots could not be loaded\./);
+    STORED.set("plot/p-2", plot("p-2", "Special", null));
+    await comeBack();
+    assert.ok(document.querySelector('[data-id="i-p-2"]'), "a good read after a bad one did not draw the plot");
   });
 
   test("a read when the tab comes back keeps the plot the visitor chose", async () => {
@@ -309,6 +307,6 @@ describe("the published stage plots page", () => {
     STORED.clear();
     await mount();
     assert.match(document.body.textContent ?? "", /This link is not published\./);
-    assert.deepEqual(asked, [`/stageplots/${SECRET}/index`]);
+    assert.deepEqual(net.requests.map((r) => r.path), [`/stageplots/${SECRET}/index`]);
   });
 });
