@@ -30,7 +30,7 @@ after(() => {
 
 const net = fakeNetwork({
   "GET /api/pco/checklist-sources": { categories: [], teams: [] },
-  "GET /api/plans/export/preview": {
+  "GET /api/plans/export/preview?serviceTypeId&slots": {
     serviceTypeName: "Youth",
     views: 1, boards: 1, rows: 3, patchVariants: [], presets: 0, serviceCueLayouts: 0,
   },
@@ -78,7 +78,7 @@ test("the export dialog opens on the type the machine is on now, not the one the
     await act(async () => { fireEvent.click(screen.getByText("Export plan…")); });
     // Other panels on the page fetch too (checklist sources); only the export
     // preview says which type the dialog opened on.
-    const preview = () => net.sent("GET /api/plans/export/preview").map((r) => r.url);
+    const preview = () => net.sent("GET /api/plans/export/preview?serviceTypeId&slots").map((r) => r.url);
     for (let i = 0; i < 100 && preview().length === 0; i++) {
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     }

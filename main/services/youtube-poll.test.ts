@@ -38,7 +38,7 @@ function publicChannel(path: string): Response {
 
 const EXCHANGE = "POST https://oauth2.googleapis.com/token";
 const DATA_API = "GET https://www.googleapis.com/youtube/v3";
-const CHANNELS = `${DATA_API}/channels`;
+const CHANNELS = `${DATA_API}/channels?id&part`;
 
 /** A fake Google. `api` answers every YouTube Data API call. */
 function fakeGoogle(t: TestContext, api: (path: string, apiKey: string | null) => Response): FakeNetwork {
@@ -47,9 +47,9 @@ function fakeGoogle(t: TestContext, api: (path: string, apiKey: string | null) =
     {
       [EXCHANGE]: () => answer({ access_token: "a", expires_in: 3600 }),
       [CHANNELS]: data,
-      [`${DATA_API}/liveBroadcasts`]: data,
-      [`${DATA_API}/playlistItems`]: data,
-      [`${DATA_API}/videos`]: data,
+      [`${DATA_API}/liveBroadcasts?broadcastStatus&maxResults&part`]: data,
+      [`${DATA_API}/playlistItems?maxResults&part&playlistId`]: data,
+      [`${DATA_API}/videos?id&part`]: data,
     },
     t,
   );

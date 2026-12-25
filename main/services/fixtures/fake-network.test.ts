@@ -140,7 +140,7 @@ describe("a request no route answers", () => {
 
 describe("matching", () => {
   it("goes by method and path, and hands the query to the function", async (t) => {
-    const net = fakeNetwork({ "GET /api/plans": (req) => ({ type: req.query.get("serviceTypeId") }), "POST /api/plans": { posted: true } }, t);
+    const net = fakeNetwork({ "GET /api/plans?serviceTypeId": (req) => ({ type: req.query.get("serviceTypeId") }), "POST /api/plans": { posted: true } }, t);
     assert.deepEqual(await (await fetch("/api/plans?serviceTypeId=st-1")).json(), { type: "st-1" });
     assert.deepEqual(await (await fetch("/api/plans", { method: "post" })).json(), { posted: true });
     assert.deepEqual(net.requests.map((r) => `${r.method} ${r.url}`), ["GET /api/plans?serviceTypeId=st-1", "POST /api/plans"]);
@@ -154,9 +154,52 @@ describe("matching", () => {
     assert.equal(net.sent("GET /api/boards/:id/slots").length, 1);
   });
 
+  it("goes by the names of the parameters too, in any order, and not by their values", async (t) => {
+    const net = fakeNetwork({ "GET /api/spl": "all", "GET /api/spl?metric&bucketSec": (req) => req.query.get("metric"), "GET /api/spl?day": "one day" }, t);
+    const read = async (url: string) => (await fetch(url)).json();
+    assert.equal(await read("/api/spl"), "all");
+    assert.equal(await read("/api/spl?bucketSec=60&metric=a%26b"), "a&b");
+    assert.equal(await read("/api/spl?day=1&day=2"), "one day");
+    assert.equal(net.sent("GET /api/spl?metric&bucketSec").length, 1);
+  });
+
+  it("refuses a request fetch would send wrongly: no leading slash, patch in lower case, an object for a body, a GET with one", () => {
+    const { failed, output } = runFile(`
+      const routes = { "GET /api/x": {}, "PATCH /api/x": {}, "DELETE /api/x": {} };
+      const send = (url, init) => fetch(url, init).catch(() => {});
+      test("no slash", (t) => { fakeNetwork(routes, t); return send("api/x"); });
+      test("patch", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "patch", body: "{}" }); });
+      test("an object", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: { a: 1 } }); });
+      test("a list", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: [1] }); });
+      test("a GET with a body", (t) => { fakeNetwork(routes, t); return send("/api/x", { body: "{}" }); });
+      test("delete, which fetch puts in capitals", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "delete" }); });
+      test("a form", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: new URLSearchParams("a=1") }); });`);
+    assert.ok(failed);
+    assert.deepEqual([...output.matchAll(/^(not ok|ok) \d+ - (.*)$/gm)].map((m) => `${m[1]}: ${m[2]}`), [
+      "not ok: no slash",
+      "not ok: patch",
+      "not ok: an object",
+      "not ok: a list",
+      "not ok: a GET with a body",
+      "ok: delete, which fetch puts in capitals",
+      "ok: a form",
+    ]);
+    for (const why of [/GET api\/x, which has no leading "\/"/, /patch \/api\/x, a method fetch leaves in lower case/, /PATCH \/api\/x, whose body is an object and not JSON/, /GET \/api\/x, which fetch cannot send/]) assert.match(output, why);
+  });
+
+  it("refuses a request with a parameter missing, or one too many, and names the routes there are", () => {
+    const { failed, output } = runFile(`
+      test("missing", (t) => { fakeNetwork({ "GET /api/lane?serviceKey": {} }, t); return appRead("/api/lane"); });
+      test("one too many", (t) => { fakeNetwork({ "GET /api/lane?serviceKey": {} }, t); return appRead("/api/lane?serviceKey=1&all=1"); });
+      test("one where none was named", (t) => { fakeNetwork({ "GET /api/lane": {} }, t); return appRead("/api/lane?all=1"); });`);
+    assert.ok(failed);
+    assert.equal([...output.matchAll(/^not ok/gm)].length, 3, output);
+    assert.match(output, /unexpected GET \/api\/lane, whose parameters are not those of "GET \/api\/lane\?serviceKey"/);
+  });
+
   it("keeps a host apart from a path with none, and another host's path", () => {
     const { failed, output } = runFile(`
-      const routes = { "GET https://api.example.com/v1/teams": {}, "GET /v2/teams": {} };
+      const routes = { "GET https://api.example.com/v1/teams?limit": {}, "GET /v2/teams": {} };
       test("its host", (t) => { fakeNetwork(routes, t); return appRead(new URL("https://api.example.com/v1/teams?limit=9")); });
       test("no host", (t) => { fakeNetwork(routes, t); return appRead("/v1/teams"); });
       test("a host where none was named", (t) => { fakeNetwork(routes, t); return appRead("https://api.example.com/v2/teams"); });
@@ -172,6 +215,23 @@ describe("matching", () => {
       "not ok: a shorter path",
       "not ok: nothing where a :name goes",
     ]);
+  });
+
+  it("answers a path written out from its own routes alone, and records what it refuses", () => {
+    const { failed, output } = runFile(`
+      test("the pattern has those parameters", async (t) => {
+        const net = fakeNetwork({ "GET /b/main": 1, "GET /b/:id?x": 2 }, t);
+        await appRead("/b/main?x=1");
+        await appRead("b/main");
+        console.log("recorded " + net.requests.map((r) => r.url + " " + r.route).join(", "));
+      });`);
+    assert.ok(failed);
+    assert.match(output, /unexpected GET \/b\/main\?x=1, whose parameters are not those of "GET \/b\/main"/);
+    assert.match(output, /recorded \/b\/main\?x=1 null, b\/main null/);
+  });
+
+  it("refuses a route written twice, its parameters in another order", (t) => {
+    assert.throws(() => fakeNetwork({ "GET /x?a&b": 1, "GET /x?b&a": 2 }, t), /"GET \/x\?b&a" is in the table twice/);
   });
 
   it("refuses a key that is not a route", (t) => {
