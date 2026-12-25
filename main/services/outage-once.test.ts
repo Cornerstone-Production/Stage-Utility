@@ -8,41 +8,30 @@
 // one OutageLog: the first failure of a run is news, the same failure is not, a
 // long run is reminded every 15 minutes, and a recovery that HOLDS is said once.
 //
-// Driven through REAPER, the simplest poller: its one seam (`reaperDeps.fetch`)
+// Driven through REAPER, the simplest poller: its one route on the fake network
 // decides each poll's outcome, and setTimeout and Date are mocked so the
 // back-off timer and the settle window can be walked without waiting.
 
 import assert from "node:assert/strict";
 import { afterEach, test, type TestContext } from "node:test";
 
-import { reaperDeps, reaperService } from "./reaper-service.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { reaperService } from "./reaper-service.js";
 
 const transport = "TRANSPORT\t0\t1.0\t0\t0:01.000\t1.1.00";
-const realFetch = reaperDeps.fetch;
 let up = false;
 
 afterEach(() => {
-  reaperDeps.fetch = realFetch;
   reaperService.configure("", 0);
   reaperService.stop();
 });
 
-/** Every console.warn and console.log line tagged [reaper], in order. */
-function capture(t: TestContext): string[] {
-  const lines: string[] = [];
-  const { warn, log } = console;
-  const keep = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith("[reaper]") && !line.startsWith("[reaper] polling")) lines.push(line);
-  };
-  console.warn = keep;
-  console.log = keep;
-  t.after(() => {
-    console.warn = warn;
-    console.log = log;
-  });
-  return lines;
-}
+/** Every warn and log line the console record holds that starts with `[tag]`, in order, but those matching `skip`. */
+const tagged = (said: ConsoleRecord, tag: string, skip: RegExp): string[] => said.text("warn", "log").filter((line) => line.startsWith(`[${tag}]`) && !skip.test(line));
+
+/** Every warn and log line tagged [reaper], in order. */
+const reaperLines = (said: ConsoleRecord): string[] => tagged(said, "reaper", /^\[reaper\] polling/);
 
 /**
  * REAPER configured against a stub that is up or down as `up` says. `poll`
@@ -52,10 +41,15 @@ function capture(t: TestContext): string[] {
 async function start(t: TestContext): Promise<{ poll: (ms: number, isUp: boolean) => Promise<void> }> {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   up = false;
-  reaperDeps.fetch = (async () => {
-    if (!up) throw new Error("connect ECONNREFUSED");
-    return { ok: true, status: 200, text: async () => transport } as unknown as Response;
-  }) as typeof fetch;
+  fakeNetwork(
+    {
+      "GET http://reaper.example:8080/_/TRANSPORT": () => {
+        if (!up) throw new Error("connect ECONNREFUSED");
+        return new Response(transport);
+      },
+    },
+    t,
+  );
   reaperService.configure("reaper.example", 8080);
   await settle();
   const svc = reaperService as unknown as { connect(): Promise<void>; clearReconnect(): void };
@@ -74,32 +68,35 @@ async function settle(): Promise<void> {
 }
 
 test("an upstream that flaps writes one line for the outage, not one per flap", async (t) => {
-  const lines = capture(t);
+  const said = recordConsole(t);
   const { poll } = await start(t); // the first poll fails
   for (let i = 0; i < 3; i++) {
     await poll(10_000, true); // answers once...
     await poll(10_000, false); // ...and fails again
   }
+  const lines = reaperLines(said);
   assert.equal(lines.length, 1, `a flapping REAPER wrote ${lines.length} lines:\n${lines.join("\n")}`);
   assert.match(lines[0], /Can't reach reaper\.example:8080/);
 });
 
 test("a recovery that holds is said once, with the outage it ends", async (t) => {
-  const lines = capture(t);
+  const said = recordConsole(t);
   const { poll } = await start(t);
   await poll(10_000, false); // a second failure, same outage
   await poll(10_000, true);
-  assert.equal(lines.length, 1, "the recovery is not news until it has held");
+  assert.equal(reaperLines(said).length, 1, "the recovery is not news until it has held");
   t.mock.timers.tick(2 * 60_000);
   await settle();
+  const lines = reaperLines(said);
   assert.equal(lines.length, 2, `expected the outage and its recovery:\n${lines.join("\n")}`);
   assert.match(lines[1], /^\[reaper\] reachable again after 2 failed attempts/);
 });
 
 test("a long outage reminds, with the attempt count, every 15 minutes", async (t) => {
-  const lines = capture(t);
+  const said = recordConsole(t);
   const { poll } = await start(t);
   for (let i = 0; i < 16; i++) await poll(60_000, false);
+  const lines = reaperLines(said);
   assert.equal(lines.length, 2, `expected the first failure and one reminder:\n${lines.join("\n")}`);
   assert.match(lines[1], /still failing after \d+ attempts/);
 });
@@ -114,32 +111,22 @@ test("a long outage reminds, with the attempt count, every 15 minutes", async (t
 test("Resi: an account failing on alternate idle polls is one outage", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const { resiService } = await import("./resi-service.js");
-  const realGlobalFetch = globalThis.fetch;
   let resiUp = false;
-  globalThis.fetch = (async (input: unknown) => {
+  const resi = (answer: unknown) => () => {
     if (!resiUp) throw new Error("connect ECONNREFUSED");
-    const url = String(input);
-    const body = url.endsWith("/auth/token")
-      ? { access_token: "t", expires_in: 86_400 }
-      : url.endsWith("/users/me")
-        ? { customerId: "c1" }
-        : [];
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
-  }) as typeof fetch;
-  const lines: string[] = [];
-  const { warn, log } = console;
-  const keep = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith("[resi]") && !line.includes("polling") && !line.includes("broadcast list")) lines.push(line);
+    return answer;
   };
-  console.warn = keep;
-  console.log = keep;
-  t.after(() => {
-    console.warn = warn;
-    console.log = log;
-    globalThis.fetch = realGlobalFetch;
-    resiService.stop();
-  });
+  fakeNetwork(
+    {
+      "POST https://central.resi.io/api/v3/auth/token": resi({ access_token: "t", expires_in: 86_400 }),
+      "GET https://central.resi.io/api_v2.svc/users/me": resi({ customerId: "c1" }),
+      "GET https://central.resi.io/api/v3/customers/c1/events": resi([]),
+      "GET https://central.resi.io/api/v3/customers/c1/encoders/status?wide": resi([]),
+    },
+    t,
+  );
+  const said = recordConsole(t);
+  t.after(() => resiService.stop());
 
   const svc = resiService as unknown as { connect(): Promise<void>; clearReconnect(): void };
   resiService.configure("someone", "pw"); // the first poll fails
@@ -154,6 +141,7 @@ test("Resi: an account failing on alternate idle polls is one outage", async (t)
       await settle();
     }
   }
+  const lines = tagged(said, "resi", /polling|broadcast list/);
   assert.equal(lines.length, 1, `a Resi failing on alternate idle polls wrote ${lines.length} lines:\n${lines.join("\n")}`);
 });
 
@@ -173,12 +161,7 @@ test("OBS: a refused connect writes one line and queues one retry", async (t) =>
   const { port } = server.address() as import("node:net").AddressInfo;
   await new Promise<void>((r) => server.close(() => r()));
 
-  const lines: string[] = [];
-  const { warn } = console;
-  console.warn = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith("[obs]")) lines.push(line);
-  };
+  const said = recordConsole(t);
   const delays: number[] = [];
   const svc = obsService as unknown as { scheduleIn(ms: number): void };
   const real = svc.scheduleIn.bind(obsService);
@@ -187,7 +170,6 @@ test("OBS: a refused connect writes one line and queues one retry", async (t) =>
     real(ms);
   };
   t.after(() => {
-    console.warn = warn;
     delete (svc as { scheduleIn?: unknown }).scheduleIn;
     obsService.stop();
   });
@@ -197,6 +179,7 @@ test("OBS: a refused connect writes one line and queues one retry", async (t) =>
   while (delays.length === 0 && performance.now() < deadline) await new Promise((r) => setImmediate(r));
   await settle();
 
+  const lines = said.text("warn").filter((line) => line.startsWith("[obs]"));
   assert.equal(lines.length, 1, `one refused connect wrote ${lines.length} lines:\n${lines.join("\n")}`);
   assert.equal(delays.length, 1, `one refused connect queued ${delays.length} retries`);
 });
@@ -204,27 +187,18 @@ test("OBS: a refused connect writes one line and queues one retry", async (t) =>
 /**
  * One flap of an integration that polls slower than two minutes: a failure,
  * a good poll `gapMs` later, and a failure `gapMs` after that. Returns the
- * tagged lines. The connect is driven by hand, one poll per step.
+ * lines the console record holds for the flap alone, tagged `tag`. The connect is
+ * driven by hand, one poll per step.
  */
 async function slowFlap(
   t: TestContext,
+  said: ConsoleRecord,
   tag: string,
   svc: { connect(): Promise<void>; clearReconnect(): void },
   setUp: (up: boolean) => void,
   gapMs: number,
 ): Promise<string[]> {
-  const lines: string[] = [];
-  const { warn, log } = console;
-  const keep = (...a: unknown[]) => {
-    const line = a.map(String).join(" ");
-    if (line.startsWith(`[${tag}] `) && !/polling|following/.test(line)) lines.push(line);
-  };
-  console.warn = keep;
-  console.log = keep;
-  t.after(() => {
-    console.warn = warn;
-    console.log = log;
-  });
+  said.lines.length = 0;
   for (const up of [true, false]) {
     svc.clearReconnect();
     t.mock.timers.tick(gapMs);
@@ -232,63 +206,61 @@ async function slowFlap(
     await svc.connect();
     await settle();
   }
-  return lines;
+  return tagged(said, tag, /polling|following/);
 }
 
 test("YouTube: a channel failing on alternate idle polls is one outage", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const { youtubeService } = await import("./youtube-service.js");
-  const realGlobalFetch = globalThis.fetch;
   let ytUp = false;
-  globalThis.fetch = (async () => {
+  const youtube = (answer: unknown) => () => {
     if (!ytUp) throw new Error("fetch failed");
-    return { ok: true, status: 200, json: async () => ({ items: [] }), text: async () => JSON.stringify(({ items: [] })) } as unknown as Response;
-  }) as typeof fetch;
-  const quietLog = console.log;
-  t.after(() => {
-    console.log = quietLog;
-    globalThis.fetch = realGlobalFetch;
-    youtubeService.stop();
-  });
-  console.log = () => {};
+    return answer;
+  };
+  // A channel id names its uploads playlist, and the playlist holds no video.
+  fakeNetwork(
+    {
+      "GET https://www.googleapis.com/youtube/v3/channels?id&part": youtube({ items: [] }),
+      "GET https://www.googleapis.com/youtube/v3/playlistItems?maxResults&part&playlistId": youtube({ items: [] }),
+    },
+    t,
+  );
+  const said = recordConsole(t);
+  t.after(() => youtubeService.stop());
   youtubeService.configure({ mode: "key", apiKey: "k", channel: "UCaaaaaaaaaaaaaaaaaaaaaa", clientId: "", clientSecret: "", refreshToken: "" });
   await settle(); // the first poll fails
-  console.log = quietLog;
-  const said = await slowFlap(
+  const lines = await slowFlap(
     t,
+    said,
     "youtube",
     youtubeService as unknown as { connect(): Promise<void>; clearReconnect(): void },
     (up) => (ytUp = up),
     300_000, // the idle cadence
   );
-  // The first failure's line came before capture began; nothing more may follow.
-  assert.deepEqual(said, [], `one flap at the idle cadence wrote:\n${said.join("\n")}`);
+  // The first failure's line came before the flap began; nothing more may follow.
+  assert.deepEqual(lines, [], `one flap at the idle cadence wrote:\n${lines.join("\n")}`);
 });
 
 test("Scores: an ESPN failing on alternate dormant polls is one outage", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const { scoresService } = await import("./scores-service.js");
-  const realGlobalFetch = globalThis.fetch;
   let espnUp = false;
-  globalThis.fetch = (async () => {
-    if (!espnUp) throw new Error("fetch failed");
-    return { ok: true, status: 200, json: async () => ({ events: [] }), text: async () => JSON.stringify(({ events: [] })) } as unknown as Response;
-  }) as typeof fetch;
-  const { warn, log } = console;
-  t.after(() => {
-    console.warn = warn;
-    console.log = log;
-    globalThis.fetch = realGlobalFetch;
-    scoresService.stop();
-  });
-  console.warn = () => {};
-  console.log = () => {};
+  fakeNetwork(
+    {
+      "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates": () => {
+        if (!espnUp) throw new Error("fetch failed");
+        return { events: [] };
+      },
+    },
+    t,
+  );
+  const said = recordConsole(t);
+  t.after(() => scoresService.stop());
   scoresService.configure([{ league: "mlb", teamId: "1", displayName: "1", abbreviation: "1", logo: null, color: null }]);
   await settle(); // the first poll fails
-  console.warn = warn;
-  console.log = log;
-  const said = await slowFlap(
+  const lines = await slowFlap(
     t,
+    said,
     "scores",
     scoresService as unknown as { connect(): Promise<void>; clearReconnect(): void },
     (up) => (espnUp = up),
@@ -296,8 +268,8 @@ test("Scores: an ESPN failing on alternate dormant polls is one outage", async (
   );
   // An hour into the outage the failure is reminded; it is never "recovered".
   assert.deepEqual(
-    said.filter((l) => !/still failing/.test(l)),
+    lines.filter((l) => !/still failing/.test(l)),
     [],
-    `one flap at the dormant cadence was a recovery and a new outage:\n${said.join("\n")}`,
+    `one flap at the dormant cadence was a recovery and a new outage:\n${lines.join("\n")}`,
   );
 });

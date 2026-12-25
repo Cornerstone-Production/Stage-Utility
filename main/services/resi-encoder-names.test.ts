@@ -25,8 +25,9 @@
 // repository is public. Every field that is actually read is as captured.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { beforeEach, describe, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, reply } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-names-", { home: true });
@@ -88,26 +89,18 @@ function eventRows(now: number): ResiEvent[] {
 
 // ── A Resi that answers ─────────────────────────────────────────────────────
 
-let requests: string[] = [];
 let eventsStatus = 200;
 let eventsPayload: unknown = [];
 let encodersPayload: unknown = [];
 
-const realFetch = globalThis.fetch;
-const body = (status: number, payload: unknown) =>
-  new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
-
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  const url = String(input);
-  requests.push(url);
-  if (url.endsWith("/auth/token")) return body(200, { access_token: "token", expires_in: 3600 });
-  if (url.endsWith("/users/me")) return body(200, { customerId: CUSTOMER });
-  if (url.includes("/encoders/status")) return body(200, encodersPayload);
-  if (url.endsWith("/events")) return body(eventsStatus, eventsStatus === 200 ? eventsPayload : { error: "gone" });
-  throw new Error(`the service asked for something this stub does not serve: ${url}`);
-}) as typeof fetch;
-after(() => {
-  globalThis.fetch = realFetch;
+const API = "https://central.resi.io/api/v3";
+const EVENTS = `GET ${API}/customers/${CUSTOMER}/events`;
+const STATUS = `GET ${API}/customers/${CUSTOMER}/encoders/status?wide`;
+const net = fakeNetwork({
+  [`POST ${API}/auth/token`]: { access_token: "token", expires_in: 3600 },
+  "GET https://central.resi.io/api_v2.svc/users/me": { customerId: CUSTOMER },
+  [STATUS]: () => encodersPayload,
+  [EVENTS]: () => (eventsStatus === 200 ? eventsPayload : reply(eventsStatus, { error: "gone" })),
 });
 
 /** The private state one poll needs, and the private poll itself. */
@@ -142,7 +135,7 @@ async function poll(): Promise<StreamStatusDTO> {
 
 beforeEach(() => {
   streamStartStore._reset();
-  requests = [];
+  net.requests.length = 0;
   eventsStatus = 200;
   inner.username = "operator@example.invalid";
   inner.password = "secret";
@@ -241,9 +234,9 @@ describe("when the broadcast list stops answering", () => {
     eventsPayload = [];
     eventsStatus = 500;
 
-    const warnings = captureConsole(t, "warn");
-    let snap: StreamStatusDTO;
-    snap = await poll();
+    const said = recordConsole(t);
+    const snap = await poll();
+    const warnings = said.text("warn");
 
     assert.equal(snap.connected, true, "a names lookup failure took the whole integration down");
     assert.equal(snap.live, true, "a names lookup failure took the live readout down");
@@ -264,14 +257,14 @@ describe("the join is cached", () => {
     eventsPayload = eventRows(now);
 
     await poll();
-    const afterFirst = requests.filter((u) => u.endsWith("/events")).length;
+    const afterFirst = net.sent(EVENTS).length;
     await poll();
-    const afterSecond = requests.filter((u) => u.endsWith("/events")).length;
+    const afterSecond = net.sent(EVENTS).length;
 
     assert.equal(afterFirst, 1, "the first poll did not fetch the broadcast list exactly once");
     assert.equal(afterSecond, 1, "the second poll re-fetched a list that had not gone stale");
     // The status endpoint is NOT cached — it is the live state.
-    assert.equal(requests.filter((u) => u.includes("/encoders/status")).length, 2);
+    assert.equal(net.sent(STATUS).length, 2);
   });
 });
 
