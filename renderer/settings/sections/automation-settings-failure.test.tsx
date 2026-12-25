@@ -7,41 +7,30 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
 let FAIL_SETTINGS = true;
-let requests: { method: string; url: string; body: string | null }[] = [];
 const REGISTRY = { triggers: [], conditions: [], actions: [] };
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-  let status = 200;
-  let body: unknown = {};
-  if (method === "POST" && url.endsWith("/api/automation/settings")) {
-    if (FAIL_SETTINGS) {
-      status = 500;
-      body = { error: "disk full" };
-    }
-  } else if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) body = { rules: [], settings: { simulate: false, disarmed: false } };
-  else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return {
-    ok: status < 400,
-    status,
-    statusText: String(status),
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  };
-};
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "POST /api/automation/settings": () => FAIL_SETTINGS ? reply(500, { error: "disk full" }) : {},
+});
 
 const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -64,7 +53,7 @@ async function mount() {
 }
 
 const toasts = (): string => [...document.querySelectorAll(".text-footnote")].map((e) => e.textContent ?? "").join(" | ");
-const ruleReads = () => requests.filter((r) => r.method === "GET" && r.url.includes("/api/automation/rules")).length;
+const ruleReads = () => net.sent("GET /api/automation/rules").length;
 
 afterEach(async () => {
   cleanup();
@@ -84,15 +73,14 @@ describe("a refused settings write", () => {
   ] as const) {
     test(`${name} toasts, logs a tagged line and re-reads`, async () => {
       FAIL_SETTINGS = true;
-      requests = [];
+      net.requests.length = 0;
       await mount();
       const readsBefore = ruleReads();
       press();
       await settle();
       assert.match(toasts(), toastRe);
-      const log = requests.find((r) => r.url.endsWith("/api/log/client"));
-      assert.ok(log, "nothing reached /log");
-      const line = JSON.parse(log.body ?? "{}") as { tag: string; message: string };
+      const line = net.logs[0];
+      assert.ok(line, "nothing reached /log");
       assert.equal(line.tag, "automation");
       assert.match(line.message, new RegExp(`${key}.*disk full`));
       assert.ok(ruleReads() > readsBefore, "the switches were not re-read");

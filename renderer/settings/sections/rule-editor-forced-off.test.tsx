@@ -17,13 +17,15 @@
 // The pair describe block below exercises the OFF half's gate the same way the
 // single-rule tests exercise the ON half's.
 //
-// Driven through the REAL RuleEditorDialog against a stub fetch that computes
+// Driven through the REAL RuleEditorDialog against a fake network that computes
 // issues with the real ruleIssues (automation-routes.ts's own PATCH logic,
 // faithfully: a bare enabled:true patch over issues is refused with 409;
 // anything else saves with enabled forced to false while issues remain).
 
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
+
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { ruleIssues, type RuleStepsLike } from "@main/services/automation-param-validation";
@@ -56,41 +58,37 @@ const lookup = (kind: "trigger" | "condition" | "action", id: string) => {
 };
 
 // Keyed by id, so a pair's two halves — two rules, two ids — are told apart
-// by the stub the same way the real server tells them apart: by the id in the
+// by the route the same way the real server tells them apart: by the id in the
 // PATCH path, never by which one the test happened to touch last.
 let RULES: Record<string, Rule> = {};
-let calls: { id: string; body: Record<string, unknown> }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const method = init?.method ?? "GET";
-  if (method === "PATCH") {
+const net = fakeNetwork({
+  "PATCH /api/automation/rules/:id": (req) => {
     // automation-routes.ts's real PATCH logic, faithfully: a candidate is the
     // server's current record merged with the patch, re-validated, and a bare
     // "turn it on" over issues is the one refusal — everything else saves,
     // forced off while issues remain.
-    const id = String(input).split("/").pop()!;
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    calls.push({ id, body });
+    const id = req.path.split("/").pop()!;
+    const body = req.body as Record<string, unknown>;
     const server = RULES[id];
     const candidate = { ...server, ...body } as unknown as RuleStepsLike;
     const issues = ruleIssues(candidate, lookup);
     const onlyAsksToEnable = body.enabled === true && Object.keys(body).length === 1;
     if (issues.length > 0 && onlyAsksToEnable) {
       const e = { error: "This rule needs setup before it can be turned on", code: "invalid-params", issues };
-      return { ok: false, status: 409, statusText: "Conflict", json: async () => e, text: async () => JSON.stringify(e) };
+      return reply(409, e);
     }
     const patch = issues.length > 0 ? { ...body, enabled: false } : body;
     Object.assign(server, patch);
-    const answered = { ...server, issues: ruleIssues(server as unknown as RuleStepsLike, lookup) };
-    return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
-  }
-  const body: unknown = {};
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+    return { ...server, issues: ruleIssues(server as unknown as RuleStepsLike, lookup) };
+  },
+});
 
 /** Every PATCH body sent for one id, in the order it was sent. */
 function patchesFor(id: string): Record<string, unknown>[] {
-  return calls.filter((c) => c.id === id).map((c) => c.body);
+  return net.sent("PATCH /api/automation/rules/:id")
+    .filter((r) => r.path.endsWith(`/${id}`))
+    .map((r) => r.body as Record<string, unknown>);
 }
 
 const { render, cleanup, act, fireEvent, within } = await import("@testing-library/react");
@@ -179,14 +177,14 @@ async function click(el: HTMLElement) {
  *  the save did to the rule is read only after that: "it stayed off" is
  *  meaningless before the save that might have turned it on has happened. */
 async function save() {
-  const before = calls.length;
+  const before = net.sent("PATCH /api/automation/rules/:id").length;
   await click(button("Save"));
-  await eventually(() => assert.ok(calls.length > before, "Save sent nothing"));
+  await eventually(() => assert.ok(net.sent("PATCH /api/automation/rules/:id").length > before, "Save sent nothing"));
   await settle();
 }
 
 beforeEach(() => {
-  calls = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();

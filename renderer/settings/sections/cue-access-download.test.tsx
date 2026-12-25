@@ -15,21 +15,15 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  if (url.includes("/api/events/subscribe")) {
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }
-  if (url.includes("cues:tokens") || url.includes("/api/cues/tokens")) {
-    const body = { tokens: [] };
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+fakeNetwork({
+  "GET /api/cues/tokens": { tokens: [] },
+});
 
 const { render, cleanup, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
