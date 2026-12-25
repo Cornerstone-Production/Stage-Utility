@@ -8,6 +8,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-open-records-");
@@ -21,34 +22,20 @@ const { serviceTimelineRecorder } = await import("../service-timeline-recorder.j
 const DATE = "2026-11-01";
 const at = (hm: string) => `${DATE}T${hm}:00.000Z`;
 
-function base(key: string) {
-  return {
-    serviceKey: key,
-    serviceTypeId: "st1",
-    planId: "p1",
-    planTitle: "Plan",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: key.split(":")[2]!,
-    serviceTimeStartsAt: null,
-    startedAt: at("09:00"),
-    endedAt: null,
-  };
-}
+const open = (key: string) => ({ serviceKey: key, serviceDate: DATE, startedAt: at("09:00"), endedAt: null });
 
-function timeline(key: string) {
-  return {
-    ...base(key),
+const timeline = (key: string) =>
+  timelineRecord({
+    ...open(key),
     items: [
-      { itemId: "i1", title: "Welcome", sequence: 0, plannedLengthSec: 600, startedAt: at("09:00"), endedAt: at("09:10"), actualDurationSec: 600 },
-      { itemId: "i2", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:10"), endedAt: null, actualDurationSec: null },
+      timelineItem({ startedAt: at("09:00"), endedAt: at("09:10"), actualDurationSec: 600 }),
+      timelineItem({ itemId: "i2", sequence: 1, startedAt: at("09:10"), endedAt: null, actualDurationSec: null }),
     ],
-  };
-}
+  });
 
-function attendance(key: string) {
-  return {
-    ...base(key),
+const attendance = (key: string) =>
+  attendanceRecord({
+    ...open(key),
     serviceStartedAt: at("09:00"),
     samples: [
       { t: at("09:05"), attendance: 10, occupancy: 9 },
@@ -56,23 +43,15 @@ function attendance(key: string) {
     ],
     attendanceBaseline: 0,
     totalAttendance: 30,
-    peakAttendance: 30,
-    peakOccupancy: 28,
-    minOccupancy: 9,
-    lastAttendance: 30,
-    lastOccupancy: 28,
-  };
-}
+  });
 
-function spl(key: string) {
-  return { ...base(key), meterId: null, metricKey: null, items: [{ itemId: "i2", title: "Message", sequence: 1, startedAt: at("09:10"), endedAt: null }] };
-}
+const spl = (key: string) => splRecord({ ...open(key), items: [splItem({ itemId: "i2", startedAt: at("09:10"), endedAt: null })] });
 
 /** An archive taken while `key` was still recording, with this box not holding it. */
 async function archiveOfOpen(key: string): Promise<Uint8Array> {
-  await serviceTimelineStore.upsert(timeline(key) as never);
-  await attendanceStore.upsert(attendance(key) as never);
-  await splHistoryStore.upsert(spl(key) as never);
+  await serviceTimelineStore.upsert(timeline(key));
+  await attendanceStore.upsert(attendance(key));
+  await splHistoryStore.upsert(spl(key));
   const zip = await buildArchive();
   for (const store of [serviceTimelineStore, attendanceStore, splHistoryStore]) await store.delete(key);
   return zip;
