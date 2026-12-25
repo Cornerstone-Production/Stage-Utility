@@ -387,7 +387,6 @@ const BASES: Base[] = [
       "renderer/public/landing-public.test.tsx",
       "renderer/public/public-viewer.test.tsx",
       "renderer/public/stageplots-public.test.tsx",
-      "renderer/reset-client-caches.test.tsx",
       "renderer/settings/panels/scores-favourites-race.test.tsx",
       "renderer/settings/sections/advanced-section-ids.test.tsx",
       "renderer/settings/sections/automation-rows-characterisation.test.tsx",
