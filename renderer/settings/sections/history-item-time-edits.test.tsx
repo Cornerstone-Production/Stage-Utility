@@ -19,8 +19,10 @@
 // rendered and what was sent.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
@@ -82,41 +84,57 @@ const corrected = (): Item[] => [
   recorded()[1],
 ];
 
-interface Posted {
-  url: string;
-  body: Record<string, unknown>;
+const ITEM_TIMES = "POST /api/history/item-times";
+let items: Item[];
+/** What the route answers a save with: the effective record, as the real one does. */
+let saved: (req: FakeRequest) => unknown;
+
+const net = fakeNetwork({
+  // The fields read in the app zone; the stamps above are local, so the app zone is this browser's.
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, hostTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/service-timeline": () => [timeline(items)],
+  "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline/:key": () => timeline(items),
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  [ITEM_TIMES]: (req) => saved(req),
+});
+
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
+
+/** The service as the server holds it, and what it answers a save with unless the test says otherwise. */
+function serve(held: Item[], answer: (req: FakeRequest) => unknown = () => timeline(held)) {
+  items = held;
+  saved = answer;
+  net.requests.length = 0;
 }
 
-function installFetch(state: { items: Item[]; posts: Posted[] }) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (
-    input: unknown,
-    init?: { method?: string; body?: string },
-  ) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-    if (method === "POST") {
-      state.posts.push({ url, body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> });
-      return ok({ ok: true });
-    }
-    if (url === "/api/service-timeline") return ok([timeline(state.items)]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(timeline(state.items));
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+/** The body of the one save the page sent. */
+const savedBody = (nothing = "nothing was POSTed"): Record<string, unknown> => {
+  const [found] = net.sent(ITEM_TIMES);
+  assert.ok(found, nothing);
+  return found.body as Record<string, unknown>;
+};
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
 
-function mountSection(Section: React.ComponentType) {
+function mountSection(Section: React.ComponentType, withToasts = false) {
   return render(
-    React.createElement(TooltipProvider, null, React.createElement(Section), React.createElement(ConfirmHost)),
+    React.createElement(
+      TooltipProvider,
+      null,
+      React.createElement(Section),
+      React.createElement(ConfirmHost),
+      withToasts ? React.createElement(Toaster) : null,
+    ),
   );
 }
 
@@ -134,8 +152,8 @@ const rowButton = (view: { container: HTMLElement }, label: string) =>
   view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
 /** Open the one service and press Edit times. */
-async function openInEditMode(Section: React.ComponentType) {
-  const view = mountSection(Section);
+async function openInEditMode(Section: React.ComponentType, withToasts = false) {
+  const view = mountSection(Section, withToasts);
   await settle();
   await settle();
   const row = await eventually(() => {
@@ -166,8 +184,7 @@ describe("History: correcting one item's recorded times", () => {
   beforeEach(() => cleanup());
 
   test("the item table gains a Started column, and Edit times turns both stamps into fields", async (t) => {
-    const state = { items: recorded(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(recorded());
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();
@@ -206,8 +223,7 @@ describe("History: correcting one item's recorded times", () => {
   });
 
   test("saving a row POSTs that run's ISO stamps and nothing else", async (t) => {
-    const state = { items: recorded(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(recorded());
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -227,21 +243,13 @@ describe("History: correcting one item's recorded times", () => {
     await settle();
     await settle();
 
-    const post = await eventually(() => {
-
-      const found = state.posts.find((p) => p.url === "/api/history/item-times");
-
-      assert.ok(found, `nothing was POSTed to /api/history/item-times: ${JSON.stringify(state.posts)}`);
-
-      return found;
-
-    });
-    assert.equal(post!.body.serviceKey, KEY);
-    assert.equal(post!.body.itemId, "vid-1");
-    assert.equal(post!.body.sequence, 0, "the RUN, not just the plan item");
-    assert.equal(post!.body.endedAt, PREROLL_FIXED_END);
+    const body = await eventually(() => savedBody(`nothing was POSTed to /api/history/item-times: ${JSON.stringify(net.requests.map((req) => `${req.method} ${req.url}`))}`));
+    assert.equal(body.serviceKey, KEY);
+    assert.equal(body.itemId, "vid-1");
+    assert.equal(body.sequence, 0, "the RUN, not just the plan item");
+    assert.equal(body.endedAt, PREROLL_FIXED_END);
     assert.equal(
-      post!.body.startedAt,
+      body.startedAt,
       null,
       "an untouched field must send null, not an override — the fields carry whole seconds and the " +
         "recorder writes milliseconds, so sending Started back marks the row edited for a field nobody touched",
@@ -249,8 +257,7 @@ describe("History: correcting one item's recorded times", () => {
   });
 
   test("a field typed back to what was recorded clears that override", async (t) => {
-    const state = { items: corrected(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(corrected());
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -262,22 +269,13 @@ describe("History: correcting one item's recorded times", () => {
     await settle();
     await settle();
 
-    const post = await eventually(() => {
-
-      const found = state.posts.find((p) => p.url === "/api/history/item-times");
-
-      assert.ok(found, "nothing was POSTed");
-
-      return found;
-
-    });
-    assert.equal(post!.body.endedAt, null, "typing the recorded time back must CLEAR the override");
-    assert.equal(post!.body.startedAt, null);
+    const body = await eventually(() => savedBody("nothing was POSTed"));
+    assert.equal(body.endedAt, null, "typing the recorded time back must CLEAR the override");
+    assert.equal(body.startedAt, null);
   });
 
   test("an edited row shows the marker, its recorded-vs-edited tooltip, and a Reset", async (t) => {
-    const state = { items: corrected(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(corrected());
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -302,17 +300,9 @@ describe("History: correcting one item's recorded times", () => {
     await settle();
     await settle();
 
-    const post = await eventually(() => {
-
-      const found = state.posts.find((p) => p.url === "/api/history/item-times");
-
-      assert.ok(found, "Reset sent nothing");
-
-      return found;
-
-    });
-    assert.equal(post!.body.startedAt, null, "Reset must CLEAR the override, not restate it");
-    assert.equal(post!.body.endedAt, null);
+    const body = await eventually(() => savedBody("Reset sent nothing"));
+    assert.equal(body.startedAt, null, "Reset must CLEAR the override, not restate it");
+    assert.equal(body.endedAt, null);
   });
 
   test("the row shows the effective time from the ROUTE's answer, with no broadcast", async (t) => {
@@ -321,19 +311,8 @@ describe("History: correcting one item's recorded times", () => {
     // and waiting left the row on its old value for the round trip, and forever
     // on a client whose stream had dropped. No push is delivered in this test at
     // all; the row must still be right.
-    const state = { items: recorded(), posts: [] as Posted[] };
-    installFetch(state);
     // The route answers the corrected record, which is what the real one does.
-    const previous = (globalThis as unknown as { fetch: (i: unknown, x?: unknown) => Promise<unknown> }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-      if ((init?.method ?? "GET") === "POST") {
-        state.posts.push({ url: String(input), body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> });
-        const body = timeline(corrected());
-        return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-      }
-      return previous(input, init);
-    };
-
+    serve(recorded(), () => timeline(corrected()));
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -354,18 +333,13 @@ describe("History: correcting one item's recorded times", () => {
   test("a push that reached the page while the save was out is not painted over by the answer", async (t) => {
     // The server broadcasts the record and then answers with it, so on a fast LAN the
     // push can be read first; the answer's older record then replaced it.
-    const state = { items: recorded(), posts: [] as Posted[] };
-    installFetch(state);
     const at = (end: string, sec: number) => [{ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }, recorded()[1]];
     let release = () => {};
     const held = new Promise<void>((r) => (release = r));
-    const previous = (globalThis as unknown as { fetch: (i: unknown, x?: unknown) => Promise<unknown> }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-      if ((init?.method ?? "GET") !== "POST") return previous(input, init);
+    serve(recorded(), async () => {
       await held;
-      const body = timeline(at("20:21:43", 403));
-      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-    };
+      return timeline(at("20:21:43", 403));
+    });
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => {
       release();
@@ -389,8 +363,7 @@ describe("History: correcting one item's recorded times", () => {
     // Hidden while dirty, an operator who started retyping had no way back to the
     // recording without first undoing their own typing — and mid-edit is exactly
     // when "put it back" is wanted.
-    const state = { items: corrected(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(corrected());
     const view = await openInEditMode(ServiceHistorySection);
     t.after(() => cleanup());
 
@@ -414,9 +387,10 @@ describe("History: correcting one item's recorded times", () => {
       { ...recorded()[0], endedAt: null, actualDurationSec: null },
       recorded()[1],
     ];
-    const state = { items: open, posts: [] as Posted[] };
-    installFetch(state);
-    const view = await openInEditMode(ServiceHistorySection);
+    // The server refuses an end that is not after the start (history-edit.ts, setItemTimes): a 400
+    // with the reason. The page still sends it, and says why it was not kept.
+    serve(open, () => reply(400, { error: "The end has to come after the start." }));
+    const view = await openInEditMode(ServiceHistorySection, true);
     t.after(() => cleanup());
 
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!;
@@ -428,21 +402,24 @@ describe("History: correcting one item's recorded times", () => {
     await settle();
     await settle();
 
-    const post = await eventually(() => {
-
-      const found = state.posts.find((p) => p.url === "/api/history/item-times");
-
-      assert.ok(found, "nothing was POSTed");
-
-      return found;
-
-    });
-    assert.equal(post!.body.endedAt, WINDOW_START, "the typed end must be SENT, not silently cleared");
+    const body = await eventually(() => savedBody("nothing was POSTed"));
+    assert.equal(body.endedAt, WINDOW_START, "the typed end must be SENT, not silently cleared");
+    await eventually(() =>
+      assert.deepEqual(
+        [...document.querySelectorAll("[data-su-toast] .text-footnote")].map((el) => text(el as HTMLElement)),
+        ["Couldn't update this item: The end has to come after the start."],
+        "the refusal was not shown",
+      ),
+    );
+    assert.equal(
+      view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!.value,
+      "20:15:00",
+      "a refused edit must leave what the operator typed, to correct it",
+    );
   });
 
   test("Actual, delta and the service tiles all read the effective times", async (t) => {
-    const state = { items: corrected(), posts: [] as Posted[] };
-    installFetch(state);
+    serve(corrected());
     const view = mountSection(ServiceHistorySection);
     t.after(() => cleanup());
     await settle();

@@ -417,7 +417,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/data-archive-request.test.ts",
       "renderer/settings/sections/export-plan-dialog.test.tsx",
       "renderer/settings/sections/history-edit-guards.test.tsx",
-      "renderer/settings/sections/history-item-time-edits.test.tsx",
       "renderer/settings/sections/history-list-push-races.test.tsx",
       "renderer/settings/sections/history-list-rows.test.tsx",
       "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
