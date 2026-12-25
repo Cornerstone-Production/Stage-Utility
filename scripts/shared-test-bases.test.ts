@@ -248,7 +248,6 @@ const BASES: Base[] = [
     byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
     byHand: [
       "main/services/integration-test-switched-off.test.ts",
-      "main/services/pco-account.test.ts",
       "main/services/pvp-service.test.ts",
       "main/services/routes/baptism-lane-route.test.ts",
       "main/services/routes/integration-streaming.test.ts",
@@ -878,7 +877,6 @@ const BASES: Base[] = [
       "main/services/patch-shape.test.ts",
       "main/services/patch-store-overlap.test.ts",
       "main/services/patch-store-unfollowed-bounded.test.ts",
-      "main/services/pco-account.test.ts",
       "main/services/pco-api-error.test.ts",
       "main/services/pco-boot-order.test.ts",
       "main/services/pco-failed-reads.test.ts",
