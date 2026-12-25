@@ -18,6 +18,7 @@
 //
 // No DOM and no Testing Library here: main, renderer and scripts tests all import this.
 
+import { writeSync } from "node:fs";
 import * as runner from "node:test";
 import type { SuiteContext, TestContext } from "node:test";
 import { inspect } from "node:util";
@@ -42,22 +43,18 @@ export interface ConsoleRecord {
   matching(pattern: string | RegExp): string[];
 }
 
-/** The errors being written out, outermost first: one may hold itself. */
-const open: Error[] = [];
+/** The errors the argument being written out has shown: one may hold itself, or many the same one. */
+const seen = new Set<Error>();
 
 /** "Name: message", then what else it carries: its own fields, its cause, an
  *  AggregateError's errors. Not its stack. */
 function errorText(err: Error): string {
-  if (open.includes(err)) return "[Circular]";
+  if (seen.has(err)) return "[shown above]";
+  seen.add(err);
   const { name: _, message: _m, stack: _s, ...own } = Object.getOwnPropertyDescriptors(err);
   if (Reflect.ownKeys(own).length === 0) return String(err);
   for (const key of Reflect.ownKeys(own)) (own as Record<PropertyKey, PropertyDescriptor>)[key]!.enumerable = true;
-  open.push(err);
-  try {
-    return `${String(err)} ${shown(Object.defineProperties({}, own))}`;
-  } finally {
-    open.pop();
-  }
+  return `${String(err)} ${shown(Object.defineProperties({}, own))}`;
 }
 
 /** A value with nothing cut: every depth, every item, every character. */
@@ -69,6 +66,7 @@ const shown = (value: unknown): string => inspect(value, { depth: null, breakLen
  *  credential-leak guard fails to see `console.warn("x", { password })`. */
 export function formatConsoleArg(arg: unknown): string {
   if (typeof arg === "string") return arg;
+  seen.clear();
   // inspect asks the value how to print it, and has no other way to be told about errors.
   Object.defineProperty(Error.prototype, inspect.custom, { value: function (this: Error) { return errorText(this); }, configurable: true });
   try {
@@ -88,14 +86,25 @@ export type WatchingMethod = ((...args: unknown[]) => void) & { hears?: (...args
 /** Node gives a test's context its verdict; its typings leave it out. */
 type Judged = TestContext & { readonly passed: boolean };
 
-/** Each recorder's say as the file ends, given its exit code. Not in a hook: one that
- *  throws, or process.exit, keeps every later hook from running. */
+/** Each recorder's say as the file ends, given its exit code. Not only in a hook: one that
+ *  throws, or process.exit, keeps every later hook from running. Not only here: a file
+ *  with a timer or a server left open is killed, and never exits. */
 const atExit: ((code: number) => void)[] = [];
 process.once("exit", (code) => atExit.forEach((say) => say(code)));
 let installed = false;
 
+/** Print `wrote` and empty it, so that no line is printed twice. */
 function print(whose: string, wrote: string[]): void {
-  if (wrote.some((l) => l.startsWith(" "))) process.stderr.write(`recordConsole: what ${whose} wrote to the console:\n${wrote.splice(0).join("")}`);
+  if (!wrote.some((l) => l.startsWith(" "))) return;
+  let rest = Buffer.from(`recordConsole: what ${whose} wrote to the console:\n${wrote.splice(0).join("")}`);
+  // Not process.stderr.write: into a pipe it returns before all is out, and the exit cuts it.
+  while (rest.length > 0) {
+    try {
+      rest = rest.subarray(writeSync(2, rest));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e; // the pipe is full: again
+    }
+  }
 }
 
 /**
@@ -142,15 +151,20 @@ export function recordConsole(t?: TestContext | SuiteContext): ConsoleRecord {
 
   if (t) {
     const test = t as Judged;
-    atExit.push(() => void (test.passed || print(`"${test.name}", which failed,`, wrote)));
-    test.after(restore);
+    const say = (): void => void (test.passed || print(`"${test.name}", which failed,`, wrote));
+    atExit.push(say);
+    test.after(() => {
+      restore();
+      say();
+    });
   } else {
     let file: Judged | undefined;
     runner.before((c) => void (file = c as Judged));
     runner.beforeEach((c) => void wrote.push(`"${c.name}" starts\n`));
     const printAll = (): void => print("this file, where something failed,", wrote);
-    // A file that throws while loading ends with no exit event. An error nothing caught
-    // later on prints the record so far, and the exit prints the rest.
+    // Each of these prints the record so far, and the exit prints the rest. A file that
+    // throws while loading ends with no exit event.
+    runner.afterEach((c) => void ((c as Judged).passed || printAll()));
     process.on("uncaughtExceptionMonitor", printAll);
     atExit.push((code) => {
       restore();

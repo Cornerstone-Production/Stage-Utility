@@ -74,9 +74,15 @@ describe("what it records", () => {
       "Error: a { cause: Error: odd list { words: [ 'hunter2' ] } }",
       "AggregateError: many { errors: [ Error: odd list { words: [ 'hunter2' ] } ] }",
       "{ at: [ RangeError: plain, Error: odd list { words: [ 'hunter2' ] } ] }",
-      "Error: loop { cause: { again: [Circular] } }",
+      "Error: loop { cause: { again: [shown above] } }",
       "TypeError: plain",
     ]);
+    // Each lists all of them: written out in full every time, twelve would never finish.
+    const shared = Array.from({ length: 12 }, (_, i) => Object.assign(new Error(`e${i}`), { all: [] as Error[] }));
+    for (const e of shared) e.all = shared;
+    console.error(shared[0]);
+    assert.match(said.text().at(-1)!, /Error: e11 \{/);
+    assert.ok(said.text().at(-1)!.length < 10_000);
     assert.ok(!(inspect.custom in Error.prototype), "the way it prints an Error was left in");
   });
 
@@ -162,8 +168,20 @@ describe("when a test fails", () => {
     assert.deepEqual(said, ['"by afterEach", which failed,\nlog one\n', '"exits", which failed,\nlog two\n']);
   });
 
+  // A write that returns before all is out is cut by the exit; a kill leaves no exit to print at.
+  for (const [ends, how] of [["exits at once", "process.exit(1);"], ["is killed and never exits", 'setTimeout(() => process.kill(process.pid, "SIGKILL"), 300); throw new Error("no");']]) {
+    it(`all of it, however long, though the file ${ends}`, () => {
+      for (const forFile of [true, false]) {
+        const { said, output } = runFile(`${forFile ? "recordConsole();" : ""} test("x", (t) => { ${forFile ? "" : "recordConsole(t);"} for (let i = 0; i < 2000; i++) console.log(i + " ".repeat(98) + "."); ${how} });`);
+        assert.equal(said.length, 1, output.slice(-2000));
+        assert.match(said[0]!, /\nlog 1999 +\.\n$/);
+      }
+    });
+  }
+
   // One recorder for the file: all of it, in order, whoever failed and whoever wrote.
-  const whole = (lines: string) => [`this file, where something failed,\n${lines}`];
+  // What a failed test's end has printed is not printed again: a record may come in parts.
+  const whole = (said: string[]) => said.map((s) => s.replace("this file, where something failed,\n", "")).join("");
   const late = "await new Promise((r) => setTimeout(r, 60));";
   for (const [what, body, lines] of [
     ["a test, with its hooks' lines and its subtests'", `beforeEach((t) => console.log("before " + t.name)); test("passes", () => console.log("quiet")); test("outer", async (t) => { await t.test("inner", () => console.log("inside")); console.warn("outside"); throw new Error("no"); });`, '"passes" starts\nlog before passes\nlog quiet\n"outer" starts\nlog before outer\n"inner" starts\nlog before inner\nlog inside\nwarn outside\n'],
@@ -181,13 +199,13 @@ describe("when a test fails", () => {
     it(`with one recorder for the file, prints the whole record: failed by ${what}`, () => {
       const { failed, output, said } = runFile(`recordConsole(); ${body}`);
       assert.ok(failed, output);
-      assert.deepEqual(said, whole(lines), output);
+      assert.equal(whole(said), lines, output);
     });
   }
 
   it("with one recorder for the file, prints what follows an error nothing caught as the rest of the record", () => {
     const { said } = runFile(`recordConsole(); test("x", () => { console.log("one"); setTimeout(() => { throw new Error("no"); }, 5); }); test("y", async () => { ${late} console.log("two"); });`);
-    assert.deepEqual(said, [...whole('"x" starts\nlog one\n"y" starts\n'), ...whole("log two\n")]);
+    assert.equal(whole(said), '"x" starts\nlog one\n"y" starts\nlog two\n');
   });
 
   it("with one recorder for the file, prints nothing when it passes, or when nothing was written", () => {
