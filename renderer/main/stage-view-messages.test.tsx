@@ -15,7 +15,10 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 import { EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
 const teardown = installDom();
@@ -25,16 +28,16 @@ const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js"
 
 let stateBody: unknown = null;
 let messagesBody: MessagesState | null = null;
-const posted: { url: string; body: unknown }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (init?.method === "POST") posted.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
-  if (url === "/api/state") return { ok: true, status: 200, json: async () => stateBody, text: async () => "" };
-  if (url === "/api/messages") return { ok: true, status: 200, json: async () => messagesBody, text: async () => "" };
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
-
+const REPLIES = "POST /api/messages/:id/replies";
+const net = fakeNetwork({
+  ...idleReads("GET /api/displays/presence", "GET /api/pco/live"),
+  "GET /api/state": () => stateBody,
+  "GET /api/messages": () => messagesBody,
+  "POST /api/messages": () => reply(201, message(9, [GREEN], "Walk now")),
+  [REPLIES]: () => reply(201, { id: "r-1", at: Date.now(), from: "Stage left", text: "Copy" }),
+  "POST /api/displays/presence": { ok: true },
+});
 
 const { render, cleanup, act, fireEvent } = await appProviders();
 const { StageView } = await import("./stage-view.js");
@@ -45,7 +48,7 @@ after(teardown);
 beforeEach(async () => {
   serverClock.reset();
   await resetClientCaches();
-  posted.length = 0;
+  net.requests.length = 0;
 });
 
 // ---- fixtures ---------------------------------------------------------------
@@ -171,8 +174,8 @@ describe("a reply pressed on a panel", () => {
       return found;
     });
     await act(async () => { fireEvent.click(copy); });
-    await eventually(() => assert.ok(posted.some((p) => p.url.endsWith("/replies")), "the press did not reach the replies route"));
-    const sent = posted.filter((p) => p.url === `/api/messages/${(1).toString(16).padStart(16, "0")}/replies`);
+    await eventually(() => assert.ok(net.sent(REPLIES).length > 0, "the press did not reach the replies route"));
+    const sent = net.sent(REPLIES).filter((r) => r.url === `/api/messages/${(1).toString(16).padStart(16, "0")}/replies`);
     assert.equal(sent.length, 1, "the press did not reach the replies route");
     assert.deepEqual(sent[0].body, { text: "Copy", objectId: "w1", outputId: "display-1" });
   });
@@ -246,9 +249,9 @@ describe("a Messages widget inside a view-embed tile", () => {
     await eventually(() => assert.ok(says(c, "for the green room") && !says(c, "for the stage"), `the embedded widget did not follow the panel's groups: ${c.textContent}`));
     assert.ok(copy(c), "an embedded widget on a panel offered no way to answer");
     await act(async () => { fireEvent.click(copy(c)!); });
-    await eventually(() => assert.ok(posted.some((p) => p.url.endsWith("/replies")), "the press did not reach the replies route"));
-    const sent = posted.filter((p) => p.url.endsWith("/replies"));
-    assert.deepEqual(sent.map((p) => p.body), [{ text: "Copy", objectId: "w2", outputId: "display-1" }]);
+    await eventually(() => assert.ok(net.sent(REPLIES).length > 0, "the press did not reach the replies route"));
+    const sent = net.sent(REPLIES);
+    assert.deepEqual(sent.map((r) => r.body), [{ text: "Copy", objectId: "w2", outputId: "display-1" }]);
   });
 
   test("a view embedded inside a screen tile stays a monitor of the screen it shows", async () => {
@@ -295,20 +298,20 @@ describe("a Message composer on a screen", () => {
 
   test("a panel sends as the screen's own name", async () => {
     await sendFrom("/display-1", stageState(composer, { groups: [GREEN], mode: "panel" }));
-    await eventually(() => assert.ok(posted.some((p) => p.url === "/api/messages"), "the press did not reach the server"));
-    const sent = posted.filter((p) => p.url === "/api/messages");
+    await eventually(() => assert.ok(net.sent("POST /api/messages").length > 0, "the press did not reach the server"));
+    const sent = net.sent("POST /api/messages");
     assert.equal(sent.length, 1, "the press did not reach the server");
     assert.deepEqual(sent[0].body, { to: [GREEN], text: "Walk now", alert: false, from: "Stage left" });
   });
 
   test("a display (a screen whose view is not a console) draws it and cannot send", async () => {
     await sendFrom("/display-1", stageState(composer, { groups: [GREEN] }));
-    assert.equal(posted.filter((p) => p.url === "/api/messages").length, 0, "a wall display sent a message");
+    assert.equal(net.sent("POST /api/messages").length, 0, "a wall display sent a message");
   });
 
   test("a Screens-card preview of a panel cannot send either", async () => {
     await sendFrom("/preview-v1?output=display-1", stageState(composer, { groups: [GREEN], mode: "panel" }));
-    assert.equal(posted.filter((p) => p.url === "/api/messages").length, 0, "the Screens page sent a message by being looked at");
+    assert.equal(net.sent("POST /api/messages").length, 0, "the Screens page sent a message by being looked at");
   });
 });
 
@@ -431,61 +434,42 @@ describe("a stage-message alert on a screen", () => {
     await eventually(() => assert.ok(says(c, "3 min"), `age was not counted on the server's clock: ${c.textContent}`));
   });
 
-  test("a banner that fails to draw is hidden and reported, and the screen under it stays up", async () => {
+  test("a banner that fails to draw is hidden and reported, and the screen under it stays up", async (t) => {
     // An object where text belongs makes React throw while drawing the banner.
     withAlerts({ ...running(1, [EVERYONE], "x", 20_000), text: { not: "text" } as unknown as string });
-    const quiet = console.error;
-    console.error = () => {};
-    let c: HTMLElement;
-    try {
-      c = await showScreen("/display-1", bare());
-    } finally {
-      console.error = quiet;
-    }
+    recordConsole(t);
+    const c = await showScreen("/display-1", bare());
     assert.ok(!c.querySelector('[role="alert"]'), "a broken banner stayed up");
     assert.ok(!says(c, "Display error"), "a banner bug took the whole screen down");
-    const logged = posted.find((p) => p.url === "/api/log/client");
+    const logged = net.logs[0];
     assert.ok(logged, "the failure never reached /log");
-    assert.equal((logged!.body as { tag: string }).tag, "messages");
-    assert.match((logged!.body as { message: string }).message, /the alert banner failed to draw/);
+    assert.equal(logged.tag, "messages");
+    assert.match(logged.message, /the alert banner failed to draw/);
   });
 
-  test("a banner that failed does not hide the next alert", async () => {
+  test("a banner that failed does not hide the next alert", async (t) => {
     withAlerts({ ...running(1, [EVERYONE], "x", 20_000), text: { not: "text" } as unknown as string });
-    const quiet = console.error;
-    console.error = () => {};
-    let c: HTMLElement;
-    try {
-      c = await showScreen("/display-1", bare());
-      assert.ok(!c.querySelector('[role="alert"]'));
-      const next = running(2, [EVERYONE], "the next one draws", 20_000);
-      await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([next]), alerts: [next], rev: 2 }));
-    } finally {
-      console.error = quiet;
-    }
+    recordConsole(t);
+    const c = await showScreen("/display-1", bare());
+    assert.ok(!c.querySelector('[role="alert"]'));
+    const next = running(2, [EVERYONE], "the next one draws", 20_000);
+    await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([next]), alerts: [next], rev: 2 }));
     await eventually(() => assert.ok(says(c, "the next one draws"), "one failed alert hid every later one until a reload"));
   });
 
-  test("a malformed alert frame hides the banner and is reported; the wall still renders, and the next frame is a fresh try", async () => {
+  test("a malformed alert frame hides the banner and is reported; the wall still renders, and the next frame is a fresh try", async (t) => {
     // `to` is not a list: the filter that decides who it is for throws before any banner draws.
     const broken = { ...running(1, [EVERYONE], "x", 20_000), to: 5 as unknown as string[] };
     withAlerts();
-    const quiet = console.error;
-    console.error = () => {};
-    let c: HTMLElement;
-    try {
-      c = await showScreen("/display-1", bare());
-      await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([]), alerts: [broken], rev: 2 }));
-      assert.ok(!c.querySelector('[role="alert"]'));
-      assert.ok(!says(c, "Display error"), "a malformed frame took the whole screen down");
-      await eventually(() => assert.ok(says(c, "Stage Utility"), "the screen went blank"));
-      const logged = posted.find((p) => p.url === "/api/log/client");
-      assert.match((logged?.body as { message?: string } | undefined)?.message ?? "", /the alert banner failed to draw/);
-      const good = running(2, [EVERYONE], "back to normal", 20_000);
-      await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([good]), alerts: [good], rev: 3 }));
-    } finally {
-      console.error = quiet;
-    }
+    recordConsole(t);
+    const c = await showScreen("/display-1", bare());
+    await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([]), alerts: [broken], rev: 2 }));
+    assert.ok(!c.querySelector('[role="alert"]'));
+    assert.ok(!says(c, "Display error"), "a malformed frame took the whole screen down");
+    await eventually(() => assert.ok(says(c, "Stage Utility"), "the screen went blank"));
+    assert.match(net.logs[0]?.message ?? "", /the alert banner failed to draw/);
+    const good = running(2, [EVERYONE], "back to normal", 20_000);
+    await act(async () => FakeEventSource.last!.push("messages:state", { ...messagesState([good]), alerts: [good], rev: 3 }));
     await eventually(() => assert.ok(says(c, "back to normal"), "the next frame did not get a fresh try"));
   });
 
