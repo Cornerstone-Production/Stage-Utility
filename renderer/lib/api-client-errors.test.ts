@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
@@ -19,12 +20,11 @@ afterEach(() => {
   __resetReplayCacheForTests();
 });
 
-/** A fetch that never answers, and rejects with the signal's reason when it aborts. */
-function stalling() {
-  mock.method(globalThis, "fetch", (_url: string, init: RequestInit) =>
-    new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
-  );
-}
+/** A read that never answers; the network rejects it with the signal's reason when it aborts. */
+const STALLS = () => new Promise<never>(() => {});
+
+/** An answer that is not JSON, from a proxy in front of the server. */
+const badGateway = (status: number) => new Response("<html>bad gateway</html>", { status, statusText: "" });
 
 /** Shorten the 15 s ceiling: AbortSignal.timeout is the one clock every request arms. */
 function shortTimeout(ms = 20) {
@@ -33,82 +33,83 @@ function shortTimeout(ms = 20) {
 }
 
 describe("a request that runs out of time", () => {
-  test("a read says it timed out and nothing more", { timeout: 3000 }, async () => {
+  test("a read says it timed out and nothing more", { timeout: 3000 }, async (t) => {
     shortTimeout();
-    stalling();
+    fakeNetwork({ "GET /api/pco/live": STALLS }, t);
     await assert.rejects(invoke("pco:getLive"), (e: Error) => e.message === "Request to /api/pco/live timed out" && isTimeoutError(e));
   });
 
-  test("a write says the server may have applied it", { timeout: 3000 }, async () => {
+  test("a write says the server may have applied it", { timeout: 3000 }, async (t) => {
     shortTimeout();
-    stalling();
+    fakeNetwork({ "POST /api/views": STALLS }, t);
     await assert.rejects(
       invoke("views:add", { name: "x" }),
       (e: Error) => /^Request to \/api\/\S+ timed out\. .*may have applied this.*check before trying again/.test(e.message) && isTimeoutError(e),
     );
   });
 
-  test("a body that stalls after the headers is the same timeout, not a bare abort", { timeout: 3000 }, async () => {
+  test("a body that stalls after the headers is the same timeout, not a bare abort", { timeout: 3000 }, async (t) => {
     shortTimeout();
-    mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => ({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      json: () => new Promise((_r, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
-    }));
+    // The headers arrive at once; the body is errored with the signal's reason when it aborts.
+    fakeNetwork({
+      "POST /api/outputs": (req) =>
+        new Response(new ReadableStream({ start: (body) => req.signal?.addEventListener("abort", () => body.error(req.signal?.reason)) }), {
+          headers: { "content-type": "application/json" },
+        }),
+    }, t);
     await assert.rejects(invoke("outputs:add", { name: "x" }), (e: Error) => /may have applied this/.test(e.message) && isTimeoutError(e));
   });
 });
 
 describe("a refusal with no message", () => {
-  test("an empty status text and a non-JSON body still names the status", async () => {
-    mock.method(globalThis, "fetch", async () => new Response("<html>bad gateway</html>", { status: 502, statusText: "" }));
+  test("an empty status text and a non-JSON body still names the status", async (t) => {
+    fakeNetwork({ "POST /api/views": () => badGateway(502) }, t);
     await assert.rejects(invoke("views:add", { name: "x" }), (e: Error & { status?: number }) => e.message === "HTTP 502" && e.status === 502);
   });
 
-  test("so does a shared read", async () => {
-    mock.method(globalThis, "fetch", async () => new Response("<html>bad gateway</html>", { status: 503, statusText: "" }));
+  test("so does a shared read", async (t) => {
+    fakeNetwork({ "GET /api/pco/live": () => badGateway(503) }, t);
     await assert.rejects(invoke("pco:getLive"), (e: Error) => e.message === "HTTP 503");
   });
 
-  test("the server's own text still wins", async () => {
-    mock.method(globalThis, "fetch", async () => Response.json({ error: "No such view." }, { status: 404, statusText: "" }));
+  test("the server's own text still wins", async (t) => {
+    fakeNetwork({ "POST /api/views": () => Response.json({ error: "No such view." }, { status: 404, statusText: "" }) }, t);
     await assert.rejects(invoke("views:add", { name: "x" }), /No such view\./);
   });
 });
 
 describe("cues:call", () => {
-  test("a refusal is an answer, with the status added", async () => {
-    mock.method(globalThis, "fetch", async () => Response.json({ error: "not during a service" }, { status: 409 }));
+  test("a refusal is an answer, with the status added", async (t) => {
+    fakeNetwork({ "POST /api/cues/rec_on": () => reply(409, { error: "not during a service" }) }, t);
     assert.deepEqual(await invoke("cues:call", { name: "rec_on" }), { error: "not during a service", status: 409 });
   });
 
-  test("a proxy's HTML 5xx is a failure, not 'Refused'", async () => {
-    mock.method(globalThis, "fetch", async () => new Response("<html>bad gateway</html>", { status: 502, statusText: "" }));
+  test("a proxy's HTML 5xx is a failure, not 'Refused'", async (t) => {
+    fakeNetwork({ "POST /api/cues/rec_on": () => badGateway(502) }, t);
     await assert.rejects(invoke("cues:call", { name: "rec_on" }), (e: Error) => e.message === "HTTP 502");
   });
 
-  test("running out of time is a timeout Error that says the press may have gone through", { timeout: 3000 }, async () => {
+  test("running out of time is a timeout Error that says the press may have gone through", { timeout: 3000 }, async (t) => {
     shortTimeout();
-    stalling();
+    fakeNetwork({ "POST /api/cues/rec_on": STALLS }, t);
     await assert.rejects(invoke("cues:call", { name: "rec_on" }), (e: Error) => isTimeoutError(e) && /may have applied this/.test(e.message));
   });
 });
 
 describe("cues:homeAssistantYaml", () => {
-  test("returns the text", async () => {
-    mock.method(globalThis, "fetch", async () => new Response("a: 1\n"));
+  test("returns the text", async (t) => {
+    fakeNetwork({ "GET /api/cues/home-assistant.yaml": () => new Response("a: 1\n") }, t);
     assert.deepEqual(await invoke("cues:homeAssistantYaml"), { yaml: "a: 1\n" });
   });
 
-  test("keeps the server's error text", async () => {
-    mock.method(globalThis, "fetch", async () => Response.json({ error: "Companion is not set up." }, { status: 409 }));
+  test("keeps the server's error text", async (t) => {
+    fakeNetwork({ "GET /api/cues/home-assistant.yaml": () => reply(409, { error: "Companion is not set up." }) }, t);
     await assert.rejects(invoke("cues:homeAssistantYaml"), /Companion is not set up\./);
   });
 
-  test("running out of time is a timeout Error", { timeout: 3000 }, async () => {
+  test("running out of time is a timeout Error", { timeout: 3000 }, async (t) => {
     shortTimeout();
-    stalling();
+    fakeNetwork({ "GET /api/cues/home-assistant.yaml": STALLS }, t);
     await assert.rejects(invoke("cues:homeAssistantYaml"), (e: Error) => isTimeoutError(e));
   });
 });
