@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -29,23 +29,25 @@ const PLAN = {
   newBaptismSessions: 0,
 };
 
-let imports: string[] = [];
+/** What the inspect and import routes answer. A test that needs another answer sets it. */
+let plan: unknown = PLAN;
 let splOnlyServices: string[] = [];
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
+const defaultOutcome = () => ({ added: [], merged: [], replaced: PLAN.differingServices, gapsRepaired: [], gapRepairFailed: null, splOnlyServices });
+let outcome: () => unknown = defaultOutcome;
+
+const net = fakeNetwork({
+  "POST /api/archive/inspect": () => plan,
+  "POST /api/archive/import": () => outcome(),
+});
+/** The mode of each import sent, in order. */
+const imports = () => net.sent("POST /api/archive/import").map((r) => r.headers.get("X-Archive-Mode") ?? "");
 
 beforeEach(() => {
-  imports = [];
+  plan = PLAN;
   splOnlyServices = [];
-  fetchStub = stubFetchWithLog((url, init) => {
-    if (url === "/api/archive/inspect") return ok(PLAN);
-    if (url === "/api/archive/import") {
-      imports.push(new Headers(init?.headers).get("X-Archive-Mode") ?? "");
-      return ok({ added: [], merged: [], replaced: PLAN.differingServices, gapsRepaired: [], gapRepairFailed: null, splOnlyServices });
-    }
-    return ok({});
-  });
+  outcome = defaultOutcome;
+  net.requests.length = 0;
 });
-afterEach(() => fetchStub.restore());
 
 async function pickFile() {
   render(
@@ -73,12 +75,12 @@ test("Replace mine asks first, names what is discarded, and imports only on yes"
   const text = document.body.textContent ?? "";
   assert.match(text, /discard/i, "no confirm said what is discarded");
   assert.match(text, /2026-01-04/, "the confirm did not name the services");
-  assert.deepEqual(imports, [], "imported before anyone said yes");
+  assert.deepEqual(imports(), [], "imported before anyone said yes");
 
   fireEvent.click(screen.getByRole("button", { name: "Replace" }));
   await settle();
   await settle();
-  assert.deepEqual(imports, ["replace"]);
+  assert.deepEqual(imports(), ["replace"]);
 });
 
 test("cancelling the Replace confirm imports nothing", async () => {
@@ -88,7 +90,7 @@ test("cancelling the Replace confirm imports nothing", async () => {
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await settle();
-  assert.deepEqual(imports, []);
+  assert.deepEqual(imports(), []);
 });
 
 test("Merge loses nothing and imports without asking", async () => {
@@ -97,7 +99,7 @@ test("Merge loses nothing and imports without asking", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Merge 2" }));
   await settle();
   await settle();
-  assert.deepEqual(imports, ["merge"]);
+  assert.deepEqual(imports(), ["merge"]);
 });
 
 async function mergeAll() {
@@ -129,14 +131,7 @@ test("the done message says nothing about History when no service is sound-level
 
 /** Import with this answer's raw-file list, as Merge does. */
 async function mergeWith(rawFilesFailed: { file: string; reason: string; stopped?: true; keptHere?: true }[]) {
-  fetchStub.restore();
-  fetchStub = stubFetchWithLog((url) => {
-    if (url === "/api/archive/inspect") return ok(PLAN);
-    if (url === "/api/archive/import") {
-      return ok({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed });
-    }
-    return ok({});
-  });
+  outcome = () => ({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed });
   await mergeAll();
   return document.body.textContent ?? "";
 }
@@ -178,16 +173,9 @@ const OPEN_PLAN = {
   ],
 };
 
-function stubWith(plan: unknown, outcome: unknown) {
-  fetchStub.restore();
-  fetchStub = stubFetchWithLog((url, init) => {
-    if (url === "/api/archive/inspect") return ok(plan);
-    if (url === "/api/archive/import") {
-      imports.push(new Headers(init?.headers).get("X-Archive-Mode") ?? "");
-      return ok(outcome);
-    }
-    return ok({});
-  });
+function stubWith(inspected: unknown, answer: unknown) {
+  plan = inspected;
+  outcome = () => answer;
 }
 
 test("before the import, the services recording now are counted as left out, and not as added or replaced", async () => {
@@ -374,7 +362,7 @@ test("Keep mine with only services that differ offers no import and sends nothin
   await pickFile();
   assert.equal(screen.queryByRole("button", { name: /^(Add|Merge|Replace) \d/ }), null);
   assert.ok(screen.getByRole("button", { name: "Close" }));
-  assert.deepEqual(imports, []);
+  assert.deepEqual(imports(), []);
 });
 
 // Identical services with nothing missing have nothing to import.
@@ -399,7 +387,7 @@ test("a file whose identical services are missing raw files offers the import th
   fireEvent.click(screen.getByRole("button", { name: "Fill in 2" }));
   await settle();
   await settle();
-  assert.deepEqual(imports, ["skip"]);
+  assert.deepEqual(imports(), ["skip"]);
   assert.match(document.body.textContent ?? "", /Import done: brought in the missing raw files of 2 services\./);
 });
 
@@ -422,7 +410,7 @@ test("a file whose only news is baptism sessions offers the import, and says wha
   fireEvent.click(screen.getByRole("button", { name: "Add 3 baptism sessions" }));
   await settle();
   await settle();
-  assert.deepEqual(imports, ["skip"]);
+  assert.deepEqual(imports(), ["skip"]);
   const text = document.body.textContent ?? "";
   assert.match(text, /Import done: added 3 baptism sessions\./);
   assert.doesNotMatch(text, /Nothing changed/);
@@ -484,7 +472,7 @@ for (const keptHere of [true, false]) {
     fireEvent.click(screen.getByRole("button", { name: "Add 1" }));
     await settle();
     await settle();
-    assert.deepEqual(imports, ["skip"]);
+    assert.deepEqual(imports(), ["skip"]);
     const text = document.body.textContent ?? "";
     const sentence = /Check disk space, then import again — keep the file\. A file this machine already had keeps its own copy; importing again brings in only the files missing here\./;
     if (keptHere) assert.match(text, sentence);
@@ -494,14 +482,7 @@ for (const keptHere of [true, false]) {
 
 /** Import with these corrections left out, and optionally a reader not told, as Merge does. */
 async function mergeLeavingOut(body: { itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[]; readersNotTold?: string[]; itemTimeEditsCheckFailed?: string | null }) {
-  fetchStub.restore();
-  fetchStub = stubFetchWithLog((url) => {
-    if (url === "/api/archive/inspect") return ok(PLAN);
-    if (url === "/api/archive/import") {
-      return ok({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed: [], ...body });
-    }
-    return ok({});
-  });
+  outcome = () => ({ added: [], merged: PLAN.differingServices, replaced: [], gapsRepaired: [], gapRepairFailed: null, splOnlyServices: [], rawFilesFailed: [], ...body });
   await mergeAll();
   return document.body.textContent ?? "";
 }

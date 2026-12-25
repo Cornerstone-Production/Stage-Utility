@@ -28,7 +28,7 @@ import { after, afterEach, test } from "node:test";
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -75,20 +75,9 @@ const STATUS = {
   error: null,
 } as unknown as UpdateStatus;
 
-/** Every request the running test cares about — /api/update/lock only. A live
- *  SSE round trip can fire other GETs (none for this panel today, but the
- *  count must never silently start including one). */
-function stubFetch() {
-  let lockReads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/update/lock")) {
-      lockReads++;
-      return ok({ active: false, reasons: [] });
-    }
-    return ok({});
-  });
-  return { ...f, lockReads: () => lockReads };
-}
+const net = fakeNetwork({ "GET /api/update/lock": { active: false, reasons: [] } });
+/** The reads so far, over the whole file: each test counts from where it started. */
+const lockReads = () => net.sent("GET /api/update/lock").length;
 
 async function mount(): Promise<void> {
   render(
@@ -126,103 +115,83 @@ function pcoLive(mode: "item" | "preservice" | "none") {
 }
 
 test("mount reads the lock once; the four channels replaying on a warm cache read it no more", async () => {
-  const f = stubFetch();
-  try {
-    // A DECOY subscriber, mounted first so it becomes the "first" listener on
-    // each channel and its push both reaches it live AND warms the client-side
-    // replay cache (renderer/lib/api.ts's lastPayload) — exactly what a page
-    // navigated to Advanced from elsewhere in the app, over an SSE stream
-    // that has been open a while, finds already true.
-    await mount();
-    FakeEventSource.last!.push("pco:live", pcoLive("none"));
-    FakeEventSource.last!.push("spl:history", closedRecord("svc-1"));
-    FakeEventSource.last!.push("attendance:history", closedRecord("svc-1"));
-    FakeEventSource.last!.push("service-timeline:history", closedRecord("svc-1"));
-    await settle();
-    cleanup();
-    await settle();
+  // A DECOY subscriber, mounted first so it becomes the "first" listener on
+  // each channel and its push both reaches it live AND warms the client-side
+  // replay cache (renderer/lib/api.ts's lastPayload) — exactly what a page
+  // navigated to Advanced from elsewhere in the app, over an SSE stream
+  // that has been open a while, finds already true.
+  await mount();
+  FakeEventSource.last!.push("pco:live", pcoLive("none"));
+  FakeEventSource.last!.push("spl:history", closedRecord("svc-1"));
+  FakeEventSource.last!.push("attendance:history", closedRecord("svc-1"));
+  FakeEventSource.last!.push("service-timeline:history", closedRecord("svc-1"));
+  await settle();
+  cleanup();
+  await settle();
 
-    const before = f.lockReads();
-    // The real mount under test — every one of the four channels above now has
-    // a cached frame, so onNotification hands it to this mount as a replay.
-    await mount();
-    assert.equal(f.lockReads() - before, 1, "exactly one read on mount, not five");
-  } finally {
-    f.restore();
-  }
+  const before = lockReads();
+  // The real mount under test — every one of the four channels above now has
+  // a cached frame, so onNotification hands it to this mount as a replay.
+  await mount();
+  assert.equal(lockReads() - before, 1, "exactly one read on mount, not five");
 });
 
 test("repeated same-state pco:live frames cause no further reads", async () => {
-  const f = stubFetch();
-  try {
-    await mount();
+  await mount();
+  FakeEventSource.last!.push("pco:live", pcoLive("none"));
+  await settle();
+  cleanup();
+  await settle();
+
+  const afterMountReads = lockReads();
+  // Same fact (mode "none" both times) — the lock cannot have moved.
+  for (let i = 0; i < 3; i++) {
     FakeEventSource.last!.push("pco:live", pcoLive("none"));
     await settle();
-    cleanup();
-    await settle();
-
-    const afterMountReads = f.lockReads();
-    // Same fact (mode "none" both times) — the lock cannot have moved.
-    for (let i = 0; i < 3; i++) {
-      FakeEventSource.last!.push("pco:live", pcoLive("none"));
-      await settle();
-    }
-    assert.equal(f.lockReads(), afterMountReads, "an unchanged pco:live fact must not re-read the lock");
-  } finally {
-    f.restore();
   }
+  assert.equal(lockReads(), afterMountReads, "an unchanged pco:live fact must not re-read the lock");
 });
 
 test("a live-to-idle transition reads the lock exactly once more", async () => {
-  const f = stubFetch();
-  try {
-    // Warm the cache on a decoy mount, then tear it down — the pushes below
-    // must land on the SECOND (real) mount, not on a subscriber that is
-    // already gone.
-    await mount();
-    FakeEventSource.last!.push("pco:live", pcoLive("none"));
-    await settle();
-    cleanup();
-    await settle();
+  // Warm the cache on a decoy mount, then tear it down — the pushes below
+  // must land on the SECOND (real) mount, not on a subscriber that is
+  // already gone.
+  await mount();
+  FakeEventSource.last!.push("pco:live", pcoLive("none"));
+  await settle();
+  cleanup();
+  await settle();
 
-    // The real mount under test: replay hands it "none" as its starting fact.
-    await mount();
-    let reads = f.lockReads();
-    FakeEventSource.last!.push("pco:live", pcoLive("item"));
-    await settle();
-    assert.equal(f.lockReads(), reads + 1, "idle-to-live is a transition and must read once");
+  // The real mount under test: replay hands it "none" as its starting fact.
+  await mount();
+  let reads = lockReads();
+  FakeEventSource.last!.push("pco:live", pcoLive("item"));
+  await settle();
+  assert.equal(lockReads(), reads + 1, "idle-to-live is a transition and must read once");
 
-    reads = f.lockReads();
-    // The transition under test: live -> idle.
-    FakeEventSource.last!.push("pco:live", pcoLive("none"));
-    await settle();
-    assert.equal(f.lockReads(), reads + 1, "live-to-idle must read the lock exactly once more");
+  reads = lockReads();
+  // The transition under test: live -> idle.
+  FakeEventSource.last!.push("pco:live", pcoLive("none"));
+  await settle();
+  assert.equal(lockReads(), reads + 1, "live-to-idle must read the lock exactly once more");
 
-    // And holding at idle must not read again.
-    reads = f.lockReads();
-    FakeEventSource.last!.push("pco:live", pcoLive("none"));
-    await settle();
-    assert.equal(f.lockReads(), reads, "holding at idle must not re-read");
-  } finally {
-    f.restore();
-  }
+  // And holding at idle must not read again.
+  reads = lockReads();
+  FakeEventSource.last!.push("pco:live", pcoLive("none"));
+  await settle();
+  assert.equal(lockReads(), reads, "holding at idle must not re-read");
 });
 
 test("a recorder's record closing (endedAt set) reads the lock once", async () => {
-  const f = stubFetch();
-  try {
-    await mount();
-    FakeEventSource.last!.push("spl:history", openRecord("svc-2"));
-    await settle();
-    cleanup();
-    await settle();
+  await mount();
+  FakeEventSource.last!.push("spl:history", openRecord("svc-2"));
+  await settle();
+  cleanup();
+  await settle();
 
-    await mount();
-    const reads = f.lockReads();
-    FakeEventSource.last!.push("spl:history", closedRecord("svc-2"));
-    await settle();
-    assert.equal(f.lockReads(), reads + 1, "a record ending is a transition the lock depends on");
-  } finally {
-    f.restore();
-  }
+  await mount();
+  const reads = lockReads();
+  FakeEventSource.last!.push("spl:history", closedRecord("svc-2"));
+  await settle();
+  assert.equal(lockReads(), reads + 1, "a record ending is a transition the lock depends on");
 });

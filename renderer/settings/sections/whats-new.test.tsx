@@ -30,6 +30,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, isPlumbing, settle, unmountAndTeardown } from "../../test-dom.js";
 import type { UpdateStatus } from "@main/types/state";
 
@@ -45,23 +46,15 @@ class StubEventSource {
 
 /** What GET /api/update/release-notes answers with; an Error makes the request fail. */
 let notesReply: unknown = null;
+const net = fakeNetwork({
+  "GET /api/update/release-notes": () => {
+    if (notesReply instanceof Error) throw notesReply;
+    return notesReply;
+  },
+  "GET /api/update/lock": { active: false, reasons: [] },
+});
 /** Every request the panel made, as `METHOD path`, plumbing excluded. */
-let sent: string[] = [];
-/** What the panel reported to the server's log. */
-let logged: { tag: string; message: string }[] = [];
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: { method?: string; body?: string }) => {
-  if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  sent.push(`${init?.method ?? "GET"} ${url}`);
-  if (url === "/api/log/client") logged.push(JSON.parse((init as { body: string }).body));
-  if (url.includes("/api/update/release-notes") && notesReply instanceof Error) throw notesReply;
-  const payload = url.includes("/api/update/release-notes")
-    ? notesReply
-    : url.includes("/api/update/lock")
-      ? { active: false, reasons: [] }
-      : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+const sent = () => net.requests.filter((r) => !isPlumbing(r.url)).map((r) => `${r.method} ${r.url}`);
 
 const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -71,8 +64,7 @@ const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
-  sent = [];
-  logged = [];
+  net.requests.length = 0;
   notesReply = null;
 });
 afterEach(async () => {
@@ -147,7 +139,7 @@ async function mount(over: Partial<UpdateStatus> = {}) {
   return view;
 }
 
-const notesReads = () => sent.filter((r) => r.includes("/api/update/release-notes"));
+const notesReads = () => sent().filter((r) => r.includes("/api/update/release-notes"));
 
 async function open() {
   fireEvent.click(screen.getByRole("button", { name: "What's new" }));
@@ -193,7 +185,7 @@ describe("the What's new button", () => {
     for (const how of ["foot", "corner", "escape"] as const) {
       const dialog = await open();
       await eventually(() => within(dialog).getByText("a pinned stage message"));
-      const before = sent.length;
+      const before = sent().length;
       if (how === "escape") fireEvent.keyDown(dialog, { key: "Escape" });
       else {
         const [foot, corner] = within(dialog).getAllByRole("button", { name: "Close" });
@@ -201,9 +193,9 @@ describe("the What's new button", () => {
       }
       await eventually(() => assert.equal(screen.queryByRole("dialog"), null, `${how} did not close it`));
       await settle();
-      assert.deepEqual(sent.slice(before), [], `closing by ${how} sent a request`);
+      assert.deepEqual(sent().slice(before), [], `closing by ${how} sent a request`);
     }
-    assert.ok(!sent.some((r) => r.startsWith("POST")), `What's new wrote to the server:\n${sent.join("\n")}`);
+    assert.ok(!sent().some((r) => r.startsWith("POST")), `What's new wrote to the server:\n${sent().join("\n")}`);
   });
 
   test("a git checkout's commit subjects are drawn as a plain list", async () => {
@@ -234,7 +226,7 @@ describe("the What's new button", () => {
     const link = within(dialog).getByRole("link", { name: "Release page" });
     assert.match(link.getAttribute("href") ?? "", /\/releases\/tag\/v9\.8\.1$/);
     // The server never saw a failure it could log, so the browser reports it.
-    await eventually(() => assert.ok(logged.some((l) => l.tag === "updater" && /release notes.*socket hang up/.test(l.message)), JSON.stringify(logged)));
+    await eventually(() => assert.ok(net.logs.some((l) => l.tag === "updater" && /release notes.*socket hang up/.test(l.message)), JSON.stringify(net.logs)));
   });
 
   test("a failed request on a version that names no release links the release list", async () => {

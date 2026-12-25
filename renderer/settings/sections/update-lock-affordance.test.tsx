@@ -34,7 +34,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, isPlumbing, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
 import type { UpdateStatus } from "@main/types/state";
 
 const teardown = installDom();
@@ -56,39 +57,37 @@ let lockReply: { active: boolean; reasons: string[] } = { active: false, reasons
  *  mount, and every assertion is about what the panel draws once it has. */
 const reads = readLedger();
 
-/** Every POST /api/update/restart, as its body. */
-let restarts: Record<string, unknown>[] = [];
 /** What POST /api/update/restart answers, in order; once used up, 200. */
 let restartReplies: { status: number; json: unknown }[] = [];
-/** Every POST /api/update/track, as its body, and what it answers, in order; once used up, 200. */
-let tracks: Record<string, unknown>[] = [];
+/** What POST /api/update/track answers, in order; once used up, 200. */
 let trackReplies: { status: number; json: unknown }[] = [];
 /** What handleApplyUpdate hands back, in order: a 409's reasons, or null. */
 let applyReplies: (string[] | null)[] = [];
-/** POSTs to /api/update/failed/dismiss. */
-let dismissals = 0;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: { method?: string; body?: string }) => {
-  // The live-update subscription is nobody's read; see isPlumbing.
-  if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  if (init?.method === "POST" && url.includes("/api/update/track")) {
-    tracks.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
-    const r = trackReplies.shift() ?? { status: 200, json: { phase: "updating" } };
-    return { ok: r.status < 400, status: r.status, statusText: "", json: async () => r.json, text: async () => JSON.stringify(r.json) };
-  }
-  if (init?.method === "POST" && url.includes("/api/update/failed/dismiss")) {
-    dismissals++;
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }
-  if (init?.method === "POST" && url.includes("/api/update/restart")) {
-    restarts.push(init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {});
-    const r = restartReplies.shift() ?? { status: 200, json: { ok: true } };
-    return { ok: r.status < 400, status: r.status, statusText: "", json: async () => r.json, text: async () => JSON.stringify(r.json) };
-  }
-  reads.begin(url);
-  const payload = url.includes("/api/update/lock") ? lockReply : {};
-  return reads.answer({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
+/** A read, counted by the ledger. */
+const read = (payload: () => unknown) => (req: FakeRequest) => {
+  reads.begin(req.url);
+  return reads.answer(reply(200, payload()));
 };
+const scripted = (replies: { status: number; json: unknown }[], otherwise: unknown) => {
+  const r = replies.shift() ?? { status: 200, json: otherwise };
+  return reply(r.status, r.json);
+};
+
+const net = fakeNetwork({
+  "GET /api/update/lock": read(() => lockReply),
+  "POST /api/update/track": () => scripted(trackReplies, { ...status(), phase: "updating" }),
+  "POST /api/update/restart": () => scripted(restartReplies, status()),
+  "POST /api/update/failed/dismiss": () => status(),
+});
+/** What each POST carried, as its body; a POST with none carried {}. */
+const bodies = (route: string) => net.sent(route).map((r) => (r.body ?? {}) as Record<string, unknown>);
+/** Every POST /api/update/restart, as its body. */
+const restarts = () => bodies("POST /api/update/restart");
+/** Every POST /api/update/track, as its body. */
+const tracks = () => bodies("POST /api/update/track");
+/** POSTs to /api/update/failed/dismiss. */
+const dismissals = () => net.sent("POST /api/update/failed/dismiss").length;
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
@@ -99,7 +98,7 @@ const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); reads.reset(); lockReply = { active: false, reasons: [] }; restarts = []; restartReplies = []; tracks = []; trackReplies = []; applyReplies = []; dismissals = 0; });
+beforeEach(() => { cleanup(); reads.reset(); net.requests.length = 0; lockReply = { active: false, reasons: [] }; restartReplies = []; trackReplies = []; applyReplies = []; });
 afterEach(async () => { cleanup(); await settle(); });
 
 /** Every apply the panel asked for, with the override flag it passed. */
@@ -361,9 +360,9 @@ describe("Restart and the server's lock", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Restart anyway" })[0]);
     await settle();
     assert.ok(((await dialog()).textContent ?? "").includes("would interrupt: A PCO service is live"));
-    assert.deepEqual(restarts, [], "a restart went before the operator said yes");
+    assert.deepEqual(restarts(), [], "a restart went before the operator said yes");
     await press("Override & restart anyway");
-    await eventually(() => assert.deepEqual(restarts, [{ override: true }]));
+    await eventually(() => assert.deepEqual(restarts(), [{ override: true }]));
   });
 
   test("a service the page had not seen: the server's 409 asks the same question, then sends override, once", async () => {
@@ -372,10 +371,10 @@ describe("Restart and the server's lock", () => {
     fireEvent.click(button("Restart"));
     await settle();
     await press("Restart");
-    await eventually(() => assert.deepEqual(restarts, [{}]));
+    await eventually(() => assert.deepEqual(restarts(), [{}]));
     assert.ok(((await dialog()).textContent ?? "").includes("would interrupt: SPL is recording"));
     await press("Override & restart anyway");
-    await eventually(() => assert.deepEqual(restarts, [{}, { override: true }]));
+    await eventually(() => assert.deepEqual(restarts(), [{}, { override: true }]));
   });
 });
 
@@ -409,11 +408,11 @@ describe("Update now and Switch track and a lock the page had not read", () => {
     fireEvent.click(button("Switch"));
     await settle();
     await press("Switch track");
-    await eventually(() => assert.equal(tracks.length, 1));
+    await eventually(() => assert.equal(tracks().length, 1));
     assert.ok(((await dialog()).textContent ?? "").includes("interrupting: SPL is recording"));
     await press("Override & switch");
-    await eventually(() => assert.equal(tracks.length, 2));
-    assert.equal(tracks[1].override, true);
+    await eventually(() => assert.equal(tracks().length, 2));
+    assert.equal(tracks()[1].override, true);
   });
 });
 
@@ -434,7 +433,7 @@ describe("Switch track refused because the chosen track has no signed release", 
       await settle();
       await eventually(() => assert.equal(said.length, 1));
       assert.match(said[0], /^Track switch failed: Cannot switch to main: no signed release on this track yet: /);
-      assert.equal(tracks.length, 1);
+      assert.equal(tracks().length, 1);
     } finally {
       window.alert = realAlert;
     }
@@ -499,7 +498,7 @@ describe("after a failed update", () => {
   test("Dismiss hides the notice; the release stays offered", async () => {
     await mount(failed);
     fireEvent.click(button("Dismiss"));
-    await eventually(() => assert.equal(dismissals, 1));
+    await eventually(() => assert.equal(dismissals(), 1));
     cleanup();
     await mount({ ...failed, failedUpdate: { ...failed.failedUpdate, dismissed: true } });
     assert.doesNotMatch(document.body.textContent ?? "", /The update to v9\.9\.10 failed/, "a dismissed notice is still drawn");
