@@ -109,15 +109,15 @@ const net = fakeNetwork({
     ],
     settings: { simulate: true, disarmed: false },
   }),
-  "GET /api/cues/usage": { usage: {} },
-  "GET /api/integrations": {},
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
   "GET /api/messaging": () => MESSAGING_DOWN
     ? reply(500, { error: "boom" })
     : { version: 1, groups: GROUPS, quickMessages: [], quickReplies: [] },
-  "GET /api/osc/targets": { targets: [] },
+  "GET /api/osc/targets": [],
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
-  "GET /api/state": {},
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
   "PATCH /api/automation/rules/rule-1": { id: "rule-1", issues: [] },
 });
 

@@ -68,13 +68,13 @@ const net = fakeNetwork({
   "GET /api/automation/registry": REGISTRY,
   "GET /api/automation/rules": rulesWithIssues,
   "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
-  "GET /api/cues/usage": { usage: {} },
-  "GET /api/integrations": {},
-  "GET /api/messaging": {},
-  "GET /api/osc/targets": { targets: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
-  "GET /api/state": {},
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
   "PATCH /api/automation/rules/:id": rulesWithIssues,
 });
 
