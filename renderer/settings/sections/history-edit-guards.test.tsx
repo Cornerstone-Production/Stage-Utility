@@ -4,7 +4,7 @@
 // Two recordings on one date with DIFFERENT times, so a form carried from one
 // to the other is a real change on the second and would be sent: with equal
 // times the stale form would read as untouched and the test would pass on the
-// bug. Driven through the real renderer/lib/api.ts (fetch routed by URL, SSE
+// bug. Driven through the real renderer/lib/api.ts (the shared network, SSE
 // through a fake EventSource, the real confirm dialog), and every assertion is
 // on what was sent or what the operator reads.
 
@@ -551,6 +551,21 @@ describe("History: an edit belongs to the service it was opened for", () => {
     await settle();
     assert.equal(title(view.container), "Second Service", "the first service's reply was drawn on the second's page");
     assert.ok(!text(view.container).includes("First Service sermon"), "the first service's rundown is on the second's page");
+  });
+
+  test("a row save answered with something that is not a record leaves the service drawn as it was", async () => {
+    const view = await mount({ answer: (s) => (s.url === "/api/history/item-times" ? { ok: true } : undefined) });
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    fireEvent.change(view.container.querySelector<HTMLInputElement>('input[aria-label="Started — First Service welcome"]')!, { target: { value: "09:01:00" } });
+    await settle();
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('button[aria-label="Save times — First Service welcome"]')!);
+    await eventually(() => assert.equal(posted("/api/history/item-times").length, 1));
+    await settle();
+    await settle();
+    assert.equal(title(view.container), "First Service", "the answer was drawn as the service");
+    assert.ok(view.container.querySelector('input[aria-label="Started — First Service sermon"]'), "the service's rows went");
   });
 
   test("leaving the service for the list asks before it drops a row's unsaved times", async () => {

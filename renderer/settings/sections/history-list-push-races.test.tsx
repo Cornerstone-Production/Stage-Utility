@@ -8,7 +8,7 @@
 // overwritten by that read's older answer. Both now share useHistoryLists,
 // which keeps such a push aside and lays it over the answer.
 //
-// Driven through the real ServiceHistorySection with a fetch held open by hand
+// Driven through the real ServiceHistorySection with a read held open by hand
 // and a fake EventSource pushed on directly, as history-list-live-pushes.test.tsx
 // does. NOT ASSERTED HERE: layout, colour, the stylesheet. jsdom loads none of it.
 

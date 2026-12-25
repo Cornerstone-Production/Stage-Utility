@@ -14,7 +14,7 @@
 // writing it over the push put the row back to "no sound recorded" until the
 // next push.
 //
-// Driven through the real section with a stubbed fetch that can hold a read
+// Driven through the real section with a network that can hold a read
 // back, so the reads land in separate renders as they do over a real network,
 // and a stream a test can push on.
 

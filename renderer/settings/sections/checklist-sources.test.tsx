@@ -32,7 +32,7 @@ let resolveSources: (() => void) | null = null;
 
 const net = fakeNetwork({
   "GET /api/pco/checklist-sources": () => sourcesReply(),
-  // Clearing answers the checklist it leaves, which is empty.
+  // Clearing answers the checklist it leaves; this plan has no rows.
   "POST /api/pco/checklist/clear": { planId: "plan-invented-1", rows: [], unconfigured: false },
 });
 
