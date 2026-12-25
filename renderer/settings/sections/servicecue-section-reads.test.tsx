@@ -102,9 +102,6 @@ function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, ru
   };
   const net = fakeNetwork(
     {
-      // Every `servicecue:saveLayouts` POST is a whole-list replacement the section
-      // issues via `persist()`: the exact write that must not go out before the layouts are read.
-      "POST /api/servicecue/layouts": [],
       "GET /api/state": () => read("state", { ...DEFAULT_STAGE_STATE, pcoConfigured }),
       "GET /api/service-types": () => (types ? types() : read("types", TYPES)),
       "GET /api/servicecue/layouts": () => (layouts ? layouts() : read("layouts", [{ id: "svl1", name: "Audio", order: 0, columnRoles: [] }])),
@@ -124,8 +121,11 @@ function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, ru
     get asked() {
       return net.requests.map((r) => r.url);
     },
+    // Every `servicecue:saveLayouts` POST is a whole-list replacement the section issues via
+    // `persist()`: the exact write that must not go out before the layouts are read. No route
+    // answers one, so a save fails the test by refusal as well.
     get posts() {
-      return net.sent("POST /api/servicecue/layouts").map((r) => r.body);
+      return net.requests.filter((r) => r.method === "POST" && r.path === "/api/servicecue/layouts").map((r) => r.body);
     },
   };
 }

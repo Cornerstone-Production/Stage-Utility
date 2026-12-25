@@ -77,7 +77,7 @@ const scripted = (replies: { status: number; json: unknown }[], otherwise: unkno
 const net = fakeNetwork({
   "GET /api/update/lock": read(() => lockReply),
   "POST /api/update/track": () => scripted(trackReplies, { ...status(), phase: "updating" }),
-  "POST /api/update/restart": () => scripted(restartReplies, { ok: true }),
+  "POST /api/update/restart": () => scripted(restartReplies, status()),
   "POST /api/update/failed/dismiss": () => status(),
 });
 /** What each POST carried, as its body; a POST with none carried {}. */

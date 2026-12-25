@@ -141,9 +141,16 @@ describe("Download config", () => {
   test("the button is held, and says so, while the file is being fetched", async (t) => {
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
-    const exports = stubFetch(t, async () => {
-      await held;
-      return new Response("{}", { headers: attachment() });
+    // The headers arrive at once; the file's body is still coming until released.
+    const exports = stubFetch(t, () => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          await held;
+          controller.enqueue(new TextEncoder().encode("{}"));
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: attachment() });
     });
     const { saved } = await clickDownload(async () => {
       const busy = await eventually(() => screen.getByRole("button", { name: /Downloading/ }));

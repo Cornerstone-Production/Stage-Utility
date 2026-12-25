@@ -62,7 +62,6 @@ const STATUS = {
 /** Every other read the Data tab makes, answered as an idle server does. */
 const OTHER_READS = {
   "GET /api/update/status": STATUS,
-  "GET /api/update/lock": { active: false, reasons: [] },
   "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
   "GET /api/config/snapshots": [],
   "GET /api/service-timeline": [],

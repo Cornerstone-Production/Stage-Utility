@@ -18,6 +18,7 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -28,7 +29,10 @@ const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  net.requests.length = 0;
+});
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 /** The newest toast only, scoped to the Toast viewport (`.fixed.bottom-4.right-4`
@@ -66,7 +70,7 @@ const STATUS = {
  *  so only the kiosk-discovery write is under test. */
 let kioskDiscoveryFails = false;
 const net = fakeNetwork({
-  "POST /api/kiosk-discovery": () => (kioskDiscoveryFails ? reply(500, { error: "boom" }) : { kioskDiscovery: true }),
+  "POST /api/kiosk-discovery": () => (kioskDiscoveryFails ? reply(500, { error: "boom" }) : { ...DEFAULT_STAGE_STATE, kioskDiscovery: true }),
   "GET /api/update/status": STATUS,
   "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
 });
@@ -109,13 +113,12 @@ test("a failed kiosk-discovery toggle toasts, rather than doing nothing silently
 
 test("control: a successful toggle does not toast", async () => {
   kioskDiscoveryFails = false;
-  const before = kioskWrites();
   mount();
   await settle();
   fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
   await settle();
   // "No toast" is only worth reading once the write has gone out and been answered.
-  await eventually(() => assert.ok(kioskWrites() > before, "the switch sent no write"));
+  await eventually(() => assert.ok(kioskWrites() > 0, "the switch sent no write"));
   await settle();
   assert.equal(lastToast(), "NO TOAST");
 });
