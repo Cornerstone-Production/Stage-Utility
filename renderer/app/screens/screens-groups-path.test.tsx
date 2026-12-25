@@ -9,7 +9,7 @@
 // from api.ts each stayed green there.
 //
 // This mounts the real Screens route, through the real stage-settings hook and
-// the real api.ts, against a stub fetch standing in for the server, inside a
+// the real api.ts, against the network stood in for, inside a
 // real router. Two screens, so a tick that reaches the wrong one shows.
 //
 // Every id and name below is INVENTED. This is a public repository.
@@ -20,16 +20,16 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { client, render, screen, fireEvent, act } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterProvider, createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet } = await import("@tanstack/react-router");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
@@ -38,29 +38,51 @@ const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("../destinations.js");
 
 type Output = import("@main/types/views").Output;
 
+const VIDEO: VideoState = { rev: 1, relay: { state: "off" }, kinds: ["embed", "external"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
+
 const GREEN = { id: "g-11111111", name: "Green room" };
 const STAGE = { id: "g-22222222", name: "Stage" };
 
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
-afterEach(async () => {
-  cleanup();
-  fetchStub.restore();
+after(teardown);
+afterEach(() => {
   resetStageState();
   __resetReplayCacheForTests();
-  await settle();
 });
 
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 let outputs: Output[];
 let messageGroups: { id: string; name: string }[];
-let patches: { url: string; body: unknown }[];
 let patchFails: boolean;
 /** While set, every PATCH waits for it: a tick whose answer has not come back. */
 let patchGate: Promise<void> | null;
+
+const net = fakeNetwork({
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, outputs }),
+  "GET /api/messages": () => ({ rev: 1, groups: messageGroups, messages: [], alerts: [] }),
+  "PATCH /api/outputs/:id": (req) => {
+    const body = req.body as { groups?: string[] };
+    if (patchFails) return reply(500, { error: "disk full" });
+    const id = decodeURIComponent(req.path.slice("/api/outputs/".length));
+    const answer = () => {
+      outputs = outputs.map((o) => (o.id === id ? { ...o, groups: body.groups } : o));
+      return { ...DEFAULT_STAGE_STATE, outputs };
+    };
+    return patchGate ? patchGate.then(answer) : answer();
+  },
+  // What the rest of the page reads on mount; none of it is what is under test.
+  "GET /api/devices": { scanning: false, seen: [], matches: {}, bound: [], health: [], updates: [], updatesListeningFor: null },
+  // The page holds a device scan open while it is on screen, and reads the video relay's state.
+  "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
+  "GET /api/video/state": VIDEO,
+  "GET /api/layout-templates": [],
+  "GET /api/presets": [],
+  "GET /api/integrations/wireless/channels": [],
+  "GET /api/update/status": {
+    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+  },
+});
+/** The PATCHes of a screen the page sent, in order: the address each went to and what it said. */
+const patches = () => net.sent("PATCH /api/outputs/:id").map((req) => ({ url: req.url, body: req.body }));
 
 beforeEach(() => {
   outputs = [
@@ -68,29 +90,9 @@ beforeEach(() => {
     { id: "display-2", name: "Booth", viewId: null },
   ];
   messageGroups = [GREEN, STAGE];
-  patches = [];
   patchFails = false;
   patchGate = null;
-  fetchStub = stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    if (method === "PATCH" && url.startsWith("/api/outputs/")) {
-      const body = JSON.parse(String(init?.body)) as { groups?: string[] };
-      patches.push({ url, body });
-      if (patchFails) return reply(500, { error: "disk full" });
-      const id = decodeURIComponent(url.slice("/api/outputs/".length));
-      const answer = () => {
-        outputs = outputs.map((o) => (o.id === id ? { ...o, groups: body.groups } : o));
-        return ok({ ...DEFAULT_STAGE_STATE, outputs });
-      };
-      return patchGate ? patchGate.then(answer) : answer();
-    }
-    if (url === "/api/state") return ok({ ...DEFAULT_STAGE_STATE, outputs });
-    if (url === "/api/messages") return ok({ rev: 1, groups: messageGroups, messages: [], alerts: [] });
-    // What the rest of the page reads on mount; none of it is what is under test.
-    if (url.startsWith("/api/devices")) return ok({ scanning: false, seen: [], matches: {}, bound: [], error: null });
-    if (url === "/api/layout-templates" || url === "/api/presets" || url === "/api/integrations/wireless/channels") return ok([]);
-    return ok({});
-  });
+  net.requests.length = 0;
 });
 
 /** The real Screens route, with a router that can tell where a click went. */
@@ -106,16 +108,9 @@ async function mountScreens() {
     routeTree: root.addChildren([screens, messages]),
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   // The client the app keeps its stage state in, as router.tsx hands over its own.
-  shareStageState(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(Toaster)),
-    ),
-  );
+  shareStageState(client());
+  render(React.createElement(RouterProvider, { router }));
   await act(async () => {
     await settle();
     await settle();
@@ -157,9 +152,9 @@ describe("ticking a group in a screen's settings panel", () => {
       fireEvent.click(stage);
       await settle();
     });
-    await eventually(() => assert.ok(patches.length > 0, "the tick sent no PATCH"));
+    await eventually(() => assert.ok(patches().length > 0, "the tick sent no PATCH"));
     assert.deepEqual(
-      patches,
+      patches(),
       [{ url: "/api/outputs/display-2", body: { groups: [STAGE.id] } }],
       "the tick did not reach the server as a PATCH of the screen it was made on",
     );
@@ -179,14 +174,14 @@ describe("ticking a group in a screen's settings panel", () => {
       fireEvent.click(green);
       await settle();
     });
-    await eventually(() => assert.equal(patches.length, 1, "the first tick sent no PATCH"));
+    await eventually(() => assert.equal(patches().length, 1, "the first tick sent no PATCH"));
     await act(async () => {
       fireEvent.click(screen.getByRole("checkbox", { name: "Stage" }));
       await settle();
     });
-    await eventually(() => assert.ok(patches.length > 1, "the second tick sent no PATCH"));
+    await eventually(() => assert.ok(patches().length > 1, "the second tick sent no PATCH"));
     assert.deepEqual(
-      patches.map((p) => p.body),
+      patches().map((p) => p.body),
       [{ groups: [GREEN.id] }, { groups: [GREEN.id, STAGE.id] }],
       "the second tick was built from the screen as the server last said it, and undid the first",
     );
@@ -219,7 +214,7 @@ describe("ticking a group in a screen's settings panel", () => {
     // The toast is the refusal having been handled, so wait for it before
     // asserting what the refusal undid: an absence read earlier proves nothing.
     await eventually(() => assert.match(document.body.textContent ?? "", /Failed to update the screen's groups/));
-    assert.equal(patches.length, 1, "no PATCH was sent");
+    assert.equal(patches().length, 1, "no PATCH was sent");
     assert.equal(document.querySelector('[data-testid="screen-groups"]'), null, "the chip stayed after the server refused");
   });
 });
