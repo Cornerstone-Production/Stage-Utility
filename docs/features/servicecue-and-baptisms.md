@@ -836,9 +836,10 @@ timer:
   reaches the screen for it, since the state in memory is still correct — only
   a restart before a save lands would resume from an older point than the last
   press.
-- `[baptism-timer] state not saved before shutdown: …` — a stop could not save
-  the in-progress state first, so the restart resumes from the last save that
-  succeeded.
+- `[baptism-timer] saving its state failed on the way out: …` or `[baptism-timer]
+  saving its state did not finish within 1.5 s; exiting without it` — a stop or
+  restart could not save the in-progress state first, so the next start resumes
+  from the last save that succeeded.
 - `[baptism-timer] session save failed: …` — Finish could not write the session
   to `baptism.json`. The Timer card says so as well (see Recovery, above).
 - `[baptism-timer] save failure dismissed: …` — the operator dismissed that

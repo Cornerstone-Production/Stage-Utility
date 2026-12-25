@@ -754,11 +754,16 @@ describe("the overrides in docs/release-notes/overrides", () => {
     const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
     const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
     assert.deepEqual(decided(true), [
+      "fix(history): a taper picked back up after an edit stops where it stopped, and after a refused one",
+      "fix(history): an edit that ends an attendance taper says so in the log",
       "fix(history): say why a merge did not apply a time correction, in words true for every cause",
       "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix(history): the unlabeled-milestone log line keeps every interpolation scrubbed",
       "fix(pco): a roster read discarded after a plan switch still says on /log when it failed, and why",
+      "fix(renderer): a menu's editor gives focus back to the trigger when Enter or Escape closes it",
       "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
       "fix(slots): a stray saved-layouts entry stays where it is on import, and is said once however it moves",
+      "fix(updater): a token only for scripts that ask, and a reason on every refusal to stop",
       "fix(updater): an install with no .git is not asked git whether it is a checkout",
       "fix(video): an import names the new feeds whose leftover password it cleared",
       "fix: a merge that stops after the baptism timer moved says the sessions moved",
@@ -775,12 +780,16 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(updater): a restart onto an unfinished build says the pages are the old release's",
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
-    // Left out: two server fixes, and the merge's counted carry a later commit reverts.
+    // Left out: two server fixes a later commit replaces, the merge's counted carry a later
+    // commit reverts, and three whose subjects say nothing an operator meets.
     assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
       "fix(history): merging keeps the target's left-out item left out on a run the source adds",
       "fix(history): merging two services keeps an item left out of the timers left out",
+      "fix(patch): one usePatchFile hook reads the patch again on a backoff, and a pushed patch beats a failure",
+      "fix(scripts): the screenshot run refuses a stale build, stops its server on a signal, and reads its flags",
       "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
       "fix(server): an entry kept aside is never shown on a log line, and a restore drops its credential",
+      "fix: scrub the refused-switch line, and move the setEnabled re-read guard to scores",
     ]);
   });
 
