@@ -14,9 +14,13 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork, ok } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 
+// Above installDom, whose teardown would take it out. Said at warn or log, and read at the case.
+const said = recordConsole();
 const teardown = installDom();
 after(teardown);
 
@@ -28,21 +32,13 @@ g.performance = { now: () => perfNow };
 g.location = { protocol: "https:", host: "servicecue.example.workers.dev", search: "" };
 Math.random = () => 0.5; // jitter factor 0.75 + 0.5 * 0.5 = 1: the delay is exactly the backoff
 
-/** Every fetch the transport made, and how the next one is answered. */
-const fetches: { url: string; init: RequestInit | undefined }[] = [];
-type Answer = () => Promise<{ ok: boolean; status?: number; text: () => Promise<string> }>;
+/** How the next read of the edge is answered: a body, a Response, or a throw. */
+type Answer = () => unknown;
 /** The edge's answer to a read: when the church last sent a heartbeat (null: never) and the edge's clock. */
-const edge = (at: number | null, now: number): Answer => async () => ({ ok: true, text: async () => JSON.stringify({ at, now }) });
+const edge = (at: number | null, now: number): Answer => () => ok({ at, now });
 let answer: Answer = edge(null, 5_000_000);
-g.fetch = async (url: unknown, init?: RequestInit) => {
-  fetches.push({ url: String(url), init });
-  return answer();
-};
-
-const warnings: string[] = [];
-const logs: string[] = [];
-console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
-console.log = (...args: unknown[]) => void logs.push(args.map(String).join(" "));
+/** The only request the transport makes: every one is recorded in `net.requests`. */
+const net = fakeNetwork({ "GET /api/publish/heartbeat": () => answer() });
 
 const live = await import("./public-live.js");
 const pageBuild = await import("./public-build.js");
@@ -83,9 +79,8 @@ afterEach(() => {
   perfNow = 10_000;
   live.__resetPublicLiveForTests();
   FakeSocket.instances = [];
-  fetches.length = 0;
-  warnings.length = 0;
-  logs.length = 0;
+  net.requests.length = 0;
+  said.lines.length = 0;
   (g.location as { protocol: string }).protocol = "https:";
   answer = edge(null, 5_000_000);
 });
@@ -118,12 +113,12 @@ describe("connecting", () => {
     try {
       live.startPublicLive(deps().d);
       assert.equal(attempts, 1);
-      assert.equal(warnings.filter((w) => w.includes("could not open the live connection")).length, 1);
+      assert.equal(said.text("warn").filter((w) => w.includes("could not open the live connection")).length, 1);
       mock.timers.tick(live.RECONNECT_MIN_MS);
       assert.equal(attempts, 2, "no retry was scheduled");
       mock.timers.tick(live.RECONNECT_MIN_MS * 2);
       assert.equal(attempts, 3);
-      assert.equal(warnings.filter((w) => w.includes("could not open the live connection")).length, 1, "a streak is said once");
+      assert.equal(said.text("warn").filter((w) => w.includes("could not open the live connection")).length, 1, "a streak is said once");
     } finally {
       g.WebSocket = real;
     }
@@ -182,7 +177,7 @@ describe("frames", () => {
     assert.deepEqual(x.delivered, [], "something that is not a frame on a known channel reached the page");
     FakeSocket.last.say("{not json");
     assert.deepEqual(x.delivered, []);
-    assert.equal(warnings.filter((w) => w.includes("not JSON")).length, 1);
+    assert.equal(said.text("warn").filter((w) => w.includes("not JSON")).length, 1);
   });
 
   test("a frame arriving on a socket the transport has since replaced is ignored", async () => {
@@ -200,23 +195,28 @@ describe("frames", () => {
 describe("the edge", () => {
   test("is read when the socket opens, over a request whose round trip is measured, to set the page's clock", async () => {
     const x = deps();
-    answer = async () => {
+    answer = () => {
       perfNow += 40; // the request leg
-      return {
-        ok: true,
-        text: async () => {
-          perfNow += 60; // the response leg
-          return JSON.stringify({ at: null, now: 5_000_000 });
+      // A real Response whose body is read when asked for, not when it is made.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            perfNow += 60; // the response leg
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ at: null, now: 5_000_000 })));
+            controller.close();
+          },
         },
-      };
+        { highWaterMark: 0 },
+      );
+      return new Response(body);
     };
     live.startPublicLive(x.d);
-    assert.equal(fetches.length, 0, "the clock was read before the socket had opened");
+    assert.equal(net.requests.length, 0, "the clock was read before the socket had opened");
     FakeSocket.last.open();
     await settle();
-    assert.equal(fetches.length, 1);
-    assert.equal(fetches[0]!.url, "/api/publish/heartbeat");
-    assert.deepEqual(fetches[0]!.init, { cache: "no-store" }, "a clock sample must come from the edge now and not a cache");
+    assert.equal(net.requests.length, 1);
+    assert.equal(net.requests[0]!.url, "/api/publish/heartbeat");
+    assert.deepEqual(net.requests[0]!.init, { cache: "no-store" }, "a clock sample must come from the edge now and not a cache");
     assert.deepEqual(x.clock, [{ edgeMs: 5_000_000, rttMs: 100 }]);
   });
 
@@ -232,18 +232,18 @@ describe("the edge", () => {
   test("a read that fails is said, and leaves the page going", async () => {
     const x = deps();
     for (const failing of [
-      async () => ({ ok: false, status: 503, text: async () => "" }),
-      async () => {
+      () => new Response("", { status: 503 }),
+      () => {
         throw new TypeError("fetch failed");
       },
-      async () => ({ ok: true, text: async () => "not json" }),
+      () => new Response("not json"),
     ]) {
-      warnings.length = 0;
-      answer = failing as Answer;
+      said.lines.length = 0;
+      answer = failing;
       live.startPublicLive(x.d);
       FakeSocket.last.open();
       await settle();
-      assert.equal(warnings.filter((w) => w.includes("could not read the edge")).length, 1);
+      assert.equal(said.text("warn").filter((w) => w.includes("could not read the edge")).length, 1);
       live.__resetPublicLiveForTests();
       FakeSocket.instances = [];
     }
@@ -252,7 +252,7 @@ describe("the edge", () => {
 
   test("an answer with no `now` sets nothing", async () => {
     const x = deps();
-    answer = async () => ({ ok: true, text: async () => JSON.stringify({ at: 5 }) });
+    answer = () => ok({ at: 5 });
     live.startPublicLive(x.d);
     FakeSocket.last.open();
     await settle();
@@ -387,7 +387,7 @@ describe("with no socket", () => {
     await settle();
     mock.timers.tick(live.FIRST_READ_AFTER_MS + 1);
     await settle();
-    assert.equal(fetches.length, 1);
+    assert.equal(net.requests.length, 1);
   });
 
   test("a page whose socket has not opened reads the edge a few seconds after loading", async () => {
@@ -395,11 +395,11 @@ describe("with no socket", () => {
     live.startPublicLive(deps().d);
     mock.timers.tick(live.FIRST_READ_AFTER_MS - 1);
     await settle();
-    assert.equal(fetches.length, 0);
+    assert.equal(net.requests.length, 0);
     perfNow = 13_000;
     mock.timers.tick(1);
     await settle();
-    assert.equal(fetches.length, 1);
+    assert.equal(net.requests.length, 1);
     assert.equal(live.getPublicFreshness().heardAtMono, 13_000 - 120_000, "the church was last heard two minutes before the page asked");
   });
 
@@ -407,24 +407,24 @@ describe("with no socket", () => {
     live.startPublicLive(deps().d);
     mock.timers.tick(live.FIRST_READ_AFTER_MS);
     await settle();
-    assert.equal(fetches.length, 1);
+    assert.equal(net.requests.length, 1);
     for (let minute = 1; minute <= 3; minute++) {
       mock.timers.tick(live.READ_EVERY_MS);
       await settle();
     }
-    assert.ok(fetches.length >= 4, `a page with no socket asked ${fetches.length} times in three minutes`);
+    assert.ok(net.requests.length >= 4, `a page with no socket asked ${net.requests.length} times in three minutes`);
 
     // The sockets that never opened were each replaced after CONNECT_TIMEOUT_MS: take the one
     // that is connecting now (the newest may be waiting out a backoff, closed).
     for (let s = 0; s < 60 && FakeSocket.last.readyState !== 0; s++) mock.timers.tick(1_000);
     FakeSocket.last.open();
     await settle();
-    const withSocket = fetches.length;
+    const withSocket = net.requests.length;
     for (let minute = 1; minute <= 10; minute++) {
       mock.timers.tick(live.READ_EVERY_MS);
       await settle();
     }
-    assert.equal(fetches.length, withSocket, "a page with a socket read over HTTP as well");
+    assert.equal(net.requests.length, withSocket, "a page with a socket read over HTTP as well");
   });
 
   test("a read that says the church is quiet is how a page that never connects knows it", async () => {
@@ -495,10 +495,10 @@ describe("the build the Worker says it is serving", () => {
   });
 
   test("the edge's HTTP read offers its build too, for a page whose network breaks the socket", async () => {
-    answer = async () => ({ ok: true, text: async () => JSON.stringify({ at: null, now: 5_000_000, build: PAGE }) });
+    answer = () => ok({ at: null, now: 5_000_000, build: PAGE });
     await connected();
     assert.equal(reloads, 0, "the page's own build was reloaded for");
-    answer = async () => ({ ok: true, text: async () => JSON.stringify({ at: null, now: 5_000_000, build: NEXT }) });
+    answer = () => ok({ at: null, now: 5_000_000, build: NEXT });
     FakeSocket.last.drop();
     mock.timers.tick(1_000);
     FakeSocket.last.open();
@@ -573,11 +573,11 @@ describe("reconnecting", () => {
       FakeSocket.last.drop();
       mock.timers.tick(30_000);
     }
-    assert.equal(warnings.filter((w) => w.includes("was lost")).length, 1);
+    assert.equal(said.text("warn").filter((w) => w.includes("was lost")).length, 1);
     FakeSocket.last.open();
-    assert.equal(logs.filter((l) => l.includes("restored")).length, 0, "said before the socket proved itself");
+    assert.equal(said.text("log").filter((l) => l.includes("restored")).length, 0, "said before the socket proved itself");
     mock.timers.tick(live.STABLE_AFTER_MS);
-    assert.equal(logs.filter((l) => l.includes("restored after 4")).length, 1);
+    assert.equal(said.text("log").filter((l) => l.includes("restored after 4")).length, 1);
   });
 
   test("a tab brought back to the front reconnects at once, without waiting out the backoff it grew while hidden", () => {
@@ -649,7 +649,7 @@ describe("telling a dead connection from a quiet church", () => {
     perfNow += live.PING_EVERY_MS;
     mock.timers.tick(live.PING_EVERY_MS); // 90 s
     assert.equal(first.readyState, 3, "the dead socket was left open");
-    assert.equal(warnings.filter((w) => w.includes("nothing arrived")).length, 1);
+    assert.equal(said.text("warn").filter((w) => w.includes("nothing arrived")).length, 1);
     mock.timers.tick(live.RECONNECT_MIN_MS);
     assert.equal(FakeSocket.instances.length, 2, "no replacement was opened");
   });
@@ -661,7 +661,7 @@ describe("telling a dead connection from a quiet church", () => {
     assert.equal(stuck.readyState, 0, "replaced before the bound");
     mock.timers.tick(1);
     assert.equal(stuck.readyState, 3, "a socket that never opened was left connecting");
-    assert.equal(warnings.filter((w) => w.includes("it did not open in time")).length, 1);
+    assert.equal(said.text("warn").filter((w) => w.includes("it did not open in time")).length, 1);
     mock.timers.tick(live.RECONNECT_MIN_MS);
     assert.equal(FakeSocket.instances.length, 2, "no replacement was opened");
     // The replacement opens in time: the bound does not close it.
@@ -679,7 +679,7 @@ describe("telling a dead connection from a quiet church", () => {
     FakeSocket.last.throwOnSend = true;
     perfNow += live.PING_EVERY_MS;
     mock.timers.tick(live.PING_EVERY_MS);
-    assert.equal(warnings.filter((w) => w.includes("a ping could not be sent")).length, 1);
+    assert.equal(said.text("warn").filter((w) => w.includes("a ping could not be sent")).length, 1);
     mock.timers.tick(live.RECONNECT_MIN_MS);
     assert.equal(FakeSocket.instances.length, 2);
   });
@@ -714,7 +714,7 @@ describe("what it writes", () => {
     assert.ok(FakeSocket.last.sent.length > 0);
     assert.deepEqual([...new Set(FakeSocket.last.sent)], ["ping"]);
     assert.deepEqual(
-      fetches.map((f) => `${f.init?.method ?? "GET"} ${f.url}`),
+      net.requests.map((r) => `${r.method} ${r.url}`),
       ["GET /api/publish/heartbeat"],
     );
   });
