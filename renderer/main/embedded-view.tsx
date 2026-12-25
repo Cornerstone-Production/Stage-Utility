@@ -126,10 +126,10 @@ export function EmbeddedView({
       return <TranscriptionView />;
 
     case "dashboard":
-      return <DashboardView />;
+      return <DashboardView interactive={ctx.interactive} />;
 
     case "stage":
-      return <StageDisplayView />;
+      return <StageDisplayView interactive={ctx.interactive} />;
 
     case "spl-rundown":
       // The display is read only for the header name, so a tile with none passes null.

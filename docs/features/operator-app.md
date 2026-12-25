@@ -326,6 +326,10 @@ exactly, and a Large leaves a gap two stacked Smalls complete.
 
 ### Placement and gaps
 
+While the page is being edited its widgets are pictures of themselves: nothing on
+one sends, from a tap or a key, and a tile that has buttons only in use (Start,
+Prev and Next, Snooze) draws without them.
+
 A widget with no cell of its own flows into the first gap that fits. Drag one
 and it takes a cell — and so does everything else on the page at that moment, so
 the move stays local instead of rearranging the page behind it. Nothing re-packs

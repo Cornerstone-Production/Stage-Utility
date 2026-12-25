@@ -379,7 +379,7 @@ describe("the stage and dashboard displays make no negative claim before they kn
   for (const [name, View] of [["stage display", StageDisplayView], ["dashboard", DashboardView]] as const) {
     for (const [what, path, claim] of claims) {
       test(`${name}: ${what}`, async () => {
-        const el = await draw(React.createElement(View, { displayId: "out-1" }));
+        const el = await draw(React.createElement(View, { interactive: true }));
         assert.ok(held.has(path), `${path} was not held — the fixture proves nothing`);
         assert.doesNotMatch(text(el), claim, `${name} claimed ${claim} before ${what} had answered`);
 

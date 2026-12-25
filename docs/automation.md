@@ -29,6 +29,15 @@ one. The strip answers the arrow keys, Home and End, and Cmd-F (Ctrl-F elsewhere
 opens Search from any tab. The Search box keeps what you typed while you move
 between tabs.
 
+Commands, Rules and Search need the page's two reads, the registry of triggers and
+actions and the rules with the Simulate and Disarm switches. While they are out the
+tab shows a spinner. If one fails it says which, with the server's reason and a
+**Retry**, never an empty list: a failed read is not "no rules". Until the rules are
+read, Simulate cannot be switched and the mode line is not written, since the value is
+not known; **Disarm all** still works. Activity and Access read on their own, so each shows its own
+failure the same way, and neither waits on the other tabs' reads. Each failure is one
+line on `/log` under `[automation]`.
+
 ## A rule
 
 | Part | |
