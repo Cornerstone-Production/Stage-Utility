@@ -21,6 +21,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -44,28 +45,27 @@ const REGISTRY = {
   actions: [{ id: "log.message", label: "Write a log message", params: [] }],
 };
 
-let reads: string[] = [];
-const count = (path: string) => reads.filter((p) => p === path).length;
 let VIEWS: { id: string; name: string; layoutRev?: number }[] = [];
 const stage = () => ({ ...DEFAULT_STAGE_STATE, views: VIEWS });
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const path = String(url).split("?")[0]!;
-  if (path === "/api/events/subscribe") return reply({});
-  if ((init?.method ?? "GET") === "GET") reads.push(path);
-  if (path === "/api/state") return reply(stage());
-  if (path === "/api/automation/registry") return reply(REGISTRY);
-  if (path === "/api/automation/rules") {
-    return reply((init?.method ?? "GET") === "PATCH" ? { ...RULE, issues: [] } : { rules: [{ ...RULE, issues: [] }], settings: { simulate: true, disarmed: false } });
-  }
-  if (path === "/api/automation/log") return reply({ entries: [] });
-  if (path === "/api/cues/usage") return reply({});
-  if (path === "/api/cues/tokens") return reply({ tokens: [] });
-  return reply({});
-};
-function reply(body: unknown) {
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-}
+const net = fakeNetwork({
+  "GET /api/state": stage,
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": { rules: [{ ...RULE, issues: [] }], settings: { simulate: true, disarmed: false } },
+  "PATCH /api/automation/rules/:id": { ...RULE, issues: [] },
+  "GET /api/automation/log": { entries: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/cues/tokens": { tokens: [] },
+  "GET /api/automation/plan-items": {},
+  "GET /api/automation/propresenter-instances": {},
+  "GET /api/automation/propresenter-macros": {},
+  "GET /api/integrations": {},
+  "GET /api/messaging": {},
+  "GET /api/osc/targets": {},
+  "GET /api/rosstalk/commands": {},
+  "GET /api/rosstalk/targets": {},
+});
+const count = (path: string) => net.sent(`GET ${path}`).length;
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -93,7 +93,7 @@ const push = (channel: string, payload: unknown) =>
   });
 
 beforeEach(async () => {
-  reads = [];
+  net.requests.length = 0;
   VIEWS = [{ id: "booth", name: "Booth", layoutRev: 1 }];
   await resetClientCaches();
 });

@@ -14,6 +14,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -38,19 +39,25 @@ const entry = (n: number): Entry => ({
 const newest = (count: number, from = 0): Entry[] => Array.from({ length: count }, (_, i) => entry(from + i));
 
 let SERVER: Entry[] = [];
-let logReads = 0;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const path = String(url).split("?")[0]!;
-  let body: unknown = {};
-  if (path === "/api/automation/log") {
-    logReads++;
-    body = { entries: SERVER };
-  } else if (path === "/api/automation/registry") body = { triggers: [], conditions: [], actions: [] };
-  else if (path === "/api/automation/rules") body = { rules: [], settings: { simulate: false, disarmed: false } };
-  else if (path === "/api/cues/tokens") body = { tokens: [] };
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/automation/log": () => ({ entries: SERVER }),
+  "GET /api/automation/registry": { triggers: [], conditions: [], actions: [] },
+  "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
+  "GET /api/cues/tokens": { tokens: [] },
+  // Read whichever tab is open.
+  "GET /api/automation/plan-items": {},
+  "GET /api/automation/propresenter-instances": {},
+  "GET /api/automation/propresenter-macros": {},
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": {},
+  "GET /api/messaging": {},
+  "GET /api/osc/targets": {},
+  "GET /api/rosstalk/commands": {},
+  "GET /api/rosstalk/targets": {},
+  "GET /api/state": {},
+});
+const logReads = (): number => net.sent("GET /api/automation/log").length;
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -80,7 +87,7 @@ const rows = () => [...document.querySelectorAll("[data-automation-activity] .bo
 
 beforeEach(async () => {
   SERVER = [];
-  logReads = 0;
+  net.requests.length = 0;
   await resetClientCaches();
 });
 afterEach(async () => {
@@ -105,10 +112,10 @@ describe("the activity log", () => {
   test("a push adds its new entry at the top, and the list stays at 60, without reading the log again", async () => {
     SERVER = newest(100);
     await mount();
-    assert.equal(logReads, 1);
+    assert.equal(logReads(), 1);
     // One more entry has happened: the push carries it and the 49 before it.
     await push([entry(-1), ...newest(49)]);
-    assert.equal(logReads, 1, "a push read all of the log again");
+    assert.equal(logReads(), 1, "a push read all of the log again");
     assert.equal(rows().length, 60);
     assert.match(rows()[0]!, /Rule -1/);
     assert.match(rows()[1]!, /Rule 0/);
@@ -119,7 +126,7 @@ describe("the activity log", () => {
     SERVER = newest(5);
     await mount();
     await push(newest(5));
-    assert.equal(logReads, 1);
+    assert.equal(logReads(), 1);
     assert.equal(rows().length, 5);
     assert.equal(header(), "5 recent");
   });
@@ -130,7 +137,7 @@ describe("the activity log", () => {
     // 60 entries have happened since: the push no longer holds what the page shows.
     SERVER = newest(60, -60);
     await push(newest(50, -60));
-    await eventually(() => assert.equal(logReads, 2));
+    await eventually(() => assert.equal(logReads(), 2));
     await eventually(() => assert.match(rows()[0]!, /Rule -60/));
   });
 
@@ -140,6 +147,6 @@ describe("the activity log", () => {
     SERVER = [];
     await push([]);
     assert.equal(rows().length, 0);
-    assert.equal(logReads, 1);
+    assert.equal(logReads(), 1);
   });
 });
