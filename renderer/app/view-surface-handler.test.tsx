@@ -1,6 +1,6 @@
 // view-surface-handler.test.tsx — the view card's "what this view is for",
 // driven through the REAL settings hook: useStageSettings inside a query client,
-// the real confirm dialog, the real api.ts, and a stubbed fetch that records
+// the real confirm dialog, the real api.ts, and a fake network that records
 // every request.
 //
 // This replaces source-text assertions over the handler. Three faithful
@@ -21,8 +21,9 @@
 // Every id and name is invented.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, isPlumbing, resetClientCaches, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 
@@ -58,43 +59,52 @@ function seedState(): StageState {
   } as unknown as StageState;
 }
 
-interface Call {
-  method: string;
-  url: string;
-  body?: unknown;
-}
-
 type Reply = { status: number; body: unknown };
 
-/** GETs answer the seeded state at /api/state and an empty list elsewhere. A
- *  write answers from `writes`, one per write in order; past the end, 200 and
- *  the state. */
-const isWrite = (c: Call) => c.method !== "GET" && !isPlumbing(c.url);
+const IDLE_STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+};
 
-function stubFetch(state: StageState, writes: Reply[] = []) {
-  const calls: Call[] = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const url = String(input);
-    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    calls.push({ method, url, body });
-    const answer = (r: Reply) =>
-      ({ ok: r.status < 400, status: r.status, statusText: String(r.status), json: async () => r.body, text: async () => "" }) as unknown as Response;
-    if (method === "GET") return answer({ status: 200, body: url.endsWith("/api/state") ? state : [] });
-    // The live-update subscription posts on its own schedule; on a slow runner it
-    // lands mid-test. It is plumbing, not one of the handler's writes, so it is
-    // answered apart and never takes one of the scripted replies.
-    if (isPlumbing(url)) return answer({ status: 200, body: {} });
-    const n = calls.filter(isWrite).length - 1;
-    return answer(writes[n] ?? { status: 200, body: state });
-  }) as typeof fetch;
+/** A write is any request that is not a read, nor the live-update subscription's. */
+const isWrite = (r: FakeRequest) => r.method !== "GET" && !isPlumbing(r.url);
+
+/** The server for one test: it answers the seeded state at /api/state. A write
+ *  answers from `writes`, one per write in order; past the end, 200 and the state. */
+function serve(t: TestContext, state: StageState, writes: Reply[] = []) {
+  const net = fakeNetwork(
+    {
+      "GET /api/state": state,
+      // What the settings hook reads as it mounts; none of it is under test, so each is empty or idle.
+      "GET /api/integrations/wireless/channels": [],
+      "GET /api/layout-templates": [],
+      "GET /api/presets": [],
+      "GET /api/update/status": IDLE_STATUS,
+      "POST /api/views/:id/surface": () => {
+        const n = net.requests.filter(isWrite).length - 1;
+        const r = writes[n];
+        return r ? reply(r.status, r.body) : state;
+      },
+    },
+    t,
+  );
   return {
-    calls,
-    /** The writes the handler made: every request that was not a read, nor the
-     *  live-update subscription's. */
-    writes: () => calls.filter(isWrite),
-    restore: () => { globalThis.fetch = real; },
+    /** The writes the handler made, as they were sent. */
+    writes: () => net.requests.filter(isWrite).map(({ method, url, body }) => ({ method, url, body })),
   };
 }
 
@@ -129,102 +139,82 @@ async function opened(says?: RegExp): Promise<HTMLElement> {
 beforeEach(resetClientCaches);
 
 describe("making a view a control surface", () => {
-  test("the dialog names the screens showing the view, and nothing is sent while it is open", async () => {
-    const f = stubFetch(seedState());
-    try {
-      const hook = mountHook(seedState());
-      await settle();
-      const done = start(hook, "wall-a", "console");
-      await opened(/Make "Lobby loop" a control surface\?/);
-      assert.match(dialog()!.textContent!, /Buttons will work on "Lobby TV" and "Hallway TV"/);
-      assert.deepEqual(f.writes(), [], "a write went out before the operator answered");
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settle();
-      await done;
-    } finally {
-      f.restore();
-    }
+  test("the dialog names the screens showing the view, and nothing is sent while it is open", async (t) => {
+    const f = serve(t, seedState());
+    const hook = mountHook(seedState());
+    await settle();
+    const done = start(hook, "wall-a", "console");
+    await opened(/Make "Lobby loop" a control surface\?/);
+    assert.match(dialog()!.textContent!, /Buttons will work on "Lobby TV" and "Hallway TV"/);
+    assert.deepEqual(f.writes(), [], "a write went out before the operator answered");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    await done;
   });
 
-  test("declining sends nothing", async () => {
-    const f = stubFetch(seedState());
-    try {
-      const hook = mountHook(seedState());
-      await settle();
-      const done = start(hook, "wall-a", "console");
-      await opened();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await settle();
-      await done;
-      assert.deepEqual(f.writes(), []);
-    } finally {
-      f.restore();
-    }
+  test("declining sends nothing", async (t) => {
+    const f = serve(t, seedState());
+    const hook = mountHook(seedState());
+    await settle();
+    const done = start(hook, "wall-a", "console");
+    await opened();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    await done;
+    assert.deepEqual(f.writes(), []);
   });
 
-  test("confirming sends exactly one POST to the view's surface route, with the surface and the screens named", async () => {
-    const f = stubFetch(seedState());
-    try {
-      const hook = mountHook(seedState());
-      await settle();
-      const done = start(hook, "wall-a", "console");
-      await opened();
-      fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
-      await settle();
-      await done;
-      assert.deepEqual(f.writes(), [
-        { method: "POST", url: "/api/views/wall-a/surface", body: { surface: "console", screens: ["display-1", "display-2"] } },
-      ]);
-    } finally {
-      f.restore();
-    }
+  test("confirming sends exactly one POST to the view's surface route, with the surface and the screens named", async (t) => {
+    const f = serve(t, seedState());
+    const hook = mountHook(seedState());
+    await settle();
+    const done = start(hook, "wall-a", "console");
+    await opened();
+    fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
+    await settle();
+    await done;
+    assert.deepEqual(f.writes(), [
+      { method: "POST", url: "/api/views/wall-a/surface", body: { surface: "console", screens: ["display-1", "display-2"] } },
+    ]);
   });
 });
 
 describe("making a view a wall display", () => {
-  test("names its screens as wall displays, and sends display", async () => {
-    const f = stubFetch(seedState());
-    try {
-      const hook = mountHook(seedState());
-      await settle();
-      const done = start(hook, "ctl-a", "display");
-      await opened(/"Booth panel" becomes read-only/);
-      fireEvent.click(screen.getByRole("button", { name: "Make it a wall view" }));
-      await settle();
-      await done;
-      assert.deepEqual(f.writes(), [
-        { method: "POST", url: "/api/views/ctl-a/surface", body: { surface: "display", screens: ["display-3"] } },
-      ]);
-    } finally {
-      f.restore();
-    }
+  test("names its screens as wall displays, and sends display", async (t) => {
+    const f = serve(t, seedState());
+    const hook = mountHook(seedState());
+    await settle();
+    const done = start(hook, "ctl-a", "display");
+    await opened(/"Booth panel" becomes read-only/);
+    fireEvent.click(screen.getByRole("button", { name: "Make it a wall view" }));
+    await settle();
+    await done;
+    assert.deepEqual(f.writes(), [
+      { method: "POST", url: "/api/views/ctl-a/surface", body: { surface: "display", screens: ["display-3"] } },
+    ]);
   });
 });
 
 describe("a view no screen shows", () => {
-  test("asks nothing, and sends that it asked about no screens", async () => {
+  test("asks nothing, and sends that it asked about no screens", async (t) => {
     const state = seedState();
     state.outputs = state.outputs.filter((o) => o.viewId !== "wall-a");
-    const f = stubFetch(state);
-    try {
-      const hook = mountHook(state);
-      await settle();
-      const done = start(hook, "wall-a", "console");
-      await settle();
-      await done;
-      assert.equal(dialog(), null, "a confirm opened with nothing to confirm");
-      assert.deepEqual(f.writes(), [
-        { method: "POST", url: "/api/views/wall-a/surface", body: { surface: "console", screens: [] } },
-      ]);
-    } finally {
-      f.restore();
-    }
+    const f = serve(t, state);
+    const hook = mountHook(state);
+    await settle();
+    const done = start(hook, "wall-a", "console");
+    await settle();
+    await done;
+    assert.equal(dialog(), null, "a confirm opened with nothing to confirm");
+    assert.deepEqual(f.writes(), [
+      { method: "POST", url: "/api/views/wall-a/surface", body: { surface: "console", screens: [] } },
+    ]);
   });
 });
 
 describe("the screens changed while the dialog was open", () => {
-  test("a 409 asks again, naming the screens as the server has them, and sends those", async () => {
-    const f = stubFetch(seedState(), [
+  test("a 409 asks again, naming the screens as the server has them, and sends those", async (t) => {
+    const f = serve(t, seedState(), [
       {
         status: 409,
         body: {
@@ -238,24 +228,20 @@ describe("the screens changed while the dialog was open", () => {
         },
       },
     ]);
-    try {
-      const hook = mountHook(seedState());
-      await settle();
-      const done = start(hook, "wall-a", "console");
-      await opened();
-      fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
-      const again = await opened(/changed while you were deciding/).catch(() => null);
-      assert.ok(again, "no second confirm after the 409");
-      assert.match(again.textContent!, /Buttons will work on "Lobby TV", "Hallway TV", "Spare"/);
-      fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
-      await settle();
-      await done;
-      assert.deepEqual(f.writes().map((c) => c.body), [
-        { surface: "console", screens: ["display-1", "display-2"] },
-        { surface: "console", screens: ["display-1", "display-2", "display-5"] },
-      ]);
-    } finally {
-      f.restore();
-    }
+    const hook = mountHook(seedState());
+    await settle();
+    const done = start(hook, "wall-a", "console");
+    await opened();
+    fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
+    const again = await opened(/changed while you were deciding/).catch(() => null);
+    assert.ok(again, "no second confirm after the 409");
+    assert.match(again.textContent!, /Buttons will work on "Lobby TV", "Hallway TV", "Spare"/);
+    fireEvent.click(screen.getByRole("button", { name: "Make it a control surface" }));
+    await settle();
+    await done;
+    assert.deepEqual(f.writes().map((c) => c.body), [
+      { surface: "console", screens: ["display-1", "display-2"] },
+      { surface: "console", screens: ["display-1", "display-2", "display-5"] },
+    ]);
   });
 });

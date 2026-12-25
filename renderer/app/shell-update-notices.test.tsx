@@ -17,7 +17,10 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -29,63 +32,70 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, cleanup, screen } = await appProviders();
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { Shell } = await import("./shell.js");
 
-let restoreFetch = () => {};
-afterEach(async () => {
-  cleanup();
-  restoreFetch();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const NOTICE = { version: "v9.9.0", fromVersion: "9.8.1", notes: [], lines: ["a change"], at: "2020-01-01T00:00:00.000Z" };
 
-/** Open the shell at `path`; resolves with every URL the page asked the server for. */
-async function open(path: string): Promise<string[]> {
-  const asked: string[] = [];
-  const f = stubFetchWithLog((u) => {
-    asked.push(u);
-    if (u.includes("/api/update/notices")) return ok({ justUpdated: NOTICE });
-    if (u.includes("/api/state")) return ok({ views: [], outputs: [], appName: "Stage Utility", pcoConfigured: false });
-    return ok({});
-  });
-  restoreFetch = f.restore;
+const IDLE_STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+};
+
+// The shell's rail and bar read what they show as the page mounts; none of it is what this file is about.
+const net = fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/obs/status", "GET /api/pco/live", "GET /api/reaper/status", "GET /api/resi/status", "GET /api/scores/status", "GET /api/youtube/status"),
+  "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: 0, matches: {} },
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, appName: "Stage Utility" },
+  "GET /api/update/notices": { justUpdated: NOTICE },
+  "GET /api/update/status": IDLE_STATUS,
+});
+
+/** Open the shell at `path`. */
+async function open(path: string): Promise<void> {
+  net.requests.length = 0;
   const rootRoute = createRootRoute({ component: Shell });
   const page = createRoute({ getParentRoute: () => rootRoute, path: "$", component: () => null });
   const router = createRouter({
     routeTree: rootRoute.addChildren([page]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-    ),
-  );
+  render(<RouterProvider router={router} />);
   await settle();
   await settle();
-  return asked;
 }
 
 describe("the update announcement", () => {
   test("the operator's shell reads it and shows the release dialog", async () => {
     // The control: without it the tests below pass on a shell that never mounts the notices at all.
-    const asked = await open("/patch/edit");
+    await open("/patch/edit");
     await eventually(() => assert.ok(screen.queryByText(/Updated to v9\.9\.0/), "the release dialog never drew"));
-    assert.ok(asked.some((u) => u.includes("/api/update/notices")));
+    assert.equal(net.sent("GET /api/update/notices").length > 0, true);
   });
 
   for (const path of ["/history", "/stageplots/main-hall", "/servicecue", "/servicecue/weekend/audio"]) {
     test(`${path}, a link handed to a volunteer, neither reads nor shows it`, async () => {
-      const asked = await open(path);
-      assert.equal(asked.some((u) => u.includes("/api/update/notices")), false, `${path} fetched the release notice`);
+      await open(path);
+      assert.equal(net.sent("GET /api/update/notices").length, 0, `${path} fetched the release notice`);
       assert.equal(screen.queryByText(/Updated to v9\.9\.0/), null, `${path} drew the release dialog`);
     });
   }
