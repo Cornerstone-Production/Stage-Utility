@@ -373,7 +373,6 @@ const BASES: Base[] = [
       "renderer/main/stageplots-plan.test.tsx",
       "renderer/main/stageplots-view.test.tsx",
       "renderer/main/use-stage-state.test.tsx",
-      "renderer/main/use-status-channel.test.tsx",
       "renderer/main/video/listen-control.test.tsx",
       "renderer/main/video/listen-meter.test.ts",
       "renderer/main/video/use-video-session.test.ts",

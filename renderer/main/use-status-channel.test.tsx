@@ -17,18 +17,14 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { captureClientLog } from "../test-log-capture.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({
-  ok: true,
-  status: 200,
-  json: async () => ({}),
-  text: async () => "{}",
-});
+// The reads here are handed in, so the network carries only what the page says on /log.
+const net = fakeNetwork({});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -38,6 +34,7 @@ const { __resetReplayCacheForTests } = await import("../lib/api.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
+  net.requests.length = 0;
   // api.ts's replay cache is module-level and outlives a case, so without this a
   // frame pushed by one test is replayed into the next test's first subscriber
   // and the cases pass or fail on ORDER. The two that want a populated cache
@@ -93,14 +90,9 @@ describe("useStatusChannel failed", () => {
   });
 
   test("a failed read names its channel on /log", async () => {
-    const log = captureClientLog();
-    try {
-      mount(() => Promise.reject(new Error("timeout")), "obs:status");
-      await settle();
-      await eventually(() => assert.deepEqual(log.lines, [{ tag: "status-channel", message: "could not read the obs:status channel: timeout" }]));
-    } finally {
-      log.restore();
-    }
+    mount(() => Promise.reject(new Error("timeout")), "obs:status");
+    await settle();
+    await eventually(() => assert.deepEqual(net.logs, [{ tag: "status-channel", message: "could not read the obs:status channel: timeout" }]));
   });
 
   test("onReadFailure is told why the read failed, so a caller can say it on /log", async () => {
@@ -113,15 +105,10 @@ describe("useStatusChannel failed", () => {
     }
     // One line per failure: the generic [status-channel] line is for a caller with no
     // logger of its own, so this one's failure must not be said twice.
-    const log = captureClientLog();
-    try {
-      render(React.createElement(Probe));
-      await settle();
-    } finally {
-      log.restore();
-    }
+    render(React.createElement(Probe));
+    await settle();
     assert.deepEqual(told, ["timeout"]);
-    assert.deepEqual(log.lines, [], "the generic line was written beside the caller's own");
+    assert.deepEqual(net.logs, [], "the generic line was written beside the caller's own");
   });
 
   test("a read that succeeds is not failed", async () => {
