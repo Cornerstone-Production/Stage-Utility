@@ -857,8 +857,9 @@ the code makes. A test about a route that is down declares it as one that throws
 is no way to allow the rest.
 
 A route names the parameters its request carries, `"GET /api/plans?serviceTypeId"`, and a
-request with one missing or one too many has no route. It does not check their values, a
-body or a header. A stand-in moved here may have answered only the right one: assert what
+request with one missing or one too many has no route. A path with no leading `/`, `patch`
+in lower case and an object for a body fail too. It does not check a parameter's value, what
+a body says or a header. A stand-in moved here may have answered only the right one: assert what
 it matched on, read from `net.sent(…)`.
 
 Call it once at the top of the file when every test has the same routes, a route's
