@@ -399,8 +399,6 @@ const BASES: Base[] = [
       "renderer/main/display-presence-wiring.test.tsx",
       "renderer/main/embedded-view.test.tsx",
       "renderer/main/expand-overlay.test.tsx",
-      "renderer/main/home-card-clickable.test.tsx",
-      "renderer/main/home-scores-pin.test.tsx",
       "renderer/main/layout-data-reads.test.tsx",
       "renderer/main/layout-letterbox-photo.test.tsx",
       "renderer/main/layout-photo-follows-scale.test.tsx",
