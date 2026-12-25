@@ -17,6 +17,7 @@
 
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 // Both before the store is imported: it resolves its data directory on load, and
@@ -84,29 +85,18 @@ let posts = 0;
  * fixed sleep it replaces, only self-inflicted instead of a guessed duration.
  */
 let completed = 0;
-const reply = (body: unknown) => ({
-  ok: true,
-  status: 200,
-  json: async () => body,
-  text: async () => JSON.stringify(body),
-});
-(globalThis as unknown as { fetch: unknown }).fetch = async (
-  input: unknown,
-  init?: { method?: string; body?: string },
-) => {
-  const url = String(input);
-  if (url.startsWith("/api/scores/teams")) return reply(TEAMS);
-  if (url.startsWith("/api/scores/favourites")) {
-    if (init?.method !== "POST") return reply(await scoresFavourites.load());
-    const body = JSON.parse(String(init.body)) as { favourites: ScoreFavourite[] };
+fakeNetwork({
+  "GET /api/scores/teams?league": () => TEAMS,
+  "GET /api/scores/favourites": () => scoresFavourites.load(),
+  "POST /api/scores/favourites": async (req) => {
+    const { favourites } = req.body as { favourites: ScoreFavourite[] };
     const slow = ++posts === 1;
     await new Promise((r) => setTimeout(r, slow ? 40 : 0));
-    const result = await setFavourites(body.favourites);
+    const result = await setFavourites(favourites);
     completed++;
-    return reply(result);
-  }
-  throw new Error(`unexpected request ${url}`);
-};
+    return result;
+  },
+});
 
 /** Let the writes, the store and the re-renders all settle. */
 const settle = async (ms = 200): Promise<void> => {
