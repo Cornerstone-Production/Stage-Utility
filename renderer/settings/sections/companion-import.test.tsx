@@ -125,7 +125,6 @@ const pageView = (page: number) => ({
 let CUSTOM_VARIABLES: string[] = [];
 let ok = true;
 
-
 const net = fakeNetwork({
   "GET /api/companion/buttons": () => ({ ok: true, buttons: [], pages: PAGE_LIST }),
   "GET /api/companion/pages/:page": (req) => pageView(Number(req.path.split("/").pop())),

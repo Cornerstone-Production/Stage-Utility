@@ -75,7 +75,10 @@ const net = fakeNetwork({
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
   "GET /api/state": { pcoConfigured: false, outputs: [] },
-  "PATCH /api/automation/rules/:id": rulesWithIssues,
+  "PATCH /api/automation/rules/:id": (req) => {
+    const rule = { ...RULES.find((r) => req.path.endsWith(`/${r.id}`)), ...(req.body as object) } as Rule;
+    return { ...rule, issues: issuesFor(rule) };
+  },
 });
 
 /** A minimal stand-in for ruleIssues, over the same two rules this file uses —

@@ -54,7 +54,6 @@ const REGISTRY = {
 };
 
 let RULES: Rule[] = [];
-/** The body of the last PATCH the switch sent, or null if none yet. */
 
 const net = fakeNetwork({
   "GET /api/automation/plan-items": { items: [] },
@@ -72,7 +71,7 @@ const net = fakeNetwork({
   "GET /api/state": { pcoConfigured: false, outputs: [] },
   "PATCH /api/automation/rules/rule-1": (req) => {
     RULES = RULES.map((r) => (r.id === "rule-1" ? { ...r, ...(req.body as Partial<Rule>) } : r));
-    return RULES[0];
+    return { ...RULES.find((r) => r.id === "rule-1"), issues: [] };
   },
 });
 

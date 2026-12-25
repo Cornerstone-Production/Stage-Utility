@@ -96,7 +96,7 @@ const net = fakeNetwork({
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
   "GET /api/state": { pcoConfigured: false, outputs: [] },
-  "PATCH /api/automation/rules/rule-amps_on": servedRules,
+  "PATCH /api/automation/rules/:id": (req) => ({ ...RULES.find((r) => req.path.endsWith(`/${r.id}`)), ...(req.body as object), issues: [] }),
 });
 
 const { render, cleanup, act, screen } = await import("@testing-library/react");
@@ -505,7 +505,7 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
     assert.equal(typeof patch?.init?.body, "string");
     const params = (JSON.parse(String(patch?.init?.body)) as {
       trigger: { params: Record<string, string> };
@@ -537,7 +537,7 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
     const params = (JSON.parse(String(patch?.init?.body)) as {
       trigger: { params: Record<string, string> };
     }).trigger.params;
@@ -620,7 +620,7 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
     const params = (
       JSON.parse(String(patch?.init?.body)) as { trigger: { params: Record<string, string> } }
     ).trigger.params;
@@ -655,7 +655,7 @@ describe("the state fields in the rule editor", () => {
       screen.getByText("Save").click();
     });
     await settle();
-    const patch = net.sent("PATCH /api/automation/rules/rule-amps_on")[0];
+    const patch = net.sent("PATCH /api/automation/rules/:id").find((r) => r.path === "/api/automation/rules/rule-amps_on");
     assert.equal(typeof patch?.init?.body, "string");
     assert.equal(
       JSON.parse(String(patch?.init?.body)).trigger.params.stateVariable,

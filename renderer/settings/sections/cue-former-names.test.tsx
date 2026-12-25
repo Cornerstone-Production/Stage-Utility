@@ -72,7 +72,7 @@ const net = fakeNetwork({
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
   "GET /api/state": { pcoConfigured: false, outputs: [] },
-  "PATCH /api/automation/rules/rule-1": servedRules,
+  "PATCH /api/automation/rules/rule-1": (req) => ({ ...RULES.find((r) => r.id === "rule-1"), ...(req.body as object), issues: [] }),
 });
 
 const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");

@@ -47,7 +47,7 @@ function Harness() {
 test("remounting the hook four times (like switching between four buttons) fetches each option source once, not four times", async (t) => {
   const net = fakeNetwork(
     {
-      "GET /api/automation/plan-items": [],
+      "GET /api/automation/plan-items": { items: [] },
       "GET /api/automation/propresenter-instances": { items: [] },
       "GET /api/automation/propresenter-macros": { items: [] },
       "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
