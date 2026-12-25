@@ -17,8 +17,9 @@
 //
 // AN UNEXPECTED REQUEST FAILS THE TEST. Rejecting is not enough: the app catches a
 // failed read and draws on, so the test passes. The request is remembered too, and
-// the test it was sent in fails when it ends. A test about a route that is missing
-// or down declares it, as a route that throws.
+// the test it was sent in fails when it ends; one sent when no test is running fails
+// the next test, or the file. A test about a route that is missing or down declares it,
+// as a route that throws. (So a bug in a route's own function reads as a dead network.)
 //
 // No DOM and no Testing Library here (its `screen` binds to `document` when first
 // imported): main, renderer and scripts tests all import this.
@@ -31,14 +32,23 @@ export interface ClientLogLine {
   message: string;
 }
 
-/** A response in the shape apiFetch reads, with `status` and a JSON body. */
+/** A response with `status` and a JSON body, which can be read any number of times.
+ *  Each read parses its own copy, as each real answer does: one shared object hides
+ *  a page that changes what it was given. */
 export function reply(status: number, json: unknown) {
+  const text = JSON.stringify(json) ?? "";
   return {
     ok: status >= 200 && status < 300,
     status,
     statusText: status >= 200 && status < 300 ? "OK" : "Error",
-    json: async () => json,
-    text: async () => JSON.stringify(json),
+    headers: new Headers({ "content-type": "application/json" }),
+    json: async (): Promise<unknown> => JSON.parse(text),
+    text: async () => text,
+    arrayBuffer: () => new Response(text).arrayBuffer(),
+    blob: () => new Response(text).blob(),
+    get body() {
+      return new Response(text).body;
+    },
   };
 }
 
@@ -112,27 +122,57 @@ function parsedBody(body: unknown): unknown {
 }
 
 let installed = false;
+/** The real fetch, from the first table in the file to the end of it. */
+let real: typeof fetch | null = null;
+/** What no route answered, until a test or the file has failed for it. */
+const refused: string[] = [];
+
+/** Put in when the first table is. On exit, not in after(): the file's own teardown
+ *  still unmounts and stops services, and a request sent from there, or by a timer a
+ *  test left running, must not reach a real network either. */
+function untilExit(): void {
+  if (real) return;
+  const before = (real = globalThis.fetch);
+  process.once("exit", () => {
+    globalThis.fetch = before;
+    if (refused.length > 0) process.exitCode = 1;
+  });
+}
 
 /**
  * Replace fetch with `routes`, keyed by method and path (`"GET /api/state"`). The
  * query is not matched on; the function gets it. A key written out beats a pattern.
  *
  * Without `t` it stands for the whole file: call it once, at the top. With `t`, a
- * test's context or a beforeEach hook's, it stands until that test ends.
+ * test's context or a beforeEach hook's, it is that test's: the next test puts in its
+ * own. Either way the real fetch is back only when the file is done.
  */
 export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | SuiteContext): FakeNetwork {
   if (installed) throw new Error("fakeNetwork is already installed: one table for a file, or one for a test, not both");
   const table = Object.entries({ ...PLUMBING, ...routes }).map(([key, answer]) => ({ key, answer, matches: matcher(key) }));
 
   const requests: FakeRequest[] = [];
-  const refused: string[] = [];
+
+  const refuse = (said: string): never => {
+    refused.push(said);
+    const why = `fakeNetwork: unexpected ${said}`;
+    // Said now as well: a test that has already failed does not report its hooks' errors.
+    process.stderr.write(`${why}\n`);
+    throw new Error(why);
+  };
 
   /** Record the request and find its route, or refuse it. */
   const receive = (input: unknown, init?: RequestInit): { req: FakeRequest; answer: Route } => {
-    if (typeof input !== "string" && !(input instanceof URL)) throw new Error("fakeNetwork takes a URL or a string, which is all the app hands to fetch");
+    if (typeof input !== "string" && !(input instanceof URL)) return refuse(`${input instanceof Request ? `Request for ${input.url}` : typeof input}: the app hands fetch a string or a URL`);
     const url = String(input);
-    const parsed = new URL(url, "http://stub.invalid");
     const method = (init?.method ?? "GET").toUpperCase();
+    let parsed: URL, headers: Headers;
+    try {
+      parsed = new URL(url, "http://stub.invalid");
+      headers = new Headers(init?.headers);
+    } catch (e) {
+      return refuse(`${method} ${url}, which fetch cannot send: ${(e as Error).message}`);
+    }
     const target = `${method} ${parsed.origin === "http://stub.invalid" ? "" : parsed.origin}${parsed.pathname}`;
     const route = table.find((r) => r.key === target) ?? table.find((r) => r.matches(target));
     const req: FakeRequest = {
@@ -141,26 +181,19 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
       path: parsed.pathname,
       query: parsed.searchParams,
       body: parsedBody(init?.body),
-      headers: new Headers(init?.headers),
+      headers,
       signal: init?.signal ?? undefined,
       init,
       route: route?.key ?? null,
     };
     requests.push(req);
-    if (!route) {
-      const said = `${method} ${url}`;
-      refused.push(said);
-      const why = `fakeNetwork: unexpected ${said}`;
-      // Said now as well: a test that has already failed does not report its hooks' errors.
-      process.stderr.write(`${why}\n`);
-      throw new Error(why);
-    }
+    if (!route) return refuse(`${method} ${url}`);
     return { req, answer: route.answer };
   };
 
   // Not an async function: a held answer lands in the turn the test lets it go, as it
   // does from a stub that awaits it, and an aborted one rejects as a real fetch does.
-  const real = globalThis.fetch;
+  untilExit();
   const standIn = (input: unknown, init?: RequestInit) =>
     new Promise<unknown>((resolve, reject) => {
       const { req, answer } = receive(input, init);
@@ -180,23 +213,13 @@ export function fakeNetwork(routes: Record<string, Route>, t?: TestContext | Sui
     const said = refused.splice(0).map((r) => `  ${r}`);
     throw new Error(`the test made ${said.length} request(s) no route answers:\n${said.join("\n")}\nThe routes it declares:\n${table.map((r) => `  ${r.key}`).join("\n")}`);
   };
-  const restore = (): void => {
-    globalThis.fetch = real;
-    installed = false;
-  };
   if (t) {
     (t as TestContext).after(() => {
-      restore();
+      installed = false;
       failOnRefused();
     });
   } else {
     afterEach(failOnRefused);
-    // On exit, not in after(): the file's own teardown still unmounts and stops services,
-    // and a request sent from there must not reach a real network either.
-    process.once("exit", () => {
-      restore();
-      if (refused.length > 0) process.exitCode = 1;
-    });
   }
 
   return {

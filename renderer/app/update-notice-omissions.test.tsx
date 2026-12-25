@@ -33,6 +33,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import type { ReleaseSection } from "@main/services/update/release-notes";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -47,10 +48,9 @@ class StubEventSource {
 /** What GET /api/update/notices answers with. Swapped per test. */
 let notice: unknown = null;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const payload = url.includes("/api/update/notices") ? { justUpdated: notice } : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+fakeNetwork({
+  "GET /api/update/notices": () => ({ justUpdated: notice }),
+});
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.

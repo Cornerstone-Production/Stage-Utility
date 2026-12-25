@@ -16,14 +16,12 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
 const LIVE = "st-live";
 const EDITED = "st-edited";
-
-/** Every positions URL the picker asked for. */
-let urls: string[] = [];
 
 const POSITIONS: Record<string, { teamId: string; teamName: string; positionName: string }[]> = {
   [LIVE]: [{ teamId: "t0", teamName: "Live Team", positionName: "Live Only Position" }],
@@ -55,19 +53,12 @@ const STATE = {
   slotsByLayoutObject: {},
 } as unknown as StageState;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  if (url.includes("/api/events/subscribe")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  let body: unknown = {};
-  if (url.includes("/api/team-positions")) {
-    urls.push(url);
-    const q = new URL(url, "http://localhost:8788").searchParams;
-    body = q.get("all") === "1" ? ALL : (POSITIONS[q.get("serviceTypeId") ?? LIVE] ?? []);
-  } else if (url.includes("/api/state")) {
-    body = STATE;
-  }
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/team-positions": ({ query }) => (query.get("all") === "1" ? ALL : (POSITIONS[query.get("serviceTypeId") ?? LIVE] ?? [])),
+  "GET /api/state": STATE,
+});
+/** Every positions URL the picker asked for. */
+const urls = (): string[] => net.sent("GET /api/team-positions").map((r) => r.url);
 
 const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -139,7 +130,7 @@ beforeEach(() => {
   __resetForTests();
   __resetReplayCacheForTests();
   __setEditingTargetForTests({ serviceTypeId: EDITED, planId: null });
-  urls = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -158,12 +149,12 @@ describe("PositionRangeEditor", () => {
     await mount([]);
     await openPicker();
     assert.ok(
-      urls.some((u) => u.includes(`serviceTypeId=${EDITED}`)),
-      `the request must name the edited type; asked ${JSON.stringify(urls)}`,
+      urls().some((u) => u.includes(`serviceTypeId=${EDITED}`)),
+      `the request must name the edited type; asked ${JSON.stringify(urls())}`,
     );
     assert.ok(
-      !urls.some((u) => u.includes(`serviceTypeId=${LIVE}`) || !u.includes("serviceTypeId=")),
-      `no request may fall back to the live type; asked ${JSON.stringify(urls)}`,
+      !urls().some((u) => u.includes(`serviceTypeId=${LIVE}`) || !u.includes("serviceTypeId=")),
+      `no request may fall back to the live type; asked ${JSON.stringify(urls())}`,
     );
     const r = rows();
     assert.ok(r.includes("Drums"), JSON.stringify(r));
@@ -197,9 +188,9 @@ describe("PositionRangeEditor", () => {
     await mount([]);
     await openPicker();
     assert.equal(screen.getByRole("switch").getAttribute("aria-checked"), "false");
-    assert.ok(!urls.some((u) => u.includes("all=1")), "other types must not be read until asked for");
+    assert.ok(!urls().some((u) => u.includes("all=1")), "other types must not be read until asked for");
     await flipSwitch();
-    assert.ok(urls.some((u) => u.includes("all=1")));
+    assert.ok(urls().some((u) => u.includes("all=1")));
     const r = rows();
     assert.ok(r.includes("Live Only Position · Live Team [Live]"), JSON.stringify(r));
     assert.ok(r.includes("Click · Tech [Kickoff]"), JSON.stringify(r));
