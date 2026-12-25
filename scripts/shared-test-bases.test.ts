@@ -383,7 +383,6 @@ const BASES: Base[] = [
       "renderer/main/video/whep-client.test.ts",
       "renderer/main/wall-clock-hour-cycle.test.tsx",
       "renderer/main/wall-status-unknown.test.tsx",
-      "renderer/public/landing-public.test.tsx",
       "renderer/public/public-viewer.test.tsx",
       "renderer/public/stageplots-public.test.tsx",
       "renderer/settings/panels/scores-favourites-race.test.tsx",

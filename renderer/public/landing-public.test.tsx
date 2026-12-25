@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle, mountInAct } from "../test-dom.js";
 
 installRenderDom({ matchMedia: true });
@@ -20,17 +21,15 @@ let LIST: unknown;
 let STATUS = 200;
 /** The request never answers ("network"), or answers with a body that is not JSON ("body"). */
 let BREAK: "network" | "body" | null = null;
-let asked: string[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  asked.push(new URL(String(url), "https://plots.example.workers.dev").pathname);
-  if (BREAK === "network") throw new TypeError("Failed to fetch");
-  const json = async () => {
-    if (BREAK === "body") throw new SyntaxError("Unexpected token < in JSON");
-    return LIST;
-  };
-  return { ok: STATUS < 300, status: STATUS, json, text: async () => JSON.stringify(LIST) };
-};
+const net = fakeNetwork({
+  "GET /api/landing": () => {
+    if (BREAK === "network") throw new TypeError("Failed to fetch");
+    if (BREAK === "body") return new Response("<!doctype html><title>Gateway</title>", { status: 200 });
+    // An error status that carries a valid list: only the status can make it a failure.
+    return reply(STATUS, LIST);
+  },
+});
 
 const { render, cleanup, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -45,14 +44,14 @@ beforeEach(() => {
   LIST = { venues: [{ name: "Main Auditorium", secret: A, plots: 3 }, { name: "Youth Room", secret: B, plots: 1 }] };
   STATUS = 200;
   BREAK = null;
-  asked = [];
+  net.requests.length = 0;
 });
 afterEach(() => cleanup());
 
 describe("the landing page", () => {
   test("offers ServiceCue, and each listed venue through its own link, with its plot count", async () => {
     await mount();
-    assert.deepEqual(asked, ["/api/landing"]);
+    assert.deepEqual(net.requests.map((r) => r.path), ["/api/landing"]);
     assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Welcome");
     assert.equal(screen.getByRole("link", { name: /ServiceCue/ }).getAttribute("href"), "/servicecue");
     const venues = screen.getAllByRole("link").filter((a) => a.getAttribute("href")!.startsWith("/stageplots/"));
