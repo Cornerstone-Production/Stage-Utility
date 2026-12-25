@@ -3,17 +3,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { LONGEST, longestFirst } from "./run-in-order.ts";
 import { TEST_PATTERNS } from "./run-tests.ts";
 
 const suite = fs.globSync(TEST_PATTERNS, { cwd: path.join(import.meta.dirname, "..") });
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-run-in-order-"));
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+const dir = scratchDir();
 
 describe("the longest files first", () => {
   it("runs every file of the suite once, whether LONGEST names it or not", () => {

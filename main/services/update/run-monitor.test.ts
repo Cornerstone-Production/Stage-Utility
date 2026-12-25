@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
 import { getUserDataPath } from "../app-paths.js";
+import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { ApplyWatchdog, isThisRunsResult, RunMonitor, STALL_TIMEOUT_MS } from "./run-monitor.js";
 
 // The bug: an apply that dies without writing a result file leaves the UI on
@@ -73,8 +73,7 @@ describe("ApplyWatchdog", () => {
 // out the ten-minute stall timeout. Only a unit test reproduces it: pwsh 7, which
 // CI and dev machines run, never writes the mark.
 describe("RunMonitor reading files PowerShell wrote", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-monitor-bom-"));
-  process.env.STAGE_UTILITY_DATA = dir;
+  const dir = tempDataDir("run-monitor-bom-");
   const monitor = new RunMonitor({
     run: () => ({ phase: "idle", step: null }),
     set: () => {},

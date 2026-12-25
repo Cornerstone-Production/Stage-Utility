@@ -83,32 +83,18 @@ describe("an id is never reissued", () => {
 // the only honest evidence of persistence.
 
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "./fixtures/scratch-dir.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
 const CONTROLLER = path.join(REPO, "main/services/stage-controller.js");
 
-const tempDirs: string[] = [];
-async function tempDataDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stage-ids-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-// A CI box should not accumulate one of these per run. On exit, not in after():
-// a top-level after() ran before the describes below created most of them.
-process.once("exit", () => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
-});
-
-const TMP = await tempDataDir();
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-ids-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
 
@@ -250,7 +236,7 @@ describe("a new display's id", () => {
 // the deleted one's slots.json bucket.
 describe("an install that upgrades into id floors", () => {
   it("does not reissue the highest view id on its FIRST delete-then-create", async () => {
-    const dir = await tempDataDir();
+    const dir = scratchDir();
     await fs.mkdir(path.join(dir, "home"), { recursive: true });
     // Settings as they were BEFORE this change: no idFloors key at all.
     await fs.writeFile(
@@ -306,7 +292,7 @@ console.log("CREATED:" + state.views[state.views.length - 1].id);`,
 describe("a stored id floor the allocator cannot count on from", () => {
   for (const [label, floor] of [["text", "abc"], ["2^53", 2 ** 53], ["2^53 - 1", Number.MAX_SAFE_INTEGER]] as const) {
     it(`two Adds from a floor of ${label} each get a new id, and the floor is replaced`, async () => {
-      const dir = await tempDataDir();
+      const dir = scratchDir();
       await fs.mkdir(path.join(dir, "home"), { recursive: true });
       await fs.writeFile(
         path.join(dir, "settings.json"),
@@ -349,7 +335,7 @@ console.log("CREATED:" + made.join(","));`,
 // data directory with no settings.json at all.
 describe("two allocations at once", () => {
   it("cannot be handed the same id on a COLD settings cache", async () => {
-    const dir = await tempDataDir();
+    const dir = scratchDir();
     await fs.mkdir(path.join(dir, "home"), { recursive: true });
     const ids = await inAFreshProcess(
       dir,
@@ -382,7 +368,7 @@ console.log("CREATED:" + (await Promise.all([alloc(), alloc(), alloc()])).join("
 // that is merely present. This is the end-to-end path through both.
 describe("a snapshot restored from before id floors existed", () => {
   it("does not reissue an id the snapshot brought with it", async () => {
-    const dir = await tempDataDir();
+    const dir = scratchDir();
     await fs.mkdir(path.join(dir, "home"), { recursive: true });
 
     // The box being restored ONTO: it has booted, so it HAS floors, and they are

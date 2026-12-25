@@ -31,6 +31,7 @@ import type {
   ServiceSplHistory,
   ServiceTimeline,
 } from "../types/stage.js";
+import { attendanceRecord, splItem, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-reconcile-", { home: true });
@@ -64,55 +65,57 @@ function identity(): { serviceKey: string; planId: string } {
   return { serviceKey: `75953:${planId}:occ-a`, planId };
 }
 
-function base(id: { serviceKey: string; planId: string }) {
-  return {
-    serviceKey: id.serviceKey,
-    serviceTypeId: "75953",
-    serviceTypeName: "Service",
-    planId: id.planId,
-    planTitle: "Crash",
-    seriesTitle: null,
-    serviceDate: "2026-11-08",
-    serviceTimeId: "occ-a",
-    serviceTimeStartsAt: iso(T0),
-    startedAt: iso(T0),
-    endedAt: null,
-  };
-}
+/** What each of the service's records says of which service it is, and when it started. */
+const service = (id: { serviceKey: string; planId: string }) => ({
+  ...id, serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Crash", seriesTitle: null,
+  serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0),
+});
 
 function openTimeline(id: { serviceKey: string; planId: string }): ServiceTimeline {
-  return {
-    ...base(id),
-    items: [
-      { itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 },
-      { itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: null, actualDurationSec: null },
-    ],
-  };
+  return older(
+    timelineRecord({
+      ...service(id), endedAt: null,
+      items: [
+        olderItem({ itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 }),
+        olderItem({ itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: null, actualDurationSec: null }),
+      ],
+    }),
+  );
 }
 
 function openSpl(id: { serviceKey: string; planId: string }): ServiceSplHistory {
-  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => ({
-    itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
-    startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
-  });
-  return { ...base(id), meterId: null, metricKey: null, items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)] };
+  /** An SPL item as an older install kept it: no equivalent level yet. */
+  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => {
+    return without(splItem({
+      itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
+      startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
+    }), "leqSpl");
+  };
+  return older(
+    splRecord({
+      ...service(id), endedAt: null,
+      meterId: null, metricKey: null, items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)],
+    }),
+  );
 }
 
 function openAttendance(id: { serviceKey: string; planId: string }, lastInServiceAt: number): ServiceAttendance {
   const samples = [{ t: iso(T0 - 20 * MIN), attendance: 10, occupancy: 10, phase: "pre" as const }];
   for (let at = T0; at <= lastInServiceAt; at += 5 * MIN) samples.push({ t: iso(at), attendance: 200, occupancy: 180 } as never);
-  return {
-    ...base(id),
-    serviceStartedAt: iso(T0),
-    samples,
-    attendanceBaseline: 0,
-    totalAttendance: 200,
-    peakAttendance: 200,
-    peakOccupancy: 180,
-    minOccupancy: 180,
-    lastAttendance: 200,
-    lastOccupancy: 180,
-  };
+  return older(
+    attendanceRecord({
+      ...service(id), endedAt: null,
+      serviceStartedAt: iso(T0),
+      samples,
+      attendanceBaseline: 0,
+      totalAttendance: 200,
+      peakAttendance: 200,
+      peakOccupancy: 180,
+      minOccupancy: 180,
+      lastAttendance: 200,
+      lastOccupancy: 180,
+    }),
+  );
 }
 
 describe("closing a crashed service's records at boot", () => {

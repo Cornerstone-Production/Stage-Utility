@@ -18,19 +18,17 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, mock, test, type TestContext } from "node:test";
 import type { Failure } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
 import { captureConsole } from "./fixtures/capture-console.js";
 import { makeCertificate, startSelfSignedServer } from "./fixtures/self-signed-page.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep, until, within } from "./fixtures/within.js";
 import { certificateFromPem } from "../providers/wireless/tls-certificate.js";
 
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-device-credential-moves-"));
-process.env.STAGE_UTILITY_DATA = TMP;
-process.env.HOME = path.join(TMP, "home");
+const TMP = tempDataDir("stage-device-credential-moves-", { home: true });
 
 // A connection saved with a remembered certificate, and a fingerprint beside it
 // that is not that certificate's: what a hand-edited file or a crafted backup

@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { trimFileToLastBytes } from "./trim-file.js";
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trim-file-"));
+const dir = scratchDir();
 const tmp = (name: string) => path.join(dir, name);
-
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe("trimFileToLastBytes", () => {
   it("leaves a file under the budget alone", () => {

@@ -11,7 +11,7 @@ import { test, type TestContext } from "node:test";
 
 import { deflateSync, strToU8, zipSync } from "fflate";
 import { captureConsole } from "../fixtures/capture-console.js";
-import { attendanceRecord as attendanceHistoryRecord, splRecord as splHistoryRecord } from "../fixtures/history-records.js";
+import { attendanceRecord as attendanceHistoryRecord, splRecord as splHistoryRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("archive-refusals-");
@@ -45,10 +45,7 @@ function manifest(services: unknown = [{ serviceKey: KEY, serviceDate: DATE, dir
 const ON_DATE = { serviceKey: KEY, planId: "pR", serviceDate: DATE, serviceTimeStartsAt: null, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z` };
 
 /** A record as an older install kept it, without the two fields added since. */
-function older(record: { serviceTypeName?: unknown; openingItemId?: unknown }): Record<string, unknown> {
-  const { serviceTypeName: _name, openingItemId: _opening, ...rest } = record;
-  return rest;
-}
+const older = (record: { serviceTypeName?: unknown; openingItemId?: unknown }) => without(record, "serviceTypeName", "openingItemId");
 
 /** `over` is not typed, so a test can put a field in that is not what the store keeps. */
 function splRecord(over: Record<string, unknown> = {}): Record<string, unknown> {

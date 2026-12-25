@@ -5,12 +5,11 @@
 
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { before, describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
 import { tearing } from "./fixtures/tear-writes.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { getPhotoPath, isAllowedPhotoUrl } from "./photo-cache.js";
 
 describe("photo proxy host allowlist", () => {
@@ -65,9 +64,7 @@ describe("photo proxy host allowlist", () => {
 describe("getPhotoPath", () => {
   // The cache writes under the data directory, which is resolved on first use.
   // Point it somewhere disposable before that — never at ~/.stage-utility.
-  before(async () => {
-    process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "photo-cache-"));
-  });
+  before(() => void tempDataDir("photo-cache-"));
 
   /** A photo URL of its own per test, so one test's cached file cannot answer another's. */
   const photo = (n: number) => `https://avatars.planningcenteronline.com/uploads/person/10000000${n}-1600000000/avatar.2.png?g=256x256`;
@@ -101,9 +98,7 @@ describe("getPhotoPath", () => {
 });
 
 describe("a 200 that is not a picture", () => {
-  before(async () => {
-    process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "photo-cache-"));
-  });
+  before(() => void tempDataDir("photo-cache-"));
 
   const photo = (n: number) => `https://avatars.planningcenteronline.com/uploads/person/20000000${n}-1600000000/avatar.2.png?g=256x256`;
 
@@ -128,9 +123,7 @@ describe("a 200 that is not a picture", () => {
 });
 
 describe("what the failure lines say about the URL", () => {
-  before(async () => {
-    process.env.STAGE_UTILITY_DATA = await fsp.mkdtemp(path.join(os.tmpdir(), "photo-cache-"));
-  });
+  before(() => void tempDataDir("photo-cache-"));
 
   // /photos?u= is the caller's string, and the URL parser drops a newline before it
   // checks the host, so this one is allowed, fetched and logged.

@@ -106,3 +106,19 @@ export function baptismSession(over: Partial<BaptismSession> = {}): BaptismSessi
     ...over,
   };
 }
+
+/** `record` without `fields`: a test about a record an older install kept takes off what
+ *  that install did not store yet, so the code reading it finds the field absent. */
+export function without<T extends object, K extends keyof T>(record: T, ...fields: K[]): Omit<T, K> {
+  return Object.fromEntries(Object.entries(record).filter(([name]) => !fields.includes(name as K))) as Omit<T, K>;
+}
+
+/** A record as an older install kept it, before the opening item and the pacing reset. */
+export function older<T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T) {
+  return without(record, "openingItemId", "pacingResetAt");
+}
+
+/** A timeline's item as an older install kept it, before items were marked pre-service. */
+export function olderItem(over: Omit<Partial<ServiceTimelineItem>, "preService"> = {}) {
+  return without(timelineItem(over), "preService");
+}

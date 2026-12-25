@@ -837,6 +837,7 @@ for one here and in the table above before writing setup.
 | The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
+| A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
@@ -881,7 +882,17 @@ pushes, what to wait for.
 
 The history builders each give a whole, valid record of the same service. A test passes
 the fields it is about, and always sets a field it asserts on, even where the builder's
-value happens to match.
+value happens to match. `older`, `olderItem` and `without` take off the fields a record from
+an older install lacks.
+
+`scratchDir(t)` returns a new empty folder that is removed when its test ends, after the
+test's own teardown, so a server stopped in `t.after()` still has it, unless the test
+ran out of time. `scratchDir()`, with no context, lasts until the file has ended. A test
+removes nothing itself. The path is the real one, so it equals what a child process or
+git reports on a Mac, and it is short enough to hold a unix socket. A folder that needs
+a name of its own is made inside. One that cannot be removed, because a mode was not put
+back or a process is still writing in it, is named on stderr and fails the file.
+`tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA` points into.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it

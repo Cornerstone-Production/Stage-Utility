@@ -4,13 +4,13 @@
 // queue behind it.
 
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { KeyedQueue, WriteQueue, atomicWrite, isWriteTempName, stageWrite } from "./write-queue.js";
 
 /** A promise settled from outside, to hold a queue's first job open. */
@@ -138,8 +138,7 @@ describe("KeyedQueue", () => {
 
 describe("atomicWrite", () => {
   const fsp = createRequire(import.meta.url)("node:fs/promises") as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  const dirP = fs.mkdtemp(path.join(os.tmpdir(), "stage-atomic-write-"));
-  after(async () => fs.rm(await dirP, { recursive: true, force: true }));
+  const DIR = scratchDir();
 
   type Handle = { sync: () => Promise<void> };
   /** Run `fn` with every fs.open handle's sync() and every rename recorded, in order. `dirSync` replaces a directory handle's sync. */
@@ -175,7 +174,7 @@ describe("atomicWrite", () => {
   test("flushes the data to the card before the rename makes it the file, then flushes the directory", async () => {
     // Without the first sync a power cut can commit the rename before the data:
     // a zero-length store, quarantined as corrupt on the next boot.
-    const file = path.join(await dirP, "store.json");
+    const file = path.join(DIR, "store.json");
     const events = await recording(() => atomicWrite(file, "{}"));
     const tmp = events[0]?.replace(/^sync /, "") ?? "";
     assert.match(tmp, /^\.store\.json\.\d+\.\d+\.tmp$/, events.join(", "));
@@ -189,7 +188,7 @@ describe("atomicWrite", () => {
   test("a directory flush that fails for another reason (EIO, a failing card) fails the write", { skip: process.platform === "win32" }, async () => {
     // Only a filesystem that does not do directory flushes is shrugged off. EIO
     // is the card failing, and a save that reads as saved on one is the bug.
-    const file = path.join(await dirP, "eio.json");
+    const file = path.join(DIR, "eio.json");
     const eio = async () => {
       throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
     };
@@ -205,7 +204,7 @@ describe("atomicWrite", () => {
   test("a directory that refuses a sync does not fail a write that landed, and is said once", { skip: process.platform === "win32" }, async () => {
     // The rename has landed by then: failing the write would have the caller
     // treat as unsaved a file that is already on disk.
-    const file = path.join(await dirP, "refused.json");
+    const file = path.join(DIR, "refused.json");
     const refuse = async () => {
       throw Object.assign(new Error("EINVAL: invalid argument, fsync"), { code: "EINVAL" });
     };
@@ -222,17 +221,13 @@ describe("atomicWrite", () => {
   });
 });
 
-test("isWriteTempName recognises the names stageWrite makes and not a neighbour", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-wtn-"));
-  try {
-    const staged = await stageWrite(path.join(dir, "manifest.json"), "{}");
-    const [name] = await fs.readdir(dir);
-    assert.match(name!, /^\.manifest\.json\.\d+\.\d+\.tmp$/);
-    assert.equal(isWriteTempName(name!), true);
-    await staged.discard();
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+test("isWriteTempName recognises the names stageWrite makes and not a neighbour", async (t) => {
+  const dir = scratchDir(t);
+  const staged = await stageWrite(path.join(dir, "manifest.json"), "{}");
+  const [name] = await fs.readdir(dir);
+  assert.match(name!, /^\.manifest\.json\.\d+\.\d+\.tmp$/);
+  assert.equal(isWriteTempName(name!), true);
+  await staged.discard();
   for (const other of ["manifest.json", "spl.csv", "a.tmp", ".hidden", ".x.tmp", ".x.1.tmp", "x.1.2.tmp", ".manifest.json.held"]) {
     assert.equal(isWriteTempName(other), false, other);
   }

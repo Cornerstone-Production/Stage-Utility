@@ -6,13 +6,13 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { captureConsole } from "./fixtures/capture-console.js";
 import { StoreReadError } from "./data-store.js";
 import { replyMessage, replyStatus, replyText } from "./reply-error.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // A real data directory is never resolved by a test: see app-paths.ts.
@@ -22,15 +22,10 @@ const { error } = await import("./routes/context.js");
 
 /** The error node throws for a file that is not there. */
 async function realNoEntry(): Promise<Error> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stage-reply-"));
-  try {
-    return await fs.readFile(path.join(dir, "settings.json")).then(
-      () => new Error("expected a failure"),
-      (err: Error) => err,
-    );
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  return fs.readFile(path.join(scratchDir(), "settings.json")).then(
+    () => new Error("expected a failure"),
+    (err: Error) => err,
+  );
 }
 
 describe("replyMessage", () => {
