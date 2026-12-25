@@ -202,7 +202,6 @@ const BASES: Base[] = [
     byHand: [
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/main/projected-end-widget.test.tsx",
-      "renderer/main/use-service-timeline.test.ts",
       "renderer/settings/sections/attendance-large-record.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
       "renderer/settings/sections/history-arriving.test.tsx",
@@ -373,7 +372,6 @@ const BASES: Base[] = [
       "renderer/main/stage-view-script-text.test.tsx",
       "renderer/main/stageplots-plan.test.tsx",
       "renderer/main/stageplots-view.test.tsx",
-      "renderer/main/use-service-timeline.test.ts",
       "renderer/main/use-stage-state.test.tsx",
       "renderer/main/use-status-channel.test.tsx",
       "renderer/main/video/listen-control.test.tsx",
