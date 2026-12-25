@@ -20,6 +20,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { strToU8, zipSync } from "fflate";
+import { attendanceRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-history-unread-", { home: true });
@@ -38,24 +39,18 @@ const TORN_IN = {
   spl: { key: "st1:p1:tornspl", file: path.join(TMP, "spl-history", "st1-p1-tornspl.json") },
 };
 
-function identity(serviceKey: string, startedAt: string) {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
-    planTitle: "Sunday",
-    seriesTitle: null,
+/** The attendance record of a service on DATE: its times are this day's, so it has no samples
+ *  (the builder's are of another day). */
+const attendance = (key: string, startedAt: string) =>
+  attendanceRecord({
+    serviceKey: key,
     serviceDate: DATE,
-    serviceTimeId: serviceKey.split(":")[2],
+    serviceTimeId: key.split(":")[2],
     serviceTimeStartsAt: null,
     startedAt,
     endedAt: `${DATE}T16:00:00.000Z`,
-  };
-}
-
-const attendance = (key: string, startedAt: string) =>
-  ({ ...identity(key, startedAt), samples: [], peak: 400 }) as never;
+    samples: [],
+  });
 
 // Written before any store is imported: each reads its directory once.
 for (const { file } of Object.values(TORN_IN)) {

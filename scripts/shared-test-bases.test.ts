@@ -111,8 +111,6 @@ const BASES: Base[] = [
     word: "planTitle",
     byHandIn: writesRecord,
     byHand: [
-      "main/services/archive/archive-hold-deadline.test.ts",
-      "main/services/archive/archive-import-corrections.test.ts",
       "main/services/archive/archive-import-open.test.ts",
       "main/services/archive/archive-refusals.test.ts",
       "main/services/archive/rebuild-timeline.test.ts",
@@ -122,7 +120,6 @@ const BASES: Base[] = [
       "main/services/history-export.test.ts",
       "main/services/history-item-times.test.ts",
       "main/services/history-rebuild-corrections.test.ts",
-      "main/services/history-unreadable.test.ts",
       "main/services/merge-corrections-property.test.ts",
       "main/services/reconcile-records.test.ts",
       "main/services/reconcile-repair.test.ts",

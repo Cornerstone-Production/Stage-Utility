@@ -18,6 +18,8 @@ import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
+import type { SplItemHistory } from "../../types/stage.js";
+import { attendanceRecord, splItem, splRecord } from "../fixtures/history-records.js";
 
 tempDataDir("archive-hold-deadline-", { home: true });
 
@@ -103,21 +105,20 @@ function pauseAt(t: TestContext, fn: "readFile" | "rename" | "appendFile", targe
   return { arrived, open, undo };
 }
 
-function attendanceRecord(key: string, startMin: number) {
+function attendanceFor(key: string, startMin: number) {
   const at = (m: number) => new Date(Date.parse(`${DATE}T14:00:00.000Z`) + m * 60_000).toISOString();
-  return {
-    serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
-    serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: at(0), startedAt: at(startMin), serviceStartedAt: at(startMin),
+  return attendanceRecord({
+    serviceKey: key, serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: at(0), startedAt: at(startMin), serviceStartedAt: at(startMin),
     endedAt: at(startMin + 2), samples: [0, 1].map((i) => ({ t: at(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
     attendanceBaseline: 0, totalAttendance: 10, peakAttendance: 10, peakOccupancy: 10, minOccupancy: 0, lastAttendance: 10, lastOccupancy: 10,
-  } as never;
+  });
 }
 
 /** Two recorded services, each with a record and a raw attendance file. */
 async function pair(prefix: string) {
   const A = `${prefix}-src`, T = `${prefix}-tgt`;
-  await attendanceStore.upsert(attendanceRecord(T, 0));
-  await attendanceStore.upsert(attendanceRecord(A, 10));
+  await attendanceStore.upsert(attendanceFor(T, 0));
+  await attendanceStore.upsert(attendanceFor(A, 10));
   const aDir = await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
   const tDir = await seed(T, [`${DATE}T14:00:00.000Z,2,2,2`]);
   return { A, T, aDir, tDir };
@@ -344,17 +345,19 @@ test("a merge past its deadline while writing the records is not stopped", async
 // the rest come in. A service the stop left with nothing to write keeps its
 // records.
 
-/** An SPL record of `key`, with `items` (the archive's copy has one). */
-const splRecord = (key: string, items: unknown[] = []) =>
-  ({ serviceKey: key, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle: "Plan", seriesTitle: null,
-    serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: null, meterId: null, metricKey: null,
-    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items }) as never;
-const ITEM = { itemId: "i1", title: "Song", sequence: 0, metrics: {}, maxSpl: 70, sampleCount: 1, startedAt: `${DATE}T09:10:00.000Z`, endedAt: `${DATE}T09:20:00.000Z` };
+/** An SPL record of `key`, with `items` (the archive's copy has one). It has no meter, as one made before sound levels were read. */
+const splFor = (key: string, items: SplItemHistory[] = []) =>
+  splRecord({
+    serviceKey: key, serviceDate: DATE, serviceTimeId: key, serviceTimeStartsAt: null, meterId: null, metricKey: null,
+    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items,
+  });
+/** An item of an older record: no leq and no type. */
+const ITEM = splItem({ metrics: {}, maxSpl: 70, leqSpl: undefined, itemType: undefined, sampleCount: 1, startedAt: `${DATE}T09:10:00.000Z`, endedAt: `${DATE}T09:20:00.000Z` });
 
 /** Each key recorded (a record and two raw files) and archived; then this box loses the raw files. */
 async function archived(keys: string[]) {
   for (const k of keys) {
-    await splHistoryStore.upsert(splRecord(k, [ITEM]));
+    await splHistoryStore.upsert(splFor(k, [ITEM]));
     sampleArchive.recordSpl(ctxOf(k), "i1", "Song", { dbA: 70 });
     sampleArchive.recordAttendance(ctxOf(k), { attendance: 7, occupancy: 7, rawAttendance: 7 });
   }
@@ -419,8 +422,8 @@ const FILES_PER_SERVICE = ["attendance.csv", "spl.csv"];
 
 for (const c of [
   // This box has the service with less in it: the merge makes its record the archive's.
-  { name: "merge", mode: "merge" as const, before: (k: string) => splHistoryStore.upsert(splRecord(k)) },
-  { name: "replace", mode: "replace" as const, before: (k: string) => splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }])) },
+  { name: "merge", mode: "merge" as const, before: (k: string) => splHistoryStore.upsert(splFor(k)) },
+  { name: "replace", mode: "replace" as const, before: (k: string) => splHistoryStore.upsert(splFor(k, [{ ...ITEM, maxSpl: 60 }])) },
   { name: "new-service", mode: undefined, before: (k: string) => splHistoryStore.delete(k) },
 ]) {
   test(`an import (${c.name}) stopped at a service's deadline says what it left out; run again it brings exactly that in, and a third run changes nothing`, async (t) => {
@@ -527,7 +530,7 @@ test("on the retry after a stopped import, a service now recording is left out, 
   // The second service is recording now: a recorder holds its record open.
   const { splRecorder } = await import("../spl-recorder.js");
   const rec = splRecorder as unknown as { current: unknown; currentKey: string | null };
-  rec.current = { ...(splRecord(live) as object), endedAt: null };
+  rec.current = { ...(splFor(live) as object), endedAt: null };
   rec.currentKey = live;
   t.after(() => {
     rec.current = null;
@@ -550,7 +553,7 @@ test("on the retry after a stopped import, a service now recording is left out, 
 
 /** `key` recorded and archived; then this box's raw files are rewritten with other values. Returns the archive and its raw files. */
 async function archivedThenChanged(key: string) {
-  await splHistoryStore.upsert(splRecord(key, [ITEM]));
+  await splHistoryStore.upsert(splFor(key, [ITEM]));
   sampleArchive.recordSpl(ctxOf(key), "i1", "Song", { dbA: 70 });
   sampleArchive.recordAttendance(ctxOf(key), { attendance: 7, occupancy: 7, rawAttendance: 7 });
   await sampleArchive.flush();
@@ -567,9 +570,9 @@ async function archivedThenChanged(key: string) {
 const byName = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([p, b]) => [path.basename(p), b]));
 
 for (const c of [
-  { name: "replace", mode: "replace" as const, record: (k: string) => splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }])) },
+  { name: "replace", mode: "replace" as const, record: (k: string) => splHistoryStore.upsert(splFor(k, [{ ...ITEM, maxSpl: 60 }])) },
   // Merging this record with the archive's leaves it equal to the archive's.
-  { name: "merge", mode: "merge" as const, record: (k: string) => splHistoryStore.upsert(splRecord(k)) },
+  { name: "merge", mode: "merge" as const, record: (k: string) => splHistoryStore.upsert(splFor(k)) },
 ]) {
   test(`an import (${c.name}) over raw files already here, stopped after the first: the retry leaves no file as it was and writes nothing twice`, async (t) => {
     captureConsole(t, "log", "warn", "error");
@@ -620,7 +623,7 @@ test("a replace over five services already here, stopped in the second: the retr
   clock(t);
   const keys = [1, 2, 3, 4, 5].map((n) => `st1:p-five-existing:t${n}`);
   for (const k of keys) {
-    await splHistoryStore.upsert(splRecord(k, [ITEM]));
+    await splHistoryStore.upsert(splFor(k, [ITEM]));
     sampleArchive.recordSpl(ctxOf(k), "i1", "Song", { dbA: 70 });
     sampleArchive.recordAttendance(ctxOf(k), { attendance: 7, occupancy: 7, rawAttendance: 7 });
   }
@@ -631,7 +634,7 @@ test("a replace over five services already here, stopped in the second: the retr
   for (const [rel, bytes] of Object.entries(theirs)) {
     await fsp.writeFile(path.join(archiveRoot(), rel), bytes.replace(",70\n", ",50\n").replace(",7,7,7\n", ",3,3,3\n"));
   }
-  for (const k of keys) await splHistoryStore.upsert(splRecord(k, [{ ...ITEM, maxSpl: 60 }]));
+  for (const k of keys) await splHistoryStore.upsert(splFor(k, [{ ...ITEM, maxSpl: 60 }]));
   const mine = await rawFiles(keys);
   assert.notDeepEqual(mine, theirs, "setup: this box's files are the archive's");
 
@@ -663,7 +666,7 @@ test("a replace whose raw write fails still writes the service's records and lis
   clock(t);
   const K = "st1:p-write-fails:t1";
   const { zip, mine } = await archivedThenChanged(K);
-  await splHistoryStore.upsert(splRecord(K, [{ ...ITEM, maxSpl: 60 }]));
+  await splHistoryStore.upsert(splFor(K, [{ ...ITEM, maxSpl: 60 }]));
   const realRename = fsp.rename;
   (fsp as any).rename = async (from: unknown, to: unknown) => {
     if (path.basename(String(to)) === "spl.csv" && String(to).includes(folderOf(K))) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
