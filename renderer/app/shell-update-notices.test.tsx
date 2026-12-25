@@ -41,33 +41,12 @@ after(() => unmountAndTeardown(cleanup, teardown));
 
 const NOTICE = { version: "v9.9.0", fromVersion: "9.8.1", notes: [], lines: ["a change"], at: "2020-01-01T00:00:00.000Z" };
 
-const IDLE_STATUS: UpdateStatus = {
-  isGitRepo: false,
-  branch: null,
-  tracks: ["beta", "main"],
-  version: "9.9.9",
-  currentSha: null,
-  currentDate: null,
-  behind: 0,
-  latestSha: null,
-  latestDate: null,
-  changelog: [],
-  lastCheckedAt: null,
-  phase: "idle",
-  step: null,
-  restartPending: false,
-  lastResult: null,
-  error: null,
-};
-
 // The shell's rail and bar read what they show as the page mounts; none of it is what this file is about.
 const net = fakeNetwork({
-  ...idleReads("GET /api/integrations", "GET /api/obs/status", "GET /api/pco/live", "GET /api/reaper/status", "GET /api/resi/status", "GET /api/scores/status", "GET /api/youtube/status"),
+  ...idleReads("GET /api/integrations", "GET /api/obs/status", "GET /api/pco/live", "GET /api/reaper/status", "GET /api/resi/status", "GET /api/scores/status", "GET /api/security/host-names", "GET /api/update/status", "GET /api/youtube/status"),
   "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: 0, matches: {} },
-  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
   "GET /api/state": { ...DEFAULT_STAGE_STATE, appName: "Stage Utility" },
   "GET /api/update/notices": { justUpdated: NOTICE },
-  "GET /api/update/status": IDLE_STATUS,
 });
 
 /** Open the shell at `path`. */

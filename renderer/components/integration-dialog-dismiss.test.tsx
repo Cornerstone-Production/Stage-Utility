@@ -13,6 +13,7 @@ import { after, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
@@ -30,25 +31,6 @@ const { StrictMode } = await import("react");
 const OBS = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "obs")!;
 const PROPRESENTER = INTEGRATION_DESCRIPTOR_FIXTURE.find((d) => d.id === "propresenter")!;
 
-const IDLE_STATUS: UpdateStatus = {
-  isGitRepo: false,
-  branch: null,
-  tracks: ["beta", "main"],
-  version: "9.9.9",
-  currentSha: null,
-  currentDate: null,
-  behind: 0,
-  latestSha: null,
-  latestDate: null,
-  changelog: [],
-  lastCheckedAt: null,
-  phase: "idle",
-  step: null,
-  restartPending: false,
-  lastResult: null,
-  error: null,
-};
-
 /** When set, a save is answered this many milliseconds late. */
 let saveDelayMs = 0;
 /** What the server answers a save with: the config it was sent, saved. */
@@ -57,7 +39,7 @@ const saved = (id: string) => async (req: { body: unknown }) => {
   return blankState(id, { configured: true, config: (req.body as { config: Record<string, unknown> }).config });
 };
 const net = fakeNetwork({
-  "GET /api/update/status": IDLE_STATUS,
+  ...idleReads("GET /api/update/status"),
   // The fresh install's one instance, which the ProPresenter dialog lists its extra rows beside.
   "GET /api/propresenter/instances": { list: [{ id: "default", name: "Main" }], status: {}, conn: {} },
   "POST /api/integrations/obs/config": saved("obs"),

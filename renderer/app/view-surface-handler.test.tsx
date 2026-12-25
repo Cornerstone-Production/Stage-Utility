@@ -26,6 +26,7 @@ import { after, beforeEach, describe, test, type TestContext } from "node:test";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, isPlumbing, resetClientCaches, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
+import { settingsHookReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -61,25 +62,6 @@ function seedState(): StageState {
 
 type Reply = { status: number; body: unknown };
 
-const IDLE_STATUS: UpdateStatus = {
-  isGitRepo: false,
-  branch: null,
-  tracks: ["beta", "main"],
-  version: "9.9.9",
-  currentSha: null,
-  currentDate: null,
-  behind: 0,
-  latestSha: null,
-  latestDate: null,
-  changelog: [],
-  lastCheckedAt: null,
-  phase: "idle",
-  step: null,
-  restartPending: false,
-  lastResult: null,
-  error: null,
-};
-
 /** A write is any request that is not a read, nor the live-update subscription's. */
 const isWrite = (r: FakeRequest) => r.method !== "GET" && !isPlumbing(r.url);
 
@@ -90,10 +72,7 @@ function serve(t: TestContext, state: StageState, writes: Reply[] = []) {
     {
       "GET /api/state": state,
       // What the settings hook reads as it mounts; none of it is under test, so each is empty or idle.
-      "GET /api/integrations/wireless/channels": [],
-      "GET /api/layout-templates": [],
-      "GET /api/presets": [],
-      "GET /api/update/status": IDLE_STATUS,
+      ...settingsHookReads(),
       "POST /api/views/:id/surface": () => {
         const n = net.requests.filter(isWrite).length - 1;
         const r = writes[n];
