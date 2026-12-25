@@ -44,6 +44,34 @@ function run(bodies: Record<string, string>) {
   return { status: r.status, out: r.stdout + r.stderr };
 }
 
+describe("npm test with no arguments", () => {
+  /** Run run-in-order.ts itself in a folder holding these test files. */
+  function suiteOf(name: string, files: string[]) {
+    const cwd = path.join(dir, name);
+    fs.mkdirSync(cwd);
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), `require("node:test").test(${JSON.stringify(`ran ${file}`)}, () => {});`);
+    }
+    const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
+    const r = spawnSync(process.execPath, [path.join(import.meta.dirname, "run-in-order.ts")], { cwd, encoding: "utf8", env });
+    return { status: r.status, out: r.stdout + r.stderr };
+  }
+
+  it("runs a file of every pattern, and none of a dependency's", () => {
+    const one = TEST_PATTERNS.map((p) => p.replace("**/*", "deep/er/x"));
+    const { status, out } = suiteOf("one-each", [...one, "renderer/node_modules/dep/y.test.ts"]);
+    assert.equal(status, 0, out);
+    assert.deepEqual([...out.matchAll(/ran (\S+)/g)].map((m) => m[1]), [...one].sort());
+  });
+
+  it("fails when there is not one test file", () => {
+    const { status, out } = suiteOf("empty", []);
+    assert.notEqual(status, 0, out);
+    assert.match(out, /no test files under/);
+  });
+});
+
 describe("a run", () => {
   it("starts the files in the order given, passes when all of it passed, and prints as node --test does", () => {
     const { status, out } = run({ z: 'test("last by name", () => {});', a: 'test("first by name", () => {});' });
@@ -56,7 +84,7 @@ describe("a run", () => {
     ["a test fails", 'test("x", () => { throw new Error("no"); });'],
     ["a file does not load", 'throw new Error("no");'],
     ["a file exits early", "process.exit(3);"],
-    ["a test outlasts this process's time limit", 'test("x", () => new Promise((r) => setTimeout(r, 5000)));'],
+    ["a test outlasts this process's time limit", 'test("x", () => new Promise((r) => setTimeout(r, 1500)));'],
   ] as const) {
     it(`fails when ${what}, a later file passing`, () => {
       const { status, out } = run({ bad: body, good: 'test("fine", () => {});' });

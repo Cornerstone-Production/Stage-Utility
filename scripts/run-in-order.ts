@@ -33,6 +33,7 @@ export function longestFirst(files: readonly string[], longest: readonly string[
  *  1 until the run has said that all of it passed. Each file's process gets this one's
  *  flags, as it does from `node --test`: the preloads and the time limit. */
 export function runInOrder(files: string[]): void {
+  if (files.length === 0) throw new Error(`no test files under ${process.cwd()}`);
   process.exitCode = 1;
   run({ files, concurrency: TEST_CONCURRENCY })
     .on("test:summary", ({ file, success }) => {
@@ -42,4 +43,4 @@ export function runInOrder(files: string[]): void {
     .pipe(process.stdout);
 }
 
-if (isMain(import.meta.url, process.argv[1])) runInOrder(longestFirst(fs.globSync(TEST_PATTERNS)));
+if (isMain(import.meta.url, process.argv[1])) runInOrder(longestFirst(fs.globSync(TEST_PATTERNS, { exclude: ["**/node_modules/**"] })));
