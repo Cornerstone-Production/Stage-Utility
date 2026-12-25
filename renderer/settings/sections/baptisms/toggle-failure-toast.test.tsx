@@ -9,7 +9,7 @@ import { after, afterEach, mock, test } from "node:test";
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
-import { ok } from "../../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -24,11 +24,12 @@ const { SessionChart } = await import("./session-chart.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
 
+// What the page reads on mount: the live service timeline, which is null when no service is live.
+fakeNetwork({ "GET /api/service-timeline/current": null });
+
 async function toggleWithStorageRefusing(element: React.ReactElement, customize: string, option: string) {
   const proto = Object.getPrototypeOf(localStorage) as Storage;
   const realSet = proto.setItem;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => ok({ spans: [] })) as unknown as typeof fetch;
   const errors = mock.method(toast, "error");
   try {
     render(element);
@@ -42,7 +43,6 @@ async function toggleWithStorageRefusing(element: React.ReactElement, customize:
     return errors.mock.calls.map((c) => c.arguments[0]);
   } finally {
     proto.setItem = realSet;
-    globalThis.fetch = realFetch;
     errors.mock.restore();
   }
 }

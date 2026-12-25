@@ -7,7 +7,7 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
-import { ok } from "../../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -20,6 +20,10 @@ const { baptismFigures } = await import("./figures.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
+
+// The header asks the server nothing for a state with no service key, so no route is declared:
+// a request would fail the test.
+fakeNetwork({});
 
 test("Copy report writes the report text for the figures on screen", async () => {
   const state = baptismState({
@@ -43,8 +47,6 @@ test("Copy report writes the report text for the figures on screen", async () =>
     value: { writeText: async (t: string) => void writes.push(t) },
   });
   win.isSecureContext = true;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => ok({})) as unknown as typeof fetch;
   try {
     render(
       React.createElement(
@@ -60,7 +62,6 @@ test("Copy report writes the report text for the figures on screen", async () =>
     assert.equal(writes[0], expected);
     await eventually(() => assert.ok(screen.queryByText(/Report copied to clipboard/), "no toast said it landed"));
   } finally {
-    globalThis.fetch = realFetch;
     if (hadClipboard) Object.defineProperty(nav, "clipboard", hadClipboard);
     else delete nav.clipboard;
     win.isSecureContext = wasSecure;
