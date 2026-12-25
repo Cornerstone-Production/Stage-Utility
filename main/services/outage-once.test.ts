@@ -8,7 +8,7 @@
 // one OutageLog: the first failure of a run is news, the same failure is not, a
 // long run is reminded every 15 minutes, and a recovery that HOLDS is said once.
 //
-// Driven through REAPER, the simplest poller: its one seam (`reaperDeps.fetch`)
+// Driven through REAPER, the simplest poller: its one route on the fake network
 // decides each poll's outcome, and setTimeout and Date are mocked so the
 // back-off timer and the settle window can be walked without waiting.
 

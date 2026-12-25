@@ -23,15 +23,17 @@ const { attachmentEtag, attachmentVersion, etagMatches, getAttachmentFile, mimeF
 
 const cacheDir = path.join(dataDir, "cache", "attachments");
 
-/** What every download does: each test sets it. The default is the failure a cached file must never reach. */
-let handle: (req: FakeRequest) => unknown = () => {
+/** What a download does until a test says otherwise: the failure a cached file must never reach. */
+const mustNotDownload = (): never => {
   throw new Error("a cached attachment must not hit the network");
 };
+let handle: (req: FakeRequest) => unknown = mustNotDownload;
 /** Every link these tests open is this one. */
 const SIGNED = "GET https://example.invalid/signed";
 const net = fakeNetwork({ [SIGNED]: (req) => handle(req) });
 
 beforeEach(() => {
+  handle = mustNotDownload;
   net.requests.length = 0;
 });
 
