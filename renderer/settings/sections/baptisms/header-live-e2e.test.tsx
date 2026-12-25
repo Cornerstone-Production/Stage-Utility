@@ -103,14 +103,12 @@ async function flush(): Promise<void> {
   }
 }
 
-// The two reads the header makes go to the real history routes.
-const viaRealRoute = async (req: { url: string }) => {
-  const out = await callRoute(historyRoutes, req.url);
-  return reply(out.status ?? 500, out.json);
-};
+// The one read the header makes goes to the real history route.
 fakeNetwork({
-  "GET /api/service-timeline/current": viaRealRoute,
-  "GET /api/history/live": viaRealRoute,
+  "GET /api/history/live": async (req) => {
+    const out = await callRoute(historyRoutes, req.url);
+    return reply(out.status ?? 500, out.json);
+  },
 });
 
 async function mountHeader(serviceKey: string, wait: () => Promise<void> = settle) {
@@ -177,7 +175,7 @@ test("no live-poller tick for a while (a dropped PCO poll, or the plan deselecte
         "the service went silent with no push to announce it, and the 30-second backstop did not catch it",
       );
     } finally {
-        forgetAll(key);
+      forgetAll(key);
     }
   } finally {
     mock.timers.reset();

@@ -216,9 +216,9 @@ describe("a write that makes a view or a screen, answered after a push that pred
     ["outputs:add", made({ outputId: "o1" }), (m) => m.hook.result.current.handlers.handleCreateScreen({ name: "S" } as never), (m) => assert.ok(nameOutputs(m.client).includes("o1"), "the new screen is not in the cache")],
   ];
   const nameOutputs = (c: InstanceType<typeof QueryClient>) => (c.getQueryData<StageState>(["stage:getState"])?.outputs ?? []).map((o) => o.id);
-  for (const [what, reply, write, check] of sites) {
+  for (const [what, answer, write, check] of sites) {
     test(`${what}: what it made is in the cache and selected`, async () => {
-      const net = holdWrites(reply);
+      const net = holdWrites(answer);
       try {
         const m = mount();
         await settle();
