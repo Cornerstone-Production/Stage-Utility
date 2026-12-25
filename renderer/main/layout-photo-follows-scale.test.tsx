@@ -18,9 +18,13 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
+
+const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 // Recording ResizeObserver: lets the test fire exactly the observers a browser
 // would fire, and no others.
@@ -41,7 +45,7 @@ class RecordingRO {
 
 const PHOTO = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.2.png?g=1000x1000";
 const STATE = {
-  hourCycle: "24h", timezone: null, barItems: [], barMobileItems: [], outputs: [], views: [], devices: [],
+  ...DEFAULT_STAGE_STATE,
   pcoConfigured: true, slotsByView: {},
   slotsByLayoutObject: {
     grid: [{
@@ -52,10 +56,8 @@ const STATE = {
     }],
   },
 };
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const body = String(url).includes("/api/state") ? STATE : null;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// The grid reads the live item beside its slots; this file is about neither.
+fakeNetwork({ ...idleReads("GET /api/pco/live"), "GET /api/state": () => STATE });
 (globalThis as unknown as { EventSource: unknown }).EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
 
 const { render, cleanup, act } = await import("@testing-library/react");

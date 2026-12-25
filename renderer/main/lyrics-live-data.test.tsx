@@ -9,10 +9,12 @@
 // that reports a status, and assert the lyric is on the screen.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { WORDS, lyricsStatus } from "../test-fixtures/lyrics-status.js";
 
@@ -22,35 +24,30 @@ for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const)
 }
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act, cleanup } = await appProviders();
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 const { HomeGrid } = await import("../app/home/home-grid.js");
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 const { LAYOUT_OBJECTS } = await import("./layout-objects.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(() => resetClientCaches());
 
 const PRO = lyricsStatus();
 
-/** Serves a status, and records every path asked for. */
-function serve(status: unknown = PRO) {
-  const paths: string[] = [];
-  const f = stubFetchWithLog((url) => {
-    const path = url.split("?")[0];
-    paths.push(path);
-    return path.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
-      : path.endsWith("/api/propresenter/status") ? ok(status)
-      : path.endsWith("/api/propresenter/instances") ? ok({ list: [{ id: "default", name: "Main" }], conn: {}, status: { default: status } })
-      : path.endsWith("/api/integrations") ? ok({ descriptors: [], states: [{ id: "propresenter", enabled: true, configured: true, connection: "connected", message: null, config: {} }] })
-      : ok(null);
-  });
-  return { paths, restore: f.restore };
+/** Serves a status, and records every request made. */
+function serve(t: TestContext, status: unknown = PRO) {
+  return fakeNetwork(
+    {
+      // The live item is read beside the status, on every surface; these tests are about neither.
+      ...idleReads("GET /api/pco/live"),
+      "GET /api/state": () => DEFAULT_STAGE_STATE,
+      "GET /api/propresenter/status": () => status,
+      "GET /api/propresenter/instances": () => ({ list: [{ id: "default", name: "Main" }], conn: {}, status: { default: status } }),
+    },
+    t,
+  );
 }
 
 const lyrics = (over: Record<string, unknown> = {}) =>
@@ -60,7 +57,7 @@ const clock = () => ({ id: "c", x: 0.05, y: 0.05, w: 0.3, h: 0.2, z: 1, config: 
 async function draw(element: React.ReactElement): Promise<HTMLElement> {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await settle();
     await settle();
   });
@@ -72,63 +69,43 @@ const asWall = (...objects: unknown[]) => React.createElement(LayoutRenderer, { 
 const asHome = (...cards: unknown[]) => React.createElement(HomeGrid, { layout: layout(...cards), cards: cards as never } as never);
 
 describe("the real LayoutRenderer", () => {
-  test("draws the lyric, its tag and the next group from the reported status", async () => {
-    const s = serve();
-    try {
-      const c = await draw(asWall(lyrics()));
-      await eventually(() => assert.ok(c.textContent?.includes("Sing it out, the night is over"), `Lyrics never drew the words: "${c.textContent}"`));
-      assert.ok(c.textContent?.includes("Chorus"));
-      assert.ok(c.textContent?.includes("Verse 2"), "the next group's tag");
-      assert.equal(c.textContent?.includes(WORDS.verse2), false, "the next group's words, with Its lyrics off");
-    } finally {
-      s.restore();
-    }
+  test("draws the lyric, its tag and the next group from the reported status", async (t) => {
+    serve(t);
+    const c = await draw(asWall(lyrics()));
+    await eventually(() => assert.ok(c.textContent?.includes("Sing it out, the night is over"), `Lyrics never drew the words: "${c.textContent}"`));
+    assert.ok(c.textContent?.includes("Chorus"));
+    assert.ok(c.textContent?.includes("Verse 2"), "the next group's tag");
+    assert.equal(c.textContent?.includes(WORDS.verse2), false, "the next group's words, with Its lyrics off");
   });
 
-  test("draws a dash, never a lyric, once ProPresenter says it is not connected", async () => {
-    const s = serve({ ...PRO, connected: false });
-    try {
-      const c = await draw(asWall(lyrics()));
-      await eventually(() => assert.equal(c.querySelector("[data-lyrics]")?.getAttribute("data-lyrics"), "none"));
-      assert.equal(c.textContent?.includes("Sing it out"), false);
-    } finally {
-      s.restore();
-    }
+  test("draws a dash, never a lyric, once ProPresenter says it is not connected", async (t) => {
+    serve(t, { ...PRO, connected: false });
+    const c = await draw(asWall(lyrics()));
+    await eventually(() => assert.equal(c.querySelector("[data-lyrics]")?.getAttribute("data-lyrics"), "none"));
+    assert.equal(c.textContent?.includes("Sing it out"), false);
   });
 });
 
 describe("the real HomeGrid", () => {
-  test("draws the lyric on a card", async () => {
-    const s = serve();
-    try {
-      const c = await draw(asHome(lyrics()));
-      await eventually(() => assert.ok(c.textContent?.includes("Sing it out, the night is over"), `the Home Lyrics never drew the words: "${c.textContent}"`));
-      assert.ok(c.textContent?.includes("Chorus"));
-    } finally {
-      s.restore();
-    }
+  test("draws the lyric on a card", async (t) => {
+    serve(t);
+    const c = await draw(asHome(lyrics()));
+    await eventually(() => assert.ok(c.textContent?.includes("Sing it out, the night is over"), `the Home Lyrics never drew the words: "${c.textContent}"`));
+    assert.ok(c.textContent?.includes("Chorus"));
   });
 });
 
 describe("the channel is read only while a Lyrics widget is on screen", () => {
-  test("a layout with one reads ProPresenter's status", async () => {
-    const s = serve();
-    try {
-      await draw(asWall(lyrics()));
-      await eventually(() => assert.ok(s.paths.includes("/api/propresenter/status"), "a Lyrics widget never read the status"));
-    } finally {
-      s.restore();
-    }
+  test("a layout with one reads ProPresenter's status", async (t) => {
+    const net = serve(t);
+    await draw(asWall(lyrics()));
+    await eventually(() => assert.ok(net.sent("GET /api/propresenter/status").length > 0, "a Lyrics widget never read the status"));
   });
 
-  test("a layout without one does not", async () => {
-    const s = serve();
-    try {
-      await draw(asWall(clock()));
-      await settle();
-      assert.equal(s.paths.includes("/api/propresenter/status"), false, "a clock read ProPresenter's status");
-    } finally {
-      s.restore();
-    }
+  test("a layout without one does not", async (t) => {
+    const net = serve(t);
+    await draw(asWall(clock()));
+    await settle();
+    assert.equal(net.sent("GET /api/propresenter/status").length, 0, "a clock read ProPresenter's status");
   });
 });
