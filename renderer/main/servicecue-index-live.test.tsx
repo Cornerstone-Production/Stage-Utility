@@ -35,7 +35,7 @@ afterEach(async () => {
 
 type Read = "types" | "layouts" | "config";
 
-/** Counts what the launcher asked for; `failing` and `layouts` are read at call time. */
+/** The launcher's reads; `failing` and `layouts` are read at call time. Returns how often each was asked for. */
 function stubFetch(t: TestContext, live: { failing: Read[]; layouts: { id: string; name: string; order: number }[] }) {
   const read = (name: Read, json: unknown) => {
     if (live.failing.includes(name)) throw new TypeError("fetch failed");
