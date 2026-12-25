@@ -88,7 +88,8 @@ type Judged = TestContext & { readonly passed: boolean };
 
 /** Each recorder's say as the file ends, given its exit code. Not only in a hook: one that
  *  throws, or process.exit, keeps every later hook from running. Not only here: a file
- *  with a timer or a server left open is killed, and never exits. */
+ *  with a timer or a server left open is killed, and never exits. The one record still
+ *  lost is a failure outside the test's own body, in a later hook say, in such a file. */
 const atExit: ((code: number) => void)[] = [];
 process.once("exit", (code) => atExit.forEach((say) => say(code)));
 let installed = false;
