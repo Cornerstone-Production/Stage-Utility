@@ -13,7 +13,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -27,18 +27,21 @@ const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
 
+/** The ProPresenter timers the next mount sees. */
+let proTimers: { name: string; time: string; state: string }[] = [];
+
+fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/propresenter/instances": () => ({
+    list: [{ id: "default", name: "Main" }],
+    conn: {},
+    status: { default: { connected: true, timers: proTimers } },
+  }),
+});
+
 /** Mounts the Inspector on one object and returns what it is asked to write. */
 async function mount(config: Record<string, unknown>, timers = [{ name: "Stage timer", time: "00:03:00", state: "running" }, { name: "Sermon", time: "00:20:00", state: "running" }]) {
-  const f = stubFetchWithLog((url) =>
-    url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
-    : url.includes("/api/propresenter/instances")
-      ? ok({
-          list: [{ id: "default", name: "Main" }],
-          conn: {},
-          status: { default: { connected: true, timers } },
-        })
-      : ok({}),
-  );
+  proTimers = timers;
   const writes: LayoutObjectConfig[] = [];
   const o = { id: "t1", x: 0.1, y: 0.1, w: 0.5, h: 0.5, z: 0, config } as LayoutObject;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -62,7 +65,7 @@ async function mount(config: Record<string, unknown>, timers = [{ name: "Stage t
   );
   await settle();
   await settle();
-  return { ...utils, writes, restore: f.restore };
+  return { ...utils, writes };
 }
 
 const labelsIn = (root: HTMLElement) => new Set([...root.querySelectorAll("[aria-label], span")].map((e) => e.getAttribute("aria-label") ?? e.textContent ?? ""));
@@ -70,44 +73,32 @@ const labelsIn = (root: HTMLElement) => new Set([...root.querySelectorAll("[aria
 describe("what each source shows", () => {
   test("Service: the next item, the caption and the warning settings", async () => {
     const m = await mount({ type: "timer", source: "service", warnSeconds: 60 });
-    try {
-      for (const l of ["Source", "Show the next item", "Caption", "Hide when idle", "Amber near the end", "Warn at (seconds left)", "Red on overrun"]) {
-        assert.ok(labelsIn(m.container).has(l), `Service is missing "${l}"`);
-      }
-      // The service's only sub-line is the next item, so a second switch for it
-      // did exactly what Show the next item does.
-      assert.ok(!labelsIn(m.container).has("Show the sub-line"), "Service offers a second switch for the next item");
-      assert.equal(m.container.querySelector('[aria-label="Shows"]'), null, "Service offers the baptism picker");
-      assert.equal(m.container.querySelector('[aria-label="Timer"]'), null, "Service offers the ProPresenter picker");
-    } finally {
-      m.restore();
+    for (const l of ["Source", "Show the next item", "Caption", "Hide when idle", "Amber near the end", "Warn at (seconds left)", "Red on overrun"]) {
+      assert.ok(labelsIn(m.container).has(l), `Service is missing "${l}"`);
     }
+    // The service's only sub-line is the next item, so a second switch for it
+    // did exactly what Show the next item does.
+    assert.ok(!labelsIn(m.container).has("Show the sub-line"), "Service offers a second switch for the next item");
+    assert.equal(m.container.querySelector('[aria-label="Shows"]'), null, "Service offers the baptism picker");
+    assert.equal(m.container.querySelector('[aria-label="Timer"]'), null, "Service offers the ProPresenter picker");
   });
 
   test("ProPresenter: a Timer picker of the running timers, and the timer's name for the sub-line", async () => {
     const m = await mount({ type: "timer", source: "propresenter" });
-    try {
-      for (const l of ["Timer", "Show the timer’s name", "Hide when idle", "Amber near the end", "Red on overrun"]) {
-        assert.ok(labelsIn(m.container).has(l), `ProPresenter is missing "${l}"`);
-      }
-      assert.ok(!labelsIn(m.container).has("Show the next item"));
-      assert.equal(m.container.querySelector('[aria-label="Warn at (seconds left)"]'), null, "Warn at shows with Amber off");
-    } finally {
-      m.restore();
+    for (const l of ["Timer", "Show the timer’s name", "Hide when idle", "Amber near the end", "Red on overrun"]) {
+      assert.ok(labelsIn(m.container).has(l), `ProPresenter is missing "${l}"`);
     }
+    assert.ok(!labelsIn(m.container).has("Show the next item"));
+    assert.equal(m.container.querySelector('[aria-label="Warn at (seconds left)"]'), null, "Warn at shows with Amber off");
   });
 
   test("Baptism: the nine readouts, and a sentence in place of the warning settings", async () => {
     const m = await mount({ type: "timer", source: "baptism" });
-    try {
-      assert.ok(m.container.querySelector('[aria-label="Shows"]'), "Baptism is missing its readout picker");
-      assert.ok(labelsIn(m.container).has("Show the label"));
-      assert.ok(!labelsIn(m.container).has("Amber near the end"));
-      assert.ok(!labelsIn(m.container).has("Red on overrun"));
-      assert.match(m.container.textContent ?? "", /Baptism clocks count up from zero, so there is no end to warn about\./);
-    } finally {
-      m.restore();
-    }
+    assert.ok(m.container.querySelector('[aria-label="Shows"]'), "Baptism is missing its readout picker");
+    assert.ok(labelsIn(m.container).has("Show the label"));
+    assert.ok(!labelsIn(m.container).has("Amber near the end"));
+    assert.ok(!labelsIn(m.container).has("Red on overrun"));
+    assert.match(m.container.textContent ?? "", /Baptism clocks count up from zero, so there is no end to warn about\./);
   });
 });
 
@@ -116,133 +107,85 @@ describe("each control writes the field it names", () => {
 
   test("Source switches and keeps every other setting", async () => {
     const m = await mount({ type: "timer", source: "service", caption: "Time left", warnSeconds: 45 });
-    try {
-      fireEvent.click(m.getByRole("button", { name: "Baptism" }));
-      assert.deepEqual(m.writes.at(-1), { type: "timer", source: "baptism", caption: "Time left", warnSeconds: 45 });
-    } finally {
-      m.restore();
-    }
+    fireEvent.click(m.getByRole("button", { name: "Baptism" }));
+    assert.deepEqual(m.writes.at(-1), { type: "timer", source: "baptism", caption: "Time left", warnSeconds: 45 });
   });
 
   test("Show the next item", async () => {
     const m = await mount({ type: "timer", source: "service" });
-    try {
-      fireEvent.click(sw(m, "Show the next item"));
-      assert.deepEqual(m.writes.at(-1), { type: "timer", source: "service", nextItem: true });
-    } finally {
-      m.restore();
-    }
+    fireEvent.click(sw(m, "Show the next item"));
+    assert.deepEqual(m.writes.at(-1), { type: "timer", source: "service", nextItem: true });
   });
 
   test("Amber near the end writes 60, and off removes it", async () => {
     const m = await mount({ type: "timer", source: "service" });
-    try {
-      fireEvent.click(sw(m, "Amber near the end"));
-      assert.equal((m.writes.at(-1) as { warnSeconds?: number }).warnSeconds, 60);
-    } finally {
-      m.restore();
-    }
+    fireEvent.click(sw(m, "Amber near the end"));
+    assert.equal((m.writes.at(-1) as { warnSeconds?: number }).warnSeconds, 60);
     cleanup();
     const on = await mount({ type: "timer", source: "service", warnSeconds: 60 });
-    try {
-      fireEvent.click(sw(on, "Amber near the end"));
-      assert.equal((on.writes.at(-1) as { warnSeconds?: number }).warnSeconds, undefined);
-    } finally {
-      on.restore();
-    }
+    fireEvent.click(sw(on, "Amber near the end"));
+    assert.equal((on.writes.at(-1) as { warnSeconds?: number }).warnSeconds, undefined);
   });
 
   test("Warn at is the themed number field and writes as you type", async () => {
     const m = await mount({ type: "timer", source: "service", warnSeconds: 60 });
-    try {
-      const field = m.container.querySelector('[aria-label="Warn at (seconds left)"]') as HTMLInputElement;
-      assert.ok(field, "no Warn at field");
-      assert.notEqual(field.getAttribute("type"), "number", "a raw number input: the app's NumberInput is the convention");
-      fireEvent.change(field, { target: { value: "90" } });
-      assert.equal((m.writes.at(-1) as { warnSeconds?: number }).warnSeconds, 90);
-    } finally {
-      m.restore();
-    }
+    const field = m.container.querySelector('[aria-label="Warn at (seconds left)"]') as HTMLInputElement;
+    assert.ok(field, "no Warn at field");
+    assert.notEqual(field.getAttribute("type"), "number", "a raw number input: the app's NumberInput is the convention");
+    fireEvent.change(field, { target: { value: "90" } });
+    assert.equal((m.writes.at(-1) as { warnSeconds?: number }).warnSeconds, 90);
   });
 
   test("Red on overrun, Hide when idle and the sub-line switch", async () => {
     const m = await mount({ type: "timer", source: "propresenter" });
-    try {
-      assert.equal(sw(m, "Red on overrun").getAttribute("aria-checked"), "true", "defaults on");
-      fireEvent.click(sw(m, "Red on overrun"));
-      assert.equal((m.writes.at(-1) as { redOnOverrun?: boolean }).redOnOverrun, false);
-      fireEvent.click(sw(m, "Hide when idle"));
-      assert.equal((m.writes.at(-1) as { hideWhenIdle?: boolean }).hideWhenIdle, true);
-      fireEvent.click(sw(m, "Show the timer\u2019s name"));
-      assert.equal((m.writes.at(-1) as { showLabel?: boolean }).showLabel, false);
-    } finally {
-      m.restore();
-    }
+    assert.equal(sw(m, "Red on overrun").getAttribute("aria-checked"), "true", "defaults on");
+    fireEvent.click(sw(m, "Red on overrun"));
+    assert.equal((m.writes.at(-1) as { redOnOverrun?: boolean }).redOnOverrun, false);
+    fireEvent.click(sw(m, "Hide when idle"));
+    assert.equal((m.writes.at(-1) as { hideWhenIdle?: boolean }).hideWhenIdle, true);
+    fireEvent.click(sw(m, "Show the timer\u2019s name"));
+    assert.equal((m.writes.at(-1) as { showLabel?: boolean }).showLabel, false);
   });
 
   test("Caption writes what is typed, and clearing it writes an empty caption: none", async () => {
     const m = await mount({ type: "timer", source: "service", caption: "Time left" });
-    try {
-      const caption = m.container.querySelector('[aria-label="Caption"]') as HTMLInputElement;
-      assert.equal(caption.value, "Time left");
-      fireEvent.change(caption, { target: { value: "" } });
-      assert.equal((m.writes.at(-1) as { caption?: string }).caption, "");
-    } finally {
-      m.restore();
-    }
+    const caption = m.container.querySelector('[aria-label="Caption"]') as HTMLInputElement;
+    assert.equal(caption.value, "Time left");
+    fireEvent.change(caption, { target: { value: "" } });
+    assert.equal((m.writes.at(-1) as { caption?: string }).caption, "");
   });
 
   test("the placeholder says what an empty caption draws", async () => {
     const unset = await mount({ type: "timer", source: "service" });
-    try {
-      assert.equal((unset.container.querySelector('[aria-label="Caption"]') as HTMLInputElement).placeholder, "The item\u2019s name");
-    } finally {
-      unset.restore();
-    }
+    assert.equal((unset.container.querySelector('[aria-label="Caption"]') as HTMLInputElement).placeholder, "The item\u2019s name");
     cleanup();
     const cleared = await mount({ type: "timer", source: "service", caption: "" });
-    try {
-      assert.equal((cleared.container.querySelector('[aria-label="Caption"]') as HTMLInputElement).placeholder, "No caption");
-    } finally {
-      cleared.restore();
-    }
+    assert.equal((cleared.container.querySelector('[aria-label="Caption"]') as HTMLInputElement).placeholder, "No caption");
   });
 
   test("switching source swaps the caption while it is still the old source's default", async () => {
     const m = await mount({ type: "timer", source: "service" });
-    try {
-      fireEvent.click(m.getByRole("button", { name: "ProPresenter" }));
-      assert.deepEqual(m.writes.at(-1), { type: "timer", source: "propresenter", caption: "Stage timer" });
-    } finally {
-      m.restore();
-    }
+    fireEvent.click(m.getByRole("button", { name: "ProPresenter" }));
+    assert.deepEqual(m.writes.at(-1), { type: "timer", source: "propresenter", caption: "Stage timer" });
   });
 });
 
 describe("a retired timer opens as a Timer", () => {
   test("a saved PCO countdown shows the Timer's controls, and the first edit writes a Timer", async () => {
     const m = await mount({ type: "countdown-timer", warnSeconds: 45, caption: "Time left" });
-    try {
-      assert.ok(labelsIn(m.container).has("Source"), "the Timer's Source control is missing");
-      assert.ok(labelsIn(m.container).has("Show the next item"));
-      assert.ok(!/This object has been replaced/.test(m.container.textContent ?? ""), "it still offers a Convert button");
-      fireEvent.click(m.getByRole("switch", { name: "Hide when idle" }));
-      assert.deepEqual(m.writes.at(-1), {
-        type: "timer", source: "service", nextItem: false, redOnOverrun: true, warnSeconds: 45, caption: "Time left", hideWhenIdle: true,
-      });
-    } finally {
-      m.restore();
-    }
+    assert.ok(labelsIn(m.container).has("Source"), "the Timer's Source control is missing");
+    assert.ok(labelsIn(m.container).has("Show the next item"));
+    assert.ok(!/This object has been replaced/.test(m.container.textContent ?? ""), "it still offers a Convert button");
+    fireEvent.click(m.getByRole("switch", { name: "Hide when idle" }));
+    assert.deepEqual(m.writes.at(-1), {
+      type: "timer", source: "service", nextItem: false, redOnOverrun: true, warnSeconds: 45, caption: "Time left", hideWhenIdle: true,
+    });
   });
 
   test("a saved Baptism timer opens on the Baptism source with its readout", async () => {
     const m = await mount({ type: "baptism-timer", field: "session", showLabel: true, caption: "Baptisms" });
-    try {
-      assert.ok(m.container.querySelector('[aria-label="Shows"]'), "the baptism readout picker is missing");
-      assert.match(m.container.textContent ?? "", /Baptism clocks count up/);
-    } finally {
-      m.restore();
-    }
+    assert.ok(m.container.querySelector('[aria-label="Shows"]'), "the baptism readout picker is missing");
+    assert.match(m.container.textContent ?? "", /Baptism clocks count up/);
   });
 });
 
@@ -251,32 +194,24 @@ describe("the ProPresenter timer name", () => {
   // running. The reported timers are suggestions in a datalist.
   test("is a text field that suggests the running timers and writes what is typed", async () => {
     const m = await mount({ type: "timer", source: "propresenter" });
-    try {
-      const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
-      assert.equal(field.tagName, "INPUT");
-      assert.match(field.placeholder, /first running timer/);
-      const list = m.container.querySelector(`datalist#${field.getAttribute("list")}`);
-      await new Promise((r) => setTimeout(r, 50));
-      const offered = [...(list?.querySelectorAll("option") ?? [])].map((o) => o.getAttribute("value"));
-      assert.deepEqual(offered, ["Stage timer", "Sermon"]);
-      fireEvent.change(field, { target: { value: "Countdown" } });
-      assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Countdown");
-    } finally {
-      m.restore();
-    }
+    const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
+    assert.equal(field.tagName, "INPUT");
+    assert.match(field.placeholder, /first running timer/);
+    const list = m.container.querySelector(`datalist#${field.getAttribute("list")}`);
+    await new Promise((r) => setTimeout(r, 50));
+    const offered = [...(list?.querySelectorAll("option") ?? [])].map((o) => o.getAttribute("value"));
+    assert.deepEqual(offered, ["Stage timer", "Sermon"]);
+    fireEvent.change(field, { target: { value: "Countdown" } });
+    assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Countdown");
   });
 
   test("a name of two words can be typed, and is trimmed when the field is left", async () => {
     const m = await mount({ type: "timer", source: "propresenter" });
-    try {
-      const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
-      fireEvent.change(field, { target: { value: "Stage " } });
-      assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Stage ", "the space typed after the first word was dropped");
-      fireEvent.blur(field, { target: { value: "  Stage timer  " } });
-      assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Stage timer");
-    } finally {
-      m.restore();
-    }
+    const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "Stage " } });
+    assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Stage ", "the space typed after the first word was dropped");
+    fireEvent.blur(field, { target: { value: "  Stage timer  " } });
+    assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Stage timer");
   });
 
   test("leaving the field without changing it writes nothing, whether it holds a name or nothing", async () => {
@@ -286,38 +221,26 @@ describe("the ProPresenter timer name", () => {
       { type: "pp-timer", timerName: "Sermon" },
     ]) {
       const m = await mount(config);
-      try {
-        const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
-        fireEvent.blur(field);
-        assert.equal(m.writes.length, 0, `${config.type} was written on a blur that changed nothing`);
-        fireEvent.blur(field, { target: { value: "  Sermon  " } });
-        assert.equal(m.writes.length, config.timerName ? 0 : 1, "a blur whose trimmed value is the stored one must not write");
-      } finally {
-        m.restore();
-        cleanup();
-      }
+      const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
+      fireEvent.blur(field);
+      assert.equal(m.writes.length, 0, `${config.type} was written on a blur that changed nothing`);
+      fireEvent.blur(field, { target: { value: "  Sermon  " } });
+      assert.equal(m.writes.length, config.timerName ? 0 : 1, "a blur whose trimmed value is the stored one must not write");
+      cleanup();
     }
   });
 
   test("an empty field follows the first running timer: clearing writes null", async () => {
     const m = await mount({ type: "timer", source: "propresenter", timerName: "Sermon" });
-    try {
-      fireEvent.change(m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement, { target: { value: "" } });
-      assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, null);
-    } finally {
-      m.restore();
-    }
+    fireEvent.change(m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement, { target: { value: "" } });
+    assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, null);
   });
 
   test("is still a text field when nothing is running", async () => {
     const m = await mount({ type: "timer", source: "propresenter" }, []);
-    try {
-      const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
-      assert.equal(field.tagName, "INPUT");
-      fireEvent.change(field, { target: { value: "Sermon" } });
-      assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Sermon");
-    } finally {
-      m.restore();
-    }
+    const field = m.container.querySelector('[aria-label="Timer"]') as HTMLInputElement;
+    assert.equal(field.tagName, "INPUT");
+    fireEvent.change(field, { target: { value: "Sermon" } });
+    assert.equal((m.writes.at(-1) as { timerName?: string | null }).timerName, "Sermon");
   });
 });

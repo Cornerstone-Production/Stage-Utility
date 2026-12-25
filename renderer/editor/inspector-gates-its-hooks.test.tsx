@@ -11,7 +11,7 @@
 // Subscriptions are read from the body of the client's /api/events/subscribe
 // report, not from the EventSource: api.ts attaches a cache listener for every
 // hydrated channel on its own, deliberately unreported (layout-data-reads.test.tsx
-// has the same note). Reads are read from the request log by path.
+// has the same note). Reads are read from the network's request log by path.
 //
 // Each row below is an object type and the sources it draws. EVERY source is
 // checked on EVERY row, so a gate that turns a source off for the wrong type, or
@@ -28,7 +28,8 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views.js";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -85,36 +86,30 @@ const ROWS: { type: string; config?: object; uses: Source[] }[] = [
   { type: "timer", uses: [] },
 ];
 
-/** Every request path, query stripped, in order. */
-let reads: string[] = [];
-/** Each channel set the client reported, oldest first. */
-let reports: string[][] = [];
-
-beforeEach(() => {
-  reads = [];
-  reports = [];
+/** What an idle server answers for each source in SOURCES, and for the state every page reads. */
+const net = fakeNetwork({
+  ...idleReads(
+    "GET /api/integrations",
+    "GET /api/integrations/wireless/channels",
+    "GET /api/integrations/wireless/chargers",
+    "GET /api/osc/targets",
+    "GET /api/pco/plan-items",
+    "GET /api/people/count",
+    "GET /api/propresenter/instances",
+    "GET /api/pvp/status",
+    "GET /api/spl/metrics",
+  ),
+  "GET /api/state": DEFAULT_STAGE_STATE,
 });
 
-const BODIES: Record<string, unknown> = {
-  "/api/state": DEFAULT_STAGE_STATE,
-  "/api/integrations/wireless/channels": [],
-  "/api/integrations/wireless/chargers": [],
-  "/api/osc/targets": [],
-  "/api/integrations": { descriptors: [], states: [] },
-  "/api/propresenter/instances": { list: [], status: {}, conn: {} },
-};
+beforeEach(() => {
+  net.requests.length = 0;
+});
 
-function stubServer() {
-  return stubFetchWithLog((url, init) => {
-    const path = url.split("?")[0];
-    if (path === "/api/events/subscribe") {
-      reports.push((JSON.parse(String(init?.body)) as { channels: string[] }).channels);
-      return ok({});
-    }
-    reads.push(path);
-    return ok(BODIES[path] ?? null);
-  });
-}
+/** Every path read, query stripped, in order. The client's own reports and log lines are not reads. */
+const reads = (): string[] => net.requests.filter((r) => r.route !== "POST /api/events/subscribe" && r.route !== "POST /api/log/client").map((r) => r.path);
+/** Each channel set the client reported, oldest first. */
+const reports = (): string[][] => net.sent("POST /api/events/subscribe").map((r) => (r.body as { channels: string[] }).channels);
 
 async function mountInspector(type: string, config: object = {}) {
   const spec = LAYOUT_OBJECTS[type as keyof typeof LAYOUT_OBJECTS];
@@ -149,29 +144,24 @@ async function mountInspector(type: string, config: object = {}) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 230));
   });
-  assert.ok(reports.length > 0, "the client never reported its channels, so nothing below would mean anything");
-  return new Set(reports[reports.length - 1]);
+  assert.ok(reports().length > 0, "the client never reported its channels, so nothing below would mean anything");
+  return new Set(reports().at(-1));
 }
 
 describe("the Inspector opens only what the selected object type draws", () => {
   for (const row of ROWS) {
     const label = row.type + (row.config ? ` ${JSON.stringify(row.config)}` : "");
     test(`${label}: ${row.uses.length ? `draws ${row.uses.join(", ")} and nothing else` : "draws no live source"}`, async () => {
-      const f = stubServer();
-      try {
-        const channels = await mountInspector(row.type, row.config);
-        const wrong: string[] = [];
-        for (const [name, s] of Object.entries(SOURCES) as [Source, (typeof SOURCES)[Source]][]) {
-          const wanted = row.uses.includes(name);
-          const read = reads.includes(s.read);
-          const held = s.channel !== null && channels.has(s.channel);
-          if (read !== wanted) wrong.push(`${name}: ${wanted ? "NOT read" : "read"} ${s.read}`);
-          if (s.channel !== null && held !== wanted) wrong.push(`${name}: ${wanted ? "NOT subscribed to" : "subscribed to"} ${s.channel}`);
-        }
-        assert.deepEqual(wrong, [], `${label} selected:\n  ${wrong.join("\n  ")}`);
-      } finally {
-        f.restore();
+      const channels = await mountInspector(row.type, row.config);
+      const wrong: string[] = [];
+      for (const [name, s] of Object.entries(SOURCES) as [Source, (typeof SOURCES)[Source]][]) {
+        const wanted = row.uses.includes(name);
+        const read = reads().includes(s.read);
+        const held = s.channel !== null && channels.has(s.channel);
+        if (read !== wanted) wrong.push(`${name}: ${wanted ? "NOT read" : "read"} ${s.read}`);
+        if (s.channel !== null && held !== wanted) wrong.push(`${name}: ${wanted ? "NOT subscribed to" : "subscribed to"} ${s.channel}`);
       }
+      assert.deepEqual(wrong, [], `${label} selected:\n  ${wrong.join("\n  ")}`);
     });
   }
 });

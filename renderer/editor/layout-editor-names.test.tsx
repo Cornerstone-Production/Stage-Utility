@@ -5,19 +5,21 @@
 //
 // Driven through the real LayoutEditor, wired the way layout-editor-group-write-
 // fails.test.tsx wires it: a container pre-selected so Save as group is on
-// screen, and every route the editor subscribes to answered with an empty 200.
+// screen, and every route the editor subscribes to answered as an idle server does.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../test-fixtures/no-stream.js";
+import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
+const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
 const React = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -54,10 +56,14 @@ const VIEW: View = {
 // the saved-groups library a list.
 const CUE_MANIFEST = { version: 1, switches: [], buttons: [] };
 
-async function mount(): Promise<ReturnType<typeof stubFetchWithLog>> {
-  const f = stubFetchWithLog((url) =>
-    url.includes("/api/cues/manifest") ? ok(CUE_MANIFEST) : url.includes("/api/layout-groups") ? ok([]) : ok({}),
-  );
+fakeNetwork({
+  ...layoutEditorReads(),
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/cues/manifest?all": CUE_MANIFEST,
+  "GET /api/layout-groups": [],
+});
+
+async function mount(): Promise<void> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
     React.createElement(
@@ -84,41 +90,28 @@ async function mount(): Promise<ReturnType<typeof stubFetchWithLog>> {
   );
   await settle();
   await settle();
-  return f;
 }
 
 const settleAct = async () => act(async () => settle());
 
 test("the Canvas popover's size fields are named", async () => {
-  const f = await mount();
-  try {
-    fireEvent.click(screen.getByRole("button", { name: /^Canvas/ }));
-    await settleAct();
-    assert.ok(screen.getByRole("textbox", { name: "Canvas width" }));
-    assert.ok(screen.getByRole("textbox", { name: "Canvas height" }));
-  } finally {
-    f.restore();
-  }
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: /^Canvas/ }));
+  await settleAct();
+  assert.ok(screen.getByRole("textbox", { name: "Canvas width" }));
+  assert.ok(screen.getByRole("textbox", { name: "Canvas height" }));
 });
 
 test("the Save as layout dialog's name box is named", async () => {
-  const f = await mount();
-  try {
-    fireEvent.click(screen.getByRole("button", { name: /Save as layout/ }));
-    await settleAct();
-    assert.ok(within(screen.getByRole("dialog")).getByRole("textbox", { name: "Layout name" }));
-  } finally {
-    f.restore();
-  }
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: /Save as layout/ }));
+  await settleAct();
+  assert.ok(within(screen.getByRole("dialog")).getByRole("textbox", { name: "Layout name" }));
 });
 
 test("the Save as group dialog's name box is named", async () => {
-  const f = await mount();
-  try {
-    fireEvent.click(screen.getByRole("button", { name: "Save as group" }));
-    await settleAct();
-    assert.ok(within(screen.getByRole("dialog")).getByRole("textbox", { name: "Group name" }));
-  } finally {
-    f.restore();
-  }
+  await mount();
+  fireEvent.click(screen.getByRole("button", { name: "Save as group" }));
+  await settleAct();
+  assert.ok(within(screen.getByRole("dialog")).getByRole("textbox", { name: "Group name" }));
 });

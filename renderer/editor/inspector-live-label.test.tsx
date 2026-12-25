@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
@@ -21,15 +21,23 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
 
+/** What the recorders answer to the one render in hand. */
+let obsStatus: object = {};
+let reaperStatus: object = {};
+fakeNetwork({
+  "GET /api/obs/status": () => obsStatus,
+  "GET /api/reaper/status": () => reaperStatus,
+});
+
 async function labelFor(el: unknown, obs: object, reaper: object = {}): Promise<string> {
-  const f = stubFetchWithLog((url) => (url.includes("/api/obs/status") ? ok(obs) : url.includes("/api/reaper/status") ? ok(reaper) : ok({})));
+  obsStatus = obs;
+  reaperStatus = reaper;
   try {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const view = render(React.createElement(QueryClientProvider, { client: qc }, el as never));
     for (let i = 0; i < 6; i++) await settle();
     return view.container.textContent ?? "";
   } finally {
-    f.restore();
     cleanup();
   }
 }
