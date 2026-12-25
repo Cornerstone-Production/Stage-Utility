@@ -15,10 +15,11 @@
 // real server: type, reload inside the pause, and the note is there after.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -41,18 +42,27 @@ function note(objectId = "note-1") {
   return React.createElement(NotesObject, { objectId, config: {}, editable: true, all: {}, ts: {} });
 }
 
+/** What the server answers a save with: the whole state, holding the note it kept. */
+const kept = (req: FakeRequest) => {
+  const { objectId, content } = req.body as { objectId: string; content: { text?: string } };
+  return { ...DEFAULT_STAGE_STATE, notesByObject: { [objectId]: content } };
+};
+
 /** Every POST /api/notes body, in order, and whether each asked to outlive the page. */
-function captureSaves() {
-  const saves: { objectId: string; content: { text?: string } }[] = [];
-  const keepalive: boolean[] = [];
-  const f = stubFetchWithLog((url, init) => {
-    if (url.endsWith("/api/notes") && init?.method === "POST") {
-      saves.push(JSON.parse(String(init.body)));
-      keepalive.push(init.keepalive === true);
-    }
-    return ok({});
-  });
-  return { saves, keepalive, logs: f.logs, restore: f.restore };
+function captureSaves(t: TestContext) {
+  const net = fakeNetwork({ "POST /api/notes": kept }, t);
+  const sent = () => net.sent("POST /api/notes");
+  return {
+    get saves() {
+      return sent().map((r) => r.body as { objectId: string; content: { text?: string } });
+    },
+    get keepalive() {
+      return sent().map((r) => r.init?.keepalive === true);
+    },
+    get logs() {
+      return net.logs;
+    },
+  };
 }
 
 /** What the browser fires on a tab close, a reload or a navigation away. */
@@ -60,127 +70,96 @@ const pagehide = () => act(() => { window.dispatchEvent(new window.Event("pagehi
 
 const type = (text: string) => fireEvent.change(screen.getByRole("textbox", { name: "Notes" }), { target: { value: text } });
 
-test("typing saves once, the last text, after a pause", async () => {
-  const net = captureSaves();
-  try {
-    render(note());
-    type("Wal");
-    type("Walk-in");
-    assert.equal(net.saves.length, 0, "saved on a keystroke");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Walk-in" } }]);
-  } finally {
-    net.restore();
-  }
+test("typing saves once, the last text, after a pause", async (t) => {
+  const net = captureSaves(t);
+  render(note());
+  type("Wal");
+  type("Walk-in");
+  assert.equal(net.saves.length, 0, "saved on a keystroke");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Walk-in" } }]);
 });
 
-test("leaving before the pause is over still saves what was typed", async () => {
-  const net = captureSaves();
-  try {
-    const view = render(note());
-    type("Pastor mic on stand");
-    view.unmount();
-    await settle();
-    assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Pastor mic on stand" } }], "the note typed just before leaving was not sent");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.equal(net.saves.length, 1, "the timer sent it a second time");
-  } finally {
-    net.restore();
-  }
+test("leaving before the pause is over still saves what was typed", async (t) => {
+  const net = captureSaves(t);
+  const view = render(note());
+  type("Pastor mic on stand");
+  view.unmount();
+  await settle();
+  assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Pastor mic on stand" } }], "the note typed just before leaving was not sent");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.equal(net.saves.length, 1, "the timer sent it a second time");
 });
 
-test("the save goes to the object the text was typed into", async () => {
-  const net = captureSaves();
-  try {
-    const view = render(note("note-a"));
-    type("For A");
-    view.rerender(note("note-b"));
-    await wait(PAST_DEBOUNCE_MS);
-    assert.deepEqual(net.saves, [{ objectId: "note-a", content: { text: "For A" } }]);
-  } finally {
-    net.restore();
-  }
+test("the save goes to the object the text was typed into", async (t) => {
+  const net = captureSaves(t);
+  const view = render(note("note-a"));
+  type("For A");
+  view.rerender(note("note-b"));
+  await wait(PAST_DEBOUNCE_MS);
+  assert.deepEqual(net.saves, [{ objectId: "note-a", content: { text: "For A" } }]);
 });
 
-test("closing the tab inside the pause sends the note, as a keepalive request, once", async () => {
-  const net = captureSaves();
-  try {
-    const view = render(note());
-    type("Camera 2 is down");
-    assert.equal(net.saves.length, 0, "saved before the pause was over");
-    await pagehide();
-    await settle();
-    assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Camera 2 is down" } }], "the note typed just before the tab closed was not sent");
-    assert.deepEqual(net.keepalive, [true], "not sent as a keepalive request: an ordinary one is cancelled with the page");
-    await wait(PAST_DEBOUNCE_MS);
-    view.unmount();
-    await settle();
-    assert.equal(net.saves.length, 1, "the timer or the unmount sent it a second time");
-  } finally {
-    net.restore();
-  }
+test("closing the tab inside the pause sends the note, as a keepalive request, once", async (t) => {
+  const net = captureSaves(t);
+  const view = render(note());
+  type("Camera 2 is down");
+  assert.equal(net.saves.length, 0, "saved before the pause was over");
+  await pagehide();
+  await settle();
+  assert.deepEqual(net.saves, [{ objectId: "note-1", content: { text: "Camera 2 is down" } }], "the note typed just before the tab closed was not sent");
+  assert.deepEqual(net.keepalive, [true], "not sent as a keepalive request: an ordinary one is cancelled with the page");
+  await wait(PAST_DEBOUNCE_MS);
+  view.unmount();
+  await settle();
+  assert.equal(net.saves.length, 1, "the timer or the unmount sent it a second time");
 });
 
-test("an ordinary save is not a keepalive request", async () => {
-  const net = captureSaves();
-  try {
-    render(note());
-    type("Walk-in");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.deepEqual(net.keepalive, [false]);
-    await pagehide();
-    await settle();
-    assert.equal(net.saves.length, 1, "a page hide with nothing pending sent a write");
-  } finally {
-    net.restore();
-  }
+test("an ordinary save is not a keepalive request", async (t) => {
+  const net = captureSaves(t);
+  render(note());
+  type("Walk-in");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.deepEqual(net.keepalive, [false]);
+  await pagehide();
+  await settle();
+  assert.equal(net.saves.length, 1, "a page hide with nothing pending sent a write");
 });
 
-test("a note too big for a keepalive request is still sent, and says so on /log", async () => {
-  const net = captureSaves();
-  try {
-    render(note());
-    const big = "x".repeat(70_000);
-    type(big);
-    await pagehide();
-    await settle();
-    assert.equal(net.saves.length, 1, "a note over the keepalive limit was dropped");
-    assert.equal(net.saves[0].content.text, big);
-    assert.deepEqual(net.keepalive, [false], "a body over the keepalive limit was sent with keepalive, which the browser refuses outright");
-    assert.ok(
-      net.logs.some((l) => l.tag === "api" && /keepalive/.test(l.message) && /\/api\/notes/.test(l.message)),
-      `nothing on /log said the write may be lost: ${JSON.stringify(net.logs)}`,
-    );
-  } finally {
-    net.restore();
-  }
+test("a note too big for a keepalive request is still sent, and says so on /log", async (t) => {
+  const net = captureSaves(t);
+  render(note());
+  const big = "x".repeat(70_000);
+  type(big);
+  await pagehide();
+  await settle();
+  assert.equal(net.saves.length, 1, "a note over the keepalive limit was dropped");
+  assert.equal(net.saves[0].content.text, big);
+  assert.deepEqual(net.keepalive, [false], "a body over the keepalive limit was sent with keepalive, which the browser refuses outright");
+  assert.ok(
+    net.logs.some((l) => l.tag === "api" && /keepalive/.test(l.message) && /\/api\/notes/.test(l.message)),
+    `nothing on /log said the write may be lost: ${JSON.stringify(net.logs)}`,
+  );
 });
 
-test("a page that stays (a bfcache restore) goes back to ordinary requests", async () => {
-  const net = captureSaves();
-  try {
-    render(note());
-    type("First");
-    await pagehide();
-    await settle();
-    await act(async () => { window.dispatchEvent(new window.Event("pageshow")); });
-    type("Second");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.deepEqual(net.saves.map((x) => x.content.text), ["First", "Second"]);
-    assert.deepEqual(net.keepalive, [true, false], "the page came back and kept sending keepalive requests");
-  } finally {
-    net.restore();
-  }
+test("a page that stays (a bfcache restore) goes back to ordinary requests", async (t) => {
+  const net = captureSaves(t);
+  render(note());
+  type("First");
+  await pagehide();
+  await settle();
+  await act(async () => { window.dispatchEvent(new window.Event("pageshow")); });
+  type("Second");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.deepEqual(net.saves.map((x) => x.content.text), ["First", "Second"]);
+  assert.deepEqual(net.keepalive, [true, false], "the page came back and kept sending keepalive requests");
 });
 
 /** Every POST /api/notes held until the test answers it, in the order they were sent. */
-function holdSaves() {
+function holdSaves(t: TestContext) {
   const answers: (() => void)[] = [];
-  const net = stubFetchWithLog((url, init) => {
-    if (!(url.endsWith("/api/notes") && init?.method === "POST")) return ok({});
-    return new Promise((resolve) => answers.push(() => resolve(ok({}))));
-  });
-  return { answers, restore: net.restore };
+  fakeNetwork({ "POST /api/notes": (req) => new Promise((resolve) => answers.push(() => resolve(kept(req)))) }, t);
+  return { answers };
 }
 
 const box = () => screen.getByRole("textbox", { name: "Notes" }) as HTMLTextAreaElement;
@@ -189,44 +168,36 @@ const echo = (text: string) => React.createElement(NotesObject, { objectId: "not
 
 // A save settling used to mark the note as no longer being typed, whatever was
 // typed after it, so the broadcast of that earlier save replaced the newer text.
-test("the echo of an earlier save does not paint over typing still waiting to be saved", async () => {
-  const net = holdSaves();
-  try {
-    const view = render(note());
-    type("Walk");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.equal(net.answers.length, 1, "the first save did not go");
-    type("Walk-in"); // its own save is still in the pause
-    await act(async () => net.answers[0]!());
-    view.rerender(echo("Walk"));
-    await settle();
-    assert.equal(box().value, "Walk-in", "the first save's echo replaced typing still waiting to be saved");
-  } finally {
-    net.restore();
-  }
+test("the echo of an earlier save does not paint over typing still waiting to be saved", async (t) => {
+  const net = holdSaves(t);
+  const view = render(note());
+  type("Walk");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.equal(net.answers.length, 1, "the first save did not go");
+  type("Walk-in"); // its own save is still in the pause
+  await act(async () => net.answers[0]!());
+  view.rerender(echo("Walk"));
+  await settle();
+  assert.equal(box().value, "Walk-in", "the first save's echo replaced typing still waiting to be saved");
 });
 
-test("the echo of an earlier save does not paint over a later save still in flight, and the server is followed once all have settled", async () => {
-  const net = holdSaves();
-  try {
-    const view = render(note());
-    type("Walk");
-    await wait(PAST_DEBOUNCE_MS);
-    type("Walk-in");
-    await wait(PAST_DEBOUNCE_MS);
-    assert.equal(net.answers.length, 2, "both saves did not go");
-    await act(async () => net.answers[0]!());
-    view.rerender(echo("Walk"));
-    await settle();
-    assert.equal(box().value, "Walk-in", "the first save's echo replaced the second, still in flight");
+test("the echo of an earlier save does not paint over a later save still in flight, and the server is followed once all have settled", async (t) => {
+  const net = holdSaves(t);
+  const view = render(note());
+  type("Walk");
+  await wait(PAST_DEBOUNCE_MS);
+  type("Walk-in");
+  await wait(PAST_DEBOUNCE_MS);
+  assert.equal(net.answers.length, 2, "both saves did not go");
+  await act(async () => net.answers[0]!());
+  view.rerender(echo("Walk"));
+  await settle();
+  assert.equal(box().value, "Walk-in", "the first save's echo replaced the second, still in flight");
 
-    await act(async () => net.answers[1]!());
-    view.rerender(echo("Changed elsewhere"));
-    await settle();
-    assert.equal(box().value, "Changed elsewhere", "the note stopped following the server once every save had settled");
-  } finally {
-    net.restore();
-  }
+  await act(async () => net.answers[1]!());
+  view.rerender(echo("Changed elsewhere"));
+  await settle();
+  assert.equal(box().value, "Changed elsewhere", "the note stopped following the server once every save had settled");
 });
 
 test("stored content the page cannot draw shows an empty note rather than blanking the screen", async () => {

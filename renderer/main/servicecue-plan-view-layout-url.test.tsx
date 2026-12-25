@@ -14,11 +14,12 @@
 // NODE AS AN ASSERT OPERAND — see servicecue-plan-view-reads.test.tsx.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -60,19 +61,24 @@ const RUNDOWN: ServiceCueRundownDTO = {
 
 type Failing = "layouts" | null;
 
-function stubFetch(failing: Failing, layouts: unknown[]) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) {
-      if (failing === "layouts") throw new TypeError("fetch failed");
-      return ok(layouts);
-    }
-    if (url.includes("/api/servicecue/roles")) return ok([{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
+function stubFetch(t: TestContext, failing: Failing, layouts: unknown[] | (() => Promise<unknown[]>)) {
+  return fakeNetwork(
+    {
+      "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+      "GET /api/servicecue/layouts": () => {
+        if (failing === "layouts") throw new TypeError("fetch failed");
+        return typeof layouts === "function" ? layouts() : layouts;
+      },
+      "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: ["Audio"] }],
+      "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+      "GET /api/pco/live": null,
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+      // The plan switcher's list and the live SPL recording, which the page also reads: nothing upcoming, nothing recording.
+      "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
 }
 
 async function mount(layoutParam: string): Promise<void> {
@@ -93,69 +99,43 @@ const page = () => document.body.textContent ?? "";
 
 const PINNED = [{ id: "svl1", name: "Audio Crew", slug: "audio", order: 0, columnRoles: ["r1"] }];
 
-test("an address finds a layout by its stored slug, whatever it is called now", async () => {
-  const f = stubFetch(null, PINNED);
-  try {
-    await mount("audio");
-    assert.equal(document.title.endsWith("Audio Crew"), true, document.title);
-    assert.doesNotMatch(page(), /not found/);
-  } finally {
-    f.restore();
-  }
+test("an address finds a layout by its stored slug, whatever it is called now", async (t) => {
+  stubFetch(t, null, PINNED);
+  await mount("audio");
+  assert.equal(document.title.endsWith("Audio Crew"), true, document.title);
+  assert.doesNotMatch(page(), /not found/);
 });
 
-test("an address naming no layout says so and shows All columns under it", async () => {
-  const f = stubFetch(null, PINNED);
-  try {
-    await mount("audio-crew"); // the NEW name's slug: this is what a rename used to do to every pin
-    assert.match(page(), /Layout "audio-crew" not found. Showing All columns./);
-    assert.equal(screen.getByRole("alert").textContent, 'Layout "audio-crew" not found. Showing All columns.');
-    assert.equal(document.title.endsWith("All columns"), true, document.title);
-    // The fallback content stays under the notice.
-    assert.match(page(), /Sunday/);
-  } finally {
-    f.restore();
-  }
+test("an address naming no layout says so and shows All columns under it", async (t) => {
+  stubFetch(t, null, PINNED);
+  await mount("audio-crew"); // the NEW name's slug: this is what a rename used to do to every pin
+  assert.match(page(), /Layout "audio-crew" not found. Showing All columns./);
+  assert.equal(screen.getByRole("alert").textContent, 'Layout "audio-crew" not found. Showing All columns.');
+  assert.equal(document.title.endsWith("All columns"), true, document.title);
+  // The fallback content stays under the notice.
+  assert.match(page(), /Sunday/);
 });
 
-test("the All columns address is not a missing layout", async () => {
-  const f = stubFetch(null, PINNED);
-  try {
-    await mount("all-columns");
-    assert.doesNotMatch(page(), /not found/);
-  } finally {
-    f.restore();
-  }
+test("the All columns address is not a missing layout", async (t) => {
+  stubFetch(t, null, PINNED);
+  await mount("all-columns");
+  assert.doesNotMatch(page(), /not found/);
 });
 
-test("nothing is said while the layouts have not answered yet", async () => {
+test("nothing is said while the layouts have not answered yet", async (t) => {
   let answer: () => void = () => {};
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/servicecue/layouts")) return new Promise((resolve) => { answer = () => resolve(ok(PINNED)); });
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok(url.includes("/api/servicecue/roles") ? [] : {});
-  });
-  try {
-    await mount("audio");
-    assert.doesNotMatch(page(), /not found/, "every pinned address flashed the notice until the layouts arrived");
-    await act(async () => answer());
-    await settle();
-    assert.doesNotMatch(page(), /not found/);
-    assert.equal(document.title.endsWith("Audio Crew"), true, document.title);
-  } finally {
-    f.restore();
-  }
+  stubFetch(t, null, () => new Promise((resolve) => { answer = () => resolve(PINNED); }));
+  await mount("audio");
+  assert.doesNotMatch(page(), /not found/, "every pinned address flashed the notice until the layouts arrived");
+  await act(async () => answer());
+  await settle();
+  assert.doesNotMatch(page(), /not found/);
+  assert.equal(document.title.endsWith("Audio Crew"), true, document.title);
 });
 
-test("a failed layouts read is not reported as a missing layout", async () => {
-  const f = stubFetch("layouts", PINNED);
-  try {
-    await mount("audio");
-    assert.match(page(), /Couldn't load the layouts/);
-    assert.doesNotMatch(page(), /not found/);
-  } finally {
-    f.restore();
-  }
+test("a failed layouts read is not reported as a missing layout", async (t) => {
+  stubFetch(t, "layouts", PINNED);
+  await mount("audio");
+  assert.match(page(), /Couldn't load the layouts/);
+  assert.doesNotMatch(page(), /not found/);
 });

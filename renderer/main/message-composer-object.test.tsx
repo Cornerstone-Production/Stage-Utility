@@ -11,23 +11,24 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { ALERT_MS, EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
 const teardown = installDom();
 
-const requests: { url: string; method: string; body: Record<string, unknown> | null }[] = [];
+/** When set, the two writes below are refused with this status and reason. */
 let failWith: { status: number; error: string } | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  requests.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-  const mutating = url === "/api/messages" || url.endsWith("/clear-alert");
-  if (mutating && failWith) {
-    const body = { error: failWith.error };
-    return { ok: false, status: failWith.status, statusText: "", json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  return { ok: true, status: 200, statusText: "", json: async () => ({}), text: async () => "{}" };
-};
-const posts = () => requests.filter((r) => r.method === "POST" && !r.url.startsWith("/api/log"));
+const net = fakeNetwork({
+  // The server answers a send with the message it kept, and a cleared alert with the state.
+  "POST /api/messages": (req) => {
+    if (failWith) return reply(failWith.status, { error: failWith.error });
+    const sent = req.body as { to: string[]; text: string; alert: boolean; from: string };
+    return reply(201, msg(1, { ...sent, alertUntil: sent.alert ? NOW + ALERT_MS : null }));
+  },
+  "POST /api/messages/:id/clear-alert": () => (failWith ? reply(failWith.status, { error: failWith.error }) : stateOf()),
+});
+/** The sends and the clears, as they were asked for. */
+const posts = () => net.requests.filter((r) => r.route === "POST /api/messages" || r.route === "POST /api/messages/:id/clear-alert");
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const { toast } = await import("../components/ui/index.js");
@@ -43,7 +44,7 @@ after(() => {
 const toasts: string[] = [];
 const realToastError = toast.error;
 beforeEach(() => {
-  requests.length = 0;
+  net.requests.length = 0;
   failWith = null;
   toasts.length = 0;
   toast.error = (m: string) => void toasts.push(m);
@@ -161,9 +162,9 @@ describe("who a message goes to", () => {
     await act(async () => {});
     assert.ok(text(view.container).includes("Reaches 1 screen in Stage."), text(view.container));
     await press(button(view.container, "Send"));
-    assert.deepEqual(posts().map((r) => r.body?.to), [[STAGE]], "the deleted group was still sent");
+    assert.deepEqual(posts().map((r) => (r.body as { to: string[] }).to), [[STAGE]], "the deleted group was still sent");
     // And with only the deleted group picked, nothing can be sent and the hint says to pick.
-    requests.length = 0;
+    net.requests.length = 0;
     cleanup();
     const v2 = render(React.createElement(MessageComposerObject, { state: stateOf(), known: true, outputs: OUTPUTS, from: "x", interactive: true, now: NOW, ts: {} }));
     await act(async () => { fireEvent.click(button(v2.container, "Green room")!); });
@@ -255,12 +256,12 @@ describe("composing", () => {
       console.warn = quiet;
     }
     const logged = await eventually(() => {
-      const found = requests.find((r) => r.url === "/api/log/client");
+      const found = net.logs[0];
       assert.ok(found, "the failure never reached /log");
       return found;
     });
-    assert.equal(logged!.body!.tag, "messages");
-    assert.match(String(logged!.body!.message), /could not send that message \(to g-00000002\): no group has the id/);
+    assert.equal(logged.tag, "messages");
+    assert.match(logged.message, /could not send that message \(to g-00000002\): no group has the id/);
     assert.deepEqual(toasts, ["Could not send that message: no group has the id g-00000009"], "the operator was not told");
   });
 
@@ -350,11 +351,11 @@ describe("the thread", () => {
       console.warn = quiet;
     }
     const logged = await eventually(() => {
-      const found = requests.find((r) => r.url === "/api/log/client");
+      const found = net.logs[0];
       assert.ok(found, "the failure never reached /log");
       return found;
     });
-    assert.match(String(logged.body?.message), /could not clear that alert \(/);
+    assert.match(logged.message, /could not clear that alert \(/);
     assert.deepEqual(toasts, ["Could not clear that alert: could not save"], "the operator was not told");
   });
 });
