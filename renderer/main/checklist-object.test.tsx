@@ -22,24 +22,22 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, settle } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { installRenderDom, mountInAct, settle } from "../test-dom.js";
 
 const teardown = installRenderDom();
 
-/**
- * No network: a real fetch would outlive the test.
- *
- * useStageState fetches the state on mount. Left real, that request outlives the
- * test, settles after installDom's teardown has removed `window`, and surfaces
- * as an uncaughtException that fails the FILE while every test in it passes —
- * which is a confusing way to learn the test forgot to close something.
- */
-(globalThis as unknown as { fetch: unknown }).fetch = async () =>
-  ({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
+// useStageState reads the state on mount (use-stage-state.ts), and a tick posts the
+// object's notes (notes-objects.tsx), which the server answers with the new state.
+fakeNetwork({
+  "GET /api/state": () => DEFAULT_STAGE_STATE,
+  "POST /api/notes": () => DEFAULT_STAGE_STATE,
+});
 
 const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { ChecklistObject, checklistRows } = await import("./notes-objects.js");
+const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 /**
  * Let anything still in flight settle BEFORE the DOM is taken away.
@@ -109,9 +107,11 @@ describe("which list the object shows", () => {
   });
 });
 
-/** Render with items arriving by prop — the same rows path the plan source uses. */
+/** Render with items arriving by prop — the same rows path the plan source uses. The
+ *  object reads the stage state as it mounts, so it is drawn in act. */
 function renderWith(items: { id: string; text: string; done: boolean }[] | undefined, editable = true) {
-  return render(
+  return mountInAct(
+    render,
     React.createElement(ChecklistObject, {
       objectId: "obj-1",
       config: { title: "Pre-service" },
@@ -123,13 +123,13 @@ function renderWith(items: { id: string; text: string; done: boolean }[] | undef
 }
 
 describe("the rows reach the screen", () => {
-  test("renders its title", () => {
-    renderWith(undefined);
+  test("renders its title", async () => {
+    await renderWith(undefined);
     assert.ok(screen.getByText("Pre-service"), "the title never reached the DOM");
   });
 
-  test("draws a row per item, with a real checkbox", () => {
-    renderWith([
+  test("draws a row per item, with a real checkbox", async () => {
+    await renderWith([
       { id: "a", text: "Wireless batteries fresh", done: false },
       { id: "b", text: "CO2 tank hooked up", done: true },
     ]);
@@ -139,10 +139,10 @@ describe("the rows reach the screen", () => {
     assert.equal(boxes[1].checked, true, "a ticked row rendered unticked");
   });
 
-  test("CLICKING a box changes it — the control does something", () => {
+  test("CLICKING a box changes it — the control does something", async () => {
     // The assertion the "+ row" bug needed. A box that renders and does not move
     // is the failure mode this file exists for.
-    renderWith([{ id: "a", text: "Wireless batteries fresh", done: false }]);
+    await renderWith([{ id: "a", text: "Wireless batteries fresh", done: false }]);
     const box = screen.getByRole("checkbox") as HTMLInputElement;
     assert.equal(box.checked, false);
     fireEvent.click(box);
@@ -153,24 +153,24 @@ describe("the rows reach the screen", () => {
     );
   });
 
-  test("a wall display cannot tick anything", () => {
-    renderWith([{ id: "a", text: "Wireless batteries fresh", done: false }], false);
+  test("a wall display cannot tick anything", async () => {
+    await renderWith([{ id: "a", text: "Wireless batteries fresh", done: false }], false);
     const box = screen.getByRole("checkbox") as HTMLInputElement;
     assert.equal(box.disabled, true, "a passer-by could tick a row on a wall display");
   });
 });
 
 describe("the empty state points somewhere", () => {
-  test("names what is missing, for somebody who can fix it", () => {
+  test("names what is missing, for somebody who can fix it", async () => {
     // Not "No items yet". There is no way to add an item here, so saying the
     // list is empty without saying where the list comes from is the message that
     // let this widget sit dead on layouts for months.
-    renderWith(undefined, true);
+    await renderWith(undefined, true);
     assert.ok(screen.getByText(/no plan notes chosen/i), "the empty state points nowhere");
   });
 
-  test("does not tell a wall display to go and change a setting", () => {
-    renderWith(undefined, false);
+  test("does not tell a wall display to go and change a setting", async () => {
+    await renderWith(undefined, false);
     assert.ok(screen.getByText("Empty"), "a read-only screen showed operator instructions");
   });
 });
