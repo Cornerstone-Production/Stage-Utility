@@ -18,10 +18,10 @@
 // client (router.tsx), which is where the store is told to keep the state.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, test, type TestContext } from "node:test";
 
-import { eventually, installDom, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type Route } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import type { View } from "../../main/types/views.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
@@ -38,19 +38,17 @@ class FakeEventSource {
 const {
   consoleHidesChrome, consolePages, consoleViewList, isConsolePath, isFullBleedPath, resolvePage, sidebarConsoleList,
 } = await import("./active-page.js");
-const { render, cleanup, act } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { client, render, act } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
-const { queryClient: appClient } = await import("./router.js");
+const { shareStageState } = await import("../main/use-stage-state.js");
+const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 const { setViewShowInSidebar } = await import("./set-view-show-in-sidebar.js");
 
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(resetClientCaches);
+after(teardown);
 
 /** Invented, as everything in this repo's fixtures is. */
 const SHOWN = { id: "view-booth", name: "Booth", kind: "custom", surface: "console", createdAt: "2026-01-01T00:00:00.000Z" };
@@ -114,39 +112,37 @@ describe("the real rail", () => {
    *  is drawn, which is what the hidden-console case is asserting. */
   const STATE_ARRIVED = "Rail test app";
 
-  async function renderRailAt(
-    views: unknown[],
-    url: string,
-    opts: { client?: InstanceType<typeof QueryClient>; write?: () => Promise<unknown> } = {},
-  ): Promise<{ container: HTMLElement; restore: () => void }> {
-    const f = stubFetchWithLog((u, init) => {
-      if (u.includes("/api/state")) return ok({ views, outputs: [], appName: STATE_ARRIVED });
-      if (opts.write && (init?.method ?? "GET") !== "GET" && u.includes("/api/views/")) return opts.write();
-      return ok({});
-    });
-    const client = opts.client ?? new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  /** The state as the server sends it, holding `views`. */
+  const stateOf = (views: unknown[]) => ({ ...DEFAULT_STAGE_STATE, views, outputs: [], appName: STATE_ARRIVED });
+
+  async function renderRailAt(t: TestContext, views: unknown[], url: string, write?: Route): Promise<{ container: HTMLElement }> {
+    fakeNetwork(
+      {
+        "GET /api/state": () => stateOf(views),
+        // What the rail reads beside the state; none of it is under test, so each is idle.
+        "GET /api/update/status": {
+          isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+          latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+        },
+        "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: null, matches: {} },
+        "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+        ...(write ? { "PATCH /api/views/:id": write } : {}),
+      },
+      t,
+    );
+    // The stage state lives in the client, as router.tsx makes it so for the app.
+    shareStageState(client());
     const rootRoute = createRootRoute({
-      component: () =>
-        React.createElement(
-          QueryClientProvider,
-          { client },
-          React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
-        ),
+      component: () => React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
     });
     const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: [url] }) });
     const { container } = render(React.createElement(RouterProvider, { router }));
-    try {
-      await eventually(() => assert.ok(text(container).includes(STATE_ARRIVED), "the rail never read the state"));
-    } catch (err) {
-      f.restore();
-      throw err;
-    }
-    if (!opts.write) f.restore();
-    return { container, restore: f.restore };
+    await eventually(() => assert.ok(text(container).includes(STATE_ARRIVED), "the rail never read the state"));
+    return { container };
   }
 
-  test("lists a shown console and leaves a hidden one out", async () => {
-    const { container: c } = await renderRailAt(VIEWS, "/");
+  test("lists a shown console and leaves a hidden one out", async (t) => {
+    const { container: c } = await renderRailAt(t, VIEWS, "/");
     const rail = text(c);
     assert.ok(rail.includes("Consoles"), `the Consoles group is missing: ${rail.slice(0, 200)}`);
     assert.ok(rail.includes("Booth"), "a console with the field absent is not in the rail");
@@ -154,8 +150,8 @@ describe("the real rail", () => {
     assert.ok(!rail.includes("Stage left controls"), "a hidden console is in the rail");
   });
 
-  test("the Consoles group goes away when every console is hidden", async () => {
-    const { container: c } = await renderRailAt([HIDDEN], "/");
+  test("the Consoles group goes away when every console is hidden", async (t) => {
+    const { container: c } = await renderRailAt(t, [HIDDEN], "/");
     assert.ok(!text(c).includes("Consoles"), "an empty Consoles group is drawn");
   });
 
@@ -163,20 +159,17 @@ describe("the real rail", () => {
     ["a switch that saves takes the console out at once, before the server answers", 200, false],
     ["a switch the server refuses puts the console back", 500, true],
   ] as const) {
-    test(what, async () => {
+    test(what, async (t) => {
       let answer!: () => void;
       const held = new Promise<void>((r) => (answer = r));
-      const { container, restore } = await renderRailAt(VIEWS, "/", {
-        client: appClient,
-        write: async () => {
-          await held;
-          return status === 200 ? ok({ views: VIEWS.map((v) => (v.id === SHOWN.id ? { ...v, showInSidebar: false } : v)), outputs: [], appName: STATE_ARRIVED }) : reply(status, { error: "no" });
-        },
+      const { container } = await renderRailAt(t, VIEWS, "/", async () => {
+        await held;
+        return status === 200 ? stateOf(VIEWS.map((v) => (v.id === SHOWN.id ? { ...v, showInSidebar: false } : v))) : reply(status, { error: "no" });
       });
       try {
         let saved!: Promise<boolean>;
         await act(async () => {
-          saved = setViewShowInSidebar(appClient, SHOWN.id, false);
+          saved = setViewShowInSidebar(client(), SHOWN.id, false);
         });
         assert.ok(!text(container).includes("Booth"), "the rail still lists the console while its write is out");
         await act(async () => {
@@ -186,11 +179,6 @@ describe("the real rail", () => {
         assert.equal(text(container).includes("Booth"), after, after ? "a refused switch left the console out of the rail" : "the saved switch put the console back");
       } finally {
         answer();
-        restore();
-        // Unmounted first: the app's client keeps an unobserved query for five
-        // minutes, and its timer would hold the run open.
-        cleanup();
-        appClient.clear();
       }
     });
   }

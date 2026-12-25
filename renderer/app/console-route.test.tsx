@@ -14,10 +14,11 @@
 // Every id and name is invented.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, test, type TestContext } from "node:test";
 
-import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
+import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
+import { eventually, installDom, resetClientCaches, settle } from "../test-dom.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -30,20 +31,15 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, screen, fireEvent, within } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, screen, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../components/ui/index.js");
 const { ConsoleRoute } = await import("./console-route.js");
+const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 
-let restoreFetch = () => {};
-afterEach(async () => {
-  cleanup();
-  restoreFetch();
-  await resetClientCaches();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(resetClientCaches);
+after(teardown);
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const layout = { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
@@ -66,34 +62,41 @@ function grid() {
   return { monthLabel: "August 2026", days, zone: "UTC", unplaceable: 0 };
 }
 
-/** `answer` sees each request first; undefined falls through to the stubs below. */
-async function openConsole(id: string, answer: (url: string, init?: RequestInit) => unknown = () => undefined): Promise<void> {
-  const f = stubFetchWithLog((u, init) => {
-    const answered = answer(u, init);
-    if (answered !== undefined) return answered;
-    if (u.includes("/api/state")) {
-      return ok({ views: [CALENDAR, CUSTOM, NEVER_SAVED], outputs: [], appName: "Stage Utility", pcoConfigured: true });
-    }
-    if (u.includes("/api/pco/calendar")) return ok(grid());
-    // The editor's cue read iterates these; an empty {} takes the editor down.
-    if (u.includes("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
-    if (u.includes("/api/layout-groups")) return ok([]);
-    return ok({});
-  });
+/** The stage state as the server sends it, holding `views`. */
+const stateOf = (views: unknown[]) => ({ ...DEFAULT_STAGE_STATE, views, outputs: [], appName: "Stage Utility", pcoConfigured: true });
+const STATE = () => stateOf([CALENDAR, CUSTOM, NEVER_SAVED]);
+
+/** The server for one test: `routes` are that test's own, and answer ahead of these. */
+async function openConsole(t: TestContext, id: string, routes: Record<string, Route> = {}): Promise<void> {
+  fakeNetwork(
+    {
+      ...layoutEditorReads(),
+      "GET /api/state": STATE,
+      "GET /api/pco/calendar?viewId": grid(),
+      // The editor's cue read iterates these; an empty {} takes the editor down.
+      "GET /api/cues/manifest?all": { version: 1, switches: [], buttons: [] },
+      "GET /api/layout-groups": [],
+      // Planning Center is on, so the settings hook lists its service types; not under test.
+      "GET /api/service-types": [],
+      // What the settings hook reads on mount; none of it is under test, so each is empty.
+      "GET /api/integrations/wireless/channels": [],
+      "GET /api/layout-templates": [],
+      "GET /api/presets": [],
+      "GET /api/update/status": {
+        isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+        latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+      },
+      ...routes,
+    },
+    t,
+  );
   const rootRoute = createRootRoute();
   const route = createRoute({ getParentRoute: () => rootRoute, path: "/consoles/$viewId", component: ConsoleRoute });
   const router = createRouter({
     routeTree: rootRoute.addChildren([route]),
     history: createMemoryHistory({ initialEntries: [`/consoles/${id}`] }),
   });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(ConfirmHost), React.createElement(Toaster)),
-    ),
-  );
-  restoreFetch = f.restore;
+  render(React.createElement(RouterProvider, { router }));
   // Wait for the page, not for a count of turns: the state read, the render and the
   // calendar's own read are each a fetch, and how many turns they take is the machine's
   // to decide. A calendar is drawn once its chevrons are; a custom console once its Edit is.
@@ -105,31 +108,32 @@ function has(name: string): boolean {
 }
 
 describe("the console page of a calendar", () => {
-  test("draws the calendar with its month chevrons", async () => {
-    await openConsole(CALENDAR.id);
+  test("draws the calendar with its month chevrons", async (t) => {
+    await openConsole(t, CALENDAR.id);
     assert.equal(has("Previous month"), true, "no previous-month chevron on a calendar console");
     assert.equal(has("Next month"), true, "no next-month chevron on a calendar console");
     assert.equal(screen.queryByText("Nothing on this console yet") === null, true, "a calendar was drawn as an empty layout console");
   });
 
-  test("offers no layout editor, because a calendar has no layout to edit", async () => {
-    await openConsole(CALENDAR.id);
+  test("offers no layout editor, because a calendar has no layout to edit", async (t) => {
+    await openConsole(t, CALENDAR.id);
     assert.equal(has("Edit"), false, "a calendar console offers Edit");
   });
 });
 
 describe("the console page of a custom layout", () => {
-  test("still offers the layout editor", async () => {
-    await openConsole(CUSTOM.id);
+  test("still offers the layout editor", async (t) => {
+    await openConsole(t, CUSTOM.id);
     assert.equal(has("Edit"), true, "a custom console lost its Edit button");
     assert.equal(has("Next month"), false, "a custom console drew a calendar's chevrons");
   });
 });
 
 describe("the console editor's save", () => {
-  /** Answer the editor's saves of NEVER_SAVED with `respond`; everything else falls through. */
-  const onSave = (respond: (body: { layoutRev?: number }) => unknown) => (u: string, init?: RequestInit) =>
-    init?.method === "PATCH" && u.includes(`/api/views/${NEVER_SAVED.id}`) ? respond(JSON.parse(String(init.body))) : undefined;
+  /** Answer the editor's saves of NEVER_SAVED with `respond`. */
+  const onSave = (respond: (body: { layoutRev?: number }) => unknown): Record<string, Route> => ({
+    [`PATCH /api/views/${NEVER_SAVED.id}`]: (req: FakeRequest) => respond(req.body as { layoutRev?: number }),
+  });
 
   /** Open the editor if it is not open, add a clock so there is something to save, and press Save. */
   async function editAndSave(): Promise<void> {
@@ -142,36 +146,38 @@ describe("the console editor's save", () => {
     await settle();
   }
 
-  test("the first save carries the revision the editor opened, so a save made since is not overwritten", async () => {
+  test("the first save carries the revision the editor opened, so a save made since is not overwritten", async (t) => {
     const sent: { layoutRev?: number }[] = [];
-    await openConsole(NEVER_SAVED.id, onSave((body) => {
+    await openConsole(t, NEVER_SAVED.id, onSave((body) => {
       sent.push(body);
-      return ok({ views: [CALENDAR, CUSTOM, { ...NEVER_SAVED, layout, layoutRev: 1 }], outputs: [] });
+      return stateOf([CALENDAR, CUSTOM, { ...NEVER_SAVED, layout, layoutRev: 1 }]);
     }));
     await editAndSave();
     await eventually(() => assert.equal(sent.length, 1, "the save was never sent"));
     assert.equal(sent[0]!.layoutRev, 0, "the first save went out with no revision: the server writes it over anything");
   });
 
-  test("a first save refused as stale asks the operator, rather than saving or dropping it", async () => {
+  test("a first save refused as stale asks the operator, rather than saving or dropping it", async (t) => {
     // What the server answers a save whose revision is behind (view-routes.ts).
-    await openConsole(NEVER_SAVED.id, onSave(() => reply(409, { error: "This view was changed by someone else while you were editing it (you started from revision 0, it is now 1).", code: "layout-conflict", currentRev: 1 })));
+    await openConsole(t, NEVER_SAVED.id, onSave(() => reply(409, { error: "This view was changed by someone else while you were editing it (you started from revision 0, it is now 1).", code: "layout-conflict", currentRev: 1 })));
     await editAndSave();
     await eventually(() => assert.ok(screen.getByText("Someone else changed this view"), "no conflict dialog"));
     assert.ok(screen.getByRole("button", { name: "Keep theirs" }));
   });
 
-  test("Keep theirs whose read of their version fails says so, and keeps the edits", async () => {
+  test("Keep theirs whose read of their version fails says so, and keeps the edits", async (t) => {
     // The conflict's Keep theirs reads the state again (reloadStageState). That read
     // failing used to read as "Loaded their version", over the layout the editor had.
     let conflicted = false;
-    await openConsole(NEVER_SAVED.id, (u, init) => {
-      if (u.includes(`/api/views/${NEVER_SAVED.id}`) && init?.method && init.method !== "GET") {
+    await openConsole(t, NEVER_SAVED.id, {
+      [`PATCH /api/views/${NEVER_SAVED.id}`]: () => {
         conflicted = true;
         return reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
-      }
-      if (conflicted && u.includes("/api/state")) throw new TypeError("fetch failed");
-      return undefined;
+      },
+      "GET /api/state": () => {
+        if (conflicted) throw new TypeError("fetch failed");
+        return STATE();
+      },
     });
     await editAndSave();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Keep theirs" })));
@@ -179,9 +185,9 @@ describe("the console editor's save", () => {
     assert.doesNotMatch(document.body.textContent ?? "", /Loaded their version/, "a read that failed was reported as loaded");
   });
 
-  test("an Overwrite the server then refuses says so, rather than failing quietly", async () => {
+  test("an Overwrite the server then refuses says so, rather than failing quietly", async (t) => {
     // The first save is stale; the Overwrite (no revision) then fails on the server.
-    await openConsole(NEVER_SAVED.id, onSave((body) => body.layoutRev === undefined
+    await openConsole(t, NEVER_SAVED.id, onSave((body) => body.layoutRev === undefined
       ? reply(500, { error: "disk full" })
       : reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 })));
     await editAndSave();
@@ -189,12 +195,12 @@ describe("the console editor's save", () => {
     await eventually(() => assert.match(document.body.textContent ?? "", /Failed to save layout: disk full/, "the failed Overwrite told the operator nothing"));
   });
 
-  test("Overwrite theirs saves without a revision, says so, and the next save carries the new one", async () => {
+  test("Overwrite theirs saves without a revision, says so, and the next save carries the new one", async (t) => {
     const sent: { layoutRev?: number }[] = [];
-    await openConsole(NEVER_SAVED.id, onSave((body) => {
+    await openConsole(t, NEVER_SAVED.id, onSave((body) => {
       sent.push(body);
       if (body.layoutRev === 0) return reply(409, { error: "Changed by someone else.", code: "layout-conflict", currentRev: 1 });
-      return ok({ views: [CALENDAR, CUSTOM, { ...NEVER_SAVED, layoutRev: sent.length }], outputs: [] });
+      return stateOf([CALENDAR, CUSTOM, { ...NEVER_SAVED, layoutRev: sent.length }]);
     }));
     await editAndSave();
     fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Overwrite theirs" })));
@@ -205,9 +211,9 @@ describe("the console editor's save", () => {
     assert.equal(sent[2]!.layoutRev, 2, "the save after the Overwrite did not carry the revision the Overwrite produced");
   });
 
-  test("Save & close on a save the server refuses toasts the reason once, and the dialog stays open", async () => {
+  test("Save & close on a save the server refuses toasts the reason once, and the dialog stays open", async (t) => {
     // A view that is gone: the server answers 404 (ViewNotFoundError) with this sentence.
-    await openConsole(NEVER_SAVED.id, onSave(() => reply(404, { error: "That view was not found: it may have been deleted.", code: "view-not-found" })));
+    await openConsole(t, NEVER_SAVED.id, onSave(() => reply(404, { error: "That view was not found: it may have been deleted.", code: "view-not-found" })));
     if (has("Edit")) fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const shelf = await eventually(() => screen.getByRole("region", { name: "Widgets" }));
     fireEvent.click(within(shelf).getAllByRole("button", { name: /^Clock:/ })[0]!);

@@ -14,8 +14,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installDom, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -28,20 +28,14 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, screen } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, screen } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { ConsoleRoute } = await import("./console-route.js");
 
-let restoreFetch = () => {};
-afterEach(async () => {
-  cleanup();
-  restoreFetch();
-  await resetClientCaches();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(resetClientCaches);
+after(teardown);
 
 const text = (id: string, words: string) => ({ id, x: 0, y: 0, w: 0.2, h: 0.2, z: 1, config: { type: "text", text: words }, style: {} });
 
@@ -64,27 +58,34 @@ const PAD = {
 };
 
 describe("a console whose stored layout holds an entry that is not a layout object", () => {
-  test("draws the objects it can, and no display error", async () => {
-    const f = stubFetchWithLog((u) => {
-      if (u.includes("/api/state")) return ok({ views: [PAD], outputs: [], appName: "Stage Utility", pcoConfigured: true });
-      if (u.includes("/api/cues/manifest")) return ok({ version: 1, switches: [], buttons: [] });
-      if (u.includes("/api/layout-groups")) return ok([]);
-      return ok({});
-    });
-    restoreFetch = f.restore;
+  test("draws the objects it can, and no display error", async (t) => {
+    fakeNetwork(
+      {
+        "GET /api/state": { views: [PAD], outputs: [], appName: "Stage Utility", pcoConfigured: true },
+        "GET /api/cues/manifest": { version: 1, switches: [], buttons: [] },
+        "GET /api/layout-groups": [],
+        // Planning Center is on, so the settings hook lists its service types, and the page
+        // hydrates the live plan; neither is under test, so each is empty.
+        "GET /api/service-types": [],
+        "GET /api/pco/live": null,
+        // What the settings hook reads on mount; none of it is under test, so each is empty.
+        "GET /api/integrations/wireless/channels": [],
+        "GET /api/layout-templates": [],
+        "GET /api/presets": [],
+        "GET /api/update/status": {
+          isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+          latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+        },
+      },
+      t,
+    );
     const rootRoute = createRootRoute();
     const route = createRoute({ getParentRoute: () => rootRoute, path: "/consoles/$viewId", component: ConsoleRoute });
     const router = createRouter({
       routeTree: rootRoute.addChildren([route]),
       history: createMemoryHistory({ initialEntries: [`/consoles/${PAD.id}`] }),
     });
-    render(
-      React.createElement(
-        QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-        React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-      ),
-    );
+    render(React.createElement(RouterProvider, { router }));
     await eventually(() => {
       assert.equal(screen.queryByText(/Display error/), null, "the console was replaced by a display error");
       assert.ok(screen.queryByText("Walk in"), "the readable top-level object was not drawn");
