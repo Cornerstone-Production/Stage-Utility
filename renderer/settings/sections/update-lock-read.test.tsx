@@ -16,27 +16,22 @@ import { after, afterEach, test } from "node:test";
 
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, act } = await appProviders();
 const { UpdatesPanel } = await import("./advanced-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stream replays each channel's last frame to a late subscriber, so a push
 // in one case would be one more lock read in the next.
-afterEach(async () => {
-  cleanup();
-  await settle();
-  resetReplayCache();
-});
+afterEach(resetReplayCache);
 
 /** An update status with nothing pending, so exactly one Restart is on screen. */
 const STATUS = {
@@ -78,18 +73,13 @@ function stubFetch(state: { lockFails: boolean }) {
 
 async function mount(status: UpdateStatus = STATUS): Promise<void> {
   render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(UpdatesPanel, {
-        updateStatus: status,
-        autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
-        handlers: { handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<
-          typeof UpdatesPanel
-        >[0]["handlers"],
-      }),
-      React.createElement(ConfirmHost, null),
-    ),
+    <UpdatesPanel
+      updateStatus={status}
+      autoUpdate={{ mode: "manual", dayOfWeek: null, hour: 3 }}
+      handlers={{ handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<
+        typeof UpdatesPanel
+      >[0]["handlers"]}
+    />,
   );
   await settle();
   await settle();

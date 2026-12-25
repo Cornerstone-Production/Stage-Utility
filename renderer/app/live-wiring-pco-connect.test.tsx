@@ -15,7 +15,8 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -27,23 +28,14 @@ let refetched: string[] = [];
   return { ok: true, status: 200, json: async () => ({}) };
 };
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, act } = await appProviders();
 const { useStageLiveWiring } = await import("./live-wiring.js");
 const { QUERY_KEYS } = await import("./queries.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
 
-/** Every client a case made, cleared at the end: a live one holds cache timers
- *  that keep the process from exiting after the last case. */
-const clients: InstanceType<typeof QueryClient>[] = [];
-after(() => {
-  for (const qc of clients) qc.clear();
-  unmountAndTeardown(cleanup, teardown);
-});
+after(teardown);
 beforeEach(() => {
-  cleanup();
   resetStageState();
   __resetReplayCacheForTests();
 });
@@ -54,10 +46,9 @@ const states = (pco: "connected" | "disconnected", otherMessage = "ok") => [
   { id: "companion", enabled: true, connection: "error", message: otherMessage, config: {} },
 ];
 
-/** Mount the wiring with a query client whose invalidations are counted. */
+/** Mount the wiring, counting the client's invalidations. */
 function mount(serviceTypesLoaded: boolean) {
-  const qc = new QueryClient();
-  clients.push(qc);
+  const qc = client();
   if (serviceTypesLoaded) qc.setQueryData(QUERY_KEYS.serviceTypes, [{ id: "41227", name: "Weekend" }]);
   const invalidated: string[] = (refetched = []);
   const real = qc.invalidateQueries.bind(qc);
@@ -69,8 +60,8 @@ function mount(serviceTypesLoaded: boolean) {
     useStageLiveWiring();
     return null;
   }
-  render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired)));
-  return { invalidated, qc };
+  render(<Wired />);
+  return { invalidated };
 }
 
 const push = (payload: unknown) => act(async () => FakeEventSource.last?.push("integrations:state-changed", payload));
@@ -103,7 +94,7 @@ test("a page that opened while PCO was down refetches on the first message sayin
 test("a malformed frame on either channel is skipped: nothing thrown, nothing cached", async () => {
   // fanOut (lib/api.ts) already contains a handler's throw, so what a bad frame
   // costs is the console line and, for update:status, a null in the cache.
-  const { invalidated, qc } = mount(true);
+  const { invalidated } = mount(true);
   await settle();
   const errors: string[] = [];
   const realError = console.error;
@@ -114,7 +105,7 @@ test("a malformed frame on either channel is skipped: nothing thrown, nothing ca
   } finally {
     console.error = realError;
   }
-  assert.equal(qc.getQueryData(QUERY_KEYS.updateStatus), undefined, "a null status was cached");
+  assert.equal(client().getQueryData(QUERY_KEYS.updateStatus), undefined, "a null status was cached");
   assert.deepEqual(errors, []);
   // And the channel still works after them.
   await push(states("disconnected"));

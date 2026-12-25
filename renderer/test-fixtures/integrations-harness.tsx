@@ -9,11 +9,10 @@
 // Import this only from a test, and only after installDom().
 
 import { strict as assert } from "node:assert";
-import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
+import { notifyManager } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
-import { act } from "@testing-library/react";
-import { TooltipProvider } from "../components/ui/tooltip-provider";
+import { appProviders } from "./app-providers";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "./integration-descriptors";
 
 /** What the fake server answers for a GET, by path. Captured from a real server
@@ -165,14 +164,6 @@ export function installFakeServer(
 }
 
 /**
- * The providers the operator app wraps everything in (renderer/app/index.tsx),
- * with query retries off so a failure surfaces immediately.
- *
- * TooltipProvider is not optional here: ConnectionBadge's error branch renders a
- * Tooltip, so a render of any integration in an error state throws
- * "`Tooltip` must be used within `TooltipProvider`" without it.
- */
-/**
  * React-query tells React about a settled query on a zero-delay timer, not in
  * the same turn the cache changes. `idle()` below asks the cache, so on a busy
  * machine its poll timer and that notification come due in the same tick, the
@@ -186,16 +177,12 @@ export function installFakeServer(
  */
 notifyManager.setScheduler((callback) => callback());
 
+const { act, client, Providers } = await appProviders();
+
+/** `children` inside the shared providers (app-providers.tsx), for a test here that calls
+ *  Testing Library's own render. The Toaster and the ConfirmHost are not in it. */
 export function withQueryClient(children: ReactNode): ReactElement {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
-  lastClient = client;
-  return (
-    <QueryClientProvider client={client}>
-      <TooltipProvider>{children}</TooltipProvider>
-    </QueryClientProvider>
-  );
+  return <Providers>{children}</Providers>;
 }
 
 /**
@@ -218,15 +205,6 @@ export function withQueryClientAndRouter(children: ReactNode): ReactElement {
   });
   return withQueryClient(<RouterProvider router={router} />);
 }
-
-/**
- * The client the most recent withQueryClient() built.
- *
- * Module state, and safe as such: node:test gives each FILE its own process, and
- * these files render one panel at a time. It exists so `idle()` below can ask
- * react-query whether the page has finished loading instead of guessing.
- */
-let lastClient: QueryClient | null = null;
 
 /**
  * Give the event loop a turn.
@@ -346,7 +324,7 @@ export async function integrationCard(
  * have registered it.
  */
 export async function idle(capMs = 5000): Promise<void> {
-  const queries = () => lastClient?.getQueryCache().getAll() ?? [];
+  const queries = () => client().getQueryCache().getAll();
   const settled = () => {
     const qs = queries();
     return (
@@ -355,7 +333,6 @@ export async function idle(capMs = 5000): Promise<void> {
     );
   };
   const say = () => {
-    if (!lastClient) return "no query client — withQueryClient() was never called";
     const qs = queries();
     if (qs.length === 0) return "the page registered no queries at all";
     return `the page never finished loading: ${qs

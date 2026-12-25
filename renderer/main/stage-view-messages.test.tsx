@@ -12,9 +12,10 @@
 // (jsdom loads no stylesheet); it was compared to the mockup in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
 const teardown = installDom();
@@ -35,29 +36,16 @@ const posted: { url: string; body: unknown }[] = [];
 };
 
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, cleanup, act, fireEvent } = await appProviders();
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
 const { serverClock } = await import("../lib/server-clock.js");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async () => {
-  cleanup();
   serverClock.reset();
   await resetClientCaches();
   posted.length = 0;
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
 });
 
 // ---- fixtures ---------------------------------------------------------------
@@ -122,13 +110,7 @@ async function showScreen(path: string, state: unknown): Promise<HTMLElement> {
   __resetForTests();
   let container!: HTMLElement;
   await act(async () => {
-    container = render(
-      React.createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        React.createElement(TooltipProvider, null, React.createElement(StageView)),
-      ),
-    ).container;
+    container = render(<StageView />).container;
     await settle();
     await settle();
   });

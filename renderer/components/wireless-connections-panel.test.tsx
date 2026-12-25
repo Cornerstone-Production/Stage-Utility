@@ -13,7 +13,7 @@ import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-wireless-panel-", { home: true });
 
-const { eventually, installRenderDom, settle, unmountAndTeardown } = await import("../test-dom.js");
+const { eventually, installRenderDom, settle } = await import("../test-dom.js");
 const teardown = installRenderDom();
 
 const { integrationRoutes } = await import("../../main/services/routes/integration-routes.js");
@@ -33,36 +33,17 @@ const bridge = installRealRoutesFetch(
   callRoute,
 );
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("./ui/index.js");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, screen, fireEvent, act } = await appProviders();
 const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
 
-after(async () => {
-  await unmountAndTeardown(cleanup, teardown);
-});
-const clients: InstanceType<typeof QueryClient>[] = [];
+after(teardown);
 afterEach(() => {
-  cleanup();
-  // A client left holding its cache keeps a timer, and the file never exits. clear() is
-  // not enough on its own: a save answering after the unmount still sets a query, and
-  // that query would schedule its five-minute garbage collection (see gcTime in mount).
-  for (const c of clients.splice(0)) c.clear();
   bridge.holdWritesTo = null;
 });
 
 async function mount(): Promise<void> {
-  // gcTime Infinity: a query built after the test ends (a late save reply) schedules no collection timer to hold the process open.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-  clients.push(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(WirelessConnectionsPanel), React.createElement(Toaster)),
-    ),
-  );
+  render(<WirelessConnectionsPanel />);
   await settle();
 }
 
