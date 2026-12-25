@@ -5,14 +5,14 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../../test-fixtures/no-stream.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
-// The plan's checklist and the stage state never answer: the checks passed in
-// are all the card has to show.
-globalThis.fetch = (() => new Promise<Response>(() => {})) as typeof fetch;
+// The stage state never answers: the checks passed in are all the card has to show.
+fakeNetwork({ "GET /api/state": () => new Promise(() => {}) });
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");
