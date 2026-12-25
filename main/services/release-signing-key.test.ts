@@ -8,10 +8,10 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { testSigningKey } from "./fixtures/test-signing-key.js";
 import { parseSigningKey, readSigningKey, RELEASE_SIGNING_KEY_FILE } from "./release-signing-key.js";
 
@@ -49,15 +49,10 @@ describe("parseSigningKey", () => {
     });
   }
 
-  it("names the file when it reads one that is not usable", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-signing-key-"));
-    try {
-      const file = path.join(dir, "release-signing.pub.pem");
-      fs.writeFileSync(file, "not a key");
-      await assert.rejects(readSigningKey(file), /^Error: release-signing\.pub\.pem is not usable: it is not a PEM public key/);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  it("names the file when it reads one that is not usable", async (t) => {
+    const file = path.join(scratchDir(t), "release-signing.pub.pem");
+    fs.writeFileSync(file, "not a key");
+    await assert.rejects(readSigningKey(file), /^Error: release-signing\.pub\.pem is not usable: it is not a PEM public key/);
   });
 });
 

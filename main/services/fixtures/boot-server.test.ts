@@ -9,28 +9,20 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
 import { bootServer, heldPortIn } from "./boot-server.js";
+import { scratchDir } from "./scratch-dir.js";
 
 const HELD_PORT = path.join(path.dirname(fileURLToPath(import.meta.url)), "held-port.ts");
 
-const dirs: string[] = [];
 const held: net.Server[] = [];
 after(() => {
   for (const s of held) s.close();
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
-
-function dataDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-server-"));
-  dirs.push(dir);
-  return dir;
-}
 
 describe("bootServer", { timeout: 120_000 }, () => {
   it("starts first time when every port this process picks is taken the moment it is let go", async () => {
@@ -52,7 +44,7 @@ describe("bootServer", { timeout: 120_000 }, () => {
     } as typeof close;
     let booted;
     try {
-      booted = await bootServer(dataDir(), 30_000);
+      booted = await bootServer(scratchDir(), 30_000);
     } finally {
       net.Server.prototype.close = close;
     }
@@ -62,7 +54,7 @@ describe("bootServer", { timeout: 120_000 }, () => {
   });
 
   it("starts the server once: a start that fails is the test's answer, not tried again on the same data dir", async () => {
-    const dir = dataDir();
+    const dir = scratchDir();
     // Says EADDRINUSE and exits, as a start that lost its port did, after
     // counting itself into the data dir.
     const preload = path.join(dir, "fails.mjs");
@@ -81,7 +73,7 @@ describe("bootServer", { timeout: 120_000 }, () => {
   it("the child cannot lose its port either: a port let go in it is taken at once, and the start still listens", async () => {
     // Loaded after held-port.ts: any port a server in the child closes is taken
     // by another listener there, as an outbound connection could.
-    const dir = dataDir();
+    const dir = scratchDir();
     const thief = path.join(dir, "thief.mjs");
     writeFileSync(
       thief,

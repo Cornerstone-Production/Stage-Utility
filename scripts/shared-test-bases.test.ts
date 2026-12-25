@@ -14,7 +14,7 @@
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
 // …`), not one handed to a function or read back off an object, it takes a
 // provider given another name for one used by hand, and it does not see what is done in a
-// helper that is not a *.test.ts.
+// helper that is not a *.test.ts, or a temporary folder made under a fixed name.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
 // `exceptions` is for a file the base can never serve, with the reason.
@@ -48,12 +48,17 @@ function bare(e: ts.Expression): ts.Expression {
 
 const GLOBALS = ["global", "globalThis", "self", "window"];
 
+/** The member a property or element access names: `X` of `a.X` and of `a["X"]`. */
+const nameOf = (e: ts.Expression): string | undefined => (ts.isPropertyAccessExpression(e) ? e.name.text : ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined);
+
+/** Does an object literal give a value for `name`? */
+const gives = (given: ts.Expression, name: string): boolean => ts.isObjectLiteralExpression(given) && given.properties.some((p) => p.name !== undefined && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text === name);
+
 /** Does the file replace the global `name`: an assignment to it, `mock.method` or `property`,
  *  `Object.defineProperty` or `Object.assign`, on the global or a name declared as it?
  *  With `anyMember`, does it replace a member of the global, whichever, instead? */
 function replacesGlobal(name: string, file: string, text: string, anyMember = false): boolean {
   const owners = new Set(anyMember ? [name] : GLOBALS);
-  const nameOf = (e: ts.Expression): string | undefined => (ts.isPropertyAccessExpression(e) ? e.name.text : ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined);
   const isOwner = (e: ts.Expression | undefined): boolean => {
     const b = e && bare(e);
     if (b === undefined) return false;
@@ -78,7 +83,7 @@ function replacesGlobal(name: string, file: string, text: string, anyMember = fa
         const given = node.arguments[1];
         if (["defineProperty", "method", "property"].includes(node.expression.name.text)) return isName(given);
         if (node.expression.name.text !== "assign" || given === undefined) return false;
-        return anyMember || (ts.isObjectLiteralExpression(given) && given.properties.some((p) => p.name !== undefined && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text === name));
+        return anyMember || gives(given, name);
       },
       text,
     ).length > 0
@@ -142,6 +147,46 @@ function wrapsByHand(file: string, text: string): boolean {
           return !typeOnly && parent.propertyName === node && (node.text === "QueryClient" || PROVIDERS.has(node.text));
         }
         return PROVIDERS.has(node.text) && !ts.isTypeQueryNode(parent);
+      },
+      text,
+    ).length > 0
+  );
+}
+
+const MKDTEMP = /^mkdtemp(Disposable)?(Sync)?$/;
+const DATA_DIR = "STAGE_UTILITY_DATA";
+
+/** Does the file make a temporary folder: use mkdtemp or mkdtempSync, off any module,
+ *  under any name, or handed to something else? Importing one under its own name is not
+ *  using it, and nor is a stand-in's own member of that name. */
+function makesFolder(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (ts.isElementAccessExpression(node)) return MKDTEMP.test(nameOf(node) ?? "");
+        if (!ts.isIdentifier(node) || !MKDTEMP.test(node.text)) return false;
+        const { parent } = node;
+        if (ts.isImportSpecifier(parent) || ts.isBindingElement(parent)) return parent.propertyName === node;
+        return !((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent)) && parent.name === node);
+      },
+      text,
+    ).length > 0
+  );
+}
+
+/** Does the file set STAGE_UTILITY_DATA for its own process? In an environment handed to a
+ *  child it is the child's, and taking it out is not setting it. */
+function setsDataDir(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (ts.isBinaryExpression(node)) return node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && nameOf(bare(node.left)) === DATA_DIR;
+        if (!ts.isCallExpression(node)) return false;
+        const [target, given] = node.arguments;
+        if (target === undefined || given === undefined || nameOf(bare(target)) !== "env") return false;
+        return gives(given, DATA_DIR) || (ts.isStringLiteralLike(given) && given.text === DATA_DIR);
       },
       text,
     ).length > 0
@@ -1111,6 +1156,95 @@ const BASES: Base[] = [
       "main/services/fixtures/console-record.test.ts": "the base's own test: it puts a console of its own under the recorder",
     },
   },
+  {
+    name: "a temporary folder",
+    use: "scratchDir in main/services/fixtures/scratch-dir.ts, or tempDataDir beside it for STAGE_UTILITY_DATA",
+    word: /mkdtemp|STAGE_UTILITY_DATA/,
+    byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
+    byHand: [
+      "main/services/app-paths-legacy.test.ts",
+      "main/services/archive/archive-unreadable.test.ts",
+      "main/services/backup-scheduler.test.ts",
+      "main/services/boot-stored-shapes.test.ts",
+      "main/services/data-store.test.ts",
+      "main/services/fixtures/console-record.test.ts",
+      "main/services/fixtures/fake-network.test.ts",
+      "main/services/integration-start-failure.test.ts",
+      "main/services/kept-entry-leak.test.ts",
+      "main/services/log-persist.test.ts",
+      "main/services/output-helper-download.test.ts",
+      "main/services/patch-xlsx.test.ts",
+      "main/services/restore-after-key-fix.test.ts",
+      "main/services/routes/kiosk-helper-download-route.test.ts",
+      "main/services/secrets-wrong-key.test.ts",
+      "main/services/shutdown.test.ts",
+      "main/services/update/homebrew-strategy.test.ts",
+      "main/services/update/pinned-line-ends.test.ts",
+      "main/services/update/relaunch.test.ts",
+      "main/services/update/result-contract.test.ts",
+      "main/services/update/spawn-cwd.test.ts",
+      "main/services/update/tarball-strategy.test.ts",
+      "main/services/updater-stall.test.ts",
+      "main/services/updater-step-down.test.ts",
+      "main/services/updater-waits-for-release.test.ts",
+      "main/services/video/acquire.test.ts",
+      "main/services/video/ffmpeg-system.test.ts",
+      "scripts/affected-tests.test.ts",
+      "scripts/beta-release-wait-workflow.test.ts",
+      "scripts/build-inputs-cli.test.ts",
+      "scripts/build-inputs.test.ts",
+      "scripts/bundle-server.test.ts",
+      "scripts/check-beta-only.test.ts",
+      "scripts/check-commit-subjects.test.ts",
+      "scripts/check-display-bundle.test.ts",
+      "scripts/check-public-hygiene.test.ts",
+      "scripts/ci-scope.test.ts",
+      "scripts/codeql-workflow.test.ts",
+      "scripts/commit-types.test.ts",
+      "scripts/docs-screenshots/preload.test.ts",
+      "scripts/docs-screenshots/run-guards.test.ts",
+      "scripts/helper-macos-workflow.test.ts",
+      "scripts/install-sh-service.test.ts",
+      "scripts/installer-ffmpeg.test.ts",
+      "scripts/installer-untried.test.ts",
+      "scripts/is-main.test.ts",
+      "scripts/kiosk-agent-binding.test.ts",
+      "scripts/kiosk-image-workflow.test.ts",
+      "scripts/kiosk-install-linux.test.ts",
+      "scripts/kiosk-install-macos.test.ts",
+      "scripts/kiosk-macos-launcher.test.ts",
+      "scripts/kiosk-probe-cadence.test.ts",
+      "scripts/kiosk-windows-update.test.ts",
+      "scripts/lint-powershell.test.ts",
+      "scripts/lint-shell.test.ts",
+      "scripts/listen-measure.test.ts",
+      "scripts/release-assets.test.ts",
+      "scripts/release-latest.test.ts",
+      "scripts/release-notes.test.ts",
+      "scripts/release-signing-workflow.test.ts",
+      "scripts/release-tag-commit-workflow.test.ts",
+      "scripts/release-workflow-helper.test.ts",
+      "scripts/runner-check-workflow.test.ts",
+      "scripts/servicecue-bundle-deploy.test.ts",
+      "scripts/servicecue-bundle-soft.test.ts",
+      "scripts/servicecue-bundle-wrangler.test.ts",
+      "scripts/servicecue-bundle.test.ts",
+      "scripts/servicecue-deploy-script.test.ts",
+      "scripts/servicecue-public-build.test.ts",
+      "scripts/stage-native-modules.test.ts",
+      "scripts/stage-upgrade.test.ts",
+      "scripts/survival/lib.test.ts",
+      "scripts/test-reads-dial.test.ts",
+      "scripts/test-windows-acl.test.ts",
+      "scripts/uninstall.test.ts",
+      "scripts/update-homebrew-formula.test.ts",
+      "scripts/update-scripts.test.ts",
+      "scripts/verified-tree.test.ts",
+      "scripts/verify-node-checksums.test.ts",
+      "scripts/verify-release.test.ts",
+    ],
+    exceptions: {},
+  },
 ];
 
 function testFiles(dir: string): string[] {
@@ -1229,6 +1363,41 @@ describe("replacing fetch by hand", () => {
     'fakeNetwork({ "GET /api/state": {} });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("making a temporary folder by hand", () => {
+  const makes = (text: string) => makesFolder("x.test.ts", text) || setsDataDir("x.test.ts", text);
+
+  for (const text of [
+    'const dir = mkdtempSync(join(tmpdir(), "su-"));',
+    'const dir = await fs.promises.mkdtemp("su-");',
+    'const dir = fs["mkdtempSync"]("su-");',
+    'import { mkdtempSync as folder } from "node:fs";',
+    'const { mkdtemp: folder } = await import("node:fs/promises");',
+    "const folder = promisify(fs.mkdtemp);",
+    'using dir = fs.mkdtempDisposableSync("su-");',
+    "process.env.STAGE_UTILITY_DATA = dir;",
+    'process.env["STAGE_UTILITY_DATA"] ??= dir;',
+    "const env = process.env; env.STAGE_UTILITY_DATA = dir;",
+    "Object.assign(process.env, { STAGE_UTILITY_DATA: dir });",
+    't.mock.property(process.env, "STAGE_UTILITY_DATA", dir);',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(makes(text)));
+  }
+
+  for (const text of [
+    '// mkdtempSync("su-"); process.env.STAGE_UTILITY_DATA = dir;',
+    `const child = 'fs.mkdtempSync("su-"); process.env.STAGE_UTILITY_DATA = dir;';`,
+    'import { mkdtempSync } from "node:fs";',
+    "const stub = { mkdtemp: async () => dir };",
+    "spawn(node, [script], { env: { ...process.env, STAGE_UTILITY_DATA: dir } });",
+    "const file = join(process.env.STAGE_UTILITY_DATA!, 'views.json');",
+    "delete process.env.STAGE_UTILITY_DATA;",
+    "if (process.env.STAGE_UTILITY_DATA === dir) {}",
+    "const dir = scratchDir(t); tempDataDir('x-');",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!makes(text)));
   }
 });
 

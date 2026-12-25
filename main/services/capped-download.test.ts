@@ -8,18 +8,15 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { beforeEach, describe, it, type TestContext } from "node:test";
 
 import { HttpStatusError, commitPart, downloadWatchdog, httpGetText, readCapped, sha256OfFile, streamToPart } from "./capped-download.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 let dir: string;
-beforeEach(async () => {
-  dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-capped-"));
-});
-afterEach(async () => {
-  await fs.rm(dir, { recursive: true, force: true });
+beforeEach((t) => {
+  dir = scratchDir(t);
 });
 
 /** A body of the given chunks that reports when it is cancelled. */
