@@ -8,41 +8,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { splItem, splRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import type { ServiceSplHistory } from "../types/history.js";
+import type { SplMetricStat } from "../types/history.js";
 
 tempDataDir("stage-spl-summary-", { home: true });
 
 const { splHistoryStore } = await import("./spl-history-store.js");
 
-/** One recording of two items. Each item's metrics are given verbatim. */
-function record(serviceKey: string, items: Record<string, unknown>[]): ServiceSplHistory {
-  return {
-    serviceKey,
-    serviceTypeId: "weekend",
-    serviceTypeName: "Weekend",
-    planId: "p",
-    planTitle: "Sunday",
-    seriesTitle: null,
-    serviceDate: "2026-09-06",
-    serviceTimeId: serviceKey,
-    serviceTimeStartsAt: "2026-09-06T14:00:00.000Z",
-    meterId: "m",
-    metricKey: null,
-    startedAt: "2026-09-06T14:00:00.000Z",
-    endedAt: "2026-09-06T15:20:00.000Z",
-    items: items.map((metrics, i) => ({
-      itemId: `i${i}`,
-      title: `Item ${i}`,
-      sequence: i,
-      metrics,
-      maxSpl: null,
-      sampleCount: 100,
-      startedAt: "2026-09-06T14:00:00.000Z",
-      endedAt: "2026-09-06T14:20:00.000Z",
-    })),
-  } as unknown as ServiceSplHistory;
-}
+/** One recording, an item per entry. Each item's metrics are given verbatim. */
+const record = (serviceKey: string, items: Record<string, SplMetricStat>[]) =>
+  splRecord({ serviceKey, metricKey: null, items: items.map((metrics, i) => splItem({ itemId: `i${i}`, sequence: i, metrics, maxSpl: null, leqSpl: null })) });
 
 const summaryFor = async (key: string) =>
   (await splHistoryStore.summary()).find((s) => s.serviceKey === key)!;
@@ -97,14 +73,14 @@ describe("a legacy record", () => {
     // keys from `metrics` alone gave these `metrics: {}` — so a day-list row
     // showed the level (it reads the full record, which has this fallback)
     // while Trends to Sound left the same service out entirely.
-    const legacy = {
-      ...record("legacy", []),
+    const legacy = splRecord({
+      serviceKey: "legacy",
       metricKey: "SPL A Fast",
       items: [
-        { itemId: "a", title: "Welcome", sequence: 0, metrics: {}, maxSpl: 97.2, leqSpl: 90.5, sampleCount: 400, startedAt: "2026-09-06T14:00:00.000Z", endedAt: "2026-09-06T14:20:00.000Z" },
-        { itemId: "b", title: "Worship", sequence: 1, metrics: {}, maxSpl: 103.6, leqSpl: 95.1, sampleCount: 900, startedAt: "2026-09-06T14:20:00.000Z", endedAt: "2026-09-06T14:50:00.000Z" },
+        splItem({ itemId: "a", metrics: {}, maxSpl: 97.2, leqSpl: 90.5, sampleCount: 400 }),
+        splItem({ itemId: "b", sequence: 1, metrics: {}, maxSpl: 103.6, leqSpl: 95.1, sampleCount: 900 }),
       ],
-    } as unknown as ServiceSplHistory;
+    });
     await splHistoryStore.upsert(legacy);
     const metrics = (await summaryFor("legacy")).metrics;
     const m = metrics["SPL A Fast"];
@@ -117,13 +93,11 @@ describe("a legacy record", () => {
   it("does not hand another metric's numbers to a key the record does not own", async () => {
     // The fallback is for the record's OWN legacy metric name only. An item with
     // a real per-metric stat must keep it.
-    const mixed = {
-      ...record("mixed", []),
+    const mixed = splRecord({
+      serviceKey: "mixed",
       metricKey: "SPL A Fast",
-      items: [
-        { itemId: "a", title: "A", sequence: 0, metrics: { "LAeq 10": { max: 88, avg: 80, leq: 81, count: 100 } }, maxSpl: 999, leqSpl: 999, sampleCount: 100, startedAt: "2026-09-06T14:00:00.000Z", endedAt: "2026-09-06T14:10:00.000Z" },
-      ],
-    } as unknown as ServiceSplHistory;
+      items: [splItem({ metrics: { "LAeq 10": { max: 88, avg: 80, leq: 81, count: 100 } }, maxSpl: 999, leqSpl: 999, sampleCount: 100 })],
+    });
     await splHistoryStore.upsert(mixed);
     const metrics = (await summaryFor("mixed")).metrics;
     assert.equal(metrics["LAeq 10"].max, 88, "the real per-metric stat must win for its own key");

@@ -833,6 +833,7 @@ for one here and in the table above before writing setup.
 |---|---|
 | The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
 | Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
+| A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
@@ -860,6 +861,10 @@ function reading what the test set. Pass the test's own `t` when each test has i
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
 
+The history builders each give a whole, valid record of the same service. A test passes
+the fields it is about, and always sets a field it asserts on, even where the builder's
+value happens to match.
+
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it
 fails. An object shows all its fields and an Error its fields, its cause and any errors it
@@ -867,7 +872,7 @@ holds, so a check that no secret was logged sees one there. A second recorder wh
 first is in throws.
 
 - **For one test**, hand it the test's own `t` (a `beforeEach` hook's works too). When that
-  test fails, what it wrote is printed with its name as the file ends.
+  test fails, what it wrote is printed with its name.
 - **For a whole file**, or for tests that run side by side, call it with none at the top,
   above `installDom`, whose teardown would take it out. When anything in the file fails,
   the whole record is printed in order, marked where each test started.

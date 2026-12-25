@@ -6,6 +6,7 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
+import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("probe-1364-");
@@ -14,11 +15,8 @@ const { splHistoryStore } = await import("../spl-history-store.js");
 const { sampleArchive } = await import("./sample-archive.js");
 const { parseRows } = await import("../csv.js");
 
-function record(serviceKey: string, serviceDate: string, planTitle = "Plan") {
-  return { serviceKey, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
-    serviceDate, serviceTimeId: "t9", serviceTimeStartsAt: null, meterId: null, metricKey: null,
-    startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:15:00.000Z`, items: [] } as never;
-}
+const record = (serviceKey: string, serviceDate: string, planTitle = "Plan") =>
+  splRecord({ serviceKey, serviceDate, planTitle, startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:15:00.000Z`, items: [] });
 async function writeRaw(dir: string, body: string) {
   const full = path.join(dataDir, "archive", dir);
   await fs.mkdir(full, { recursive: true });

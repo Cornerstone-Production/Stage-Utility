@@ -3,10 +3,12 @@
 //
 // More than three hundred test files stood in for the network themselves, nearly
 // all differently, and most answered a URL they never thought of with a quiet 200, so a
-// wrong or missing route could not turn them red. About four hundred took the console
-// over, at the levels each had thought of, and a line at any other was seen by nobody. BASES below is one entry per base:
-// what doing its job by hand looks like, the module to use instead, and the files that
-// still do. A file not on the list fails, and so does a line no longer needed.
+// wrong or missing route could not turn them red. Eighty-two wrote out a History record's
+// identity, many of them cast past the type that would have named a missing field. About
+// four hundred took the console over at the levels each had thought of, and a line at any
+// other was seen by nobody. BASES below is one entry per base: what doing its job by hand
+// looks like, the module to use instead, and the files that still do. A file not on the
+// list fails, and so does a line no longer needed.
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
@@ -90,12 +92,102 @@ function recordsConsole(file: string, text: string): boolean {
   return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text) || CAPTURES.some((name) => callsHelper(name, file, text));
 }
 
+const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "serviceDate"];
+const RECORD_BUILDERS = ["attendanceRecord", "splRecord", "timelineRecord"];
+
+/** Does the file write out a history record: an object literal naming every field that
+ *  says which service it is? One handed to a builder as its overrides is not one. It does
+ *  not see one put together from two literals, one with a field left out, or a baptism
+ *  session, which has no such set of fields to know it by. */
+function writesRecord(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (!ts.isObjectLiteralExpression(node)) return false;
+        const call = node.parent;
+        if (ts.isCallExpression(call) && ts.isIdentifier(call.expression) && RECORD_BUILDERS.includes(call.expression.text)) return false;
+        const names = node.properties.map((p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : ""));
+        return IDENTITY.every((field) => names.includes(field));
+      },
+      text,
+    ).length > 0
+  );
+}
+
 /** Does the file call the helper `name`? */
 function callsHelper(name: string, file: string, text: string): boolean {
   return text.includes(name) && scanSource(file, (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name, text).length > 0;
 }
 
 const BASES: Base[] = [
+  {
+    name: "a history record",
+    use: "the builders in main/services/fixtures/history-records.ts",
+    word: "planTitle",
+    byHandIn: writesRecord,
+    byHand: [
+      "main/services/archive/archive-hold-deadline.test.ts",
+      "main/services/archive/archive-import-corrections.test.ts",
+      "main/services/archive/archive-import-open.test.ts",
+      "main/services/archive/archive-item-time-dropped.test.ts",
+      "main/services/archive/archive-refusals.test.ts",
+      "main/services/archive/rebuild-timeline.test.ts",
+      "main/services/archive/rebuild.test.ts",
+      "main/services/history-edit-failed-save.test.ts",
+      "main/services/history-edit.test.ts",
+      "main/services/history-export.test.ts",
+      "main/services/history-item-times.test.ts",
+      "main/services/history-rebuild-corrections.test.ts",
+      "main/services/history-unreadable.test.ts",
+      "main/services/merge-corrections-property.test.ts",
+      "main/services/reconcile-records.test.ts",
+      "main/services/reconcile-repair.test.ts",
+      "main/services/recorders-early-item.test.ts",
+      "main/services/routes/archive-import-refuses-edits.test.ts",
+      "main/services/routes/baptism-lane-route.test.ts",
+      "main/services/routes/history-item-times-route.test.ts",
+      "main/services/routes/history-rebuild-route.test.ts",
+      "renderer/app/shared-history-readonly.test.ts",
+      "renderer/main/card-toggle-parity.test.tsx",
+      "renderer/main/projected-end-widget.test.tsx",
+      "renderer/main/service-pacing.test.ts",
+      "renderer/main/use-service-timeline.test.ts",
+      "renderer/settings/sections/attendance-large-record.test.tsx",
+      "renderer/settings/sections/baptisms/session-chart.test.tsx",
+      "renderer/settings/sections/history-arriving.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
+      "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
+      "renderer/settings/sections/history-delete-navigation.test.tsx",
+      "renderer/settings/sections/history-detail-reads.test.tsx",
+      "renderer/settings/sections/history-edit-guards.test.tsx",
+      "renderer/settings/sections/history-edit-times-zone.test.tsx",
+      "renderer/settings/sections/history-item-time-edits.test.tsx",
+      "renderer/settings/sections/history-list-live-pushes.test.tsx",
+      "renderer/settings/sections/history-list-push-races.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-merge-not-applied.test.tsx",
+      "renderer/settings/sections/history-merge-stopped-notice.test.tsx",
+      "renderer/settings/sections/history-rebuild-cap-e2e.test.tsx",
+      "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
+      "renderer/settings/sections/history-refusal-reasons.test.tsx",
+      "renderer/settings/sections/history-refusals-shown.test.tsx",
+      "renderer/settings/sections/history-row-spl-reads.test.tsx",
+      "renderer/settings/sections/history-sections-chart.test.tsx",
+      "renderer/settings/sections/history-service-header.test.tsx",
+      "renderer/settings/sections/history-service-page.test.tsx",
+      "renderer/settings/sections/history-service-url.test.tsx",
+      "renderer/settings/sections/history-shown.test.tsx",
+      "renderer/settings/sections/history-sound-plot-page.test.tsx",
+      "renderer/settings/sections/history-trends-metric.test.tsx",
+      "renderer/settings/sections/sound-plot-card.test.tsx",
+      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
+      "renderer/settings/sections/spl-lane-planned.test.tsx",
+      "renderer/settings/sections/spl-metric-toggle.test.tsx",
+      "renderer/settings/sections/spl-series-live.test.tsx",
+    ],
+    exceptions: {},
+  },
   {
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
@@ -152,14 +244,12 @@ const BASES: Base[] = [
       "main/services/youtube-free-fields.test.ts",
       "main/services/youtube-oauth-request.test.ts",
       "renderer/app/advanced-tab-routes.test.tsx",
-      "renderer/app/automation-tab-routes.test.tsx",
       "renderer/app/bar-editor.test.tsx",
       "renderer/app/console-null-object.test.tsx",
       "renderer/app/console-route.test.tsx",
       "renderer/app/console-sidebar-list.test.tsx",
       "renderer/app/home/attention/attention-card.test.tsx",
       "renderer/app/home/attention/use-note-categories.test.tsx",
-      "renderer/app/home/card-actions-wiring.test.tsx",
       "renderer/app/home/card-actions.test.tsx",
       "renderer/app/home/cards-unknown-state.test.tsx",
       "renderer/app/home/expanded/expandable-tile.test.tsx",
@@ -173,9 +263,7 @@ const BASES: Base[] = [
       "renderer/app/messages-route.test.tsx",
       "renderer/app/mic-slots/leave-guard.test.tsx",
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
-      "renderer/app/rail-host-names-count.test.tsx",
       "renderer/app/rail-screens-count.test.tsx",
-      "renderer/app/screens/kept-screens.test.tsx",
       "renderer/app/screens/screen-device-output.test.tsx",
       "renderer/app/screens/screens-found-banner.test.tsx",
       "renderer/app/screens/screens-groups-path.test.tsx",
@@ -187,7 +275,6 @@ const BASES: Base[] = [
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/app/shell-update-notices.test.tsx",
       "renderer/app/sidebar-rail.test.tsx",
-      "renderer/app/stage-state-reply-after-push.test.tsx",
       "renderer/app/update-notice-dismiss.test.tsx",
       "renderer/app/video-feeds/feed-transfer-panels.test.tsx",
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
@@ -201,7 +288,6 @@ const BASES: Base[] = [
       "renderer/components/integration-target-panels-drift.test.tsx",
       "renderer/components/integration-target-panels.test.tsx",
       "renderer/components/integrations-panel-refresh.test.tsx",
-      "renderer/components/integrations-panel-saves.test.tsx",
       "renderer/components/leave-guard.test.tsx",
       "renderer/components/osc-targets-panel.test.tsx",
       "renderer/components/sensource-zone-toggle.test.tsx",
@@ -213,7 +299,6 @@ const BASES: Base[] = [
       "renderer/components/ui/use-saved-colors.test.tsx",
       "renderer/components/wireless-connections-panel.test.tsx",
       "renderer/components/youtube-connect-row.test.tsx",
-      "renderer/editor/embedded-view-rows.test.tsx",
       "renderer/editor/inspector-folded-rows.test.tsx",
       "renderer/editor/inspector-gates-its-hooks.test.tsx",
       "renderer/editor/inspector-live-label.test.tsx",
@@ -255,10 +340,6 @@ const BASES: Base[] = [
       "renderer/lib/use-failed-reads.test.tsx",
       "renderer/lib/use-history-lists.test.tsx",
       "renderer/main/attendance-spl-hooks.test.tsx",
-      "renderer/main/baptism-operator-armed.test.tsx",
-      "renderer/main/baptism-operator-sessions-load.test.tsx",
-      "renderer/main/baptism-operator-sessions-order.test.tsx",
-      "renderer/main/baptism-triggers-panel.test.tsx",
       "renderer/main/calendar-clock.test.tsx",
       "renderer/main/calendar-view.test.tsx",
       "renderer/main/card-toggle-parity.test.tsx",
@@ -336,44 +417,21 @@ const BASES: Base[] = [
       "renderer/settings/sections/advanced-section-writes.test.tsx",
       "renderer/settings/sections/advanced-timezone.test.tsx",
       "renderer/settings/sections/advanced-update-restart.test.tsx",
-      "renderer/settings/sections/automation-commands-tab.test.tsx",
-      "renderer/settings/sections/automation-multi-enum-field.test.tsx",
-      "renderer/settings/sections/automation-needs-setup-badge.test.tsx",
-      "renderer/settings/sections/automation-option-sources-stale.test.tsx",
-      "renderer/settings/sections/automation-osc-target-field.test.tsx",
-      "renderer/settings/sections/automation-owned-and-used.test.tsx",
-      "renderer/settings/sections/automation-pair-row.test.tsx",
-      "renderer/settings/sections/automation-propresenter-macro-field.test.tsx",
       "renderer/settings/sections/automation-rows-characterisation.test.tsx",
       "renderer/settings/sections/automation-run-button.test.tsx",
-      "renderer/settings/sections/automation-search.test.tsx",
-      "renderer/settings/sections/automation-service-guard.test.tsx",
-      "renderer/settings/sections/automation-settings-failure.test.tsx",
       "renderer/settings/sections/baptisms/header-copy-report.test.tsx",
-      "renderer/settings/sections/baptisms/header-live-e2e.test.tsx",
       "renderer/settings/sections/baptisms/header.test.tsx",
-      "renderer/settings/sections/baptisms/history-session-chart-hover.test.tsx",
       "renderer/settings/sections/baptisms/history-session-chart.test.tsx",
-      "renderer/settings/sections/baptisms/session-chart-refetch.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
       "renderer/settings/sections/baptisms/timer-card.test.tsx",
       "renderer/settings/sections/baptisms/toggle-failure-toast.test.tsx",
       "renderer/settings/sections/baptisms/use-service-live.test.ts",
-      "renderer/settings/sections/branding-colour-page-leave.test.tsx",
       "renderer/settings/sections/branding-section.test.tsx",
       "renderer/settings/sections/calendar-sources.test.tsx",
       "renderer/settings/sections/checklist-sources.test.tsx",
-      "renderer/settings/sections/companion-cue-access.test.tsx",
-      "renderer/settings/sections/companion-import.test.tsx",
-      "renderer/settings/sections/companion-press-fields.test.tsx",
-      "renderer/settings/sections/companion-token-guards.test.tsx",
       "renderer/settings/sections/config-snapshot-download.test.tsx",
       "renderer/settings/sections/config-snapshot-restore-id.test.tsx",
       "renderer/settings/sections/copy-failure.test.tsx",
-      "renderer/settings/sections/cue-access-download.test.tsx",
-      "renderer/settings/sections/cue-app-state.test.tsx",
-      "renderer/settings/sections/cue-former-names.test.tsx",
-      "renderer/settings/sections/cue-pair-state.test.tsx",
       "renderer/settings/sections/data-archive-panel.test.tsx",
       "renderer/settings/sections/data-archive-request.test.ts",
       "renderer/settings/sections/export-plan-dialog.test.tsx",
@@ -405,7 +463,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/host-names-card.test.tsx",
       "renderer/settings/sections/icon-key.test.tsx",
       "renderer/settings/sections/import-layout.test.tsx",
-      "renderer/settings/sections/lazy-preview-kept.test.tsx",
       "renderer/settings/sections/lazy-preview-stable.test.tsx",
       "renderer/settings/sections/messages-section.test.tsx",
       "renderer/settings/sections/new-cue-dialog.test.tsx",
@@ -416,11 +473,8 @@ const BASES: Base[] = [
       "renderer/settings/sections/patch-editor.test.tsx",
       "renderer/settings/sections/patch-section.test.tsx",
       "renderer/settings/sections/patch-weekly.test.tsx",
-      "renderer/settings/sections/plan-section-export.test.tsx",
       "renderer/settings/sections/plan-switcher.test.tsx",
       "renderer/settings/sections/rule-editor-dialog.test.tsx",
-      "renderer/settings/sections/rule-editor-forced-off.test.tsx",
-      "renderer/settings/sections/rule-rename-repoints.test.tsx",
       "renderer/settings/sections/screen-settings-panel.test.tsx",
       "renderer/settings/sections/server-id-field.test.tsx",
       "renderer/settings/sections/servicecue-deploy-section.test.tsx",
@@ -431,18 +485,12 @@ const BASES: Base[] = [
       "renderer/settings/sections/servicecue-section-preview.test.tsx",
       "renderer/settings/sections/servicecue-section-reads.test.tsx",
       "renderer/settings/sections/slots-preview-target.test.tsx",
-      "renderer/settings/sections/sound-plot-card.test.tsx",
-      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
-      "renderer/settings/sections/spl-lane-planned.test.tsx",
-      "renderer/settings/sections/spl-metric-toggle.test.tsx",
       "renderer/settings/sections/spl-series-live.test.tsx",
       "renderer/settings/sections/stageplots-backgrounds-card.test.tsx",
       "renderer/settings/sections/stageplots-edit.test.tsx",
       "renderer/settings/sections/stageplots-publish-card.test.tsx",
       "renderer/settings/sections/update-lock-affordance.test.tsx",
       "renderer/settings/sections/update-lock-read.test.tsx",
-      "renderer/settings/sections/video-relay-ffmpeg.test.tsx",
-      "renderer/settings/sections/video-relay-ports.test.tsx",
       "renderer/settings/sections/view-detail-columns.test.tsx",
       "renderer/settings/sections/view-detail-writes.test.tsx",
       "renderer/settings/sections/whats-new.test.tsx",
@@ -966,5 +1014,30 @@ describe("replacing fetch by hand", () => {
     'fakeNetwork({ "GET /api/state": {} });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("writing out a history record by hand", () => {
+  const whole = "serviceKey: k, serviceTypeId: null, planId: 'p', planTitle, serviceDate: d";
+
+  for (const text of [
+    `const r = { ${whole} };`,
+    `const identity = (k: string) => ({ ${whole}, seriesTitle: null });`,
+    `const r = { "serviceKey": k, "serviceTypeId": s, "planId": p, "planTitle": t, "serviceDate": d };`,
+    `store.upsert({ ${whole}, items: [] } as never);`,
+    `const r = splRecord({ ...{ ${whole} } });`,
+  ]) {
+    it(`is: ${text}`, () => assert.ok(writesRecord("x.test.ts", text)));
+  }
+
+  for (const text of [
+    `// const r = { ${whole} };`,
+    `const doc = "const r = { ${whole} };";`,
+    `timelineRecord({ ${whole}, items: [] });`,
+    "const r = { serviceKey: k, serviceTypeId: s, planId: p, serviceDate: d };",
+    `const { serviceKey, serviceTypeId, planId, planTitle, serviceDate } = r;`,
+    `interface R { serviceKey: string; serviceTypeId: string; planId: string; planTitle: string; serviceDate: string }`,
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!writesRecord("x.test.ts", text)));
   }
 });

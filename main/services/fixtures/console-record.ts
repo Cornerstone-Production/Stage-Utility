@@ -12,7 +12,7 @@
 // `deepEqual(said.text(), [])`, whose message shows the line there was.
 //
 // A LINE NOBODY ASKED ABOUT IS NOT LOST. While all is well the console is quiet. When a
-// test fails, what it wrote is printed to stderr as the file ends. Under a recorder for
+// test fails, what it wrote is printed to stderr as it ends. Under a recorder for
 // the whole file nothing guesses whose line is whose: the whole record is printed, in
 // order, with a mark where each test started.
 //
