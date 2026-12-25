@@ -21,21 +21,17 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, within, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, within, act } = await appProviders();
 const { PatchSection } = await import("./patch-section.js");
-const { ConfirmHost, Toaster, TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const RACK: PatchDevice = { id: "rack", name: "Main Rack", kind: "rack", inputs: 8, outputs: 4 };
 const SNAKE_A: PatchDevice = { id: "snA", name: "Snake A", kind: "snake", inputs: 8, outputs: 0, color: "#0091ff", inLabels: Array.from({ length: 8 }, (_, i) => `A-${i + 1}`) };
@@ -94,7 +90,7 @@ function stubServer(start: PatchFile = fixture()) {
 }
 
 async function mount(): Promise<void> {
-  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(PatchSection), React.createElement(ConfirmHost), React.createElement(Toaster)));
+  await mountInAct(render, <PatchSection />);
   await eventually(() => assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true, "the patch loaded"));
   await settle();
 }

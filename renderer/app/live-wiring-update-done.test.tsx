@@ -10,29 +10,22 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, mock, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, act } = await appProviders();
 const { useStageLiveWiring, __resetStaleOfferForTests } = await import("./live-wiring.js");
 const { markUpdatePending, pendingUpdate, takeJustUpdated, __resetForTests } = await import("./update-lifecycle.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
-const { __resetToastsForTests, Toaster } = await import("../components/ui/toast.js");
-const { screen } = await import("@testing-library/react");
+const { __resetToastsForTests } = await import("../components/ui/toast.js");
 
-const clients: InstanceType<typeof QueryClient>[] = [];
-after(() => {
-  for (const qc of clients) qc.clear();
-  unmountAndTeardown(cleanup, teardown);
-});
+after(teardown);
 beforeEach(() => {
-  cleanup();
   __resetForTests();
   __resetReplayCacheForTests();
   __resetToastsForTests();
@@ -41,14 +34,9 @@ beforeEach(() => {
   delete (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__;
 });
 
-function mount() {
-  const qc = new QueryClient();
-  clients.push(qc);
-  function Wired() {
-    useStageLiveWiring();
-    return null;
-  }
-  render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired), React.createElement(Toaster)));
+function Wired() {
+  useStageLiveWiring();
+  return null;
 }
 
 const status = (lastResult: { ok: boolean } | null) => ({
@@ -61,7 +49,7 @@ const status = (lastResult: { ok: boolean } | null) => ({
 async function pressedUpdateThenStatus(lastResult: { ok: boolean } | null) {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    mount();
+    render(<Wired />);
     await settle();
     markUpdatePending();
     await act(async () => FakeEventSource.last?.push("update:status", status(lastResult)));
@@ -91,7 +79,7 @@ const STALE = "This page is from an earlier version of the server. Reload to use
 
 test("a server now on another version than this page offers a Reload, and does not reload by itself", async () => {
   (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__ = "aaa1111";
-  mount();
+  render(<Wired />);
   await settle();
   await hello("bbb2222");
   await settle();
@@ -102,7 +90,7 @@ test("a server now on another version than this page offers a Reload, and does n
 
 test("a server on this page's own version says nothing", async () => {
   (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__ = "aaa1111";
-  mount();
+  render(<Wired />);
   await settle();
   await hello("aaa1111");
   await settle();

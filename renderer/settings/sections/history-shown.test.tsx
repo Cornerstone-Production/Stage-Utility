@@ -24,6 +24,9 @@ import { after, afterEach, describe, test } from "node:test";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+
 const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -74,20 +77,22 @@ function holdListReads(): void {
   server.held = new Promise<void>((r) => (server.release = r));
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-  const list: ListRead | null =
-    url === "/api/service-timeline" ? "timeline" : url === "/api/attendance/history?summary=1" ? "attendance" : null;
-  if (list) {
-    if (server.held) await server.held;
-    if (server.failing.has(list)) throw new TypeError("fetch failed");
-    return ok(list === "timeline" ? server.services.map(timeline) : server.services.map(attendance));
-  }
-  if (url === "/api/spl/summary") return ok([]);
-  if (url === "/api/baptism/sessions") return ok([]);
-  return ok(null);
-};
+async function readList(list: ListRead) {
+  if (server.held) await server.held;
+  if (server.failing.has(list)) throw new TypeError("fetch failed");
+  return list === "timeline" ? server.services.map(timeline) : server.services.map(attendance);
+}
+
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline": () => readList("timeline"),
+  "GET /api/attendance/history?summary": () => readList("attendance"),
+  "GET /api/spl/history/:key": null,
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");
@@ -103,6 +108,11 @@ afterEach(() => {
   server.failing.clear();
   cleanup();
   __resetReplayCacheForTests();
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 /** The app around History: the provider stays mounted while the page comes and goes. */

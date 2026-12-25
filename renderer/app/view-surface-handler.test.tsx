@@ -21,22 +21,20 @@
 // Every id and name is invented.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, isPlumbing, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, isPlumbing, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { renderHook, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { ConfirmHost } = await import("../components/ui/index.js");
+const { client, renderHook, screen, fireEvent, act } = await appProviders();
 const { useStageSettings } = await import("./use-stage-settings.js");
 const { shareStageState } = await import("../main/use-stage-state.js");
 
 type StageState = import("@main/types/stage").StageState;
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const layout = { version: 1, canvas: { width: 1920, height: 1080 }, objects: [] };
 
@@ -100,19 +98,11 @@ function stubFetch(state: StageState, writes: Reply[] = []) {
   };
 }
 
-/** Every client made, to clear after each test: a query's garbage-collection
- *  timer otherwise holds the file open for five minutes after the last test. */
-const clients: InstanceType<typeof QueryClient>[] = [];
-
 function mountHook(state: StageState) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: 0 } } });
-  clients.push(client);
   // The client the app keeps its stage state in, as router.tsx makes its own.
-  shareStageState(client);
-  client.setQueryData(["stage:getState"], state);
-  const wrapper = ({ children }: { children: React.ReactNode }) =>
-    React.createElement(QueryClientProvider, { client }, children, React.createElement(ConfirmHost));
-  return renderHook(() => useStageSettings(), { wrapper });
+  shareStageState(client());
+  client().setQueryData(["stage:getState"], state);
+  return renderHook(() => useStageSettings());
 }
 
 /** Start the handler without awaiting it: it waits on the dialog. */
@@ -136,14 +126,7 @@ async function opened(says?: RegExp): Promise<HTMLElement> {
   });
 }
 
-beforeEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
-afterEach(() => {
-  cleanup();
-  for (const c of clients.splice(0)) c.clear();
-});
+beforeEach(resetClientCaches);
 
 describe("making a view a control surface", () => {
   test("the dialog names the screens showing the view, and nothing is sent while it is open", async () => {

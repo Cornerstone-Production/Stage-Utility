@@ -26,7 +26,8 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok, reply } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -62,31 +63,25 @@ const LIVE = "That service is recording right now — it cannot be changed until
 
 type Answer = { status: number; body: Record<string, unknown> };
 
-/** The fake server. The DELETE waits on `gate` and then answers `answer`. */
-function installFetch(answer: Answer, gate: Promise<void>, deletes: string[]) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    if (url === "/api/log/client") return ok({});
-    if (method === "DELETE" && url.startsWith("/api/service-timeline/")) {
-      deletes.push(decodeURIComponent(url.slice("/api/service-timeline/".length)));
-      await gate;
-      return reply(answer.status, answer.body);
-    }
-    if (method !== "GET") return ok({});
-    if (url === "/api/service-timeline") return ok([...RECORDS.values()]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url === "/api/state" || url === "/api/history/trends-prefs") return ok({});
-    if (url === "/api/history/milestones") return ok([]);
-    const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
-    if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+const DELETE_RECORD = "DELETE /api/service-timeline/:key";
+let deletion: { answer: Answer; gate: Promise<void> };
+const net = fakeNetwork({
+  "GET /api/service-timeline": [...RECORDS.values()],
+  "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/service-timeline/:key": (req) => RECORDS.get(decodeURIComponent(req.path.split("/").at(-1)!)) ?? null,
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  [DELETE_RECORD]: async () => {
+    const { answer, gate } = deletion;
+    await gate;
+    return reply(answer.status, answer.body);
+  },
+});
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -96,6 +91,11 @@ const { ServiceHistorySection } = await import("./service-history-section.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(cleanup);
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 beforeEach(async () => {
   cleanup();
   await resetClientCaches();
@@ -122,8 +122,8 @@ async function mount(answer: Answer) {
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const deletes: string[] = [];
-  installFetch(answer, gate, deletes);
+  net.requests.length = 0;
+  deletion = { answer, gate };
   const rootRoute = createRootRoute({});
   const historyRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -145,7 +145,7 @@ async function mount(answer: Answer) {
   for (let i = 0; i < 4; i++) await settle();
   fireEvent.click(await buttonLater(view.container, "First Service", "the First Service row never rendered"));
   await eventually(() => assert.equal(openTitle(view.container), "First Service", "the service page never opened"));
-  return { view, router, deletes, release: () => act(async () => release()) };
+  return { view, router, release: () => act(async () => release()) };
 }
 
 /** Press Delete and confirm it; returns once the DELETE has been sent. */
@@ -158,7 +158,7 @@ async function pressDelete(m: Awaited<ReturnType<typeof mount>>) {
     return d;
   });
   fireEvent.click(await buttonLater(dialog, "Delete", "the confirm offered no Delete"));
-  await eventually(() => assert.deepEqual(m.deletes, [A], "the DELETE was never sent"));
+  await eventually(() => assert.deepEqual(net.sent(DELETE_RECORD).map((req) => decodeURIComponent(req.path.split("/").at(-1)!)), [A], "the DELETE was never sent"));
 }
 
 describe("History: where a Delete leaves the operator", () => {
@@ -209,7 +209,7 @@ describe("History: where a Delete leaves the operator", () => {
   });
 
   test("a delete that succeeds shows the list, and Back does not return to the deleted service", async () => {
-    const m = await mount({ status: 200, body: { ok: true } });
+    const m = await mount({ status: 200, body: { deleted: true, records: ["timeline"] } });
     await pressDelete(m);
     await m.release();
     for (let i = 0; i < 6; i++) await settle();

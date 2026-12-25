@@ -16,26 +16,21 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
 const { ADVANCED_SETTINGS, ADVANCED_TABS } = await import("./advanced-settings.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  __resetReplayCacheForTests();
-});
+after(teardown);
+afterEach(__resetReplayCacheForTests);
 
 /** Every setting on the page, sorted. Add a line here when a setting joins the registry. */
 const EXPECTED_IDS = [
@@ -100,26 +95,6 @@ function stubFetch() {
   });
 }
 
-function mount(tab: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  return render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab,
-          stageState: STAGE_STATE,
-          updateStatus: UPDATE_STATUS,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-      ),
-    ),
-  );
-}
-
 /** The setting ids the page is drawing, as strings. */
 const idsDrawn = (root: HTMLElement) => [...root.querySelectorAll("[data-setting-id]")].map((el) => el.getAttribute("data-setting-id") ?? "");
 
@@ -129,7 +104,7 @@ describe("Advanced settings registry and page", () => {
     try {
       const found: string[] = [];
       for (const { id: tab } of ADVANCED_TABS) {
-        const { container, unmount } = mount(tab);
+        const { container, unmount } = render(<AdvancedSection tab={tab} stageState={STAGE_STATE} updateStatus={UPDATE_STATUS} handlers={{} as SectionHandlers} />);
         await settle();
         // The two data panels draw once their reads land.
         if (tab === "data") await eventually(() => assert.ok(idsDrawn(container).includes("auto-backups"), "backups never loaded"));
@@ -143,7 +118,6 @@ describe("Advanced settings registry and page", () => {
         }
         found.push(...here);
         unmount();
-        cleanup();
       }
       assert.deepEqual(found.sort(), EXPECTED_IDS);
     } finally {

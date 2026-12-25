@@ -12,23 +12,19 @@ import { after, afterEach, describe, test } from "node:test";
 
 import type { LayoutObject, LayoutObjectConfig } from "@main/types/views.js";
 import { LAYOUT_OBJECTS } from "../main/layout-objects.js";
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
+const { render, fireEvent, screen } = await appProviders();
 const React = await import("react");
 const { Inspector } = await import("./inspector.js");
 const { resolveOscActive } = await import("../main/use-osc-state.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 type OscC = Extract<LayoutObjectConfig, { type: "osc-button" }>;
 const noop = () => {};
@@ -49,13 +45,7 @@ async function mount(over: Partial<OscC>) {
       onConfig: (next: LayoutObjectConfig) => { seen.push(next as OscC); setConfig(next); },
     });
   }
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, React.createElement(Wrapper)),
-    ),
-  );
+  render(<Wrapper />);
   await settle();
   await settle();
   return seen;

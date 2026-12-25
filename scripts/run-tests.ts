@@ -3,7 +3,7 @@
 // Extra arguments go to Node's test runner ahead of the patterns, which is how CI
 // splits the suite across parallel jobs without repeating them:
 //
-//   npm test                          every test
+//   npm test                          every test, the longest files first (run-in-order.ts)
 //   npm test -- --test-shard=2/4      the second quarter of the files
 //   node scripts/run-tests.ts a.test.ts b.test.ts
 //                                     those files instead of the patterns (the worker
@@ -58,7 +58,7 @@ const TEST_TIMEOUT_MS = 120_000;
  * near the same wall time on its own and leaves cores for a second run and the agents
  * beside it. A later --test-concurrency in the extra arguments wins.
  */
-const TEST_CONCURRENCY = 3;
+export const TEST_CONCURRENCY = 3;
 
 /**
  * What loads tsx in each test file's process: tsx itself, with its transform cache moved
@@ -69,7 +69,8 @@ export const TSX_PRELOAD = pathToFileURL(path.join(import.meta.dirname, "tsx-cac
 /**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
  * them replaces the patterns; everything else is the runner's, in its order, so a flag's
- * value given after a space stays with it and the patterns stay.
+ * value given after a space stays with it and the patterns stay. With no arguments at all
+ * it is run-in-order.ts, which runs the same files, the longest first.
  */
 export function runnerArgs(args: readonly string[], preload: string): string[] {
   const isFile = (a: string) => !a.startsWith("-") && isTestFile(a);
@@ -80,7 +81,10 @@ export function runnerArgs(args: readonly string[], preload: string): string[] {
   const files = args.filter(isFile);
   // The runner passes its flags on to each test file's process. The preload comes after tsx:
   // a TypeScript module Node loads on its own ahead of tsx breaks the router tests.
-  return ["--import", TSX_PRELOAD, "--import", preload, "--test", `--test-timeout=${TEST_TIMEOUT_MS}`, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
+  const loads = ["--import", TSX_PRELOAD, "--import", preload];
+  const limit = `--test-timeout=${TEST_TIMEOUT_MS}`;
+  if (args.length === 0) return [...loads, limit, path.join(import.meta.dirname, "run-in-order.ts")];
+  return [...loads, "--test", limit, `--test-concurrency=${TEST_CONCURRENCY}`, ...args.filter((a) => !isFile(a)), ...(files.length > 0 ? files : TEST_PATTERNS)];
 }
 
 function main(): void {

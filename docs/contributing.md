@@ -348,7 +348,9 @@ reading it.
 
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
-`--test-concurrency` passed after `--` wins. Each test file's process loads tsx
+`--test-concurrency` passed after `--` wins. With no arguments it starts the longest files
+first (`LONGEST` in `scripts/run-in-order.ts`) and the rest by name; a file not on that
+list still runs. Each test file's process loads tsx
 through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
 `node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
 entry on the file's absolute path and its source, so a checkout shares nothing with
@@ -821,6 +823,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
 | `renderer/settings/sections/param-fields.tsx` | One automation param rendered from its spec, a key-value table, or an action's whole param block (the rule editor, the New cue dialog and the layout editor's Button inspector all call these) | `ParamField`, `ActionParamsFields`, `seededParams`, `hasCustomParamsPicker`, `Row` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
+| `renderer/test-fixtures/app-providers.tsx` | What the app wraps its pages in, for a test of a page: the query client, the tooltip provider, History's kept lists, the toasts and the confirm dialog, with Testing Library loaded once there is a DOM | `appProviders` |
 | `scripts/release-tag-test-helpers.ts` | Running a workflow step's shell in a test: what it called, in order (it records, it is not a sandbox: `escapesIn` refuses what it cannot stop); a GitHub URL sent to a local repository; git with no global config | `StepJail`, `runJailed`, `escapesIn`, `gitRewrite`, `gitEnv`, `git` |
 
 ### Shared test bases
@@ -838,6 +841,7 @@ for one here and in the table above before writing setup.
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
+| What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
 
 - **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
@@ -856,16 +860,24 @@ after the test ended, by a timer it left running, fails the file. Declare every 
 the code makes. A test about a route that is down declares it as one that throws; there
 is no way to allow the rest.
 
-A route names the parameters its request carries, `"GET /api/plans?serviceTypeId"`, and a
-request with one missing or one too many has no route. A path with no leading `/`, `patch`
-in lower case, an object for a body and a GET with a body fail too. It does not check a parameter's value, what
-a body says or a header. A stand-in moved here may have answered only the right one: assert what
-it matched on, read from `net.sent(…)`.
+A route names the parameters its request carries, `"GET /api/plans?serviceTypeId"`, and
+a request with one missing or one too many has no route. A path with no leading `/`,
+`patch` in lower case, an object for a body and a GET with a body fail too. It does not
+check a parameter's value, what a body says or a header. A stand-in moved here may have
+answered only the right one: assert what it matched on, read from `net.sent(…)`.
 
 Call it once at the top of the file when every test has the same routes, a route's
 function reading what the test set. Pass the test's own `t` when each test has its own.
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
+
+`appProviders` is called once at the top of the file, after `installDom`. It returns
+Testing Library, with a `render` that draws a page inside the app's own providers, and
+`client()`, the running test's query client, to seed, read or invalidate. Each test gets
+its own client and an empty page, so a test does not unmount or clear anything when it
+ends. A page that reads as it mounts is drawn with `mountInAct(render, <Page />)`. A
+`mount` in the test's file holds only what is that test's: the props, a router, the first
+pushes, what to wait for.
 
 The history builders each give a whole, valid record of the same service. A test passes
 the fields it is about, and always sets a field it asserts on, even where the builder's

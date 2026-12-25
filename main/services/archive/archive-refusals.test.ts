@@ -11,6 +11,7 @@ import { test, type TestContext } from "node:test";
 
 import { deflateSync, strToU8, zipSync } from "fflate";
 import { captureConsole } from "../fixtures/capture-console.js";
+import { attendanceRecord as attendanceHistoryRecord, splRecord as splHistoryRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("archive-refusals-");
@@ -40,37 +41,34 @@ function manifest(services: unknown = [{ serviceKey: KEY, serviceDate: DATE, dir
   return strToU8(JSON.stringify({ kind: ARCHIVE_KIND, version: 1, appVersion: "0", createdAt: `${DATE}T00:00:00.000Z`, services }));
 }
 
+/** What names the service KEY on DATE, whichever store holds it: the builders' record, moved to that day. */
+const ON_DATE = { serviceKey: KEY, planId: "pR", serviceDate: DATE, serviceTimeStartsAt: null, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z` };
+
+/** A record as an older install kept it, without the two fields added since. */
+function older(record: { serviceTypeName?: unknown; openingItemId?: unknown }): Record<string, unknown> {
+  const { serviceTypeName: _name, openingItemId: _opening, ...rest } = record;
+  return rest;
+}
+
+/** `over` is not typed, so a test can put a field in that is not what the store keeps. */
 function splRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    planId: "pR",
-    planTitle: "Plan",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t1",
-    serviceTimeStartsAt: null,
-    meterId: null,
-    metricKey: null,
-    startedAt: `${DATE}T09:00:00.000Z`,
-    endedAt: `${DATE}T10:00:00.000Z`,
-    items: [],
-    ...over,
-  };
+  return { ...older(splHistoryRecord({ ...ON_DATE, meterId: null, metricKey: null, items: [] })), ...over };
 }
 
 function attendanceRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
-  const { items: _items, ...rest } = splRecord();
   return {
-    ...rest,
-    samples: [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }],
-    attendanceBaseline: 0,
-    totalAttendance: 10,
-    peakAttendance: 10,
-    peakOccupancy: 9,
-    minOccupancy: 9,
-    lastAttendance: 10,
-    lastOccupancy: 9,
+    ...older(attendanceHistoryRecord({
+      ...ON_DATE,
+      serviceStartedAt: `${DATE}T09:00:00.000Z`,
+      samples: [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }],
+      attendanceBaseline: 0,
+      totalAttendance: 10,
+      peakAttendance: 10,
+      peakOccupancy: 9,
+      minOccupancy: 9,
+      lastAttendance: 10,
+      lastOccupancy: 9,
+    })),
     ...over,
   };
 }

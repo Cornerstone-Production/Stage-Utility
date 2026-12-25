@@ -8,7 +8,9 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import { captureConsole } from "../fixtures/capture-console.js";
+import { timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import type { ServiceTimelineItem } from "../../types/stage.js";
 
 tempDataDir("archive-item-time-dropped-");
 
@@ -27,27 +29,24 @@ type Edit = { itemId: string; sequence: number; endedAt: string; editedAt: strin
 const edit = (itemId: string, sequence: number, end: string, editedAt = "e"): Edit => ({ itemId, sequence, endedAt: at(end), editedAt });
 
 function timeline(key: string, itemTimeEdits: Edit[], planTitle = "Plan", itemId = "song") {
-  return {
+  return timelineRecord({
     serviceKey: key,
-    serviceTypeId: "st1",
-    planId: "p1",
     planTitle,
-    seriesTitle: null,
     serviceDate: DATE,
     serviceTimeId: key.split(":")[2]!,
     serviceTimeStartsAt: null,
     startedAt: at("09:00"),
     endedAt: at("10:00"),
-    items: [{ itemId, sequence: 0, title: "Song", startedAt: at("09:10"), endedAt: at("09:30") }],
+    items: [timelineItem({ itemId, sequence: 0, title: "Song", startedAt: at("09:10"), endedAt: at("09:30") })],
     itemTimeEdits,
-  };
+  });
 }
 
 /** The archive carries `theirs`; this box then holds `mine`, a different record of the same service. */
 async function importOver(key: string, theirs: Edit[], mine: Edit[], itemId = "song") {
-  await serviceTimelineStore.upsert(timeline(key, theirs, "Plan", itemId) as never);
+  await serviceTimelineStore.upsert(timeline(key, theirs, "Plan", itemId));
   const zip = await buildArchive();
-  await serviceTimelineStore.upsert(timeline(key, mine, "Edited here", itemId) as never);
+  await serviceTimelineStore.upsert(timeline(key, mine, "Edited here", itemId));
   return zip;
 }
 
@@ -95,14 +94,13 @@ test("a correction whose run exists on neither side is reported dropped", async 
 
 // ── A correction only the archive has ──
 
-type Run = { itemId: string; sequence: number; title: string; startedAt: string; endedAt: string };
-const run = (itemId: string, sequence: number, from: string, to: string): Run => ({ itemId, sequence, title: itemId, startedAt: at(from), endedAt: at(to) });
+const run = (itemId: string, sequence: number, from: string, to: string) => timelineItem({ itemId, sequence, title: itemId, startedAt: at(from), endedAt: at(to) });
 type AnyEdit = { itemId: string; sequence: number; startedAt?: string; endedAt?: string; editedAt: string };
 
-async function importRuns(key: string, theirs: { items: Run[]; edits: AnyEdit[] }, mine: { items: Run[]; edits: AnyEdit[] }) {
-  await serviceTimelineStore.upsert({ ...timeline(key, [], "Plan"), items: theirs.items, itemTimeEdits: theirs.edits } as never);
+async function importRuns(key: string, theirs: { items: ServiceTimelineItem[]; edits: AnyEdit[] }, mine: { items: ServiceTimelineItem[]; edits: AnyEdit[] }) {
+  await serviceTimelineStore.upsert({ ...timeline(key, [], "Plan"), items: theirs.items, itemTimeEdits: theirs.edits });
   const zip = await buildArchive();
-  await serviceTimelineStore.upsert({ ...timeline(key, [], "Edited here"), items: mine.items, itemTimeEdits: mine.edits } as never);
+  await serviceTimelineStore.upsert({ ...timeline(key, [], "Edited here"), items: mine.items, itemTimeEdits: mine.edits });
   return importArchive(zip, { mode: "merge" });
 }
 
