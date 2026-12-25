@@ -8,8 +8,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -33,7 +34,18 @@ let updateStatus: unknown;
 /** The serverIdentity the state carries; undefined is a server older than the field. */
 let serverIdentity: unknown;
 let routerSeen: { state: { location: { pathname: string } } } | null;
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
+let holdChange: Promise<void> | undefined;
+
+const net = fakeNetwork({
+  "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: null, matches: {} },
+  "GET /api/state": () => ({ views: [], outputs: [], appName: APP, serverIdentity }),
+  "GET /api/update/status": () => updateStatus,
+  "GET /api/security/host-names": () => malformed ?? { enforce: false, automatic: [], accepted: [], waiting, dismissed: [] },
+  "POST /api/security/host-names": async () => {
+    await holdChange;
+    return { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] };
+  },
+});
 
 beforeEach(() => {
   waiting = [];
@@ -42,18 +54,11 @@ beforeEach(() => {
   serverIdentity = undefined;
   routerSeen = null;
   resetHostNamesLog();
-  fetchStub = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ views: [], outputs: [], appName: APP, serverIdentity });
-    if (url.startsWith("/api/update/status")) return ok(updateStatus);
-    if (url.startsWith("/api/security/host-names")) {
-      return ok(malformed ?? { enforce: false, automatic: [], accepted: [], waiting, dismissed: [] });
-    }
-    return ok({});
-  });
+  net.requests.length = 0;
+  holdChange = undefined;
 });
 afterEach(async () => {
   cleanup();
-  fetchStub.restore();
   await resetClientCaches();
 });
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -119,12 +124,12 @@ describe("the Advanced row's count of host names", () => {
     await eventually(() => assert.equal(countOn(c), null, "the count outlived the name"));
   });
 
-  const readFailures = () => fetchStub.logs.filter((l) => l.tag === "security" && /could not read the host names/.test(l.message));
+  const readFailures = () => net.logs.filter((l) => l.tag === "security" && /could not read the host names/.test(l.message));
 
   test("an answer with no lists is a failed read on /log, not an empty count", async () => {
     malformed = { enforce: false };
     const c = await renderRail();
-    await eventually(() => assert.equal(readFailures().length, 1, JSON.stringify(fetchStub.logs)));
+    await eventually(() => assert.equal(readFailures().length, 1, JSON.stringify(net.logs)));
     assert.equal(countOn(c), null);
   });
 
@@ -202,22 +207,12 @@ describe("the Advanced row leads to the tab its mark is about", () => {
 // the older reply was then set over it: the list went back to what it was before another
 // window's change, until the next push.
 describe("a host names change answered after a newer push", () => {
-  const OLD = () => ({ enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] });
-
   /** Mount the hooks, send one change held at the server, run `between`, release, read the cache. */
   async function waitingAfter(between: (cached: () => string[]) => Promise<void>): Promise<string[]> {
     const { renderHook } = await import("@testing-library/react");
     const { useHostNames, useHostNamesChange } = await import("./host-names-query.js");
-    const inner = globalThis.fetch;
     let release = () => {};
-    const held = new Promise<void>((r) => (release = r));
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-      if (String(input).startsWith("/api/security/host-names") && init?.method === "POST") {
-        await held;
-        return ok(OLD());
-      }
-      return inner(input as RequestInfo, init);
-    }) as typeof fetch;
+    holdChange = new Promise<void>((r) => (release = r));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const hook = renderHook(() => ({ q: useHostNames(), change: useHostNamesChange() }), {
       wrapper: ({ children }: { children: React.ReactNode }) => React.createElement(QueryClientProvider, { client }, children),
@@ -237,7 +232,6 @@ describe("a host names change answered after a newer push", () => {
       return cached();
     } finally {
       release();
-      globalThis.fetch = inner;
       client.clear();
     }
   }
