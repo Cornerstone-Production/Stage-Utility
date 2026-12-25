@@ -11,7 +11,7 @@
 // it. Those were driven in a real browser.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -159,6 +159,11 @@ function setServer(overrides: Partial<typeof defaults> = {}) {
   server = { ...defaults, ...overrides };
   net.requests.length = 0;
 }
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -450,6 +455,12 @@ describe("the History service page", () => {
     await settle();
     await settle();
 
+    // The route names `serviceKey`, not its value; the server answers 400 to a lane read for no service.
+    assert.deepEqual(
+      [...new Set(net.sent("GET /api/baptism/lane?serviceKey").map((read) => read.query.get("serviceKey")))],
+      [KEY],
+      "the lane read must name this page's own service",
+    );
     assert.notEqual(
       rectX(),
       before,
@@ -729,12 +740,12 @@ describe("the History service page", () => {
     assert.equal(figs.find((f) => f.key === "testimony")?.sub, "avg 1:00");
   });
 
-  // Same code on main. mergeServiceRecords deletes the source's attendance record with no
-  // push naming the deletion — only the target's own merged record is
-  // broadcast — so doMerge calling only reload() (the timeline list) left the
-  // source's stale entry sitting in attList. It then resurrected itself as an
-  // attendance-only "no items recorded" row (and an extra Trends point) the
-  // instant `rows` recomputed, until the page was reopened.
+  // Same code on main. mergeServiceRecords deletes the source's attendance record and
+  // announces it on attendance:removed (history-edit.ts, deleteAnnounced), but doMerge
+  // called only reload() (the timeline list), so the source's stale entry sat in attList
+  // until that push arrived. It then resurrected itself as an attendance-only "no items
+  // recorded" row (and an extra Trends point) the instant `rows` recomputed. This test
+  // sends no push, as a page that missed it would: the row must go on the merge alone.
   test("merging a mis-split service clears the source's row everywhere, not just from the timeline list", async (t) => {
     const SOURCE_KEY = "gathering:plan-2:early";
     const sourceTimeline = () => ({
