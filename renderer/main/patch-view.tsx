@@ -4,6 +4,9 @@ import { CableIcon, ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AppLink } from "../app/app-link";
 import { invoke } from "../lib/api";
+import { logReadFailure } from "../lib/client-log";
+import { Button, ErrorNote } from "../components/ui";
+import { errorMessage } from "@main/services/errors";
 import { useStageState } from "./use-stage-state";
 import { useStatusChannel } from "./use-status-channel";
 import { resolvePatch, endpointKey } from "../lib/patch-resolve";
@@ -93,11 +96,20 @@ export function PatchView() {
   // Read once, then live on "patch:updated". The ordering between the two is
   // useStatusChannel's job — see the note there: the read used to be dispatched
   // first and could land after a push, putting the pre-edit sheet back on a wall
-  // display until somebody saved the patch again. clearOnReadFailure keeps the
-  // old behaviour of showing nothing when the read fails.
+  // display until somebody saved the patch again. A read that fails is not an
+  // empty patch: `failed` says so below, with the reason and a Retry (a new
+  // `attempt` opens a fresh window), and a push before or after it replaces it.
+  // clearOnReadFailure is left off so a push that landed first is not dropped.
+  const [attempt, setAttempt] = useState(0);
+  const [readError, setReadError] = useState("");
   const readPatch = useCallback(() => invoke<PatchFile>("patch:get"), []);
-  const { value: file } = useStatusChannel<PatchFile>(readPatch, "patch:updated", true, {
-    clearOnReadFailure: true,
+  const onReadFailure = (err: unknown) => {
+    logReadFailure("patch", "the patch", err);
+    setReadError(errorMessage(err));
+  };
+  const { value: file, known, failed } = useStatusChannel<PatchFile>(readPatch, "patch:updated", true, {
+    resubscribeKey: attempt,
+    onReadFailure,
   });
   useEffect(() => {
     document.title = `${state?.appName ?? "Stage Utility"} — Patch`;
@@ -192,7 +204,16 @@ export function PatchView() {
     {/* Sheet tabs (only when more than one sheet has a patch) */}
     <SheetTabs sheets={sheets} activeId={sheet?.id} onPick={setSheetId} className="mt-4" />
 
-    {!hasPatch ? (
+    {!file && !known ? (
+      <p className="mt-6 rounded-xl border border-line bg-surface px-4 py-10 text-center text-footnote text-fg-subtle">Loading…</p>
+    ) : !file && failed ? (
+      <div className="mt-6 flex flex-col items-start gap-2">
+        <ErrorNote>Couldn&apos;t load the patch: {readError}.</ErrorNote>
+        <Button variant="filled" size="small" onClick={() => setAttempt((a) => a + 1)}>
+          Retry
+        </Button>
+      </div>
+    ) : !hasPatch ? (
       <div className="mt-6 rounded-xl border border-line bg-surface px-4 py-10 text-center text-footnote text-fg-subtle">
         No patch has been set up yet.
       </div>

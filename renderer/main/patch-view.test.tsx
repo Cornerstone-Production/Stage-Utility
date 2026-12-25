@@ -20,6 +20,10 @@
 //    is the width of the pane beside the sidebar, not of the window.
 // 6. THE FOOTER'S LINK TO THE EDITOR IS THE ROUTER'S. A plain anchor reloads the
 //    page and the router never sees the move (its in-app leave handling is skipped).
+// 7. A PATCH NOT READ IS NOT AN EMPTY ONE. While the read is out the page says
+//    Loading; when it failed it says why, with a Retry, and /log has the line.
+//    "No patch has been set up yet." is only for a patch that was read and is
+//    empty, and a push replaces the failure whether it lands before or after it.
 //
 // What is NOT here, because jsdom loads no stylesheet and reports every
 // offsetHeight as 0: the 34px row height, the 270px sticky column, the amber tint
@@ -35,6 +39,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { alerts, ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -550,9 +555,123 @@ describe("at desk width", () => {
     FILE = file({ ...analog(), devices: [], endpoints: [], variants: [] });
     await mount();
     assert.ok(screen.getByText("No patch has been set up yet."));
+    // Read and empty: neither the loading line nor a failure.
+    assert.equal(screen.queryByText("Loading…"), null);
+    assert.equal(alerts(), "");
     const edit = screen.getByRole("link", { name: "Edit the patch" });
     assert.equal(edit.getAttribute("href"), "/patch/edit");
     assert.equal(screen.queryAllByRole("table").length, 0);
+  });
+
+  describe("a patch that has not been read", () => {
+    const EMPTY = "No patch has been set up yet.";
+    /** /api/patch answers through `patch`; anything else the page asks for that is not /api/state throws. */
+    function serve(patch: () => unknown) {
+      return stubFetchWithLog((url) => {
+        const path = url.split("?")[0];
+        if (path === "/api/patch") return patch();
+        if (path === "/api/state") return ok(STATE);
+        throw new Error(`unexpected request: ${url}`);
+      });
+    }
+    const failRead = () => reply(500, { error: "the patch file is unreadable" });
+
+    test("says Loading while the read is out, not that nothing is set up", async () => {
+      const f = serve(() => new Promise(() => {}));
+      try {
+        await mount();
+        assert.ok(screen.getByText("Loading…"));
+        assert.equal(screen.queryByText(EMPTY), null);
+        assert.equal(alerts(), "");
+      } finally {
+        f.restore();
+      }
+    });
+
+    test("a failed read says why, with a Retry, and is on /log", async () => {
+      const f = serve(failRead);
+      try {
+        await mount();
+        assert.match(alerts(), /Couldn't load the patch: .*the patch file is unreadable/);
+        assert.equal(screen.queryByText(EMPTY), null);
+        assert.equal(screen.queryByText("Loading…"), null);
+        assert.ok(screen.getByRole("button", { name: "Retry" }));
+        assert.ok(f.logs.some((l) => l.tag === "patch" && /could not read the patch: .*unreadable/.test(l.message)), JSON.stringify(f.logs));
+      } finally {
+        f.restore();
+      }
+    });
+
+    test("Retry reads again and draws the patch when it answers", async () => {
+      let reads = 0;
+      const f = serve(() => (++reads === 1 ? failRead() : ok(FILE)));
+      try {
+        await mount();
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await settle();
+        await settle();
+        assert.equal(reads, 2);
+        assert.equal(alerts(), "");
+        assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
+      } finally {
+        f.restore();
+      }
+    });
+
+    test("a Retry that fails again says so, and an empty patch it then reads says that instead", async () => {
+      let reads = 0;
+      const f = serve(() => (++reads < 3 ? failRead() : ok(file({ ...analog(), devices: [], endpoints: [], variants: [] }))));
+      try {
+        await mount();
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await settle();
+        await settle();
+        assert.match(alerts(), /Couldn't load the patch/);
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await settle();
+        await settle();
+        assert.ok(screen.getByText(EMPTY));
+        assert.equal(alerts(), "");
+      } finally {
+        f.restore();
+      }
+    });
+
+    test("a push after a failed read replaces the failure", async () => {
+      const f = serve(failRead);
+      try {
+        await mount();
+        assert.match(alerts(), /Couldn't load the patch/);
+        await act(async () => {
+          FakeEventSource.last!.push("patch:updated", FILE);
+        });
+        await settle();
+        assert.equal(alerts(), "");
+        assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
+      } finally {
+        f.restore();
+      }
+    });
+
+    test("a push that lands before the read fails is not put back to a failure", async () => {
+      let fail: (e: Error) => void = () => {};
+      const f = serve(() => new Promise((_, reject) => (fail = reject)));
+      try {
+        await mount();
+        await act(async () => {
+          FakeEventSource.last!.push("patch:updated", FILE);
+        });
+        await settle();
+        await act(async () => {
+          fail(new TypeError("fetch failed"));
+        });
+        await settle();
+        assert.equal(alerts(), "");
+        assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
+      } finally {
+        f.restore();
+      }
+    });
   });
 
   test("the footer's link to the editor goes there through the router, not by a page load", async () => {
