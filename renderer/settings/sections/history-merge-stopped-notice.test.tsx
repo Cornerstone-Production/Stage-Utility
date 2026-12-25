@@ -13,6 +13,9 @@ import { after, afterEach, before, beforeEach, describe, mock, test } from "node
 import { installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+
 const teardown = installDom(undefined, { intersectionObserver: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
@@ -35,30 +38,28 @@ const SERVER_A =
   `Not moved yet: the attendance counts, the item timings and the baptism timings. Press Merge again to finish it. ${CAUSE}`;
 const replyA = { error: SERVER_A, code: "merge-stopped-part-way", moved: ["spl"], inBoth: [], notMoved: ["attendance", "events", "baptism"], cause: CAUSE };
 
-/** The page's reads, and the merge failing with `reply` at `status`. Logs sent to /api/log are kept. */
-function installFetch(status: number, reply: unknown, logged: string[], titles: [string, string] = ["Evening", "Early Service"]) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const answer = (s: number, body: unknown) => ({ ok: s < 400, status: s, statusText: "", json: async () => body, text: async () => JSON.stringify(body) });
-    if (method === "POST" && url === "/api/history/merge") return answer(status, reply);
-    if (method === "POST" && url.startsWith("/api/log")) {
-      logged.push(String(init?.body ?? ""));
-      return answer(200, { ok: true });
-    }
-    if (method !== "GET") return answer(200, { ok: true });
-    if (url === "/api/baptism/sessions") return answer(200, []);
-    const target = record(TARGET, titles[0], "20:15:00", "20:20:00");
-    const source = record(SOURCE, titles[1], "18:00:00", "18:05:00");
-    if (url === "/api/service-timeline") return answer(200, [target, source]);
-    if (url === "/api/attendance/history?summary=1") return answer(200, []);
-    if (url === "/api/spl/summary") return answer(200, []);
-    if (/\/series\?/.test(url)) return answer(200, { metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-    if (url === `/api/service-timeline/${encodeURIComponent(SOURCE)}`) return answer(200, source);
-    if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return answer(200, target);
-    if (/^\/api\/(attendance|spl)\/history\/[^/]+$/.test(url)) return answer(200, null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
+let outcome: { status: number; body: unknown };
+let target: ReturnType<typeof record>;
+let source: ReturnType<typeof record>;
+
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/attendance/history": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  [`GET /api/service-timeline/${encodeURIComponent(SOURCE)}`]: () => source,
+  "GET /api/service-timeline": () => [target, source],
+  "POST /api/history/merge": () => reply(outcome.status, outcome.body),
+});
+
+function setMergeFailure(status: number, body: unknown, titles: [string, string] = ["Evening", "Early Service"]) {
+  outcome = { status, body };
+  target = record(TARGET, titles[0], "20:15:00", "20:20:00");
+  source = record(SOURCE, titles[1], "18:00:00", "18:05:00");
 }
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
@@ -70,7 +71,6 @@ after(() => unmountAndTeardown(cleanup, teardown));
 
 describe("what the History page shows when a merge fails", () => {
   let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
-  const logged: string[] = [];
 
   before(async () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
@@ -78,7 +78,7 @@ describe("what the History page shows when a merge fails", () => {
   beforeEach(async () => {
     cleanup();
     __resetToastsForTests();
-    logged.length = 0;
+    net.requests.length = 0;
     await pinPageClock(Date.parse(iso("21:00:00")));
   });
   afterEach(() => {
@@ -119,7 +119,7 @@ describe("what the History page shows when a merge fails", () => {
   };
 
   test("a merge stopped part-way names the recordings as the page does, stays past the normal 4 s, is logged, and goes when dismissed", async () => {
-    installFetch(500, replyA, logged);
+    setMergeFailure(500, replyA);
     await mergeTheEarlyServiceIn();
     assert.equal(
       notice(),
@@ -129,7 +129,7 @@ describe("what the History page shows when a merge fails", () => {
     assert.ok(!notice().includes(SOURCE) && !notice().includes(TARGET), "the notice names a recording by its key");
     advance(60_000);
     assert.ok(present("Merge failed: The merge of \"Early Service\""), "the notice ran out like any other");
-    assert.equal(logged.filter((l) => l.includes("could not merge services") && l.includes("stopped part-way")).length, 1, logged.join("\n"));
+    assert.equal(net.logs.filter((l) => l.message.includes("could not merge services") && l.message.includes("stopped part-way")).length, 1, net.logs.map((line) => line.message).join("\n"));
     const li = [...document.querySelectorAll("li")].find((el) => el.textContent?.includes("stopped part-way"))!;
     fireEvent.click(li.querySelector('button[aria-label="Dismiss"]')!);
     advance(1_000);
@@ -137,7 +137,7 @@ describe("what the History page shows when a merge fails", () => {
   });
 
   test("a kind left in both folders is said with the page's names", async () => {
-    installFetch(500, { ...replyA, moved: ["spl", "attendance"], inBoth: ["events"], notMoved: ["baptism"] }, logged);
+    setMergeFailure(500, { ...replyA, moved: ["spl", "attendance"], inBoth: ["events"], notMoved: ["baptism"] });
     await mergeTheEarlyServiceIn();
     assert.equal(
       notice(),
@@ -148,7 +148,7 @@ describe("what the History page shows when a merge fails", () => {
   });
 
   test("two recordings with one title are told apart by their times, as the merge picker tells them apart", async () => {
-    installFetch(500, replyA, logged, ["Sunday", "Sunday"]);
+    setMergeFailure(500, replyA, ["Sunday", "Sunday"]);
     await mergeTheEarlyServiceIn("Sunday");
     // The picker's option for the target: "<name> · <time> · <n> items".
     const option = [...document.querySelectorAll("option")].map((o) => o.textContent ?? "").find((t) => t.startsWith("Sunday · "))!;
@@ -160,18 +160,18 @@ describe("what the History page shows when a merge fails", () => {
   });
 
   test("a kind the page does not know shows the server's sentence as it came", async () => {
-    installFetch(500, { ...replyA, notMoved: ["attendance", "events", "video"] }, logged);
+    setMergeFailure(500, { ...replyA, notMoved: ["attendance", "events", "video"] });
     await mergeTheEarlyServiceIn();
     assert.equal(notice(), SERVER_A);
   });
 
   test("any other merge failure runs out after its 4 s as before", async () => {
-    installFetch(500, { error: "The server's disk is full. The log page has the cause." }, logged);
+    setMergeFailure(500, { error: "The server's disk is full. The log page has the cause." });
     await mergeTheEarlyServiceIn();
     assert.ok(present("Merge failed: The server's disk is full."), document.body.textContent ?? "");
     advance(60_000);
     assert.equal(present("Merge failed: The server's disk is full."), false, "a plain merge failure stopped running out");
-    assert.equal(logged.filter((l) => l.includes("could not merge services")).length, 1, logged.join("\n"));
+    assert.equal(net.logs.filter((l) => l.message.includes("could not merge services")).length, 1, net.logs.map((line) => line.message).join("\n"));
   });
 });
 

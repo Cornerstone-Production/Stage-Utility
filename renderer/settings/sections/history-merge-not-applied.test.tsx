@@ -10,6 +10,9 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
+import { fakeNetwork, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+
 const teardown = installDom(undefined, { intersectionObserver: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
@@ -25,30 +28,26 @@ const record = (serviceKey: string, planTitle: string, from: string, to: string)
   items: [{ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(from), endedAt: iso(to), actualDurationSec: 300 }],
 });
 
-function installFetch(mergeReply: unknown) {
-  let merged = false;
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-    if (method === "POST" && url === "/api/history/merge") {
-      merged = true;
-      return ok(mergeReply);
-    }
-    if (method !== "GET") return ok({ ok: true });
-    if (url === "/api/baptism/sessions") return ok([]);
-    const target = record(TARGET, "Evening", "20:15:00", "20:20:00");
-    const source = record(SOURCE, "Early Service", "18:00:00", "18:05:00");
-    if (url === "/api/service-timeline") return ok(merged ? [target] : [target, source]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (/\/series\?/.test(url)) return ok({ metric: "SPL LAeq", bucketSec: 5, buckets: [] });
-    if (url === `/api/service-timeline/${encodeURIComponent(SOURCE)}`) return ok(source);
-    if (/^\/api\/service-timeline\/[^/]+$/.test(url)) return ok(target);
-    if (/^\/api\/(attendance|spl)\/history\/[^/]+$/.test(url)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+const target = record(TARGET, "Evening", "20:15:00", "20:20:00");
+const source = record(SOURCE, "Early Service", "18:00:00", "18:05:00");
+const MERGE = "POST /api/history/merge";
+const defaultOutcome = { readersNotTold: [], ownItemTimeEditsDropped: [] };
+let mergeReply: Record<string, unknown>;
+
+const net: FakeNetwork = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/attendance/history": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  [`GET /api/service-timeline/${encodeURIComponent(SOURCE)}`]: () => source,
+  [`GET /api/service-timeline/${encodeURIComponent(TARGET)}`]: target,
+  "GET /api/service-timeline": () => net.sent(MERGE).length ? [target] : [target, source],
+  [MERGE]: () => ({ ...defaultOutcome, ...mergeReply }),
+});
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -68,6 +67,7 @@ describe("what a History merge says when it is done", () => {
   beforeEach(async () => {
     cleanup();
     said.length = 0;
+    net.requests.length = 0;
     await pinPageClock(Date.parse(iso("21:00:00")));
   });
   after(() => {
@@ -98,35 +98,35 @@ describe("what a History merge says when it is done", () => {
   }
 
   test("a merge that applied every correction says Merged", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["success Merged"]);
   });
 
   test("a merge that did not apply a correction says so, naming the service it came from", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied; its times are in the server log.']);
   });
 
   test("and counts them", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "y#2"] }] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "y#2"] }] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 2 time corrections from "Early Service" were not applied; their times are in the server log.']);
   });
 
   test("a correction of this service's that the merged record no longer fits is named as this service's, not the source's", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; its times are in the server log."]);
   });
 
   test("a reader that could not be told comes first, the corrections after it, in one toast", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, [
@@ -135,14 +135,14 @@ describe("what a History merge says when it is done", () => {
   });
 
   test("a reader that could not be told, alone, is the whole toast", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which."]);
   });
 
   test("and both, when both happened", async (t) => {
-    installFetch({ ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "z#2"] }] });
+    mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "z#2"] }] };
     t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied, and 2 time corrections on this service no longer fit it and were removed; their times are in the server log.']);
