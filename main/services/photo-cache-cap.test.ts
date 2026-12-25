@@ -9,12 +9,12 @@
 
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { downscaleAvatarUrl, PHOTO_SIZES } from "./avatar-geometry.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import {
   __setPhotoCacheLimitsForTests,
   __settlePhotoFetchesForTests,
@@ -27,10 +27,8 @@ import { fitAvatarToColumn } from "./slot-resolver.js";
 const AVATAR = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.3.png";
 
 let dir: string;
-before(async () => {
-  const data = await fsp.mkdtemp(path.join(os.tmpdir(), "photo-cache-cap-"));
-  process.env.STAGE_UTILITY_DATA = data;
-  dir = path.join(data, "cache", "photos");
+before(() => {
+  dir = path.join(tempDataDir("photo-cache-cap-"), "cache", "photos");
 });
 after(() => __setPhotoCacheLimitsForTests());
 
