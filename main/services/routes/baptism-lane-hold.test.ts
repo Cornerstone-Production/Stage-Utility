@@ -15,6 +15,7 @@ import { syncBuiltinESMExports } from "node:module";
 
 import type { BaptismSpan } from "../archive/baptism-lane.js";
 import { sleep } from "../baptism-save-harness.js";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -34,13 +35,8 @@ const DATE = "2026-09-27";
 type Held = { current: { serviceKey: string; serviceDate: string; endedAt: string | null } | null };
 const recorder = serviceTimelineRecorder as unknown as Held;
 
-function timeline(serviceKey: string, planTitle = "Sunday") {
-  return {
-    serviceKey, serviceTypeId: "st1", serviceTypeName: null, planId: "plan1", planTitle, seriesTitle: null,
-    serviceDate: DATE, serviceTimeId: serviceKey.split(":")[2], serviceTimeStartsAt: null,
-    startedAt: `${DATE}T15:00:00.000Z`, endedAt: null, items: [],
-  };
-}
+const timeline = (serviceKey: string, planTitle = "Sunday") =>
+  timelineRecord({ serviceKey, serviceDate: DATE, planTitle, startedAt: `${DATE}T15:00:00.000Z`, endedAt: null, items: [] });
 
 const lane = (serviceKey: string) => callRoute(historyRoutes, `/api/baptism/lane?serviceKey=${encodeURIComponent(serviceKey)}`);
 const shape = (spans: BaptismSpan[]) => spans.map((s) => `${s.kind} ${s.person}${s.endedAt === null ? " (running)" : ""}`);
@@ -50,7 +46,7 @@ const within = <T>(p: Promise<T>, ms: number) => Promise.race([p, sleep(ms).then
 /** Two services recorded and saved, then edited here so a merge-mode import of the archive touches both. */
 async function archived(keys: string[]): Promise<Uint8Array> {
   for (const k of keys) {
-    await serviceTimelineStore.upsert(timeline(k) as never);
+    await serviceTimelineStore.upsert(timeline(k));
     recorder.current = { serviceKey: k, serviceDate: DATE, endedAt: null };
     timer.reset();
     timer.setMode("grouped");
@@ -61,7 +57,7 @@ async function archived(keys: string[]): Promise<Uint8Array> {
   recorder.current = null;
   await sampleArchive.flush();
   const zip = await buildArchive();
-  for (const k of keys) await serviceTimelineStore.upsert(timeline(k, "Sunday (edited)") as never);
+  for (const k of keys) await serviceTimelineStore.upsert(timeline(k, "Sunday (edited)"));
   return zip;
 }
 

@@ -10,6 +10,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { attendanceRecord, timelineRecord } from "../fixtures/history-records.js";
+import type { ServiceOccurrence } from "../../types/history.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-record-current-", { home: true });
@@ -21,23 +23,7 @@ const { attendanceRecorder } = await import("../attendance-recorder.js");
 const { serviceTimelineStore } = await import("../service-timeline-store.js");
 const { serviceTimelineRecorder } = await import("../service-timeline-recorder.js");
 
-type Held = { current: Record<string, unknown> | null };
-
-function identity(serviceKey: string, planTitle: string) {
-  return {
-    serviceKey,
-    serviceTypeId: "st-1",
-    serviceTypeName: "Weekend",
-    planId: "909",
-    planTitle,
-    seriesTitle: null,
-    serviceDate: "2026-09-27",
-    serviceTimeId: "2251",
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-27T14:00:00.000Z",
-    endedAt: null,
-  };
-}
+type Held = { current: ServiceOccurrence | null };
 
 const CASES = [
   {
@@ -45,14 +31,14 @@ const CASES = [
     path: "/api/attendance/history/",
     recorder: attendanceRecorder as unknown as Held,
     store: attendanceStore as unknown as { get(k: string): Promise<unknown>; upsert(r: never): Promise<void> },
-    record: (key: string, planTitle: string) => ({ ...identity(key, planTitle), samples: [] }),
+    record: (key: string, planTitle: string) => attendanceRecord({ serviceKey: key, planTitle, endedAt: null }),
   },
   {
     name: "service timeline",
     path: "/api/service-timeline/",
     recorder: serviceTimelineRecorder as unknown as Held,
     store: serviceTimelineStore as unknown as { get(k: string): Promise<unknown>; upsert(r: never): Promise<void> },
-    record: (key: string, planTitle: string) => ({ ...identity(key, planTitle), items: [] }),
+    record: (key: string, planTitle: string) => timelineRecord({ serviceKey: key, planTitle, endedAt: null }),
   },
 ];
 
@@ -81,7 +67,7 @@ for (const c of CASES) {
       // into that key, say. Only a record still recording can be ahead of it.
       const key = `st-1:909:${c.name.length}03`;
       await c.store.upsert(c.record(key, "Imported since") as never);
-      c.recorder.current = { ...c.record(key, "Closed in the recorder"), endedAt: "2026-09-27T16:00:00.000Z" };
+      c.recorder.current = { ...c.record(key, "Closed in the recorder"), endedAt: "2026-10-04T16:00:00.000Z" };
       try {
         const out = await callRoute(historyRoutes, `${c.path}${encodeURIComponent(key)}`);
         assert.equal(
