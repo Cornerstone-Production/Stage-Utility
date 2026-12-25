@@ -108,5 +108,45 @@
     "commit": "d786108f4",
     "betaOnly": false,
     "reason": "On v1.31.1 a Homebrew update waited for the old service to leave in the gui domain only, so a root service still leaving was not waited for; the commit carries the trailer for its launchd-job check, which is this cycle's."
+  },
+  {
+    "commit": "2f5efe10f",
+    "betaOnly": true,
+    "reason": "Corrects the taper resume the commit before it added in this cycle; v1.31.1 has no resume. The commit lacks the trailer by mistake."
+  },
+  {
+    "commit": "d92add117",
+    "betaOnly": true,
+    "reason": "Logs that an edit ends the attendance taper, which 26ae9107d stopped being true later in this cycle; the line never reached a stable release."
+  },
+  {
+    "commit": "59cea001a",
+    "betaOnly": true,
+    "reason": "Narrows the exit token and refusals that 2013a6b81 added in this cycle; v1.31.1 has neither. The commit lacks the trailer by mistake."
+  },
+  {
+    "commit": "0c74020b4",
+    "betaOnly": true,
+    "reason": "Extends the menu-editor focus hook a3bb45f0e added in this cycle. The commit lacks the trailer by mistake."
+  },
+  {
+    "commit": "9645f1e9e",
+    "betaOnly": true,
+    "reason": "Reworks how a log line from the commit before it is built; what it says is unchanged."
+  },
+  {
+    "commit": "5d4824013",
+    "omit": true,
+    "reason": "Scrubs a line added earlier in this cycle and moves a test guard; its subject describes nothing an operator meets."
+  },
+  {
+    "commit": "3da3c70a1",
+    "omit": true,
+    "reason": "Fixes the docs screenshot script, which only a developer runs."
+  },
+  {
+    "commit": "d33979fcb",
+    "omit": true,
+    "reason": "Its subject names a hook; the notes say what the Patch page does now."
   }
 ]
