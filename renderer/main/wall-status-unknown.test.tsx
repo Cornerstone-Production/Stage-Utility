@@ -22,7 +22,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, isPlumbing, readLedger, settle } from "../test-dom.js";
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, readLedger, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const BOX_PX = 240;
 const teardown = installRenderDom({ clientHeight: BOX_PX });
@@ -57,38 +61,36 @@ function push(channel: string, payload: unknown): void {
   for (const cb of [...(listeners.get(channel) ?? [])]) cb({ data });
 }
 
-const STATE = {
+const STATE: StageState = {
+  ...DEFAULT_STAGE_STATE,
   hourCycle: "24h",
   timezone: null,
-  barItems: [],
-  barMobileItems: [],
-  sidebar: { sections: [], hidden: [] },
-  views: [],
   outputs: [{ id: "out-1", name: "Left Display", viewId: null }],
-  devices: [],
   pcoConfigured: false,
 };
 
 /** What each status read answers once released: the settled "nothing is
  *  connected" — the answer the widget's negative words are TRUE for. */
 const ANSWERS: Record<string, unknown> = {
-  "/api/obs/status": { connected: false, recording: false, streaming: false, virtualCam: false },
-  "/api/reaper/status": { connected: false, recording: false },
-  "/api/resi/status": { connected: false, live: false, startedAt: null },
-  "/api/youtube/status": { connected: false, live: false, startedAt: null, viewers: null, scheduledStartAt: null },
-  "/api/scores/status": null,
-  "/api/integrations": {
+  ...idleReads(
+    "GET /api/baptism",
+    "GET /api/displays/presence",
+    "GET /api/obs/status",
+    "GET /api/pco/live",
+    // What the server answers for an unconfigured Planning Center: an EMPTY
+    // rundown, never null.
+    "GET /api/pco/plan-items",
+    "GET /api/propresenter/status",
+    "GET /api/reaper/status",
+    "GET /api/resi/status",
+    "GET /api/scores/status",
+    "GET /api/youtube/status",
+  ),
+  "GET /api/integrations": {
     descriptors: [{ id: "obs", label: "OBS" }],
     states: [{ id: "obs", enabled: true, configured: true, connection: "disconnected" }],
   },
-  "/api/baptism": null,
-  "/api/displays/presence": { connected: [], rev: 1 },
-  "/api/propresenter/status": { connected: false },
-  "/api/pco/live": null,
-  "/api/cues/manifest": { version: 1, switches: [], buttons: [] },
-  // What the server answers for an unconfigured Planning Center: an EMPTY
-  // rundown, never null.
-  "/api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
+  "GET /api/cues/manifest?all": { version: 1, switches: [], buttons: [] },
 };
 
 /** Every read but the stage state waits here, oldest first, until a test
@@ -106,45 +108,44 @@ const reads = readLedger();
 let readsHeld = 0;
 const readsOnTheirWay = () => reads.pending() - readsHeld;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  // The live-update subscription posts on its own schedule and lands whenever it
-  // likes; it is neither a read the page waits on nor one of these counts.
-  if (isPlumbing(String(url))) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  // A failed read now says so on /log (fire and forget, nobody waits on it). Not a
-  // read of this page: counting it, or holding it like one, wedges the ledger.
-  if (String(url).startsWith("/api/log/client")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  reads.begin(String(url));
-  const path = String(url).split("?")[0];
-  if (path === "/api/state") {
-    return reads.answer({ ok: true, status: 200, json: async () => STATE, text: async () => JSON.stringify(STATE) });
-  }
-  // Decided when the request is made, as a server would: a read released late
-  // still carries the answer for the moment it asked.
-  const fails = failing.has(path);
-  const body = path in overrides ? overrides[path] : (ANSWERS[path] ?? null);
-  await new Promise<void>((resolve) => {
-    readsHeld += 1;
-    let released = false;
-    // Releasable more than once (a test may release one read by hand and the
-    // rest through answer()), counted as held only until the first.
-    const go = () => {
-      if (!released) readsHeld -= 1;
-      released = true;
-      resolve();
-    };
-    held.set(path, [...(held.get(path) ?? []), go]);
-  });
-  if (fails) {
-    const err = { error: "upstream read failed" };
-    return reads.answer({ ok: false, status: 502, statusText: "Bad Gateway", json: async () => err, text: async () => JSON.stringify(err) });
-  }
-  return reads.answer({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-};
+/** A read that waits until a test releases it, then answers as it was decided when
+ *  the read was made, as a server would: one released late still carries the answer
+ *  for the moment it asked. */
+function holdRead(route: string, settled: unknown) {
+  const path = route.replace(/^GET /, "").replace(/\?.*/, "");
+  return (req: { url: string }) => {
+    reads.begin(req.url);
+    const fails = failing.has(path);
+    const body = path in overrides ? overrides[path] : settled;
+    return new Promise<void>((resolve) => {
+      readsHeld += 1;
+      let released = false;
+      // Releasable more than once (a test may release one read by hand and the
+      // rest through answer()), counted as held only until the first.
+      const go = () => {
+        if (!released) readsHeld -= 1;
+        released = true;
+        resolve();
+      };
+      held.set(path, [...(held.get(path) ?? []), go]);
+    }).then(() => reads.answer(fails ? reply(502, { error: "upstream read failed" }) : reply(200, body)));
+  };
+}
 
-const { render, cleanup } = await import("@testing-library/react");
+fakeNetwork({
+  // Reads the page makes whatever is on it, which no test here is about: answered at once.
+  ...idleReads("GET /api/prodcom/transcript", "GET /api/spl/metrics"),
+  "GET /api/spl/history/current": null,
+  "GET /api/state": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok(STATE));
+  },
+  ...Object.fromEntries(Object.entries(ANSWERS).map(([route, settled]) => [route, holdRead(route, settled)])),
+});
+
+const { render } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 const { StageDisplayView } = await import("./stage-display-view.js");
 const { DashboardView } = await import("./dashboard-view.js");
@@ -179,7 +180,6 @@ function release(...paths: string[]): void {
 beforeEach(() => { overrides = {}; failing = new Set(); });
 afterEach(async () => {
   release();
-  cleanup();
   await drain();
   // A pushed stage state is cached for the next subscriber; the next test's
   // renderer must not start on this one's plan.
@@ -190,7 +190,7 @@ after(async () => { await drain(); teardown(); });
 async function draw(element: React.ReactElement): Promise<HTMLElement> {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await drain();
   });
   return container;

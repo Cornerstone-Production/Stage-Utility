@@ -14,9 +14,13 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
-const teardown = installDom();
+const teardown = installRenderDom();
 
 /** 14:05:09 UTC, which is 04:05:09 the next day in Kiritimati. */
 const NOW = Date.parse("2026-08-14T14:05:09.000Z");
@@ -26,20 +30,35 @@ let hourCycle: "12h" | "24h" = "24h";
 /** What the operator set; null is "follow the server's host clock", which the state carries as hostTimezone. */
 let zoneSetting: string | null = ZONE;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const path = String(url);
-  const body = path.includes("/api/state")
-    ? { hourCycle, timezone: zoneSetting, hostTimezone: ZONE, outputs: [], views: [], devices: [], pcoConfigured: true, serviceTypeId: "st1", planId: "p1" }
-    : null;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+const RUNDOWN: ServiceCueRundownDTO = {
+  serviceTypeId: "st1",
+  planId: "p1",
+  planTitle: "Sunday",
+  planSeriesTitle: null,
+  planDates: null,
+  items: [],
+  noteCategories: [],
+  serviceTimes: [],
+  timeZone: null,
+  isActivePlan: true,
+  isDefaultPlan: true,
 };
+
+fakeNetwork({
+  ...idleReads("GET /api/pco/live", "GET /api/pco/plan-items", "GET /api/prodcom/transcript", "GET /api/propresenter/status", "GET /api/spl/metrics"),
+  "GET /api/spl/history/current": null,
+  "GET /api/servicecue/layouts": [],
+  "GET /api/servicecue/roles": [],
+  "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, hourCycle, timezone: zoneSetting, hostTimezone: ZONE, pcoConfigured: true, serviceTypeId: "st1", planId: "p1" }),
+});
 (globalThis as unknown as { EventSource: unknown }).EventSource = class {
   addEventListener() {}
   removeEventListener() {}
   close() {}
 };
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { ServiceCue } = await import("./servicecue-view.js");
 const { DashboardView } = await import("./dashboard-view.js");
@@ -48,7 +67,6 @@ const { SplRundownView } = await import("./spl-rundown-view.js");
 const { __resetForTests: resetStageState } = await import("./use-stage-state.js");
 const { __resetReplayCacheForTests: resetReplayCache } = await import("../lib/api.js");
 const { setDisplayHourCycle, setDisplayTimeZone } = await import("../lib/clock-format.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
 /** A day period right after a digit; the views put the seconds and the period in separate spans, so there is no word boundary to match. */
 const DAY_PERIOD = /\d\s?[AP]M/;
@@ -60,7 +78,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   Date.now = realNow;
-  cleanup();
   resetStageState();
   resetReplayCache();
   setDisplayHourCycle(null);
@@ -85,7 +102,7 @@ const VIEWS = {
  *  the machine's business. */
 async function textOf(make: () => React.ReactElement, expected: RegExp, why: string): Promise<string> {
   await act(async () => {
-    render(React.createElement(TooltipProvider, null, make()));
+    render(make());
     await settle();
   });
   await eventually(() => assert.match(document.body.textContent ?? "", expected, why));
