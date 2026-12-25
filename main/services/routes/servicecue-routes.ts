@@ -117,7 +117,7 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
     }
 
     if (method === "GET" && pathname === "/api/patch") {
-      json(res, await patchStore.load());
+      json(res, await patchStore.loadReadable());
       return;
     }
 
