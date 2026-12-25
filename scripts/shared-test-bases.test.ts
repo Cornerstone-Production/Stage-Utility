@@ -9,8 +9,8 @@
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
-// …`), not one handed to a function or read back off an object, it knows a provider by
-// its own name and not by another it was given, and it does not see what is done in a
+// …`), not one handed to a function or read back off an object, it takes a
+// provider given another name for one used by hand, and it does not see what is done in a
 // helper that is not a *.test.ts.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
@@ -80,22 +80,26 @@ function callsHelper(name: string, file: string, text: string): boolean {
   return text.includes(name) && scanSource(file, (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name, text).length > 0;
 }
 
-const PROVIDERS = new Set(["QueryClientProvider", "TooltipProvider"]);
+const PROVIDERS = new Set(["ConfirmHost", "HistoryShownProvider", "QueryClientProvider", "Toaster", "TooltipProvider"]);
 
 /** The last part of a name: `X`, or the `X` of `a.b.X`. */
 const lastName = (e: ts.Node): string => (ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : "");
 
 /** Does the file make a QueryClient, or use one of the app's providers: as a tag, or
- *  handed to createElement or a `wrapper`? Importing one is not using it, and nor is a type. */
+ *  handed to createElement or a `wrapper`, or given another name? Importing one under its
+ *  own name is not using it, and nor is a type. */
 function wrapsByHand(file: string, text: string): boolean {
   return (
     scanSource(
       file,
       (node) => {
         if (ts.isNewExpression(node)) return lastName(node.expression) === "QueryClient";
-        if (!ts.isIdentifier(node) || !PROVIDERS.has(node.text)) return false;
+        if (!ts.isIdentifier(node)) return false;
         const { parent } = node;
-        return !ts.isImportSpecifier(parent) && !ts.isBindingElement(parent) && !ts.isTypeQueryNode(parent);
+        if (ts.isImportSpecifier(parent) || ts.isBindingElement(parent)) {
+          return parent.propertyName === node && (node.text === "QueryClient" || PROVIDERS.has(node.text));
+        }
+        return PROVIDERS.has(node.text) && !ts.isTypeQueryNode(parent);
       },
       text,
     ).length > 0
@@ -461,7 +465,7 @@ const BASES: Base[] = [
   {
     name: "the app's providers",
     use: "appProviders in renderer/test-fixtures/app-providers.tsx",
-    word: /QueryClient|TooltipProvider/,
+    word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/app/advanced-tab-routes.test.tsx",
@@ -493,10 +497,13 @@ const BASES: Base[] = [
       "renderer/components/caption-colors-panel.test.tsx",
       "renderer/components/companion-browser.test.tsx",
       "renderer/components/connection-badge.test.tsx",
+      "renderer/components/editable-icon.test.tsx",
       "renderer/components/history-calendar-keys.test.tsx",
       "renderer/components/history-calendar-shade.test.tsx",
+      "renderer/components/integration-repeater-panels.test.tsx",
       "renderer/components/integration-target-panels-drift.test.tsx",
       "renderer/components/integration-target-panels.test.tsx",
+      "renderer/components/integrations-panel-saves.test.tsx",
       "renderer/components/leave-guard.test.tsx",
       "renderer/components/osc-targets-panel.test.tsx",
       "renderer/components/target-name-fields.test.tsx",
@@ -608,9 +615,12 @@ const BASES: Base[] = [
       "renderer/settings/sections/baptisms/toggle-failure-toast.test.tsx",
       "renderer/settings/sections/branding-colour-page-leave.test.tsx",
       "renderer/settings/sections/branding-section.test.tsx",
+      "renderer/settings/sections/checklist-sources.test.tsx",
       "renderer/settings/sections/command-wording.test.tsx",
+      "renderer/settings/sections/companion-cue-access.test.tsx",
       "renderer/settings/sections/companion-import.test.tsx",
       "renderer/settings/sections/companion-press-fields.test.tsx",
+      "renderer/settings/sections/companion-token-guards.test.tsx",
       "renderer/settings/sections/companion-unread.test.tsx",
       "renderer/settings/sections/config-snapshot-download.test.tsx",
       "renderer/settings/sections/config-snapshot-restore-id.test.tsx",
@@ -653,6 +663,7 @@ const BASES: Base[] = [
       "renderer/settings/sections/output-card-menu.test.tsx",
       "renderer/settings/sections/output-groups-chips.test.tsx",
       "renderer/settings/sections/outputs-section.test.tsx",
+      "renderer/settings/sections/patch-import.test.tsx",
       "renderer/settings/sections/patch-section.test.tsx",
       "renderer/settings/sections/plan-section-export.test.tsx",
       "renderer/settings/sections/plan-section-toggles.test.tsx",
@@ -679,11 +690,14 @@ const BASES: Base[] = [
       "renderer/settings/sections/stageplots-edit.test.tsx",
       "renderer/settings/sections/stageplots-publish-card.test.tsx",
       "renderer/settings/sections/update-lock-affordance.test.tsx",
+      "renderer/settings/sections/video-relay-ports.test.tsx",
       "renderer/settings/sections/view-detail-columns.test.tsx",
       "renderer/settings/sections/view-detail-writes.test.tsx",
       "renderer/settings/sections/whats-new.test.tsx",
     ],
     exceptions: {
+      "renderer/components/ui/confirm-dialog.test.tsx": "the test of ConfirmHost itself",
+      "renderer/components/ui/toast.test.tsx": "the test of the Toaster itself",
       "renderer/components/ui/tooltip.test.tsx": "about TooltipProvider itself, and what a Tooltip does without it",
       "renderer/lib/optimistic.test.ts": "about writes to a QueryClient, with no page and no DOM",
       "renderer/main/use-stage-state.test.tsx": "about handing the stage state from one client to another",
@@ -776,6 +790,9 @@ describe("wrapping a page by hand", () => {
     "render(<ui.TooltipProvider><Page /></ui.TooltipProvider>);",
     "React.createElement(TooltipProvider, null, React.createElement(Page));",
     "renderHook(useX, { wrapper: TooltipProvider });",
+    "render(<><Page /><Toaster /></>);",
+    'import { QueryClient as QC } from "@tanstack/react-query";',
+    'const { QueryClientProvider: QCP } = await import("@tanstack/react-query");',
   ]) {
     it(`is: ${text}`, () => assert.ok(wraps(text)));
   }

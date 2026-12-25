@@ -18,7 +18,8 @@
 // Testing Library comes from here too. Its `screen`, Radix's layout effects and
 // react-query's "am I a server" are all settled when the module is first loaded, and
 // wrongly without a DOM, so they are loaded by the call and it refuses when there is none.
-// Importing this file loads none of them.
+// Importing this file loads none of them, so import it at the top: the hook that ends each
+// test is put in by the import, and one put in by an import inside a test ends only that test.
 //
 // EVERY TEST HAS A CLIENT OF ITS OWN, with the operator app's settings (router.tsx), so
 // `client()` is called where it is used and not kept. When a test ends its tree is
@@ -27,7 +28,8 @@
 // reads. Within a test the cache outlives a page that is left, as it does in the app; a
 // reload is `client().clear()`. The one setting that is not the app's is gcTime: nothing
 // is collected, because the app's five-minute timer would hold the test process open, and
-// no test runs that long.
+// no test runs that long. A describe's own afterEach runs before all this, with the page
+// still up: put a reset the page would notice in an afterEach at the top of the file.
 //
 // WHERE THE APP DIFFERS. A display (renderer/main/router.tsx) retries a failed read three
 // times and reads again on focus, and a test about that sets it on the client itself. The
@@ -56,6 +58,11 @@ export interface AppProviders extends Omit<TestingLibrary, "render" | "renderHoo
 
 let loaded: Promise<AppProviders> | undefined;
 
+/** What ends a test, once there is something to end. */
+let finish = async (): Promise<void> => {};
+// Here and not in load(): the first call may be made inside a test, whose hooks go with it.
+afterEach(() => finish());
+
 /** The providers for this file: the same ones however often it is called. After installDom. */
 export async function appProviders(): Promise<AppProviders> {
   if (typeof document === "undefined") throw new Error("appProviders: there is no DOM yet: call installDom() or installRenderDom() first");
@@ -82,8 +89,8 @@ async function load(): Promise<AppProviders> {
     </QueryClientProvider>
   );
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <>
-      <Providers>{children}</Providers>
+    <Providers>
+      {children}
       {createPortal(
         <>
           <Toaster />
@@ -91,15 +98,15 @@ async function load(): Promise<AppProviders> {
         </>,
         document.body,
       )}
-    </>
+    </Providers>
   );
 
-  afterEach(async () => {
+  finish = async () => {
     testing.cleanup();
     await settle();
     current.clear();
     current = newClient();
-  });
+  };
 
   return {
     ...testing,
