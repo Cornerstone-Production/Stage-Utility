@@ -107,14 +107,14 @@ const VIDEO_STATE: import("@main/types/video").VideoState = {
   screens: [],
 };
 fakeNetwork({
-  "GET /api/attendance/history": [],
+  "GET /api/attendance/history?summary": [],
   "GET /api/displays/presence": [],
   "GET /api/home/snoozes": [],
   "GET /api/integrations": [],
   "GET /api/integrations/wireless/chargers": [],
   "GET /api/integrations/wireless/statuses": [],
   "GET /api/obs/status": [],
-  "GET /api/pco/attachment": () => Response.json([]),
+  "GET /api/pco/attachment?match": () => Response.json([]),
   "GET /api/pvp/status": [],
   "GET /api/reaper/status": [],
   "GET /api/scores/status": [],

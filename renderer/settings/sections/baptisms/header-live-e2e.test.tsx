@@ -105,7 +105,7 @@ async function flush(): Promise<void> {
 
 // The one read the header makes goes to the real history route.
 fakeNetwork({
-  "GET /api/history/live": async (req) => {
+  "GET /api/history/live?serviceKey": async (req) => {
     const out = await callRoute(historyRoutes, req.url);
     return reply(out.status ?? 500, out.json);
   },
