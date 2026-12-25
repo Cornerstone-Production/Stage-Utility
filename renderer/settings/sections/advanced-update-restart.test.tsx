@@ -12,7 +12,7 @@ import { after, afterEach, test } from "node:test";
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -56,32 +56,29 @@ const STATUS = {
   error: null,
 } as unknown as UpdateStatus;
 
+fakeNetwork({ "GET /api/update/lock": { active: false, reasons: [] } });
+
 const SENTENCE = "An update restarts the server when it installs.";
 
 /** The card as the operator reads it: its text, and the title of every mode button. */
 async function card(status: UpdateStatus, mode: "manual" | "auto-install" | "auto-full"): Promise<{ text: string; hints: string[] }> {
-  const f = stubFetchWithLog(() => ok({ active: false, reasons: [] }));
-  try {
-    const { container } = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(UpdatesPanel, {
-          updateStatus: status,
-          autoUpdate: { mode, dayOfWeek: null, hour: 3 },
-          handlers: { handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
-        }),
-        React.createElement(ConfirmHost, null),
-      ),
-    );
-    await settle();
-    await settle();
-    const text = container.textContent ?? "";
-    const labels = [...container.querySelectorAll("[role=radio], [role=tab], button")].map((b) => (b.textContent ?? "").trim());
-    return { text, hints: labels };
-  } finally {
-    f.restore();
-  }
+  const { container } = render(
+    React.createElement(
+      TooltipProvider,
+      null,
+      React.createElement(UpdatesPanel, {
+        updateStatus: status,
+        autoUpdate: { mode, dayOfWeek: null, hour: 3 },
+        handlers: { handleCheckUpdates: async () => {}, handleApplyUpdate: async () => {}, handleSetAutoUpdate: async () => {} } as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
+      }),
+      React.createElement(ConfirmHost, null),
+    ),
+  );
+  await settle();
+  await settle();
+  const text = container.textContent ?? "";
+  const labels = [...container.querySelectorAll("[role=radio], [role=tab], button")].map((b) => (b.textContent ?? "").trim());
+  return { text, hints: labels };
 }
 
 test("Homebrew: the card says an update restarts the server, and offers no restart-when-told mode", async () => {

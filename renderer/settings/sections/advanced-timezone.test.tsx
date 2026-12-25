@@ -13,7 +13,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
@@ -24,6 +24,33 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { AdvancedSection } = await import("./advanced-section.js");
 const { TooltipProvider } = await import("../../components/ui/index.js");
 
+// The General tab also reads the update status and the host names; neither is what this tests.
+fakeNetwork({
+  "GET /api/update/lock": { active: false, reasons: [] },
+  "GET /api/update/status": {
+    isGitRepo: false,
+    branch: null,
+    tracks: ["beta", "main"],
+    version: "9.9.9",
+    currentSha: null,
+    currentDate: null,
+    behind: 0,
+    behindUserFacing: 0,
+    latestSha: null,
+    latestDate: null,
+    changelog: [],
+    lastCheckedAt: null,
+    phase: "idle",
+    step: null,
+    restartPending: false,
+    lastResult: null,
+    error: null,
+    canUpdate: false,
+    selfRecovers: false,
+  },
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+});
+
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
 
@@ -33,10 +60,6 @@ test("a stored zone the browser does not list is offered as itself, not as not f
   // A non-empty list without the stored zone. An empty one would take the
   // fallback list, which names UTC anyway.
   intl.supportedValuesOf = () => ["America/Chicago", "Europe/London"];
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-    return ok(null);
-  });
   try {
     const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
     render(
@@ -62,6 +85,5 @@ test("a stored zone the browser does not list is offered as itself, not as not f
     assert.equal(shown, "UTC", `the stored zone UTC is drawn as "${shown}"`);
   } finally {
     intl.supportedValuesOf = real;
-    f.restore();
   }
 });
