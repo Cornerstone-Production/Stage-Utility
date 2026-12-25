@@ -2,8 +2,8 @@
 // banner that names screens found on the network that are not set up.
 //
 // Driven the way screens-panel-wiring.test.tsx drives the page: the real route,
-// the real stage-settings hook and the real api.ts, against a stub fetch standing
-// in for the server.
+// the real stage-settings hook and the real api.ts, against the network stood in
+// for.
 //
 // Every id and name below is INVENTED. This is a public repository.
 //
@@ -16,16 +16,16 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, act, fireEvent, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, screen, cleanup, act, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterProvider, createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet } = await import("@tanstack/react-router");
-const { TooltipProvider, Toaster, ConfirmHost } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { __resetDevicesForTests, refreshDevices } = await import("./use-devices.js");
@@ -46,59 +46,57 @@ const SDI: SeenDevice = {
 };
 const SCREEN2: SeenDevice = { id: "kiosk-bbbb", macs: [], hostname: "green-room-pi", os: "Linux", ip: "192.0.2.11", firstSeen: 1, lastSeen: 2 };
 
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 /** What the server says it has heard and is not set up here. */
 let seen: SeenDevice[];
 let bound: unknown[];
 let outputs: Output[];
-/** The claims the page made, in order. */
-let claims: unknown[];
 
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
+const VIDEO: VideoState = { rev: 1, relay: { state: "off" }, kinds: ["embed", "external"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
+
+const net = fakeNetwork({
+  "GET /api/state": () => ({
+    ...DEFAULT_STAGE_STATE,
+    outputs,
+    views: [{ id: "wall-a", name: "Lobby loop", kind: "custom", surface: "display", createdAt: NOW }],
+  }),
+  "GET /api/messages": { rev: 1, groups: [], messages: [], alerts: [] },
+  "GET /api/devices": () => ({ scanning: true, seen, matches: {}, bound, health: [], updates: [], updatesListeningFor: null }),
+  "POST /api/devices/claim": (req) => {
+    // The server makes the screen, binds the device and stops listing it.
+    const body = req.body as { deviceId: string; name?: string };
+    const id = `display-${outputs.length + 10}`;
+    outputs = [...outputs, { id, name: body.name ?? id, viewId: null }];
+    bound = [...bound, { id: body.deviceId, outputId: id, macs: [], hostname: "lobby-pi" }];
+    seen = seen.filter((d) => d.id !== body.deviceId);
+    return { ok: true, displaced: null, outputId: id };
+  },
+  // What the rest of the page reads on mount, and the scan it holds open; none of it is under test.
+  "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
+  "GET /api/video/state": VIDEO,
+  "GET /api/layout-templates": [],
+  "GET /api/presets": [],
+  "GET /api/integrations/wireless/channels": [],
+  "GET /api/update/status": {
+    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+  },
 });
-afterEach(async () => {
-  cleanup();
-  fetchStub.restore();
+/** The claims the page made, in order. */
+const claims = () => net.sent("POST /api/devices/claim").map((req) => req.body);
+
+after(teardown);
+afterEach(() => {
   __resetReplayCacheForTests();
   __resetDevicesForTests();
   __resetDismissedForTests();
-  await settle();
 });
 beforeEach(() => {
   seen = [];
   bound = [];
   outputs = [{ id: "display-1", name: "Booth panel", viewId: "wall-a" }];
-  claims = [];
+  net.requests.length = 0;
   localStorage.clear();
   __resetDismissedForTests();
-  fetchStub = stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    if (method === "POST" && url === "/api/devices/claim") {
-      // The server makes the screen, binds the device and stops listing it.
-      const body = JSON.parse(String(init?.body)) as { deviceId: string; name?: string };
-      claims.push(body);
-      const id = `display-${outputs.length + 10}`;
-      outputs = [...outputs, { id, name: body.name ?? id, viewId: null }];
-      bound = [...bound, { id: body.deviceId, outputId: id, macs: [], hostname: "lobby-pi" }];
-      seen = seen.filter((d) => d.id !== body.deviceId);
-      return ok({ ok: true, displaced: null, outputId: id });
-    }
-    if (method !== "GET") return ok({ ...DEFAULT_STAGE_STATE });
-    if (url === "/api/state") {
-      return ok({
-        ...DEFAULT_STAGE_STATE,
-        outputs,
-        views: [{ id: "wall-a", name: "Lobby loop", kind: "custom", surface: "display", createdAt: NOW }],
-      });
-    }
-    if (url === "/api/messages") return ok({ rev: 1, groups: [], messages: [], alerts: [] });
-    if (url.startsWith("/api/devices")) return ok({ scanning: true, seen, matches: {}, bound, error: null });
-    if (url === "/api/layout-templates" || url === "/api/presets" || url === "/api/integrations/wireless/channels") return ok([]);
-    return ok({});
-  });
 });
 
 async function mountScreens() {
@@ -109,20 +107,7 @@ async function mountScreens() {
     routeTree: root.addChildren([screens, elsewhere]),
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(RouterProvider, { router })),
-        React.createElement(Toaster),
-        React.createElement(ConfirmHost),
-      ),
-    ),
-  );
+  render(React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(RouterProvider, { router })));
   await act(async () => {
     await settle();
     await settle();
@@ -238,14 +223,14 @@ describe("the found-screens banner", () => {
       assert.ok(panel().getByText("New screen · step 1 of 2"));
       const viaBanner = aside().textContent;
       const nameViaBanner = (panel().getByLabelText(/^Name/) as HTMLInputElement).value;
-      assert.deepEqual(claims, [], "opening the panel claimed the device");
+      assert.deepEqual(claims(), [], "opening the panel claimed the device");
 
       await click(panel().getByRole("button", { name: "Close" }));
       const section = within(document.getElementById(NOT_SET_UP_ID)!);
       await click(section.getByRole("button", { name: "Set up as a new screen" }));
       assert.equal(aside().textContent, viaBanner, "the two buttons opened different panels");
       assert.equal((panel().getByLabelText(/^Name/) as HTMLInputElement).value, nameViaBanner);
-      assert.deepEqual(claims, []);
+      assert.deepEqual(claims(), []);
     });
   }
 
