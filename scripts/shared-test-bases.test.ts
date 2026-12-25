@@ -249,8 +249,6 @@ const BASES: Base[] = [
     byHand: [
       "main/services/integration-test-switched-off.test.ts",
       "main/services/pco-account.test.ts",
-      "main/services/pco-calendar-service.test.ts",
-      "main/services/pco-read-cache-behaviour.test.ts",
       "main/services/pvp-service.test.ts",
       "main/services/routes/baptism-lane-route.test.ts",
       "main/services/routes/integration-streaming.test.ts",
@@ -883,9 +881,7 @@ const BASES: Base[] = [
       "main/services/pco-account.test.ts",
       "main/services/pco-api-error.test.ts",
       "main/services/pco-boot-order.test.ts",
-      "main/services/pco-calendar-service.test.ts",
       "main/services/pco-failed-reads.test.ts",
-      "main/services/pco-read-cache-behaviour.test.ts",
       "main/services/pco-retry-after.test.ts",
       "main/services/pco-rundown-recovery.test.ts",
       "main/services/pco-verify-queue-failure.test.ts",
