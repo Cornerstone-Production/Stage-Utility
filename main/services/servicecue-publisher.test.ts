@@ -9,9 +9,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { FIXED_DOC_KEYS } from "../types/servicecue-publish.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { FakeReceiver, waitFor } from "./fixtures/publish-receiver.js";
 import { fixtureSource, fixtureState, PLANS } from "./fixtures/publish-source.js";
-import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, logs, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
+import { framesOf, freezeClock, harness, installPublisherHooks, lastPut, MANUAL, passTime, publishAll, sleep, TOKEN } from "./fixtures/publisher-harness.js";
 import { ServiceCuePublisher } from "./servicecue-publisher.js";
 import { backoffMs } from "./timers.js";
 import type { ServiceCueConfig, ServiceCueLayout } from "../types/stage.js";
@@ -211,21 +212,21 @@ describe("when Planning Center is read", () => {
   });
 
   it("tries a plan whose read failed again later, not on the next cycle", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness({ failRetryMs: 60_000 });
     h.source.data.failPlan = "1002";
     await h.pub.start();
     await h.pub.runCycle();
     await h.pub.trickle();
     assert.equal(h.page.putKeys().includes("rundown-100-1002"), false, "a plan that could not be read was sent anyway");
-    assert.equal(lines.filter((l) => /could not read the rundown for plan 1002/.test(l)).length, 1);
+    assert.equal(said.text().filter((l) => /could not read the rundown for plan 1002/.test(l)).length, 1);
     await h.pub.runCycle();
     await h.pub.trickle();
     assert.equal(h.source.calls.rundown.filter((c) => c.planId === "1002").length, 1, "a failing plan was read again straight away");
   });
 
   it("keeps the last copy when a read fails, and still names it in the manifest", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness();
     await publishAll(h);
     const was = h.source.rundown;
@@ -241,7 +242,7 @@ describe("when Planning Center is read", () => {
   });
 
   it("is not read at all while the gate's headroom is tight, and the hold is said once at each end", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.tight = true;
     await h.pub.start();
@@ -249,11 +250,11 @@ describe("when Planning Center is read", () => {
     await h.pub.trickle();
     assert.deepEqual([h.source.calls.serviceTypes, h.source.calls.upcoming, h.source.calls.rundown.length], [0, 0, 0], "Planning Center was read through a tight gate");
     assert.ok(h.page.putKeys().includes("servicecue-config"), "the local documents still go");
-    assert.equal(lines.filter((l) => /headroom is tight/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /headroom is tight/.test(l)).length, 1, JSON.stringify(said.text()));
     h.source.data.tight = false;
     await h.pub.runCycle();
     assert.ok(h.source.calls.rundown.length > 0, "the refresh did not resume");
-    assert.equal(lines.filter((l) => /headroom has recovered/.test(l)).length, 1);
+    assert.equal(said.text().filter((l) => /headroom has recovered/.test(l)).length, 1);
   });
 
   it("stops in the middle of a round when the gate tightens, in the cycle and in the trickle", async () => {
@@ -295,14 +296,14 @@ describe("when Planning Center is read", () => {
   });
 
   it("says the plan list is unavailable instead of sending the app's complaint, and keeps the last list", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.unavailable = "PCO API error 500: internal detail";
     await h.pub.start();
     await h.pub.runCycle();
     await h.pub.runCycle();
     assert.equal(h.page.putKeys().includes("plans-upcoming"), false);
-    assert.equal(lines.filter((l) => /could not read the plan list: PCO API error 500: internal detail; the page keeps its last copy/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /could not read the plan list: PCO API error 500: internal detail; the page keeps its last copy/.test(l)).length, 1, JSON.stringify(said.text()));
     for (const r of h.page.requests) assert.equal(r.body.includes("internal detail"), false);
   });
 
@@ -320,7 +321,7 @@ describe("when Planning Center is read", () => {
   });
 
   it("says Planning Center can be read again once nothing the page still wants is failing, though a plan that failed has left it", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.failPlan = "1002";
     await h.pub.start();
@@ -336,7 +337,7 @@ describe("when Planning Center is read", () => {
     h.pub.nudge();
     await h.pub.runCycle();
     assert.equal(h.pub.status().sourceProblem, null);
-    assert.equal(lines.filter((l) => l === "[publish] Planning Center can be read again").length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => l === "[publish] Planning Center can be read again").length, 1, JSON.stringify(said.text()));
     // Back on the landing page, the plan is not shown failing before it has been read again.
     h.source.data.landing = ["100", "200"];
     h.source.data.failPlan = null;
@@ -368,7 +369,7 @@ describe("the rundown a type opens on", () => {
   const offeredWithout200 = () => PLANS.filter((p) => p.serviceTypeId !== "200");
 
   it("is left off the page when the plan switcher does not offer its plan, and an offered one still goes", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.plans = offeredWithout200();
     await publishAll(h);
@@ -377,7 +378,7 @@ describe("the rundown a type opens on", () => {
     assert.deepEqual(h.page.manifests().at(-1)!.docs.filter((k) => k.startsWith("rundown-")), ["rundown-100", "rundown-100-1001", "rundown-100-1002"]);
     assert.equal(JSON.parse(lastPut(h, "rundown-100")!).planId, "1001", "the offered type no longer opens");
     await h.pub.runCycle();
-    assert.equal(lines.filter((l) => /^\[publish\] service type 200 opens on a plan the plan switcher does not offer/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /^\[publish\] service type 200 opens on a plan the plan switcher does not offer/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 
   it("is taken off the page when its plan leaves the switcher, and sent again once it is back", async () => {
@@ -414,7 +415,7 @@ describe("the rundown a type opens on", () => {
   // An upgrade from a version that sent every type's rundown leaves a copy on the page that may be a plan the switcher does
   // not offer. Until this run has read the type and seen its plan offered, the manifest does not name it, so that copy goes.
   it("is not kept on the page after a restart until this run has read it, when its read fails", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.page.docs.set("rundown-200", '{"planId":"2009","held":"from before the upgrade"}');
     const read = h.source.rundown;
@@ -427,7 +428,7 @@ describe("the rundown a type opens on", () => {
     assert.equal(h.page.docs.has("rundown-200"), false, "the page still holds a type's rundown from before the restart");
     assert.ok(h.page.manifests().at(-1)!.docs.includes("rundown-200-2001"), "an offered plan of the type was dropped with it");
     assert.deepEqual(h.pub.status().sourceProblem, { message: "Planning Center returned 503" }, "a type the page is not told to keep still fails on the card");
-    assert.ok(lines.some((l) => /could not read the rundown for service type 200: Planning Center returned 503; the page is not told to keep its copy until it is read/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /could not read the rundown for service type 200: Planning Center returned 503; the page is not told to keep its copy until it is read/.test(l)), JSON.stringify(said.text()));
     // Once it reads, it goes.
     h.source.rundown = read;
     await h.pub.runCycle();
@@ -453,20 +454,20 @@ describe("the rundown a type opens on", () => {
   });
 
   it("is not read until the plan list has been, since nothing is known to be offered before it", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.unavailable = "PCO API error 500";
     await h.pub.start();
     await h.pub.runCycle();
     assert.deepEqual(h.source.calls.rundown, [], "a rundown was read before any plan list");
     assert.deepEqual(h.page.putKeys().filter((k) => k.startsWith("rundown-")), []);
-    assert.equal(lines.some((l) => /plan switcher does not offer/.test(l)), false, JSON.stringify(lines));
+    assert.equal(said.text().some((l) => /plan switcher does not offer/.test(l)), false, JSON.stringify(said.text()));
   });
 });
 
 describe("the manifest", () => {
   it("drops what the page should no longer keep, and says what the page removed", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     await publishAll(h);
     h.source.data.landing = ["100"];
@@ -474,10 +475,10 @@ describe("the manifest", () => {
     const docs = h.page.manifests().at(-1)!.docs;
     assert.equal(docs.some((k) => k.startsWith("rundown-200")), false, "a type taken off the landing page stayed in the manifest");
     // The count is the page's own answer, so it is evidence of what it deleted and not of what was asked.
-    assert.ok(lines.some((l) => /the page removed 2 documents and 0 images that are no longer wanted/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /the page removed 2 documents and 0 images that are no longer wanted/.test(l)), JSON.stringify(said.text()));
     assert.deepEqual([...h.page.docs.keys()].filter((k) => k.startsWith("rundown-200")), []);
     await h.pub.runCycle();
-    assert.equal(lines.filter((l) => /the page removed/.test(l)).length, 1, "a manifest that removes nothing said so");
+    assert.equal(said.text().filter((l) => /the page removed/.test(l)).length, 1, "a manifest that removes nothing said so");
   });
 
   it("is sent when what it names changes, and not otherwise", async () => {
@@ -508,7 +509,7 @@ describe("the manifest", () => {
   });
 
   it("is not sent until the plan list and the landing page have been read, so a restart in an outage cannot take the plans off the page", async (t) => {
-    logs(t);
+    recordConsole(t);
     // The page holds a plan from before this server restarted, and Planning Center cannot be reached.
     const h = await harness();
     h.page.docs.set("rundown-100-1002", '{"held":"from before the restart"}');
@@ -562,7 +563,7 @@ describe("the manifest", () => {
   });
 
   it("is not sent after a restart while a type's plan list is only partly read, since this run cannot name the plans the page holds for it", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.page.docs.set("rundown-200-2001", '{"held":"from before the restart"}');
     h.source.data.plans = PLANS.filter((p) => p.serviceTypeId !== "200");
@@ -571,7 +572,7 @@ describe("the manifest", () => {
     for (let i = 0; i < 3; i++) await h.pub.runCycle();
     assert.equal(h.page.manifests().length, 0, "a manifest naming no plan of type 200 was sent");
     assert.ok(h.page.docs.has("rundown-200-2001"), "the page lost a plan to a restart during a partial outage");
-    assert.equal(lines.filter((l) => /could not be read in full for service type 200/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /could not be read in full for service type 200/.test(l)).length, 1, JSON.stringify(said.text()));
     // Once the type is read in full, the plan is known and kept.
     h.source.data.plans = PLANS;
     h.source.data.incomplete = [];
@@ -588,13 +589,13 @@ describe("the manifest", () => {
   });
 
   it("says once, until one is taken, that the page refused it", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.page.respond = (req) => (req.path.endsWith("/manifest") ? { status: 400 } : h.page.worker(req));
     await h.pub.start();
     for (let i = 0; i < 3; i++) await h.pub.runCycle();
     assert.equal(h.page.manifests().length, 3, "a manifest the page has not taken is asked again");
-    assert.equal(lines.filter((l) => /refused the list of what to keep/.test(l)).length, 1, `said every time: ${JSON.stringify(lines)}`);
+    assert.equal(said.text().filter((l) => /refused the list of what to keep/.test(l)).length, 1, `said every time: ${JSON.stringify(said.text())}`);
     assert.equal(h.pub.status().state, "publishing", "a manifest the page refuses is not the page being down");
   });
 });
@@ -663,7 +664,7 @@ describe("the images", () => {
 
   it("sends a new logo before the state that names it, and has the page drop the old one", async (t) => {
     // An image does not ask again after a 404: a viewer told the new logo's name before the page holds the file would see no logo until it reloaded.
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.images.set("0123456789abcdef.png", PNG);
     h.source.data.images.set("fedcba9876543210.webp", { data: new Uint8Array([2]), mime: "image/webp" });
@@ -676,11 +677,11 @@ describe("the images", () => {
     assert.deepEqual(sent, ["PUT /_publish/v1/asset/fedcba9876543210.webp", "POST /_publish/v1/frame"], "the state naming the logo went before its file, or the file did not go");
     await h.pub.runCycle();
     assert.deepEqual([...h.page.assetNames], ["fedcba9876543210.webp"]);
-    assert.ok(lines.some((l) => /the page removed 0 documents and 1 image that are no longer wanted/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /the page removed 0 documents and 1 image that are no longer wanted/.test(l)), JSON.stringify(said.text()));
   });
 
   it("does not offer again an image the page refused, or of a type it does not serve, until the logo is another file", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const refused = await harness();
     refused.source.data.images.set("0123456789abcdef.png", PNG);
     refused.page.respond = (req) => (req.path.includes("/asset/") ? { status: 415 } : refused.page.worker(req));
@@ -688,7 +689,7 @@ describe("the images", () => {
     await refused.pub.runCycle();
     await refused.pub.runCycle();
     assert.equal(refused.page.assets().length, 1, "a refused image was offered again");
-    assert.equal(lines.filter((l) => /not sent: the branding image 0123456789abcdef\.png\b.*refused it \(415\)/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /not sent: the branding image 0123456789abcdef\.png\b.*refused it \(415\)/.test(l)).length, 1, JSON.stringify(said.text()));
     assert.equal(refused.pub.status().state, "publishing", "one image the page would not take is not the page being down");
 
     const bmp = await harness();
@@ -696,12 +697,12 @@ describe("the images", () => {
     await publishAll(bmp);
     await bmp.pub.runCycle();
     assert.equal(bmp.page.assets().length, 0);
-    assert.equal(lines.filter((l) => /the branding image 0123456789abcdef\.png is image\/bmp, a type the page does not take/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /the branding image 0123456789abcdef\.png is image\/bmp, a type the page does not take/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 
   it("says once that a logo could not be read, while the empty slot image reads fine, and keeps going", async (t) => {
     // Remembered per file: the empty slot image reading fine must not make the logo's failure news again.
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     h.source.data.images.set("fedcba9876543210.webp", { data: new Uint8Array([2]), mime: "image/webp" });
     h.source.data.state = fixtureState({ emptySlotLogo: "/branding-images/fedcba9876543210.webp" });
@@ -713,24 +714,24 @@ describe("the images", () => {
     await publishAll(h);
     await h.pub.runCycle();
     await h.pub.runCycle();
-    assert.equal(lines.filter((l) => /could not read the branding image 0123456789abcdef\.png: EIO/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /could not read the branding image 0123456789abcdef\.png: EIO/.test(l)).length, 1, JSON.stringify(said.text()));
     assert.deepEqual(h.page.assets().map((a) => a.name), ["fedcba9876543210.webp"]);
     assert.ok(h.page.putKeys().includes("servicecue-config"));
   });
 
   it("says once that an image's file is not on disk, and leaves it off the page", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness();
     await publishAll(h);
     await h.pub.runCycle();
     assert.equal(h.page.assets().length, 0);
-    assert.equal(lines.filter((l) => /the branding image 0123456789abcdef\.png is not on disk; it is left off the page/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text().filter((l) => /the branding image 0123456789abcdef\.png is not on disk; it is left off the page/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 });
 
 describe("the page forgetting what it was sent", () => {
   it("is found out by asking what it holds, and what it lost is sent again, the state, live position and recording by frame", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const h = await harness({ reconcileMs: 0 });
     h.source.data.images.set("0123456789abcdef.png", { data: new Uint8Array([1, 2, 3]), mime: "image/png" });
     await publishAll(h);
@@ -743,11 +744,11 @@ describe("the page forgetting what it was sent", () => {
     assert.deepEqual([...h.page.docs.keys()].sort(), KEPT, "the page was left empty");
     assert.deepEqual([...h.page.assetNames], ["0123456789abcdef.png"], "a logo the page lost was not sent again");
     assert.equal(h.page.frames().length, frames + 3, "the three frames were not repeated with their documents");
-    assert.ok(lines.some((l) => /the page no longer holds 13 documents and 1 image sent to it; sending again/.test(l)), JSON.stringify(lines));
+    assert.ok(said.text().some((l) => /the page no longer holds 13 documents and 1 image sent to it; sending again/.test(l)), JSON.stringify(said.text()));
   });
 
   it("leaves alone what the page still holds, and asks only now and then", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     freezeClock();
     const h = await harness({ reconcileMs: 400 });
     await publishAll(h);
@@ -760,11 +761,11 @@ describe("the page forgetting what it was sent", () => {
     await h.pub.runCycle();
     assert.equal(h.page.statusRequests(), 2);
     assert.equal(h.page.requests.length, before + 1, "asking was more than asking");
-    assert.equal(lines.some((l) => /no longer holds/.test(l)), false);
+    assert.equal(said.text().some((l) => /no longer holds/.test(l)), false);
   });
 
   it("is a failure like any other when the page cannot answer the question, and nothing is sent that round", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness({ reconcileMs: 0 });
     await publishAll(h);
     h.page.respond = (req) => (req.method === "GET" ? { status: 502 } : h.page.worker(req));
@@ -798,7 +799,7 @@ describe("the heartbeat", () => {
   });
 
   it("keeps beating every interval when nothing has changed, and not while the page is being waited on", async (t) => {
-    logs(t);
+    recordConsole(t);
     const h = await harness({ heartbeatMs: 25 });
     await publishAll(h);
     await sleep(40); // let the first contact's frames settle
@@ -906,7 +907,7 @@ describe("starting and stopping", () => {
   });
 
   it("never throws or waits at start, even when its settings cannot be read, and says so on the card", async (t) => {
-    const lines = logs(t);
+    const said = recordConsole(t);
     const page = await FakeReceiver.start();
     try {
       const pub = new ServiceCuePublisher({
@@ -922,7 +923,7 @@ describe("starting and stopping", () => {
       await pub.start();
       assert.equal(pub.status().state, "off");
       assert.equal(page.requests.length, 0);
-      assert.ok(lines.some((l) => /could not read the publishing settings/.test(l)));
+      assert.ok(said.text().some((l) => /could not read the publishing settings/.test(l)));
     } finally {
       await page.close();
     }

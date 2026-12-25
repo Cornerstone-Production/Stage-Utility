@@ -10,20 +10,18 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
 import { installDom } from "../test-dom.js";
 
 const PAGE = "aaaaaaaaaaaa";
 const NEXT = "bbbbbbbbbbbb";
 const AFTER_THAT = "cccccccccccc";
 
+const said = recordConsole();
 const teardown = installDom(`<!doctype html><html><head><meta name="servicecue-build" content="${PAGE}" /></head><body></body></html>`);
 after(teardown);
 
 const g = globalThis as unknown as Record<string, unknown>;
-const warnings: string[] = [];
-const logs: string[] = [];
-console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
-console.log = (...args: unknown[]) => void logs.push(args.map(String).join(" "));
 
 const build = await import("./public-build.js");
 
@@ -53,8 +51,7 @@ afterEach(() => {
   Object.defineProperty(g, "sessionStorage", sessionDescriptor);
   sessionStorage.clear();
   localStorage.clear();
-  warnings.length = 0;
-  logs.length = 0;
+  said.lines.length = 0;
 });
 
 describe("the build this page is", () => {
@@ -89,7 +86,7 @@ describe("an offer of a build that is the page's own", () => {
     assert.equal(build.reloadForNewBuild(PAGE), "same");
     assert.deepEqual(reloads, []);
     assert.equal(sessionStorage.length, 0);
-    assert.deepEqual(warnings, []);
+    assert.deepEqual(said.text(), []);
   });
 });
 
@@ -117,7 +114,7 @@ describe("an offer of a different build", () => {
     assert.equal(build.reloadForNewBuild(NEXT), "reloading");
     assert.deepEqual(reloads, [NEXT], "the reload was asked for with no note in the tab, or no reload was asked for");
     assert.equal(sessionStorage.getItem(build.RELOADED_FOR_KEY), NEXT);
-    assert.equal(logs.filter((l) => l.includes("[public-build]") && l.includes(NEXT) && l.includes(PAGE)).length, 1, "a reload is on the console");
+    assert.equal(said.text("log").filter((l) => l.includes("[public-build]") && l.includes(NEXT) && l.includes(PAGE)).length, 1, "a reload is on the console");
   });
 
   test("the note is the tab's own: a note in localStorage would send one open tab and strand the others", () => {
@@ -137,7 +134,7 @@ describe("an offer of a different build", () => {
     // The reload brought the same old page back, with the tab's storage as it was left.
     for (let beat = 0; beat < 5; beat++) assert.equal(build.reloadForNewBuild(NEXT), "already-tried");
     assert.deepEqual(reloads, [NEXT], "it reloaded more than once for one build");
-    assert.equal(warnings.filter((w) => w.includes("[public-build]") && w.includes("not reloading again")).length, 1, "said once, not on every heartbeat");
+    assert.equal(said.text("warn").filter((w) => w.includes("[public-build]") && w.includes("not reloading again")).length, 1, "said once, not on every heartbeat");
   });
 
   test("is reloaded for when it is a build the tab has not tried: the next deploy gets its reload", () => {
@@ -172,7 +169,7 @@ describe("a tab that cannot be made to remember", () => {
     });
     for (let beat = 0; beat < 4; beat++) assert.equal(build.reloadForNewBuild(NEXT), "cannot-remember");
     assert.deepEqual(reloads, []);
-    assert.equal(warnings.filter((w) => w.includes("cannot remember a reload")).length, 1, "said once");
+    assert.equal(said.text("warn").filter((w) => w.includes("cannot remember a reload")).length, 1, "said once");
   });
 
   test("storage that throws when it is touched at all (blocked cookies)", () => {
