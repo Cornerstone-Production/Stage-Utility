@@ -6,8 +6,8 @@
 // chain between them: the panel's control, the host's callback, the settings
 // hook, api.ts's request, and the state that comes back to the card. A rotation
 // that rendered and sent the wrong field, or a Format whose answer never reached
-// the card's strip, stayed green in both. This mounts the route against a stub
-// fetch standing in for the server, which applies a PATCH to its outputs the way
+// the card's strip, stayed green in both. This mounts the route against the network
+// stood in for, which applies a PATCH to its outputs the way
 // the server does, and asserts on the requests AND on what the card then reads.
 //
 // Also here, because it is the same route: the name a Not set up yet output gets
@@ -20,16 +20,17 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { installRenderDom, settle } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { client, render, screen, fireEvent, act, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterProvider, createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet } = await import("@tanstack/react-router");
-const { TooltipProvider, Toaster, ConfirmHost } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
@@ -42,31 +43,47 @@ type View = import("@main/types/views").View;
 const NOW = "2026-01-01T00:00:00.000Z";
 const WALL: View = { id: "wall-a", name: "Lobby loop", kind: "custom", surface: "display", createdAt: NOW };
 
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
-afterEach(async () => {
-  cleanup();
-  fetchStub.restore();
+after(teardown);
+afterEach(() => {
   resetStageState();
   __resetReplayCacheForTests();
   __resetDevicesForTests();
-  await settle();
 });
 
 const MAC = "02:aa:00:bb:11:cc";
 const SDI = (n: number) => ({ kind: "decklink", name: `SDI ${n} · Card A`, port: `SDI ${n}`, modes: ["1080p59.94", "1080p50", "720p50"] });
 const HDMI = { kind: "display", name: "HDMI 1 · Monitor", port: "HDMI 1" };
 
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 let outputs: Output[];
 let bound: unknown[];
 let seen: unknown[];
 let health: unknown[];
-/** Every write the page made, in order. */
-let writes: { method: string; url: string; body: unknown }[];
+
+const state = () => ({ ...DEFAULT_STAGE_STATE, outputs, views: [WALL] });
+const VIDEO: VideoState = { rev: 1, relay: { state: "off" }, kinds: ["embed", "external"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
+
+const net = fakeNetwork({
+  "GET /api/state": state,
+  "GET /api/messages": { rev: 1, groups: [], messages: [], alerts: [] },
+  "GET /api/devices": () => ({ scanning: false, seen, matches: {}, bound, health, updates: [], updatesListeningFor: null }),
+  // What the server does with a PATCH: it keeps the field, and answers with
+  // the state. The card then reads it from there.
+  "PATCH /api/outputs/:id": (req) => {
+    const id = req.path.slice("/api/outputs/".length);
+    outputs = outputs.map((o) => (o.id === id ? { ...o, ...(req.body as object) } : o));
+    return state();
+  },
+  "POST /api/devices/claim": (req) => ({ ok: true, displaced: null, outputId: (req.body as { outputId: string | null }).outputId ?? "display-3" }),
+  // What the rest of the page reads on mount, and the scan it holds open; none of it is under test.
+  "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
+  "GET /api/video/state": VIDEO,
+  ...settingsHookReads(),
+});
+/** Every write the page made to a screen, a view or a claim, in order. */
+const writes = () =>
+  net.requests
+    .filter((r) => r.method !== "GET" && /^\/api\/(outputs|views|devices\/claim)/.test(r.path))
+    .map((r) => ({ method: r.method, url: r.url, body: r.body }));
 
 beforeEach(() => {
   __resetDevicesForTests();
@@ -80,29 +97,8 @@ beforeEach(() => {
   ];
   seen = [];
   health = [];
-  writes = [];
-  fetchStub = stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    if (method !== "GET") {
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      if (/^\/api\/(outputs|views|devices\/claim)/.test(url)) writes.push({ method, url, body });
-      // What the server does with a PATCH: it keeps the field, and answers with
-      // the state. The card then reads it from there.
-      const patched = url.match(/^\/api\/outputs\/([^/]+)$/);
-      if (method === "PATCH" && patched && body) {
-        outputs = outputs.map((o) => (o.id === patched[1] ? { ...o, ...body } : o));
-      }
-      return ok(state());
-    }
-    if (url === "/api/state") return ok(state());
-    if (url === "/api/messages") return ok({ rev: 1, groups: [], messages: [], alerts: [] });
-    if (url.startsWith("/api/devices")) return ok({ scanning: false, seen, matches: {}, bound, health });
-    if (url === "/api/layout-templates" || url === "/api/presets" || url === "/api/integrations/wireless/channels") return ok([]);
-    return ok({});
-  });
+  net.requests.length = 0;
 });
-
-const state = () => ({ ...DEFAULT_STAGE_STATE, outputs, views: [WALL] });
 
 async function mountScreens() {
   const root = createRootRoute({ component: () => React.createElement(Outlet) });
@@ -112,16 +108,9 @@ async function mountScreens() {
     routeTree: root.addChildren([screens, messages]),
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   // The client the app keeps its stage state in, as router.tsx hands over its own.
-  shareStageState(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router }), React.createElement(Toaster), React.createElement(ConfirmHost)),
-    ),
-  );
+  shareStageState(client());
+  render(React.createElement(RouterProvider, { router }));
   await act(async () => {
     await settle();
     await settle();
@@ -169,7 +158,7 @@ describe("Rotation and Format, from the panel to the card", () => {
     await mountScreens();
     await openSettings("Main stage left");
     await click(rotation().getByRole("button", { name: "90°" }));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-1", body: { rotation: 90 } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-1", body: { rotation: 90 } }]);
   });
 
   test("a display screen is rotated the same way, and offers no Format", async () => {
@@ -177,7 +166,7 @@ describe("Rotation and Format, from the panel to the card", () => {
     await openSettings("Lobby");
     assert.equal(panel().queryByRole("combobox", { name: "Format" }) !== null, false, "a display offers a video mode");
     await click(rotation().getByRole("button", { name: "180°" }));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-2", body: { rotation: 180 } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-2", body: { rotation: 180 } }]);
   });
 
   test("a Format PATCHes videoMode, and the card's strip then reads that mode", async () => {
@@ -185,7 +174,7 @@ describe("Rotation and Format, from the panel to the card", () => {
     assert.ok(screen.getByText("booth-mini · SDI 1 · 1080p59.94"), "the strip does not start on the house mode");
     await openSettings("Main stage left");
     await choose(panel().getByRole("combobox", { name: "Format" }), "720p50");
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-1", body: { videoMode: "720p50" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-1", body: { videoMode: "720p50" } }]);
     assert.ok(screen.getByText("booth-mini · SDI 1 · 720p50"), "the card's strip never read the mode the server kept");
   });
 
@@ -206,7 +195,7 @@ describe("a Not set up yet output, set up as a new screen", () => {
     assert.equal((panel().getByLabelText("Name") as HTMLInputElement).value, "SDI 2 · Card A");
     await click(panel().getByRole("button", { name: "Next" }));
     await click(panel().getByRole("button", { name: "Create screen" }));
-    const claims = writes.filter((w) => w.url === "/api/devices/claim");
+    const claims = writes().filter((w) => w.url === "/api/devices/claim");
     assert.deepEqual(claims, [{
       method: "POST",
       url: "/api/devices/claim",

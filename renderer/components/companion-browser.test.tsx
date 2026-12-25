@@ -12,15 +12,15 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see test-dom.ts).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../test-dom.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, act, fireEvent, screen } = await appProviders();
 const { CompanionBrowser } = await import("./companion-browser.js");
 const { CompanionOutboundCard } = await import("./companion-outbound-card.js");
 
@@ -81,40 +81,20 @@ const PAGE_KEYS: Record<number, { name: string; cols: number; rows: number; keys
   20: { name: "FOH Playback", cols: 8, rows: 4, keys: [key(2, 1, { label: "Walk-in" })] },
 };
 
-let fetched: string[] = [];
-/** Every line the page sent to /api/log/client. */
-let logged: { tag: string; message: string }[] = [];
 let REPLY: "ok" | "unreachable" | "page-fails" = "ok";
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: unknown) => {
-  const url = String(input);
-  const path = url.split("?")[0]!;
-  if (url.includes("/api/events/subscribe")) return reply(200, {});
-  if (path === "/api/log/client") {
-    logged.push(JSON.parse(String((init as { body?: string } | undefined)?.body ?? "{}")));
-    return reply(200, {});
-  }
-  fetched.push(path);
-  if (path === "/api/companion/buttons") {
-    return REPLY === "unreachable" ? reply(200, { ok: false, reason: "Companion host is not configured" }) : reply(200, { ok: true, buttons: [], pages: PAGES, cachedAt: 1 });
-  }
-  const m = /^\/api\/companion\/pages\/(\d+)$/.exec(path);
-  if (m) {
+const net = fakeNetwork({
+  "GET /api/companion/buttons": () =>
+    REPLY === "unreachable" ? { ok: false, reason: "Companion host is not configured" } : { ok: true, buttons: [], pages: PAGES, cachedAt: 1 },
+  "GET /api/companion/pages/:page": (req) => {
+    const page = req.path.slice("/api/companion/pages/".length);
     if (REPLY === "page-fails") return reply(503, { error: "Companion went away" });
-    const p = PAGE_KEYS[Number(m[1])];
-    return p ? reply(200, { ok: true, page: Number(m[1]), ...p }) : reply(404, { error: `Companion has no page ${m[1]}` });
-  }
-  return reply(200, {});
-};
-function reply(status: number, body: unknown) {
-  return { ok: status < 400, status, statusText: String(status), json: async () => body, text: async () => JSON.stringify(body) };
-}
-
-let client: InstanceType<typeof QueryClient> | null = null;
-function mount(node: React.ReactNode) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(React.createElement(QueryClientProvider, { client }, node));
-}
+    const p = PAGE_KEYS[Number(page)];
+    return p ? { ok: true, page: Number(page), ...p } : reply(404, { error: `Companion has no page ${page}` });
+  },
+});
+/** Everything the page read, in order, as paths: its own subscribe and log lines are not reads. */
+const fetched = () => net.requests.filter((r) => r.path !== "/api/events/subscribe" && r.path !== "/api/log/client").map((r) => r.path);
 async function press(el: Element | null | undefined, what: string) {
   assert.ok(el, `nothing to press: ${what}`);
   await act(async () => {
@@ -126,58 +106,48 @@ const pageButton = () => screen.getByRole("button", { name: "Companion page" });
 const keyAt = (where: string) => document.querySelector(`[data-companion-key="${where}"]`) as HTMLElement | null;
 
 beforeEach(() => {
-  fetched = [];
-  logged = [];
+  net.requests.length = 0;
   REPLY = "ok";
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 
 describe("Browse buttons", () => {
   test("nothing is read until it is pressed, and Hide buttons puts it away again", async () => {
-    mount(
+    render(
       <CompanionOutboundCard testing={false} result={null} onTest={() => {}} dirty={false}>
         <span />
       </CompanionOutboundCard>,
     );
     await settle();
-    assert.deepEqual(fetched, [], "Companion was read before Browse buttons was pressed");
+    assert.deepEqual(fetched(), [], "Companion was read before Browse buttons was pressed");
     await press(screen.getByRole("button", { name: "Browse buttons" }), "Browse buttons");
     await eventually(() => assert.ok(document.querySelector("[data-companion-browser]")));
-    assert.ok((fetched as string[]).includes("/api/companion/buttons"));
+    assert.ok(fetched().includes("/api/companion/buttons"));
     await press(screen.getByRole("button", { name: "Hide buttons" }), "Hide buttons");
     assert.equal(document.querySelector("[data-companion-browser]") === null, true);
   });
 
   test("an unreachable Companion says why, and draws no grid", async () => {
     REPLY = "unreachable";
-    mount(<CompanionBrowser />);
+    render(<CompanionBrowser />);
     await eventually(() => assert.match(document.body.textContent ?? "", /Companion host is not configured/));
     assert.equal(document.querySelector("[data-companion-key]") === null, true);
-    assert.deepEqual(logged, [{ tag: "companion", message: "could not read Companion's pages: Companion host is not configured" }]);
+    assert.deepEqual(net.logs, [{ tag: "companion", message: "could not read Companion's pages: Companion host is not configured" }]);
   });
 
   test("a page that cannot be read says so, with the reason", async () => {
     REPLY = "page-fails";
-    mount(<CompanionBrowser />);
+    render(<CompanionBrowser />);
     await eventually(() => assert.match(document.body.textContent ?? "", /Could not read page 1: Companion went away/));
     assert.ok(
-      logged.some((l) => l.tag === "companion" && /could not read page 1: .*Companion went away/.test(l.message)),
-      `the page failure never reached /log: ${JSON.stringify(logged)}`,
+      net.logs.some((l) => l.tag === "companion" && /could not read page 1: .*Companion went away/.test(l.message)),
+      `the page failure never reached /log: ${JSON.stringify(net.logs)}`,
     );
   });
 
   test("opens on the first page that has buttons", async () => {
-    mount(<CompanionBrowser />);
+    render(<CompanionBrowser />);
     await eventually(() => assert.ok(keyAt("p1 r0 c0")));
     assert.match(pageButton().textContent ?? "", /1\s*Main/);
   });
@@ -186,7 +156,7 @@ describe("Browse buttons", () => {
 
 describe("Browse buttons, end to end", () => {
   test("steps over empty pages and draws the page the server sent, read-only", async () => {
-    mount(<CompanionBrowser />);
+    render(<CompanionBrowser />);
     await eventually(() => assert.ok(keyAt("p1 r0 c0")));
     await press(screen.getByRole("button", { name: "Next page" }), "next");
     await eventually(() => assert.ok(keyAt("p17 r0 c0")), 3000);

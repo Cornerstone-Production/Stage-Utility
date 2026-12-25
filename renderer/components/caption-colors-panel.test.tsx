@@ -1,15 +1,17 @@
 // The Transcription colors panel: every ProdCom channel, spoken or not, and the
 // "Follow ProdCom's channel colors" switch.
 //
-// Driven with the real fetch/EventSource wiring faked (installDom + a stub
-// EventSource + a fake /api/*), the same shape as use-stage-state.test.tsx and
+// Driven with the network and the live stream faked (fakeNetwork + a stub
+// EventSource), the same shape as use-stage-state.test.tsx and
 // companion-status-line.test.tsx, so the panel, useStageState, useTranscript and
 // useProdcomChannels all run for real — only the network is a stand-in.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
@@ -58,26 +60,12 @@ function resetState(): void {
   state = { captionChannelColors: {}, followProdcomColors: false };
 }
 
-const posts: { path: string; body: unknown }[] = [];
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (
-  input: unknown,
-  init?: { method?: string; body?: string },
-) => {
-  const path = String(input);
-  const method = init?.method ?? "GET";
-  const json = (value: unknown) => ({ ok: true, status: 200, json: async () => value, text: async () => JSON.stringify(value) });
-
-  if (method === "GET" && path === "/api/state") return json(state);
-  if (method === "GET" && path === "/api/prodcom/transcript") return json([]);
-  if (method === "GET" && path === "/api/prodcom/channels") return json(CHANNELS);
-
-  const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-  if (method === "POST") posts.push({ path, body });
-
-  if (path === "/api/caption-colors") {
-    const channel = body.channel as string;
-    const color = body.color as string | null;
+fakeNetwork({
+  ...idleReads("GET /api/prodcom/transcript"),
+  "GET /api/state": () => state,
+  "GET /api/prodcom/channels": () => CHANNELS,
+  "POST /api/caption-colors": (req) => {
+    const { channel, color } = req.body as { channel: string; color: string | null };
     if (color) state.captionChannelColors = { ...state.captionChannelColors, [channel]: color };
     else {
       const next = { ...state.captionChannelColors };
@@ -85,20 +73,19 @@ const posts: { path: string; body: unknown }[] = [];
       state.captionChannelColors = next;
     }
     emit("stage:state-changed", state);
-    return json(state);
-  }
-  if (path === "/api/caption-colors/follow-prodcom") {
-    state.followProdcomColors = body.on as boolean;
+    return state;
+  },
+  "POST /api/caption-colors/follow-prodcom": (req) => {
+    state.followProdcomColors = (req.body as { on: boolean }).on;
     emit("stage:state-changed", state);
-    return json(state);
-  }
-  return json({ ok: true });
-};
+    return state;
+  },
+});
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, screen, act } = await appProviders();
 const React = (await import("react")).default;
 const { CaptionColorsPanel } = await import("./caption-colors-panel.js");
-const { TooltipProvider } = await import("./ui/tooltip-provider.js");
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
@@ -111,13 +98,10 @@ function toRgb(hex: string): string {
 }
 
 beforeEach(async () => {
-  cleanup();
   await resetClientCaches();
   listeners.clear();
-  posts.length = 0;
   resetState();
 });
-afterEach(() => cleanup());
 after(async () => {
   await settle();
   teardown();
@@ -125,7 +109,7 @@ after(async () => {
 
 /** Render, open the disclosure, and settle. */
 async function openPanel() {
-  render(React.createElement(TooltipProvider, null, React.createElement(CaptionColorsPanel)));
+  render(React.createElement(CaptionColorsPanel));
   await settle();
   act(() => {
     screen.getByText("Transcription colors").click();
