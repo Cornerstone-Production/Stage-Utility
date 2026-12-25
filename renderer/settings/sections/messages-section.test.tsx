@@ -13,7 +13,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -36,13 +37,11 @@ interface Config {
 }
 
 let server: Config;
-let puts: Config[] = [];
 let refuse: string | null = null;
 let halfDone = false;
 /** While set, every PUT waits for it: a save that is still in flight. */
 let gate: Promise<void> | null = null;
 let readFails = false;
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 /** The reads and saves begun, and the answers the page has taken. A save held on
  *  purpose (`gate`) is left out: it is meant to stay in flight. */
 const reads = readLedger();
@@ -73,6 +72,27 @@ function answerPut(body: PutBody) {
   return ok(server);
 }
 
+const net = fakeNetwork({
+  "GET /api/messaging": () => {
+    reads.begin("/api/messaging");
+    if (readFails) {
+      reads.failed();
+      throw new TypeError("fetch failed");
+    }
+    return reads.answer(ok(server));
+  },
+  "PUT /api/messaging": (req) => {
+    const body = req.body as PutBody;
+    if (gate) return gate.then(() => (refuse ? reply(400, { error: refuse }) : answerPut(body)));
+    reads.begin("/api/messaging");
+    if (refuse) return reads.answer(reply(400, { error: refuse }));
+    return reads.answer(answerPut(body));
+  },
+});
+
+/** The bodies of the saves sent so far in this test. */
+const puts = () => net.sent("PUT /api/messaging").map((r) => r.body as Config);
+
 beforeEach(() => {
   server = {
     version: 3,
@@ -80,31 +100,13 @@ beforeEach(() => {
     quickMessages: ["Walk now", "2 minutes"],
     quickReplies: ["Copy"],
   };
-  puts = [];
+  net.requests.length = 0;
   refuse = null;
   halfDone = false;
   gate = null;
   readFails = false;
   reads.reset();
-  fetchStub = stubFetchWithLog((url, init) => {
-    if (url !== "/api/messaging") return ok({});
-    if ((init?.method ?? "GET") === "PUT") {
-      const body = JSON.parse(String(init?.body)) as PutBody;
-      puts.push(body as Config);
-      if (gate) return gate.then(() => (refuse ? reply(400, { error: refuse }) : answerPut(body)));
-      reads.begin(url);
-      if (refuse) return reads.answer(reply(400, { error: refuse }));
-      return reads.answer(answerPut(body));
-    }
-    reads.begin(url);
-    if (readFails) {
-      reads.failed();
-      throw new TypeError("fetch failed");
-    }
-    return reads.answer(ok(server));
-  });
 });
-afterEach(() => fetchStub.restore());
 
 const outputs = (...groups: string[][]): Output[] =>
   groups.map((g, i) => ({ id: `display-${i}`, name: `Screen ${i}`, viewId: null, groups: g }));
@@ -154,7 +156,7 @@ test("adding a group sends the WHOLE config, the new group without an id, and sh
   type("New group", "Booth");
   fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
-  assert.deepEqual(puts, [
+  assert.deepEqual(puts(), [
     {
       version: 3,
       groups: [GREEN, STAGE, { name: "Booth" }],
@@ -175,7 +177,7 @@ test("renaming a group keeps its id, so the screens in it stay in it", async () 
   fireEvent.change(box, { target: { value: "Main stage" } });
   fireEvent.blur(box);
   await flush();
-  assert.deepEqual(puts[0].groups, [GREEN, { id: STAGE.id, name: "Main stage" }]);
+  assert.deepEqual(puts()[0].groups, [GREEN, { id: STAGE.id, name: "Main stage" }]);
 });
 
 test("a rename left unchanged, or emptied, sends nothing and puts the name back", async () => {
@@ -186,7 +188,7 @@ test("a rename left unchanged, or emptied, sends nothing and puts the name back"
   fireEvent.change(box, { target: { value: "   " } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 0, "something was saved");
+  assert.equal(puts().length, 0, "something was saved");
   assert.equal(box.value, "Stage");
 });
 
@@ -197,12 +199,12 @@ test("a refused save says why, reaches /log, and puts the stored name back", asy
   fireEvent.change(box, { target: { value: "stage" } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 1);
+  assert.equal(puts().length, 1);
   assert.match(document.body.textContent ?? "", /Couldn't save that: two groups are named "Stage"/);
   assert.equal((screen.getByLabelText("Rename Green room") as HTMLInputElement).value, "Green room", "a refused name was left in the box as if it were saved");
   assert.ok(
-    fetchStub.logs.some((l) => l.tag === "messages" && /could not save the groups and quick messages: two groups are named/.test(l.message)),
-    `expected a [messages] line, got ${JSON.stringify(fetchStub.logs)}`,
+    net.logs.some((l) => l.tag === "messages" && /could not save the groups and quick messages: two groups are named/.test(l.message)),
+    `expected a [messages] line, got ${JSON.stringify(net.logs)}`,
   );
 });
 
@@ -215,7 +217,7 @@ test("a refused edit of a quick message puts the stored text back, and typing th
   fireEvent.change(box, { target: { value: "Walk now please" } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 1);
+  assert.equal(puts().length, 1);
   // The operator is back in the box and types again before the refusal lands.
   fireEvent.change(box, { target: { value: "Walk now, quickly" } });
   release();
@@ -245,7 +247,7 @@ test("removing a group asks first and says how many screens are in it", async ()
   await flush();
   assert.match(document.body.textContent ?? "", /Remove Stage\?/);
   assert.match(document.body.textContent ?? "", /2 screens are in it/);
-  assert.equal(puts.length, 0, "removed before anyone said yes");
+  assert.equal(puts().length, 0, "removed before anyone said yes");
 });
 
 test("a group with one screen says 'is', and one with none says so", async () => {
@@ -266,13 +268,13 @@ test("cancelling the removal changes nothing; confirming saves the list without 
   await flush();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await flush();
-  assert.equal(puts.length, 0, "something was saved");
+  assert.equal(puts().length, 0, "something was saved");
 
   fireEvent.click(screen.getByLabelText("Remove Stage"));
   await flush();
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await flush();
-  assert.deepEqual(puts[0].groups, [GREEN]);
+  assert.deepEqual(puts()[0].groups, [GREEN]);
   assert.equal(screen.queryByLabelText("Rename Stage"), null);
 });
 
@@ -281,7 +283,7 @@ test("adding a quick message sends the whole config with it appended", async () 
   type("New quick message", "Wrap it up");
   fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
-  assert.deepEqual(puts, [
+  assert.deepEqual(puts(), [
     { version: 3, groups: [GREEN, STAGE], quickMessages: ["Walk now", "2 minutes", "Wrap it up"], quickReplies: ["Copy"] },
   ]);
 });
@@ -292,7 +294,7 @@ test("editing a quick reply saves it trimmed, in place", async () => {
   fireEvent.change(box, { target: { value: "  Got it " } });
   fireEvent.blur(box);
   await flush();
-  assert.deepEqual(puts[0].quickReplies, ["Got it"]);
+  assert.deepEqual(puts()[0].quickReplies, ["Got it"]);
 });
 
 test("an emptied quick message is put back, not saved: removing is the trash can", async () => {
@@ -301,7 +303,7 @@ test("an emptied quick message is put back, not saved: removing is the trash can
   fireEvent.change(box, { target: { value: "   " } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 0, "an empty quick message was sent to the server");
+  assert.equal(puts().length, 0, "an empty quick message was sent to the server");
   assert.equal(box.value, "Walk now");
 });
 
@@ -311,7 +313,7 @@ test("a quick message left as it was sends nothing", async () => {
   fireEvent.change(box, { target: { value: " Walk now " } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 0);
+  assert.equal(puts().length, 0);
 });
 
 test("removing a quick message or reply asks first; Cancel keeps it, Remove saves the list without it", async () => {
@@ -320,19 +322,19 @@ test("removing a quick message or reply asks first; Cancel keeps it, Remove save
     fireEvent.click(screen.getByLabelText(`Remove ${name}`));
     await flush();
     assert.match(document.body.textContent ?? "", new RegExp(`Remove "${name}"\\?`));
-    assert.equal(puts.length, 0, `${name} was removed before anyone said yes`);
+    assert.equal(puts().length, 0, `${name} was removed before anyone said yes`);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await flush();
-    assert.equal(puts.length, 0, `Cancel still removed ${name}`);
+    assert.equal(puts().length, 0, `Cancel still removed ${name}`);
     assert.ok(screen.getByLabelText(`Edit ${name}`), `Cancel took ${name} off the page`);
 
     fireEvent.click(screen.getByLabelText(`Remove ${name}`));
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await flush();
-    assert.equal(puts.length, 1);
-    assert.ok(!puts[0][list].includes(name), `${name} is still in ${list}`);
-    puts = [];
+    assert.equal(puts().length, 1);
+    assert.ok(!puts()[0][list].includes(name), `${name} is still in ${list}`);
+    net.requests.length = 0;
   }
 });
 
@@ -342,7 +344,7 @@ test("moving a quick message changes the order consoles offer, and the ends cann
   assert.equal((screen.getByLabelText("Move 2 minutes down") as HTMLButtonElement).disabled, true);
   fireEvent.click(screen.getByLabelText("Move 2 minutes up"));
   await flush();
-  assert.deepEqual(puts[0].quickMessages, ["2 minutes", "Walk now"]);
+  assert.deepEqual(puts()[0].quickMessages, ["2 minutes", "Walk now"]);
   assert.deepEqual(
     within(screen.getByTestId("messages-quick-messages")).getAllByLabelText(/^Edit /).map((i) => (i as HTMLInputElement).value),
     ["2 minutes", "Walk now"],
@@ -372,7 +374,7 @@ test("a read that failed says so, offers no editor, and never claims there are n
   assert.match(alerts(), /Couldn't load the groups and quick messages/);
   assert.equal(screen.queryByText(/No groups yet/), null);
   assert.equal(screen.queryByLabelText("New group"), null, "an editor over a list nobody could read would save over it");
-  assert.ok(fetchStub.logs.some((l) => l.tag === "messages" && /could not read the groups and quick messages/.test(l.message)));
+  assert.ok(net.logs.some((l) => l.tag === "messages" && /could not read the groups and quick messages/.test(l.message)));
 });
 
 test("Try again reads it again, and the editor appears", async () => {
@@ -402,8 +404,8 @@ test("a save built from a config another window has since replaced reloads what 
   type("New quick message", "Wrap it up");
   fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
-  assert.equal(puts.length, 1, "the stale save was sent once");
-  assert.equal(puts[0].version, 3);
+  assert.equal(puts().length, 1, "the stale save was sent once");
+  assert.equal(puts()[0].version, 3);
   assert.match(document.body.textContent ?? "", /changed since this page loaded/);
   assert.match(document.body.textContent ?? "", /reloaded/);
   assert.deepEqual(
@@ -412,14 +414,14 @@ test("a save built from a config another window has since replaced reloads what 
     "the page went on showing the config another window replaced",
   );
   assert.deepEqual(server.quickMessages, ["Walk now", "2 minutes"], "the stale save landed");
-  assert.ok(fetchStub.logs.some((l) => l.tag === "messages" && /changed since this page loaded/.test(l.message)));
+  assert.ok(net.logs.some((l) => l.tag === "messages" && /changed since this page loaded/.test(l.message)));
 
   // And the next save is built from what was reloaded: it lands, Booth survives.
   type("New quick message", "Wrap it up");
   fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
-  assert.equal(puts[1].version, 4);
-  assert.deepEqual(puts[1].groups.map((g) => g.name), ["Green room", "Stage", "Booth"]);
+  assert.equal(puts()[1].version, 4);
+  assert.deepEqual(puts()[1].groups.map((g) => g.name), ["Green room", "Stage", "Booth"]);
   assert.deepEqual(server.quickMessages, ["Walk now", "2 minutes", "Wrap it up"]);
 });
 
@@ -437,7 +439,7 @@ test("a save the server made but could not finish shows its message, and the pag
     ["Green room"],
     "the page still shows a group the server has already deleted",
   );
-  assert.ok(fetchStub.logs.some((l) => l.tag === "messages" && /the save landed but did not finish: The groups were saved, but taking/.test(l.message)));
+  assert.ok(net.logs.some((l) => l.tag === "messages" && /the save landed but did not finish: The groups were saved, but taking/.test(l.message)));
 });
 
 test("a click on another row while a save is in flight is not lost, and is built on what the first save left", async () => {
@@ -450,7 +452,7 @@ test("a click on another row while a save is in flight is not lost, and is built
   fireEvent.change(box, { target: { value: "Main stage" } });
   fireEvent.blur(box);
   await flush();
-  assert.equal(puts.length, 1, "the rename was not sent");
+  assert.equal(puts().length, 1, "the rename was not sent");
 
   // The click that caused the blur lands while that save is still in flight.
   const trash = screen.getByLabelText("Remove Walk now") as HTMLButtonElement;
@@ -459,14 +461,14 @@ test("a click on another row while a save is in flight is not lost, and is built
   await flush();
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await flush();
-  assert.equal(puts.length, 1, "the second save went out before the first had landed");
+  assert.equal(puts().length, 1, "the second save went out before the first had landed");
 
   release();
   await flush();
-  assert.equal(puts.length, 2, "the click was lost");
-  assert.equal(puts[1].version, 4, "the second save was built from the config as it was before the first");
-  assert.deepEqual(puts[1].groups, [GREEN, { id: STAGE.id, name: "Main stage" }], "the second save undid the rename");
-  assert.deepEqual(puts[1].quickMessages, ["2 minutes"]);
+  assert.equal(puts().length, 2, "the click was lost");
+  assert.equal(puts()[1].version, 4, "the second save was built from the config as it was before the first");
+  assert.deepEqual(puts()[1].groups, [GREEN, { id: STAGE.id, name: "Main stage" }], "the second save undid the rename");
+  assert.deepEqual(puts()[1].quickMessages, ["2 minutes"]);
   assert.deepEqual(server.groups.map((g) => g.name), ["Green room", "Main stage"]);
   assert.deepEqual(server.quickMessages, ["2 minutes"]);
 });
@@ -484,7 +486,7 @@ test("a queued move that names a row the first save has since moved changes noth
   await flush();
   release();
   await flush();
-  assert.equal(puts.length, 1, "the stale second move was sent");
+  assert.equal(puts().length, 1, "the stale second move was sent");
   assert.deepEqual(server.quickMessages, ["2 minutes", "Walk now"]);
 });
 
@@ -498,7 +500,7 @@ test("the add box stays off only while its own add is in flight, so one click ca
   await flush();
   fireEvent.click(add);
   await flush();
-  assert.equal(puts.length, 1, "a second click added it again");
+  assert.equal(puts().length, 1, "a second click added it again");
   release();
   await flush();
   assert.deepEqual(server.quickMessages, ["Walk now", "2 minutes", "Wrap it up"]);
@@ -540,8 +542,8 @@ test("the 409 reloads BEFORE the next queued save runs, so that one is built on 
   await flush();
   release();
   await flush();
-  assert.deepEqual(puts.map((p) => p.version), [3, 4], "the queued save did not wait for the reload and was refused the same way");
-  assert.deepEqual(puts[1].groups.map((g) => g.name), ["Green room", "Stage", "Booth"], "the queued save was built from the stale groups");
+  assert.deepEqual(puts().map((p) => p.version), [3, 4], "the queued save did not wait for the reload and was refused the same way");
+  assert.deepEqual(puts()[1].groups.map((g) => g.name), ["Green room", "Stage", "Booth"], "the queued save was built from the stale groups");
   assert.deepEqual(server.quickMessages, ["2 minutes"]);
 });
 
@@ -560,8 +562,8 @@ test("a save the server could not finish also reloads before the next queued sav
   await flush();
   release();
   await flush();
-  assert.deepEqual(puts.map((p) => p.version), [3, 4], "the queued save was built before the reload and refused");
-  assert.deepEqual(puts[1].groups, [GREEN, { id: STAGE.id, name: "Main stage" }], "the queued save undid the rename");
+  assert.deepEqual(puts().map((p) => p.version), [3, 4], "the queued save was built before the reload and refused");
+  assert.deepEqual(puts()[1].groups, [GREEN, { id: STAGE.id, name: "Main stage" }], "the queued save undid the rename");
 });
 
 test("a group that WAS saved clears the add box, though the server could not finish the save", async () => {
@@ -570,8 +572,8 @@ test("a group that WAS saved clears the add box, though the server could not fin
   type("New group", "Booth");
   fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
-  await eventually(() => assert.ok(puts.length > 0, "nothing was saved"));
-  assert.equal(puts.length, 1);
+  await eventually(() => assert.ok(puts().length > 0, "nothing was saved"));
+  assert.equal(puts().length, 1);
   // The box clears, and the group appears, once the answer has been taken.
   await eventually(() => assert.equal((screen.getByLabelText("New group") as HTMLInputElement).value, "", "a saved group stayed in the box to be added again"));
   await eventually(() => assert.ok(screen.getByLabelText("Rename Booth"), "the reloaded page does not show the group that was saved"));
@@ -592,8 +594,8 @@ test("editing a quick message and then clicking its trash can in the same breath
   await flush();
   release();
   await flush();
-  assert.equal(puts.length, 2, "the remove was dropped");
-  assert.deepEqual(puts[1].quickMessages, ["2 minutes"]);
+  assert.equal(puts().length, 2, "the remove was dropped");
+  assert.deepEqual(puts()[1].quickMessages, ["2 minutes"]);
   assert.deepEqual(server.quickMessages, ["2 minutes"]);
 });
 
