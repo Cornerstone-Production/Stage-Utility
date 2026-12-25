@@ -105,7 +105,7 @@ const WL_READS = (conns: unknown[]) => ({
 
 describe("the badge on an OSC target", () => {
   test("says Active, Disabled, or the error", async (t) => {
-    serve(t, 
+    serve(t,
       OSC_READS([
         OSC_TARGET({ id: "a", name: "A", connection: "connected" }),
         OSC_TARGET({ id: "b", name: "B", connection: "disconnected" }),
@@ -124,7 +124,7 @@ describe("the badge on an OSC target", () => {
 
 describe("the badge on a RossTalk target", () => {
   test("says Connected, Disabled, or the error, and never the connected message", async (t) => {
-    serve(t, 
+    serve(t,
       RT_READS([
         RT_TARGET({ id: "a", name: "A", connection: "connected", message: "Connected to 192.0.2.3:7788" }),
         RT_TARGET({ id: "b", name: "B", connection: "disconnected" }),

@@ -128,8 +128,18 @@ for (const w of WAITS) {
 
 for (const a of ANY) {
   test(`${a.card} for any: waits for every source, captioned ${a.caption}, while one has not answered`, async (t) => {
+    const answers = idleReads(...a.routes);
     let held: string | undefined;
-    statusReads(t, a.routes, () => held);
+    let release = () => {};
+    fakeNetwork(
+      Object.fromEntries(
+        Object.entries(answers).map(([route, answer]) => [
+          route,
+          () => (route === held ? new Promise((resolve) => { release = () => resolve(answer); }) : answer),
+        ]),
+      ),
+      t,
+    );
     for (const route of a.routes) {
       held = route;
       const { container } = await mount(React.createElement(cardOf(a.card) as never, { now: Date.now() }));
@@ -139,6 +149,10 @@ for (const a of ANY) {
       assert.ok(text.includes(a.caption), `caption should read ${a.caption}: ${JSON.stringify(text)}`);
       assert.ok(!/Offline/.test(text), `${route} pending, must not claim Offline: ${JSON.stringify(text)}`);
       cleanup();
+      // Answered before the next round: the app joins a read still on its way, and that round
+      // would wait for this source as well as its own.
+      release();
+      await settle();
     }
   });
 }

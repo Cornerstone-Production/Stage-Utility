@@ -46,7 +46,7 @@ fakeNetwork({
   "GET /api/wireless/meter-rate": real,
   "PATCH /api/wireless/connections/:id": real,
   "POST /api/log/client": real,
-  "POST /api/wireless/meter-rate": (req) => (stalledRate !== null && (req.body as { ms?: number }).ms === stalledRate.ms ? stalledRate.answer : real(req)),
+  "POST /api/wireless/meter-rate": (req) => (stalledRate !== null && req.init?.body === JSON.stringify({ ms: stalledRate.ms }) ? stalledRate.answer : real(req)),
 });
 
 const { appProviders } = await import("../test-fixtures/app-providers.js");
