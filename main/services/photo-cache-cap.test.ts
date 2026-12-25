@@ -13,7 +13,8 @@ import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { downscaleAvatarUrl, PHOTO_SIZES } from "./avatar-geometry.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import {
   __setPhotoCacheLimitsForTests,
@@ -25,6 +26,7 @@ import {
 import { fitAvatarToColumn } from "./slot-resolver.js";
 
 const AVATAR = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.3.png";
+const PERSON = "GET https://avatars.planningcenteronline.com/uploads/person";
 
 let dir: string;
 before(() => {
@@ -120,29 +122,26 @@ describe("the photo cache under a flood of distinct URLs", () => {
 
   it("one URL with junk parameters is one file and one fetch", async (t) => {
     await empty();
-    let calls = 0;
-    t.mock.method(globalThis, "fetch", async () => {
-      calls++;
-      return new Response(BODY, { status: 200, headers: { "content-type": "image/png" } });
-    });
+    const net = fakeNetwork({ [`${PERSON}/100000001-1600000000/avatar.3.png?g`]: () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }) }, t);
     for (let i = 0; i < 25; i++) {
       assert.ok(await getSizedPhotoPath(`${AVATAR}?g=1000x1000%23&n=${i}`, 256));
     }
     await __settlePhotoFetchesForTests();
-    assert.equal(calls, 1, "each junk parameter fetched PCO again");
+    assert.equal(net.requests.length, 1, "each junk parameter fetched PCO again");
     assert.equal((await onDisk()).files, 1, "each junk parameter minted a cache file");
   });
 
   it("stays under the file cap, one request after another", async (t) => {
     await empty();
     __setPhotoCacheLimitsForTests(LIMITS);
-    t.mock.method(globalThis, "fetch", async () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }));
-    const lines = captureConsole(t, "log", "warn");
+    fakeNetwork({ [`${PERSON}/:id/a.png`]: () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }) }, t);
+    const said = recordConsole(t);
     for (let i = 0; i < 60; i++) {
       assert.ok(await getPhotoPath(`https://avatars.planningcenteronline.com/uploads/person/${i}/a.png`), `photo ${i} was not served`);
       const now = await onDisk();
       assert.ok(now.files <= LIMITS.maxFiles, `${now.files} files after ${i + 1} photos, over the cap of ${LIMITS.maxFiles}`);
     }
+    const lines = said.text("log", "warn");
     const capLines = lines.filter((l) => l.includes("reached its cap"));
     assert.equal(capLines.length, 1, `one line per overflow, not per photo: ${JSON.stringify(lines)}`);
   });
@@ -150,11 +149,16 @@ describe("the photo cache under a flood of distinct URLs", () => {
   it("stays under the byte cap, sixty at once", async (t) => {
     await empty();
     __setPhotoCacheLimitsForTests({ maxBytes: 5_500, maxFiles: 1000 });
-    t.mock.method(globalThis, "fetch", async () => {
-      await new Promise((r) => setTimeout(r, 5));
-      return new Response(BODY, { status: 200, headers: { "content-type": "image/png" } });
-    });
-    captureConsole(t, "log", "warn");
+    fakeNetwork(
+      {
+        [`${PERSON}/:id/b.png?g`]: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          return new Response(BODY, { status: 200, headers: { "content-type": "image/png" } });
+        },
+      },
+      t,
+    );
+    recordConsole(t);
     const got = await Promise.all(
       Array.from({ length: 60 }, (_, i) => getPhotoPath(`https://avatars.planningcenteronline.com/uploads/person/${i}/b.png?g=${i + 1}x${i + 1}`)),
     );
@@ -166,8 +170,8 @@ describe("the photo cache under a flood of distinct URLs", () => {
   it("makes room by removing the oldest photos, keeping the newest", async (t) => {
     await empty();
     __setPhotoCacheLimitsForTests(LIMITS);
-    t.mock.method(globalThis, "fetch", async () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }));
-    captureConsole(t, "log", "warn");
+    fakeNetwork({ [`${PERSON}/:id/c.png`]: () => new Response(BODY, { status: 200, headers: { "content-type": "image/png" } }) }, t);
+    recordConsole(t);
     const paths: string[] = [];
     for (let i = 0; i < 30; i++) {
       paths.push((await getPhotoPath(`https://avatars.planningcenteronline.com/uploads/person/${i}/c.png`))!);

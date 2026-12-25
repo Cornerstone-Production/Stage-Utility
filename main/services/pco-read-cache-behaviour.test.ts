@@ -10,6 +10,8 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -21,7 +23,6 @@ const { pcoServicesApi } = await import("./pco-services-api.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } = await import("./service-window.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { appTimeZone } = await import("./app-timezone.js");
 const { UPCOMING_CACHE_MS } = await import("./upcoming-plans.js");
 const { PCO_FAILURE_HOLD_MS: UPCOMING_OUTAGE_CACHE_MS } = await import("./pco-read-cache.js");
@@ -86,25 +87,17 @@ describe("Planning Center's read cache: tiers", () => {
     assert.equal(await cost(() => pcoServicesApi.listUpcomingPlans("1")), 1, "a MEDIUM read outlived its three minutes");
   });
 
-  it("serves a signed attachment link for two minutes", async () => {
+  it("serves a signed attachment link for two minutes", async (t) => {
     // The link is a POST, which the request stub does not answer.
-    const realFetch = globalThis.fetch;
-    let posts = 0;
-    globalThis.fetch = (async () => {
-      posts++;
-      return new Response(JSON.stringify({ data: { id: "1", type: "AttachmentActivity", attributes: { attachment_url: "https://files.invalid/x" } } }), { status: 200 });
-    }) as typeof fetch;
-    try {
-      await pcoServicesApi.openAttachment("1", "2", "3");
-      now = T0 + 2 * MIN;
-      await pcoServicesApi.openAttachment("1", "2", "3");
-      assert.equal(posts, 1, "a signed link expired at its two minutes");
-      now = T0 + 2 * MIN + 1;
-      await pcoServicesApi.openAttachment("1", "2", "3");
-      assert.equal(posts, 2, "a signed link outlived its two minutes");
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+    const OPEN = "POST https://api.planningcenteronline.com/services/v2/service_types/1/plans/2/all_attachments/3/open";
+    const net = fakeNetwork({ [OPEN]: { data: { id: "1", type: "AttachmentActivity", attributes: { attachment_url: "https://files.invalid/x" } } } }, t);
+    await pcoServicesApi.openAttachment("1", "2", "3");
+    now = T0 + 2 * MIN;
+    await pcoServicesApi.openAttachment("1", "2", "3");
+    assert.equal(net.sent(OPEN).length, 1, "a signed link expired at its two minutes");
+    now = T0 + 2 * MIN + 1;
+    await pcoServicesApi.openAttachment("1", "2", "3");
+    assert.equal(net.sent(OPEN).length, 2, "a signed link outlived its two minutes");
   });
 });
 
@@ -272,7 +265,7 @@ describe("the controller's plan reads", () => {
   afterEach(() => Object.assign(svc, real));
 
   it("answers a failed part with its last good value for that key, and the empty answer for another", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     const fail = new Set<string>();
     svc.listItemNoteCategories = async (id: string) => {
       if (fail.has(id)) throw new Error("Planning Center returned 503");
@@ -286,7 +279,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("keeps the last good values of the 500 parts used most recently", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     let failAll = false;
     svc.listItemNoteCategories = async (id: string) => {
       if (failAll) throw new Error("Planning Center returned 503");
@@ -303,7 +296,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("keeps an org-wide part's last good value per account", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, serviceTypeId: "91", planId: null };
     svc.listUpcomingPlans = async () => [{ id: "92", title: "Sunday", seriesTitle: null, sortDate: null, dates: null }];
     svc.listPlanItems = async () => [];
@@ -330,7 +323,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("keeps a plan's service times for that plan, not for the next plan of its type", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, serviceTypeId: "95", planId: null };
     const plan = (id: string) => ({ id, title: `Plan ${id}`, seriesTitle: null, sortDate: null, dates: null });
     svc.listUpcomingPlans = async () => [plan("96"), plan("97")];
@@ -352,7 +345,8 @@ describe("the controller's plan reads", () => {
   });
 
   it("says a part's outage once, and once when it is back", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const record = recordConsole(t);
+    const lines = (): string[] => record.text("log", "warn");
     let down = true;
     svc.listItemNoteCategories = async () => {
       if (down) throw new Error("Planning Center returned 503");
@@ -366,13 +360,13 @@ describe("the controller's plan reads", () => {
     now = T0 + 5 * MIN;
     await ctl.noteCategoryOrder("81");
     await ctl.noteCategoryOrder("81");
-    const said = lines.filter((l) => l.includes("[pco] note categories for service type 81"));
+    const said = lines().filter((l) => l.includes("[pco] note categories for service type 81"));
     assert.equal(said.filter((l) => l.includes("could not be read")).length, 1, JSON.stringify(said));
     assert.equal(said.filter((l) => l.includes("can be read again")).length, 1, JSON.stringify(said));
   });
 
   it("never answers one account's service times with another's last good ones", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, serviceTypeId: "93", planId: null };
     svc.listUpcomingPlans = async () => [{ id: "94", title: "Sunday", seriesTitle: null, sortDate: null, dates: null }];
     svc.listPlanItems = async () => [];
@@ -395,7 +389,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("never answers one account's note categories with another's last good ones", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     let down = false;
     svc.listItemNoteCategories = async () => {
       if (down) throw new Error("Planning Center returned 503");
@@ -431,14 +425,14 @@ describe("the controller's plan reads", () => {
     const planIds = async () => (await stageController.getUpcomingPlanList(60)).plans.map((p) => p.planId);
 
     it("lists the new account's service types after a switch, not the old account's for five minutes", async (t) => {
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       assert.deepEqual(await planIds(), ["plan-of-1"]);
       setPcoAccount(pcoHttp, B.appId, B.secret);
       assert.deepEqual(await planIds(), ["plan-of-2"], "the switcher kept the previous account's list");
     });
 
     it("answers a failed read with no list, not the previous account's last good one", async (t) => {
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       assert.deepEqual(await planIds(), ["plan-of-1"]);
       setPcoAccount(pcoHttp, B.appId, B.secret);
       bDown = true;
@@ -448,7 +442,7 @@ describe("the controller's plan reads", () => {
     });
 
     it("does not share a read already out with an asker on the other account", async (t) => {
-      captureConsole(t, "log", "warn");
+      recordConsole(t);
       let release!: () => void;
       gate = new Promise<void>((resolve) => (release = resolve));
       const first = planIds();
@@ -461,7 +455,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("serves the switcher's list for its five minutes", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     svc.listServiceTypes = async () => {
       asked.push("types");
@@ -482,7 +476,7 @@ describe("the controller's plan reads", () => {
 
   it("serves the switcher's list at exactly its five minutes, as every cached read is", async (t) => {
     // The shared cache's rule; beta ended this list a millisecond sooner.
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     svc.listServiceTypes = async () => {
       asked.push("types");
@@ -498,7 +492,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("lets a bug in the list's own code through, rather than answering it as unavailable", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     // Not a list of types: building the switcher from it throws.
     svc.listServiceTypes = async () => null;
@@ -506,7 +500,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("keeps the last good list however many rundown parts are kept after it", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     let down = false;
     svc.listServiceTypes = async () => {
@@ -524,7 +518,8 @@ describe("the controller's plan reads", () => {
   });
 
   it("says the outage note however long the cause", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const record = recordConsole(t);
+    const lines = (): string[] => record.text("log", "warn");
     svc.listItemNoteCategories = async () => {
       throw new Error(`Planning Center returned 503: ${"x".repeat(3000)}`);
     };
@@ -533,12 +528,12 @@ describe("the controller's plan reads", () => {
       now = T0 + i * 16 * MIN;
       await ctl.noteCategoryOrder("88");
     }
-    const said = lines.filter((l) => l.includes("[pco] note categories for service type 88"));
+    const said = lines().filter((l) => l.includes("[pco] note categories for service type 88"));
     assert.ok(said.some((l) => l.includes("still failing after 2 attempts")), "a long cause cut the outage note off");
   });
 
   it("holds one unavailable answer: a window that fails after another replaces its hold", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     svc.listServiceTypes = async () => {
       asked.push("types");
@@ -553,7 +548,7 @@ describe("the controller's plan reads", () => {
   });
 
   it("holds an unavailable list for its thirty seconds, answering with the last list read for any window", async (t) => {
-    captureConsole(t, "log", "warn");
+    recordConsole(t);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: [], planId: null };
     let typesFail = false;
     svc.listServiceTypes = async () => {

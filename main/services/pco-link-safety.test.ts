@@ -14,6 +14,7 @@
 //    mistake, and the same shape as `safe()` applied on write but not on read.
 
 import assert from "node:assert/strict";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { describe, it } from "node:test";
 import * as fs from "node:fs";
@@ -149,17 +150,13 @@ describe("the URL actually handed to fetch()", () => {
   });
 
   it("is what stops a service type id from reading another product, end to end", async (t) => {
-    // Through the real read, with fetch recording what leaves the process.
-    const sent: string[] = [];
-    t.mock.method(globalThis, "fetch", async (url: string) => {
-      sent.push(String(url));
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    });
+    // Through the real read, with the network recording what leaves the process: it has no routes.
+    const net = fakeNetwork({}, t);
     await assert.rejects(
       pcoServicesApi.listTeamPositions("7/../../../people/v2/people?x="),
       /serviceTypeId is not a Planning Center id/,
     );
-    assert.deepEqual(sent, [], "a request left for another endpoint");
+    assert.deepEqual(net.requests, [], "a request left for another endpoint");
   });
 
   it("cannot be walked off-origin by a pathname that starts //", () => {
@@ -459,30 +456,33 @@ describe("a path that tries to be a host", () => {
     }
   });
 
-  it("and the whole way through get, to the URL fetch is handed", async () => {
+  it("and the whole way through get, to the URL fetch is handed", async (t) => {
     // Asserted at the SINK. The unit test above pins the helper; this pins that
     // nothing between it and fetch() undoes the work -- the helper was correct
     // for two years by inspection and wrong in practice.
-    const realFetch = globalThis.fetch;
-    const asked: string[] = [];
-    globalThis.fetch = (async (url: string) => {
-      asked.push(url);
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-    try {
-      for (const path of PATH_THAT_WANTS_TO_BE_A_HOST) {
-        await pcoHttp.get(
-          `https://api.planningcenteronline.com${path}`,
-          pcoHttp.account(),
-          "2018-11-01",
-        );
-      }
-    } finally {
-      globalThis.fetch = realFetch;
+    // Each hostile path, as it reaches fetch: the ones that fold to the same path are one route.
+    const HOST = "GET https://api.planningcenteronline.com";
+    const net = fakeNetwork(
+      {
+        [`${HOST}//attacker.test/x`]: { data: [] },
+        [`${HOST}///attacker.test/x`]: { data: [] },
+        [`${HOST}//user:pw@attacker.test/x`]: { data: [] },
+        [`${HOST}/@attacker.test/x`]: { data: [] },
+        [`${HOST}/%2f%2fattacker.test/x`]: { data: [] },
+        [`${HOST}/%5c%5cattacker.test/x`]: { data: [] },
+        [`${HOST}/%0a//attacker.test/x`]: { data: [] },
+        [`${HOST}/attacker.test/x`]: { data: [] },
+      },
+      t,
+    );
+    for (const path of PATH_THAT_WANTS_TO_BE_A_HOST) {
+      await pcoHttp.get(
+        `https://api.planningcenteronline.com${path}`,
+        pcoHttp.account(),
+        "2018-11-01",
+      );
     }
+    const asked = net.requests.map((req) => req.url);
     assert.equal(asked.length, PATH_THAT_WANTS_TO_BE_A_HOST.length);
     for (const url of asked) {
       assert.equal(
@@ -505,51 +505,31 @@ describe("get, the one way into a credentialed fetch that takes a plain URL", ()
   // Driven for real. A docstring asking callers to behave would pass a source
   // scan and protect nothing.
 
-  it("refuses to send credentials to a look-alike host", async () => {
-    const realFetch = globalThis.fetch;
-    let reached = false;
-    globalThis.fetch = (async () => {
-      reached = true;
-      return new Response("{}", { status: 200 });
-    }) as typeof fetch;
-    try {
-      for (const bad of [
-        "https://api.planningcenteronline.com.evil.example/calendar/v2/event_instances",
-        "https://evil.example/calendar/v2/event_instances",
-        "http://api.planningcenteronline.com/calendar/v2/event_instances",
-        "not a url",
-      ]) {
-        await assert.rejects(
-          () => pcoHttp.get(bad, pcoHttp.account(), "2018-11-01"),
-          /refusing to send credentials/,
-          `credentials were sent to ${bad}`,
-        );
-      }
-    } finally {
-      globalThis.fetch = realFetch;
+  it("refuses to send credentials to a look-alike host", async (t) => {
+    const net = fakeNetwork({}, t);
+    for (const bad of [
+      "https://api.planningcenteronline.com.evil.example/calendar/v2/event_instances",
+      "https://evil.example/calendar/v2/event_instances",
+      "http://api.planningcenteronline.com/calendar/v2/event_instances",
+      "not a url",
+    ]) {
+      await assert.rejects(
+        () => pcoHttp.get(bad, pcoHttp.account(), "2018-11-01"),
+        /refusing to send credentials/,
+        `credentials were sent to ${bad}`,
+      );
     }
-    assert.equal(reached, false, "a request went out to a non-PCO host");
+    assert.deepEqual(net.requests, [], "a request went out to a non-PCO host");
   });
 
-  it("takes the host from the constant, not from the caller's string", async () => {
-    const realFetch = globalThis.fetch;
-    let asked = "";
-    globalThis.fetch = (async (url: string) => {
-      asked = url;
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-    try {
-      await pcoHttp.get(
-        "https://api.planningcenteronline.com/calendar/v2/calendars?per_page=100",
-        pcoHttp.account(),
-        "2018-11-01",
-      );
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+  it("takes the host from the constant, not from the caller's string", async (t) => {
+    const net = fakeNetwork({ "GET https://api.planningcenteronline.com/calendar/v2/calendars?per_page": { data: [] } }, t);
+    await pcoHttp.get(
+      "https://api.planningcenteronline.com/calendar/v2/calendars?per_page=100",
+      pcoHttp.account(),
+      "2018-11-01",
+    );
+    const asked = net.requests[0].url;
     assert.equal(new URL(asked).origin, "https://api.planningcenteronline.com");
     assert.equal(new URL(asked).pathname, "/calendar/v2/calendars");
   });
