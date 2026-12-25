@@ -2,7 +2,7 @@
 // Session chart: HistorySessionChart, on a PAST service's own serviceKey plus
 // its linked sessions, never the live BaptismState SessionChart takes.
 //
-// Driven through the real component with a stubbed fetch, the same shape
+// Driven through the real component with the network stood in for, the same shape
 // session-chart.test.tsx uses for the live chart's own three honest states —
 // this proves the past-service ones: one session draws its chart and its
 // people splits inline; two sessions (a reset and restart, or two sessions
@@ -15,10 +15,10 @@
 // baptism-operator-armed.test.tsx's note on why.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, beforeEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
-import { ok } from "../../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -46,28 +46,25 @@ function session(overrides: Partial<BaptismSession> = {}): BaptismSession {
   };
 }
 
-function stubFetch(lane: { spans: unknown[] }) {
-  return (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) return ok(lane);
-    return ok({});
-  }) as unknown as typeof fetch;
-}
+/** What the lane read answers in the running test: a function, so that a test can make it
+ *  slow, or throw. */
+let laneAnswer: () => unknown = () => ({ spans: [] });
+beforeEach(() => {
+  laneAnswer = () => ({ spans: [] });
+  net.requests.length = 0;
+});
+const net = fakeNetwork({ "GET /api/baptism/lane?serviceKey": () => laneAnswer() });
+const laneReads = () => net.sent("GET /api/baptism/lane?serviceKey");
 
 async function mount(
   sessions: BaptismSession[],
   lane: { spans: unknown[] } = { spans: [] },
   items: ServiceTimelineItem[] = [],
 ): Promise<void> {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = stubFetch(lane);
-  try {
-    render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions, items }));
-    await settle();
-    await settle();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  laneAnswer = () => lane;
+  render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions, items }));
+  await settle();
+  await settle();
 }
 
 const chartCount = () => screen.queryAllByRole("img", { name: /Baptism session timeline/i }).length;
@@ -109,51 +106,37 @@ test("the plan lane draws from the `items` prop, and moves when the caller's own
     itemId: "song", title: "Song", sequence: 0, startedAt: start, endedAt: end,
     plannedLengthSec: 300, actualDurationSec: 300, preService: false,
   });
-  let laneCalls = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/baptism/lane")) {
-      laneCalls += 1;
-      return ok({ spans: [{ kind: "testimony", person: 1, startedAt: "2026-09-20T15:01:00.000Z", endedAt: "2026-09-20T15:03:00.000Z" }] });
-    }
-    // No /api/service-timeline/ branch at all — a call to it fails the test
-    // by returning {} where an items array was expected, which is exactly
-    // the point: this component must never ask for its own copy.
-    return ok({});
-  }) as unknown as typeof fetch;
-  try {
-    const view = render(
-      React.createElement(HistorySessionChart, {
-        serviceKey: KEY,
-        sessions: [session()],
-        items: [planItem("2026-09-20T15:00:00.000Z", "2026-09-20T15:05:00.000Z")],
-      }),
-    );
-    await settle();
-    await settle();
-    const rectX = () => view.container.querySelector("[data-plan-segment] rect")?.getAttribute("x");
-    const before = rectX();
-    assert.ok(before, "sanity: the plan lane drew from the initial items prop");
-    const lastLaneCalls = laneCalls;
+  // No /api/service-timeline/ route is declared — a call to it fails the test,
+  // which is exactly the point: this component must never ask for its own copy.
+  laneAnswer = () => ({ spans: [{ kind: "testimony", person: 1, startedAt: "2026-09-20T15:01:00.000Z", endedAt: "2026-09-20T15:03:00.000Z" }] });
+  const view = render(
+    React.createElement(HistorySessionChart, {
+      serviceKey: KEY,
+      sessions: [session()],
+      items: [planItem("2026-09-20T15:00:00.000Z", "2026-09-20T15:05:00.000Z")],
+    }),
+  );
+  await settle();
+  await settle();
+  const rectX = () => view.container.querySelector("[data-plan-segment] rect")?.getAttribute("x");
+  const before = rectX();
+  assert.ok(before, "sanity: the plan lane drew from the initial items prop");
+  const lastLaneCalls = laneReads().length;
 
-    // The operator moves the song's start on the History page — det.items
-    // changes, and the caller passes the NEW items straight down.
-    view.rerender(
-      React.createElement(HistorySessionChart, {
-        serviceKey: KEY,
-        sessions: [session()],
-        items: [planItem("2026-09-20T15:03:00.000Z", "2026-09-20T15:08:00.000Z")],
-      }),
-    );
-    await settle();
-    await settle();
+  // The operator moves the song's start on the History page — det.items
+  // changes, and the caller passes the NEW items straight down.
+  view.rerender(
+    React.createElement(HistorySessionChart, {
+      serviceKey: KEY,
+      sessions: [session()],
+      items: [planItem("2026-09-20T15:03:00.000Z", "2026-09-20T15:08:00.000Z")],
+    }),
+  );
+  await settle();
+  await settle();
 
-    assert.notEqual(rectX(), before, "the plan lane must move to the edited item time");
-    assert.equal(laneCalls, lastLaneCalls, "the timer lane must not refetch just because the items prop changed");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  assert.notEqual(rectX(), before, "the plan lane must move to the edited item time");
+  assert.equal(laneReads().length, lastLaneCalls, "the timer lane must not refetch just because the items prop changed");
 });
 
 // The two ways a service ends up with more than one session: a reset-and-
@@ -289,20 +272,12 @@ test("a KEYLESS session (matched by time overlap) always gets the 'no timeline' 
 });
 
 test("a load failure shows its own error note, distinct from 'no timeline was recorded'", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/log/client")) return ok({});
-    if (url.includes("/api/baptism/lane")) throw new Error("network down");
-    return ok({});
-  }) as unknown as typeof fetch;
-  try {
-    render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions: [session()], items: [] }));
-    await settle();
-    await settle();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  laneAnswer = () => {
+    throw new Error("network down");
+  };
+  render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions: [session()], items: [] }));
+  await settle();
+  await settle();
 
   assert.equal(!!screen.queryByText(/Couldn't load the timing lane/i), true, "expected the fetch-failure note");
   assert.equal(!!screen.queryByText(/No timing detail was recorded/i), false, "a fetch failure must not read as a session that recorded nothing");
@@ -333,22 +308,17 @@ test("the host is observed from the very first render, before the lane even load
     unobserve(): void {}
     disconnect(): void {}
   };
-  const realFetch = globalThis.fetch;
-  // A fetch that resolves on a LATER microtask/macrotask, never synchronously
-  // — exactly what the real invoke()/apiFetch() path always does — so the
-  // component's FIRST render genuinely has `loaded === false`.
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
+  // A read that resolves on a LATER macrotask, never synchronously — exactly what the
+  // real invoke()/apiFetch() path always does — so the component's FIRST render
+  // genuinely has `loaded === false`.
+  laneAnswer = async () => {
     await new Promise((r) => setTimeout(r, 0));
-    if (url.includes("/api/baptism/lane")) {
-      return ok({
-        spans: [
-          { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:02:00.000Z" },
-        ],
-      });
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
+    return {
+      spans: [
+        { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:02:00.000Z" },
+      ],
+    };
+  };
   try {
     render(React.createElement(HistorySessionChart, { serviceKey: KEY, sessions: [session()], items: [] }));
     // The FIRST render, before any fetch has resolved: `loaded` is false,
@@ -363,7 +333,6 @@ test("the host is observed from the very first render, before the lane even load
     assert.equal(chartCount(), 1, "sanity: the chart drew once the lane loaded");
     assert.equal(observed, observedBeforeLoad, "expected the SAME host element throughout — nothing swapped the observed div once the chart appeared inside it");
   } finally {
-    globalThis.fetch = realFetch;
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = realRO;
   }
 });
