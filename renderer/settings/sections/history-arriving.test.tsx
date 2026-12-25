@@ -21,7 +21,7 @@
 // render slowed with every day that passed, and (b2) timed out at 120 s in CI.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -82,7 +82,7 @@ function findRecord(records: unknown[], path: string) {
   return records.find((record) => (record as { serviceKey: string }).serviceKey === key) ?? null;
 }
 
-fakeNetwork({
+const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
   "GET /api/history/milestones": [],
@@ -98,6 +98,11 @@ fakeNetwork({
     return record;
   },
   "GET /api/spl/history/:key": null,
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");

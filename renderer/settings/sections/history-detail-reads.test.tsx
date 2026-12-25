@@ -156,10 +156,11 @@ const net = fakeNetwork({
 });
 
 afterEach(() => {
-  // The route names `summary`, not its value; the server sends every sample of every record without "1".
-  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+  const listReads = net.sent("GET /api/attendance/history?summary");
   setup = {};
   net.requests.length = 0;
+  // The route names `summary`, not its value; the server sends every sample of every record without "1".
+  for (const read of listReads) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();

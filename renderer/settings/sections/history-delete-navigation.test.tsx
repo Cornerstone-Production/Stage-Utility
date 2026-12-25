@@ -91,6 +91,11 @@ const { ServiceHistorySection } = await import("./service-history-section.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(cleanup);
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 beforeEach(async () => {
   cleanup();
   await resetClientCaches();
