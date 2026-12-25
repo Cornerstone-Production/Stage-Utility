@@ -10,9 +10,11 @@
 // previous embed suite stayed green with the whole component stubbed out.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 // See installRenderDom for the act flag, the clientHeight and the EventSource
 // stub, which this file and two of its neighbours each wrote out verbatim.
@@ -39,30 +41,23 @@ const ROUTED_VIEW: View = {
     ],
   },
 };
-const { render, cleanup } = await import("@testing-library/react");
+const { render } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { RenderObject } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 const STATE: StageState = { ...DEFAULT_STAGE_STATE, views: [ROUTED_VIEW], outputs: [] };
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const u = String(url);
-  const body = u.includes("/api/state") ? STATE : u.includes("transcript") ? [] : {};
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// The tile draws from the context it is handed and asks the server for nothing: a request would fail the test.
+fakeNetwork({});
 
 after(async () => { await settle(); teardown(); });
-beforeEach(() => cleanup());
-afterEach(async () => { cleanup(); await settle(); });
 
-/** The app wraps everything in a TooltipProvider; several of the views render a
- *  Tooltip and throw without one. */
+/** Drawn inside the app's providers: several of the views render a Tooltip and throw without one. */
 async function draw(element: React.ReactElement) {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await settle();
   });
   return container;
@@ -107,10 +102,9 @@ describe("a screen tile", () => {
     };
     const o = tile({ outputId: "out-1" });
     const routed = (viewId: string) =>
-      React.createElement(TooltipProvider as never, null,
-        React.createElement(RenderObject, {
-          o, ctx: ctxWith([{ id: "out-1", name: "Left Display", viewId }], [ROUTED_VIEW, other]),
-        } as never));
+      React.createElement(RenderObject, {
+        o, ctx: ctxWith([{ id: "out-1", name: "Left Display", viewId }], [ROUTED_VIEW, other]),
+      } as never);
 
     // The SAME mounted tree, re-rendered with new routing — not a fresh mount,
     // which would pass for a tile that read the routing once and cached it.
