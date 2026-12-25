@@ -38,7 +38,8 @@ await router.load();
 type Read = "timeline" | "attendance" | "spl";
 
 let failing: Read[] = [];
-let attendance: ServiceAttendance[] = [];
+const attendanceSummaries = WEEKEND_ATTENDANCE.map(({ samples: _samples, ...summary }) => summary);
+let attendance: ServiceAttendanceSummary[] = [];
 let held: Promise<void> | undefined;
 
 function read(name: Read, body: unknown) {
@@ -102,7 +103,7 @@ for (const [read, words] of [["timeline", "the service timings"], ["attendance",
 
 test("a sound summary that loads on a second try takes its note away", async () => {
   failing = ["spl"];
-  attendance = WEEKEND_ATTENDANCE;
+  attendance = attendanceSummaries;
   const view = await mount(true);
   await eventually(() => assert.match(alerts(), /Couldn't load the sound summary/i));
   // The operator turns the SPL trend line off and on again; this time it reads.
@@ -116,7 +117,7 @@ test("a sound summary that loads on a second try takes its note away", async () 
 
 test("a sound summary that could not be read is named on a card that has figures", async () => {
   failing = ["spl"];
-  attendance = WEEKEND_ATTENDANCE;
+  attendance = attendanceSummaries;
   await mount();
   await eventually(() => assert.equal(!!screen.queryByText("Peak"), true, "the attendance figures still draw"));
   await eventually(() => assert.match(alerts(), /Couldn't load the sound summary/i));
@@ -132,7 +133,7 @@ test("control: nothing recorded, and nothing failed, still renders no card at al
 
 test("control: every read loads, the card draws its figures with no alert", async () => {
   failing = [];
-  attendance = WEEKEND_ATTENDANCE;
+  attendance = attendanceSummaries;
   await mount();
   await eventually(() => assert.equal(!!screen.queryByText("Peak"), true));
   assert.equal(alerts(), "");

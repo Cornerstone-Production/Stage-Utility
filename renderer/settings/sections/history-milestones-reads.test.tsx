@@ -12,7 +12,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -27,26 +28,25 @@ afterEach(() => cleanup());
 
 const SAVED = [{ id: "m1", date: "2026-09-20", label: "Moved to two services", serviceTypeId: null }];
 
-let savePosts = 0;
+let listFails = false;
+let typesFail = false;
 
-function stubFetch(listFails: boolean, typesFail = false) {
-  return stubFetchWithLog((url, init) => {
-    if (url === "/api/history/milestones") {
-      if ((init?.method ?? "GET") === "POST") {
-        savePosts += 1;
-        return ok(SAVED);
-      }
-      if (listFails) throw new TypeError("fetch failed");
-      return ok([]);
-    }
-    // Where the panel learns the service types' names.
-    if (url === "/api/service-timeline") {
-      if (typesFail) throw new TypeError("fetch failed");
-      return ok([]);
-    }
-    return ok({});
-  });
+function emptyList(fails: boolean) {
+  if (fails) throw new TypeError("fetch failed");
+  return [];
 }
+
+const net = fakeNetwork({
+  "GET /api/history/milestones": () => emptyList(listFails),
+  "GET /api/service-timeline": () => emptyList(typesFail),
+  "POST /api/history/milestones": SAVED,
+});
+
+afterEach(() => {
+  listFails = false;
+  typesFail = false;
+  net.requests.length = 0;
+});
 
 async function mount(): Promise<void> {
   render(React.createElement(TooltipProvider, null, React.createElement(HistoryMilestonesPanel)));
@@ -55,89 +55,61 @@ async function mount(): Promise<void> {
 }
 
 test("a failed list read says so, never 'No milestones yet', and reaches the log", async () => {
-  const f = stubFetch(true);
-  try {
-    await mount();
-    assert.match(alerts(), /Couldn't load the milestones/i);
-    assert.equal(!!screen.queryByText(/No milestones yet/i), false, "a failed read is not an empty history");
-    assert.ok(
-      f.logs.some((l) => l.tag === "history" && /could not read the milestones/.test(l.message)),
-      `expected a [history] line — got ${JSON.stringify(f.logs)}`,
-    );
-  } finally {
-    f.restore();
-  }
+  listFails = true;
+  await mount();
+  assert.match(alerts(), /Couldn't load the milestones/i);
+  assert.equal(!!screen.queryByText(/No milestones yet/i), false, "a failed read is not an empty history");
+  assert.ok(
+    net.logs.some((l) => l.tag === "history" && /could not read the milestones/.test(l.message)),
+    `expected a [history] line — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
 test("a save after a failed read shows the list it answered with, and stops alerting", async () => {
-  const f = stubFetch(true);
-  try {
-    await mount();
-    fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
-    fireEvent.change(screen.getByLabelText("Milestone label"), { target: { value: "Moved to two services" } });
-    fireEvent.click(screen.getByRole("button", { name: /Add/ }));
-    await settle();
-    await settle();
-    assert.equal(!!screen.queryByText("Moved to two services"), true);
-    assert.equal(alerts(), "", "the list is known now");
-  } finally {
-    f.restore();
-  }
+  listFails = true;
+  await mount();
+  fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+  fireEvent.change(screen.getByLabelText("Milestone label"), { target: { value: "Moved to two services" } });
+  fireEvent.click(screen.getByRole("button", { name: /Add/ }));
+  await settle();
+  await settle();
+  assert.equal(!!screen.queryByText("Moved to two services"), true);
+  assert.equal(alerts(), "", "the list is known now");
 });
 
 test("service type names that cannot be read are said to be missing, and reach the log", async () => {
-  const f = stubFetch(false, true);
-  try {
-    await mount();
-    assert.match(alerts(), /Couldn't load the service type names/i);
-    assert.ok(
-      f.logs.some((l) => l.tag === "history" && /service types for the milestones/.test(l.message)),
-      `expected a [history] line — got ${JSON.stringify(f.logs)}`,
-    );
-  } finally {
-    f.restore();
-  }
+  typesFail = true;
+  await mount();
+  assert.match(alerts(), /Couldn't load the service type names/i);
+  assert.ok(
+    net.logs.some((l) => l.tag === "history" && /service types for the milestones/.test(l.message)),
+    `expected a [history] line — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
 test("control: an empty list says there are none yet, with no alert", async () => {
-  const f = stubFetch(false);
-  try {
-    await mount();
-    assert.equal(!!screen.queryByText(/No milestones yet/i), true);
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+  await mount();
+  assert.equal(!!screen.queryByText(/No milestones yet/i), true);
+  assert.equal(alerts(), "");
+  assert.deepEqual(net.logs, []);
 });
 
 test("two Enters in one tick save one milestone", async () => {
-  savePosts = 0;
-  const f = stubFetch(false);
-  try {
-    await mount();
-    fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
-    const input = screen.getByLabelText("Milestone label");
-    fireEvent.change(input, { target: { value: "Moved to two services" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await settle();
-    await settle();
-    assert.equal(savePosts, 1, "a second Enter while the save was in flight posted again");
-  } finally {
-    f.restore();
-  }
+  await mount();
+  fireEvent.change(screen.getByLabelText("Milestone date"), { target: { value: "2026-09-20" } });
+  const input = screen.getByLabelText("Milestone label");
+  fireEvent.change(input, { target: { value: "Moved to two services" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
+  await settle();
+  assert.equal(net.sent("POST /api/history/milestones").length, 1, "a second Enter while the save was in flight posted again");
 });
 
 test("the label field carries the server's length cap", async () => {
-  const f = stubFetch(false);
-  try {
-    await mount();
-    assert.equal(
-      (screen.getByLabelText("Milestone label") as HTMLInputElement).maxLength,
-      MAX_LABEL_LENGTH,
-    );
-  } finally {
-    f.restore();
-  }
+  await mount();
+  assert.equal(
+    (screen.getByLabelText("Milestone label") as HTMLInputElement).maxLength,
+    MAX_LABEL_LENGTH,
+  );
 });
