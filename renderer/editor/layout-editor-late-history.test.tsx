@@ -48,7 +48,7 @@ const IDLE = {
   "GET /api/displays/presence": { connected: [], rev: 0, lastSeen: [] },
   "GET /api/integrations": { descriptors: [], states: [] },
   "GET /api/integrations/wireless/statuses": [],
-  "GET /api/messages": { rev: 0, serverNow: 0, groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
+  "GET /api/messages": { rev: 0, serverNow: Date.now(), groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
   "GET /api/obs/status": { connected: false, recording: false, recordPaused: false, streaming: false, virtualCam: false, recordAnchorMs: null, recordSampledAt: null },
   "GET /api/osc/feedback": { values: {} },
   "GET /api/pco/live": null,
