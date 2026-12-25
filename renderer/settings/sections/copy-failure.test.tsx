@@ -14,22 +14,22 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { ServiceCueLayout } from "@main/types/pco";
 import type { StagePlotsView, VenueView } from "@main/types/stageplots";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { toast, TooltipProvider } = await import("../../components/ui/index.js");
+const { toast } = await import("../../components/ui/index.js");
 const { VenuesCard } = await import("./stageplots-venues-card.js");
 const { LayoutCard } = await import("./servicecue-layout-card.js");
 const { LayoutsDnd } = await import("./servicecue-drag.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 let restoreFetch: () => void;
 let logs: { tag: string; message: string }[];
@@ -49,9 +49,7 @@ beforeEach(() => {
   delete n.clipboard;
   Object.defineProperty(d, "execCommand", { configurable: true, value: () => false });
 });
-afterEach(async () => {
-  await settle();
-  cleanup();
+afterEach(() => {
   mock.restoreAll();
   restoreFetch();
   if (nav.descriptor) Object.defineProperty(globalThis.navigator, "clipboard", nav.descriptor);
@@ -75,17 +73,7 @@ const preview = {
 };
 
 async function mount(node: React.ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const router = await routerAt("/");
-  await act(async () => {
-    render(
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(RouterContextProvider, { router } as never, React.createElement(TooltipProvider, null, node)),
-      ),
-    );
-  });
+  await mountInAct(render, <RouterContextProvider router={routerAt("/")}>{node}</RouterContextProvider>);
   await settle();
 }
 

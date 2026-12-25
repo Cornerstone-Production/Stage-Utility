@@ -16,7 +16,7 @@
 // Every team, id and league name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 // Both before the store is imported: it resolves its data directory on load, and
@@ -26,20 +26,16 @@ tempDataDir("stage-scores-race-", { home: true });
 // The DOM must exist before the component modules are evaluated — a `before`
 // hook runs after the module body, so a static import would render into nothing.
 import { installRenderDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
 const { scoresFavourites, setFavourites } = await import("@main/services/scores-store.js");
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, fireEvent, act } = await appProviders();
 const { ScoresTeamsPanel } = await import("./scores-teams-panel.js");
 const { until } = await import("../../test-fixtures/integrations-harness.js");
 
-after(async () => {
-  cleanup();
-  await new Promise((r) => setTimeout(r, 20));
-  teardown();
-});
+after(teardown);
 
 const TEAMS: ScoreFavourite[] = [
   {
@@ -112,10 +108,6 @@ const reply = (body: unknown) => ({
   throw new Error(`unexpected request ${url}`);
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-});
-
 /** Let the writes, the store and the re-renders all settle. */
 const settle = async (ms = 200): Promise<void> => {
   await act(async () => {
@@ -124,23 +116,12 @@ const settle = async (ms = 200): Promise<void> => {
 };
 
 describe("following several teams in one burst", () => {
-  // Each test starts from an empty document: a panel left mounted by a failing
-  // test makes the next one fail on an ambiguous query rather than on anything
-  // it is testing.
-  beforeEach(() => {
-    cleanup();
-  });
-
   test("THE GUARD: every team ticked survives, and the panel matches the store", async () => {
     await setFavourites([]);
     posts = 0;
     completed = 0;
 
-    const ui = render(
-      <QueryClientProvider client={queryClient}>
-        <ScoresTeamsPanel />
-      </QueryClientProvider>,
-    );
+    const ui = render(<ScoresTeamsPanel />);
     await settle(20);
 
     fireEvent.click(ui.getByRole("button", { name: "Add a team" }));
@@ -204,15 +185,11 @@ describe("following several teams in one burst", () => {
 
   test("un-ticking mid-burst is honoured, not lost to an earlier write", async () => {
     await setFavourites([]);
-    queryClient.setQueryData(["scores:getFavourites"], { favourites: [] });
+    client().setQueryData(["scores:getFavourites"], { favourites: [] });
     posts = 0;
     completed = 0;
 
-    const ui = render(
-      <QueryClientProvider client={queryClient}>
-        <ScoresTeamsPanel />
-      </QueryClientProvider>,
-    );
+    const ui = render(<ScoresTeamsPanel />);
     await settle(20);
 
     fireEvent.click(ui.getByRole("button", { name: "Add a team" }));
