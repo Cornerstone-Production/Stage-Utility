@@ -16,8 +16,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -34,7 +35,8 @@ afterEach(() => {
   __resetReplayCacheForTests();
 });
 
-const att = (serviceKey: string) => ({ serviceKey, samples: [] }) as unknown as ServiceAttendance;
+/** A finished attendance record as the list page reads it: no samples. */
+const att = (serviceKey: string): ServiceAttendanceSummary => without(attendanceRecord({ serviceKey }), "samples");
 
 /** The lists and the failed set, drawn as text, and the timeline re-read. */
 function Probe() {
@@ -50,108 +52,91 @@ function Probe() {
 }
 const shown = (label: string) => screen.getByLabelText(label).textContent;
 
-const tl = (serviceKey: string) => ({ serviceKey, items: [] }) as unknown as ServiceTimeline;
+const tl = (serviceKey: string): ServiceTimeline => timelineRecord({ serviceKey });
 
-test("a push kept for a read still out survives a second read sent before it answered", async () => {
+test("a push kept for a read still out survives a second read sent before it answered", async (t) => {
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
   let call = 0;
-  const f = stubFetchWithLog(async (url) => {
-    if (url === "/api/service-timeline") {
+  fakeNetwork({
+    "GET /api/service-timeline": () => {
       call += 1;
-      if (call === 1) return held.then(() => ok([])); // the first read, still out
+      if (call === 1) return held.then(() => []); // the first read, still out
       throw new TypeError("fetch failed"); // the re-read
-    }
-    return ok([]);
-  });
-  try {
-    render(React.createElement(Probe));
-    await settle();
-    act(() => { FakeEventSource.last!.push("service-timeline:history", tl("st1:arriving")); });
-    await settle();
+    },
+    "GET /api/attendance/history?summary": [],
+  }, t);
+  render(React.createElement(Probe));
+  await settle();
+  act(() => { FakeEventSource.last!.push("service-timeline:history", tl("st1:arriving")); });
+  await settle();
 
-    fireEvent.click(screen.getByRole("button", { name: "re-read" }));
-    await settle();
-    await eventually(() => assert.equal(shown("failed"), "timeline"));
-    release();
-    await settle();
+  fireEvent.click(screen.getByRole("button", { name: "re-read" }));
+  await settle();
+  await eventually(() => assert.equal(shown("failed"), "timeline"));
+  release();
+  await settle();
 
-    assert.equal(shown("timeline"), "st1:arriving", "the push kept for the first read was dropped by the second");
-  } finally {
-    f.restore();
-  }
+  assert.equal(shown("timeline"), "st1:arriving", "the push kept for the first read was dropped by the second");
 });
 
-test("a removal drops the row from a list already drawn, on either list", async () => {
-  const f = stubFetchWithLog((url) => {
-    if (url.startsWith("/api/attendance/history")) return ok([att("st1:a"), att("st1:b")]);
-    if (url.startsWith("/api/service-timeline")) return ok([tl("st1:a"), tl("st1:b")]);
-    return ok([]);
-  });
-  try {
-    render(React.createElement(Probe));
-    await eventually(() => assert.equal(shown("list"), "st1:a,st1:b"));
-    await eventually(() => assert.equal(shown("timeline"), "st1:a,st1:b"));
+test("a removal drops the row from a list already drawn, on either list", async (t) => {
+  fakeNetwork({
+    "GET /api/attendance/history?summary": [att("st1:a"), att("st1:b")],
+    "GET /api/service-timeline": [tl("st1:a"), tl("st1:b")],
+  }, t);
+  render(React.createElement(Probe));
+  await eventually(() => assert.equal(shown("list"), "st1:a,st1:b"));
+  await eventually(() => assert.equal(shown("timeline"), "st1:a,st1:b"));
 
-    act(() => { FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:a" }); });
-    await settle();
-    assert.equal(shown("list"), "st1:b", "the removed attendance row is still listed");
-    assert.equal(shown("timeline"), "st1:a,st1:b", "an attendance removal took the timeline row");
+  act(() => { FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:a" }); });
+  await settle();
+  assert.equal(shown("list"), "st1:b", "the removed attendance row is still listed");
+  assert.equal(shown("timeline"), "st1:a,st1:b", "an attendance removal took the timeline row");
 
-    act(() => { FakeEventSource.last!.push("service-timeline:removed", { serviceKey: "st1:b" }); });
-    await settle();
-    assert.equal(shown("timeline"), "st1:a", "the removed timeline row is still listed");
-  } finally {
-    f.restore();
-  }
+  act(() => { FakeEventSource.last!.push("service-timeline:removed", { serviceKey: "st1:b" }); });
+  await settle();
+  assert.equal(shown("timeline"), "st1:a", "the removed timeline row is still listed");
 });
 
-test("a removal that lands while a read is out is laid over its answer, and a later push for the key wins", async () => {
+test("a removal that lands while a read is out is laid over its answer, and a later push for the key wins", async (t) => {
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
-  const f = stubFetchWithLog(async (url) => {
-    if (url.startsWith("/api/attendance/history")) return held.then(() => ok([att("st1:a"), att("st1:b"), att("st1:c")]));
-    return ok([]);
+  fakeNetwork({
+    "GET /api/attendance/history?summary": () => held.then(() => [att("st1:a"), att("st1:b"), att("st1:c")]),
+    "GET /api/service-timeline": [],
+  }, t);
+  render(React.createElement(Probe));
+  await settle();
+  act(() => {
+    FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:a" });
+    // st1:c is removed, then recorded again: the push after the removal is the last word.
+    FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:c" });
+    FakeEventSource.last!.push("attendance:history", att("st1:c"));
   });
-  try {
-    render(React.createElement(Probe));
-    await settle();
-    act(() => {
-      FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:a" });
-      // st1:c is removed, then recorded again: the push after the removal is the last word.
-      FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:c" });
-      FakeEventSource.last!.push("attendance:history", att("st1:c"));
-    });
-    await settle();
-    release();
-    await settle();
+  await settle();
+  release();
+  await settle();
 
-    await eventually(() => assert.equal(shown("list"), "st1:b,st1:c"));
-  } finally {
-    f.restore();
-  }
+  await eventually(() => assert.equal(shown("list"), "st1:b,st1:c"));
 });
 
-test("a record pushed and then removed while a read is out is not in the answer", async () => {
+test("a record pushed and then removed while a read is out is not in the answer", async (t) => {
   let release!: () => void;
   const held = new Promise<void>((r) => { release = r; });
-  const f = stubFetchWithLog(async (url) => {
-    if (url.startsWith("/api/attendance/history")) return held.then(() => ok([att("st1:b")]));
-    return ok([]);
+  fakeNetwork({
+    "GET /api/attendance/history?summary": () => held.then(() => [att("st1:b")]),
+    "GET /api/service-timeline": [],
+  }, t);
+  render(React.createElement(Probe));
+  await settle();
+  act(() => {
+    FakeEventSource.last!.push("attendance:history", att("st1:ramp"));
+    FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:ramp" });
   });
-  try {
-    render(React.createElement(Probe));
-    await settle();
-    act(() => {
-      FakeEventSource.last!.push("attendance:history", att("st1:ramp"));
-      FakeEventSource.last!.push("attendance:removed", { serviceKey: "st1:ramp" });
-    });
-    await settle();
-    release();
-    await settle();
+  await settle();
+  release();
+  await settle();
 
-    await eventually(() => assert.equal(shown("list"), "st1:b"));
-  } finally {
-    f.restore();
-  }
+  await eventually(() => assert.equal(shown("list"), "st1:b"));
 });

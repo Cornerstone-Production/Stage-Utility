@@ -5,14 +5,15 @@
 // suite stayed green — the cache test stubs openUrl out, so nothing was watching
 // whether "fresh" ever reached the code that gives it meaning.
 //
-// This drives the real route with a stubbed controller and a stubbed fetch, so
+// This drives the real route with a stubbed controller and a fake network, so
 // the request the route actually makes of the controller is what is asserted.
 
 import assert from "node:assert/strict";
+import { fakeNetwork, reply } from "../fixtures/fake-network.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { describe, mock, test } from "node:test";
+import { describe, mock, test, type TestContext } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("pco-attachment-link-");
@@ -26,7 +27,9 @@ const { attachmentEtag, attachmentVersion } = await import("../pco-attachment-ca
 
 setPcoAccount(pcoHttp, "app", "secret");
 
-const realFetch = globalThis.fetch;
+/** Planning Center's open for one of plan 21's attachments, and the download its link names. */
+const OPEN = "POST https://api.planningcenteronline.com/services/v2/service_types/11/plans/21/all_attachments/:id/open";
+const DOWNLOAD = "GET https://s3.invalid/:link";
 
 describe("/api/pco/attachment on a link Planning Center has already expired", () => {
   test("asks the controller for a fresh link, and only after the cached one is rejected", async (t) => {
@@ -39,12 +42,14 @@ describe("/api/pco/attachment on a link Planning Center has already expired", ()
       return { url: opened.length === 1 ? "https://s3.invalid/stale" : "https://s3.invalid/fresh", contentType: "application/pdf" };
     });
     const payload = Buffer.from("%PDF-1.4 fresh bytes");
-    globalThis.fetch = (async (input: RequestInfo | URL) =>
-      String(input).endsWith("/stale")
-        ? new Response("expired", { status: 403 })
-        : new Response(payload, { status: 200 })) as typeof fetch;
+    fakeNetwork(
+      {
+        "GET https://s3.invalid/stale": () => reply(403, "expired"),
+        "GET https://s3.invalid/fresh": () => new Response(payload, { status: 200 }),
+      },
+      t,
+    );
     t.after(() => {
-      globalThis.fetch = realFetch;
       mock.restoreAll();
     });
 
@@ -76,17 +81,14 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
     );
     pcoServicesApi.clearCache();
     const payload = Buffer.from("%PDF-1.4 stage plot bytes");
-    const requested: string[] = [];
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      requested.push(String(input));
-      if (String(input).includes("/open")) {
-        const body = { data: { id: "50001234-stage", type: "Attachment", attributes: { attachment_url: "https://s3.invalid/plot" } } };
-        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      return new Response(payload, { status: 200 });
-    }) as typeof fetch;
+    const net = fakeNetwork(
+      {
+        [OPEN]: { data: { id: "50001234-stage", type: "Attachment", attributes: { attachment_url: "https://s3.invalid/plot" } } },
+        [DOWNLOAD]: () => new Response(payload, { status: 200 }),
+      },
+      t,
+    );
     t.after(() => {
-      globalThis.fetch = realFetch;
       pcoServicesApi.clearCache();
       mock.restoreAll();
     });
@@ -96,8 +98,8 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
     assert.equal(r.status, 200, `the stage plot was not served: ${r.status} ${r.body}`);
     assert.equal(r.body, payload.toString());
     assert.ok(
-      requested.some((u) => u.endsWith("/plans/21/all_attachments/50001234-stage/open")),
-      `Planning Center was never asked to open the suffixed id: ${requested.join(", ")}`,
+      net.sent(OPEN).some((req) => req.url.endsWith("/plans/21/all_attachments/50001234-stage/open")),
+      `Planning Center was never asked to open the suffixed id: ${net.requests.map((req) => req.url).join(", ")}`,
     );
   });
 });
@@ -106,25 +108,27 @@ describe("/api/pco/attachment for the plan's stage plot", () => {
 // with If-None-Match; an unchanged file is a 304 with no download, a changed one is
 // fetched fresh even though the attachment id is the same.
 describe("/api/pco/attachment and a file that changes", () => {
-  function setup(t: { after: (fn: () => void) => void }, id: string) {
+  function setup(t: TestContext, id: string) {
     const att = { id, filename: "Revisit Stage Plot.pdf", contentType: "application/pdf", sourceLabel: "Plan file", fileSizeBytes: 20, updatedAt: "2026-10-08T14:00:00Z" };
     mock.method(stageController, "listPlanAttachments", async () => [att]);
     mock.method(stageController, "openPlanAttachment", (id: string, opts?: { fresh?: boolean; version?: string }) =>
       pcoServicesApi.openAttachment("11", "21", id, opts),
     );
     pcoServicesApi.clearCache();
-    const seen = { opens: 0, downloads: 0, bytes: Buffer.from("first upload") };
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      if (String(input).includes("/open")) {
-        seen.opens += 1;
-        const body = { data: { id: "x", type: "Attachment", attributes: { attachment_url: `https://s3.invalid/link-${seen.opens}` } } };
-        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      seen.downloads += 1;
-      return new Response(seen.bytes, { status: 200 });
-    }) as typeof fetch;
+    const seen = {
+      bytes: Buffer.from("first upload"),
+      opens: () => net.sent(OPEN).length,
+      downloads: () => net.sent(DOWNLOAD).length,
+    };
+    const net = fakeNetwork(
+      {
+        // Each open answers a link of its own, numbered by the opens so far.
+        [OPEN]: () => ({ data: { id: "x", type: "Attachment", attributes: { attachment_url: `https://s3.invalid/link-${seen.opens()}` } } }),
+        [DOWNLOAD]: () => new Response(seen.bytes, { status: 200 }),
+      },
+      t,
+    );
     t.after(() => {
-      globalThis.fetch = realFetch;
       pcoServicesApi.clearCache();
       mock.restoreAll();
     });
@@ -140,14 +144,14 @@ describe("/api/pco/attachment and a file that changes", () => {
     const etag = first.headers["ETag"];
     assert.match(etag, /^"50001234-stage\.t\d+"$/);
     assert.match(first.headers["Cache-Control"], /max-age=300/);
-    assert.equal(seen.downloads, 1);
+    assert.equal(seen.downloads(), 1);
 
     const again = await get(etag);
     assert.equal(again.status, 304, "an unchanged file was sent again");
     assert.equal(again.body, "");
     assert.equal(again.headers["ETag"], etag);
-    assert.equal(seen.downloads, 1, "a 304 must not download");
-    assert.equal(seen.opens, 1, "a 304 must not open a new link");
+    assert.equal(seen.downloads(), 1, "a 304 must not download");
+    assert.equal(seen.opens(), 1, "a 304 must not open a new link");
   });
 
   test("the same id with a newer updated_at is downloaded fresh and served, under a new ETag", async (t) => {
@@ -162,7 +166,7 @@ describe("/api/pco/attachment and a file that changes", () => {
     assert.equal(r.status, 200, "the old ETag answered 304 for a replaced file");
     assert.equal(r.body, "second upload", "the replaced file was served from the old bytes or the old link");
     assert.notEqual(r.headers["ETag"], oldTag);
-    assert.equal(seen.opens, 2, "a replaced file reused the old file's signed link");
+    assert.equal(seen.opens(), 2, "a replaced file reused the old file's signed link");
   });
 
   test("a 304 is answered before anything is downloaded, with nothing on disk", async (t) => {
@@ -172,8 +176,8 @@ describe("/api/pco/attachment and a file that changes", () => {
     const etag = attachmentEtag(att.id, attachmentVersion(att.updatedAt, att.fileSizeBytes));
     const r = await get(etag);
     assert.equal(r.status, 304);
-    assert.equal(seen.downloads, 0, "a 304 downloaded the file first");
-    assert.equal(seen.opens, 0, "a 304 opened a signed link first");
+    assert.equal(seen.downloads(), 0, "a 304 downloaded the file first");
+    assert.equal(seen.opens(), 0, "a 304 opened a signed link first");
   });
 
   test("a file removed between resolving and reading is resolved once more", async (t) => {

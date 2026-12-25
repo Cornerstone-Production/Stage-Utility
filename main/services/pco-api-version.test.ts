@@ -13,6 +13,7 @@
 // repository keeps repeating.
 
 import assert from "node:assert/strict";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
@@ -26,78 +27,53 @@ setPcoAccount(pcoHttp, "app-id", "secret");
 /** The pinned version, restated here so a bump has to be deliberate in two places. */
 const EXPECTED_VERSION = "2018-11-01";
 
-interface SeenRequest {
-  url: string;
-  method: string;
-  headers: Record<string, string>;
-}
-
-let seen: SeenRequest[] = [];
-const realFetch = globalThis.fetch;
-
-/** A fetch that records the request and replays `body` as a JSON:API response. */
-function stubFetch(body: unknown): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    seen.push({ url: String(input), method: init?.method ?? "GET", headers: { ...headers } });
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(),
-      json: async () => body,
-      text: async () => JSON.stringify(body),
-    } as unknown as Response;
-  }) as typeof fetch;
-}
+const SERVICES = "https://api.planningcenteronline.com/services/v2";
+const PLAN = `${SERVICES}/service_types/11/plans/21`;
+const VERSION = "X-PCO-API-Version";
 
 describe("X-PCO-API-Version", () => {
   beforeEach(() => {
-    seen = [];
     pcoServicesApi.clearCache();
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
     pcoServicesApi.clearCache();
   });
 
-  test("a GET carries the pinned version", async () => {
-    stubFetch({ data: [], included: [] });
+  test("a GET carries the pinned version", async (t) => {
+    const net = fakeNetwork({ [`GET ${PLAN}/team_members?include&per_page`]: { data: [], included: [] } }, t);
     await pcoServicesApi.listTeamMembers("11", "21");
 
-    assert.equal(seen.length, 1, "expected exactly one request");
-    assert.equal(seen[0].headers["X-PCO-API-Version"], EXPECTED_VERSION);
+    assert.equal(net.requests.length, 1, "expected exactly one request");
+    assert.equal(net.requests[0].headers.get(VERSION), EXPECTED_VERSION);
   });
 
-  test("the Live control POST carries the pinned version", async () => {
-    stubFetch({ data: { id: "live-1", type: "Live", attributes: {}, links: {} } });
+  test("the Live control POST carries the pinned version", async (t) => {
+    const live = { data: { id: "live-1", type: "Live", attributes: {}, links: {} } };
+    const net = fakeNetwork({ [`GET ${PLAN}/live`]: live, [`POST ${PLAN}/live/go_to_next_item`]: live }, t);
     await pcoLive.controlLive("11", "21", "next");
 
     // A GET to resolve the Live session, then the POST that drives it.
-    assert.equal(seen.length, 2, `expected a GET then a POST, got ${seen.length}`);
-    assert.equal(seen[1].method, "POST");
-    for (const req of seen) {
-      assert.equal(
-        req.headers["X-PCO-API-Version"],
-        EXPECTED_VERSION,
-        `${req.method} ${req.url} was sent without the version header`,
-      );
+    assert.equal(net.requests.length, 2, `expected a GET then a POST, got ${net.requests.length}`);
+    assert.equal(net.requests[1].method, "POST");
+    for (const req of net.requests) {
+      assert.equal(req.headers.get(VERSION), EXPECTED_VERSION, `${req.method} ${req.url} was sent without the version header`);
     }
   });
 
-  test("the attachment-open POST carries the pinned version", async () => {
-    stubFetch({
-      data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
-    });
+  test("the attachment-open POST carries the pinned version", async (t) => {
+    const net = fakeNetwork(
+      { [`POST ${PLAN}/all_attachments/31/open`]: { data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } } } },
+      t,
+    );
     await pcoServicesApi.openAttachment("11", "21", "31");
 
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0].method, "POST");
-    assert.equal(seen[0].headers["X-PCO-API-Version"], EXPECTED_VERSION);
+    assert.equal(net.requests.length, 1);
+    assert.equal(net.requests[0].method, "POST");
+    assert.equal(net.requests[0].headers.get(VERSION), EXPECTED_VERSION);
   });
 
-  test("a call to ANOTHER PCO product sends the version IT asked for", async () => {
+  test("a call to ANOTHER PCO product sends the version IT asked for", async (t) => {
     // Not the Services pin. PCO versions each product on its own date line, so
     // the Calendar client states its own — and the header it states has to
     // survive the whole way to the wire.
@@ -110,22 +86,22 @@ describe("X-PCO-API-Version", () => {
     // would have been served whatever the app's console default happens to be.
     // Drop the `apiVersion` argument from the pcoFetch call in requestInner and
     // this test goes red -- verified in that session.
-    stubFetch({ data: [] });
+    const net = fakeNetwork({ "GET https://api.planningcenteronline.com/calendar/v2/calendars": { data: [] } }, t);
     await pcoHttp.get(
       "https://api.planningcenteronline.com/calendar/v2/calendars",
       pcoHttp.account(),
       "2021-06-01",
     );
 
-    assert.equal(seen.length, 1, "expected exactly one request");
-    assert.equal(seen[0].headers["X-PCO-API-Version"], "2021-06-01");
+    assert.equal(net.requests.length, 1, "expected exactly one request");
+    assert.equal(net.requests[0].headers.get(VERSION), "2021-06-01");
   });
 
-  test("the pin is an exact date, never a floating 'latest'", async () => {
-    stubFetch({ data: [], included: [] });
+  test("the pin is an exact date, never a floating 'latest'", async (t) => {
+    const net = fakeNetwork({ [`GET ${SERVICES}/service_types?per_page`]: { data: [], included: [] } }, t);
     await pcoServicesApi.listServiceTypes();
 
-    const sent = seen[0].headers["X-PCO-API-Version"];
+    const sent = net.requests[0].headers.get(VERSION) ?? "";
     assert.match(
       sent,
       /^\d{4}-\d{2}-\d{2}$/,
@@ -135,21 +111,22 @@ describe("X-PCO-API-Version", () => {
     assert.equal(sent, EXPECTED_VERSION);
   });
 
-  test("the Authorization header survived being folded into the shared builder", async () => {
-    stubFetch({ data: [], included: [] });
+  test("the Authorization header survived being folded into the shared builder", async (t) => {
+    const net = fakeNetwork({ [`GET ${SERVICES}/service_types?per_page`]: { data: [], included: [] } }, t);
     await pcoServicesApi.listServiceTypes();
 
     const expected = `Basic ${Buffer.from("app-id:secret").toString("base64")}`;
-    assert.equal(seen[0].headers.Authorization, expected);
-    assert.equal(seen[0].headers["Content-Type"], "application/json");
+    assert.equal(net.requests[0].headers.get("Authorization"), expected);
+    assert.equal(net.requests[0].headers.get("Content-Type"), "application/json");
   });
 
-  test("the POSTs still POST — the shared builder did not eat the method", async () => {
-    stubFetch({
-      data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } },
-    });
+  test("the POSTs still POST — the shared builder did not eat the method", async (t) => {
+    const net = fakeNetwork(
+      { [`POST ${PLAN}/all_attachments/31/open`]: { data: { id: "a1", type: "Attachment", attributes: { attachment_url: "https://example.invalid/f.pdf" } } } },
+      t,
+    );
     await pcoServicesApi.openAttachment("11", "21", "31");
-    assert.equal(seen[0].method, "POST", "pcoFetch spreads init before headers; a swap would drop the method");
+    assert.equal(net.requests[0].method, "POST", "pcoFetch spreads init before headers; a swap would drop the method");
   });
 });
 

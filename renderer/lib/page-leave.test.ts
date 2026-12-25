@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
 after(() => teardown());
 
-(globalThis as { fetch?: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+// Leaving the page asks the server for nothing, so no route is declared.
+fakeNetwork({});
 const { flushOnPageLeave } = await import("./api.js");
 
 /** Fire pagehide and collect what the listener rethrew (jsdom reports it on window "error"). */
