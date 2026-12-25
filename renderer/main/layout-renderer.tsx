@@ -1242,12 +1242,12 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       );
     }
     case "live-controls":
-      // PCO Services Live Prev/Next. Only wired up on a real display; in the
-      // editor/preview it renders the same buttons but they don't fire.
       return (
-        <div className={ctx.interactive ? "w-full h-full" : "w-full h-full pointer-events-none"}>
-          <LiveControls className="w-full h-full" live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)} />
-        </div>
+        <LiveControls
+          className="w-full h-full"
+          live={!!ctx.pcoLive && inLiveItem(ctx.pcoLive)}
+          interactive={ctx.interactive}
+        />
       );
     case "brand-logo": {
       const logo = c.useEmptySlotLogo ? ctx.state.emptySlotLogo : ctx.state.appLogo;

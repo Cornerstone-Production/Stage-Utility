@@ -1,0 +1,233 @@
+// A control sends when it is live and never when it is a picture: every layout
+// object, on every surface that draws one.
+//
+// The layout editor, a preview, a read-only wall and Home while it is being
+// arranged all draw the real controls. A cover over them stops a pointer and
+// nothing else: Tab reached Previous, Next and a tile's Start underneath, and
+// Enter sent them. So this presses the way a keyboard does, at the element, and
+// reads what left the page.
+//
+// Each list is what sends when the surface IS live, found by drawing every type
+// there is. A new control turns up in it by itself, and has then been pressed on
+// the surfaces that must not send too.
+//
+// NOT tested here: focus order and what the overlays cover. jsdom has no layout.
+// Both were driven in a browser.
+
+import assert from "node:assert/strict";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
+
+import { CAPABILITIES } from "@main/types/object-capabilities";
+import { LAYOUT_OBJECT_TYPES } from "@main/types/layout-object-types";
+import type { MessagesState } from "@main/types/messages";
+import type { LayoutObject, LayoutObjectType, View } from "@main/types/views";
+import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { manifest } from "../test-fixtures/button-server.js";
+import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { NoStream } from "../test-fixtures/no-stream.js";
+import { routerAt } from "../test-fixtures/router.js";
+
+const teardown = installRenderDom();
+(globalThis as { EventSource?: unknown }).EventSource = NoStream;
+
+const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
+const React = await import("react");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { RouterContextProvider } = await import("@tanstack/react-router");
+const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
+const { ObjectContent } = await import("./layout-renderer.js");
+const { HomeGridView } = await import("../app/home/home-grid.js");
+const { defaultConfig } = await import("./layout-objects.js");
+const { DEFAULT_STAGE_STATE, makeRenderCtx } = await import("./test-render-ctx.js");
+
+after(() => unmountAndTeardown(cleanup, teardown));
+
+/** Every write that left the page, as "METHOD /path". */
+let sent: string[] = [];
+stubFetchWithLog((url, init) => {
+  const path = url.replace(/^https?:\/\/[^/]+/, "");
+  const method = init?.method ?? "GET";
+  // Which channels this page listens to: a subscription, not a command.
+  if (path.startsWith("/api/events/")) return ok({});
+  if (method !== "GET") {
+    sent.push(`${method} ${path}`);
+    return ok({});
+  }
+  if (path === "/api/reaper/status" || path === "/api/obs/status") return ok({ connected: true, recording: false });
+  if (path === "/api/home/snoozes") return ok({ rev: 0, snoozes: [] });
+  if (path === "/api/state") return ok(STATE);
+  // Any other read is refused: a card that could not read still draws its controls.
+  return reply(503, { error: "not in this test" });
+});
+beforeEach(() => { sent = []; });
+afterEach(async () => {
+  cleanup();
+  await resetClientCaches();
+});
+
+const view = (id: string, kind: View["kind"]): View => ({ id, name: id, kind, createdAt: "2026-01-01T00:00:00.000Z" });
+
+const STATE = {
+  ...DEFAULT_STAGE_STATE,
+  pcoConfigured: true,
+  views: [view("home", "custom"), view("dash", "dashboard"), view("stage", "stage")],
+  outputs: [{ id: "out-1", name: "Stage left", viewId: "stage" }],
+  // The object under test is always "o1".
+  notesByObject: { o1: { text: "", items: [{ id: "row", text: "Batteries", done: false }] } },
+} as unknown as StageState;
+
+const MESSAGES: MessagesState = {
+  rev: 1,
+  serverNow: 0,
+  groups: [{ id: "band", name: "Band" }],
+  quickMessages: ["Wrap up"],
+  quickReplies: ["Got it"],
+  messages: [
+    { id: "0123456789abcdef", at: 0, to: ["band"], text: "Two minutes", alert: false, alertUntil: null, clearedAt: null, from: "Booth", replies: [] },
+  ],
+  alerts: [],
+};
+
+const LIVE = {
+  mode: "item", currentItemId: "i", label: "Song", lengthSec: 300, liveStartAt: new Date(0).toISOString(), targetAt: null,
+  serverNow: new Date(0).toISOString(), currentItemTitle: "Song", nextItemTitle: "Message", serviceTimeId: null, serviceTimeStartsAt: null,
+};
+
+/** What a type needs set before a press could send anything. The rest draw as they are added. */
+const SET_UP: Partial<Record<LayoutObjectType, object>> = {
+  "cue-button": { cue: "stage_reset" },
+  messages: { groups: ["band"] },
+  "osc-button": { targetId: "desk", address: "/go" },
+  "rosstalk-button": { targetId: "switcher", commandId: "cut" },
+  "screen-embed": { outputId: "out-1" },
+  "view-embed": { viewId: "dash" },
+};
+
+const objectOf = (type: LayoutObjectType) =>
+  ({
+    id: "o1", x: 0, y: 0, w: 0.5, h: 0.5, z: 1, style: {},
+    home: { size: "xl", col: 1, row: 1 },
+    config: { ...defaultConfig(type), ...SET_UP[type] },
+  }) as unknown as LayoutObject;
+
+const ctxFor = (surface: { home: boolean; interactive: boolean }) =>
+  makeRenderCtx({
+    ...surface,
+    state: STATE,
+    pcoLive: LIVE as never,
+    now: 1000,
+    cues: manifest(),
+    messages: MESSAGES,
+    onlineOutputIds: [],
+  });
+
+const inApp = (child: React.ReactElement) =>
+  React.createElement(RouterContextProvider, {
+    router: routerAt("/", "/", "/screens", "/plan", "/history/manage", "/mic-slots", "/settings/integrations", "/patch"),
+    children: React.createElement(
+      QueryClientProvider,
+      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
+      React.createElement(TooltipProvider, null, child),
+    ),
+  });
+
+const onLayout = (type: LayoutObjectType, interactive: boolean) =>
+  inApp(React.createElement(ObjectContent, { o: objectOf(type), ctx: ctxFor({ home: false, interactive }) }));
+
+const onHome = (type: LayoutObjectType, arranging: boolean) => {
+  const card = objectOf(type);
+  return inApp(
+    React.createElement(HomeGridView, {
+      layout: { version: 1, canvas: { width: 1920, height: 1080, background: null, fit: "responsive" }, objects: [card] },
+      cards: [card],
+      chrome: arranging ? () => null : undefined,
+      ctx: ctxFor({ home: true, interactive: true }),
+    } as never),
+  );
+};
+
+/** Type in every field and press every control, in order, at the element. */
+async function pressEverything(root: HTMLElement) {
+  const seen = new Set<Element>();
+  for (;;) {
+    const next = [...root.querySelectorAll<HTMLElement>("button, input, textarea, select")].find((el) => !seen.has(el));
+    if (!next) return;
+    seen.add(next);
+    await act(async () => {
+      if (next instanceof window.HTMLTextAreaElement) fireEvent.change(next, { target: { value: "Typed" } });
+      else fireEvent.click(next);
+      await settle();
+    });
+  }
+}
+
+/** The types, of every one there is, whose controls sent something. */
+async function sendersAmong(draw: (type: LayoutObjectType) => React.ReactElement): Promise<LayoutObjectType[]> {
+  const senders: LayoutObjectType[] = [];
+  for (const type of LAYOUT_OBJECT_TYPES) {
+    sent = [];
+    const { container, unmount } = render(draw(type));
+    await act(async () => settle());
+    await pressEverything(container);
+    // Leaving flushes what a field was still waiting to save.
+    await act(async () => unmount());
+    if (sent.length > 0) senders.push(type);
+  }
+  return senders;
+}
+
+/** An embed sends what the view inside it sends: here a dashboard and a stage display. */
+const EMBEDS: LayoutObjectType[] = ["screen-embed", "view-embed"];
+
+describe("every layout object", () => {
+  test("on a control surface, the ones that send are the ones declared to", async () => {
+    const declared = LAYOUT_OBJECT_TYPES.filter((t) => CAPABILITIES[t].some((c) => c === "control" || c === "editable"));
+    assert.deepEqual(await sendersAmong((t) => onLayout(t, true)), [...declared, ...EMBEDS].sort());
+  });
+
+  test("in the editor, a preview and on a read-only wall, none sends", async () => {
+    assert.deepEqual(await sendersAmong((t) => onLayout(t, false)), []);
+  });
+});
+
+describe("every card on Home", () => {
+  test("in use, these send", async () => {
+    assert.deepEqual(await sendersAmong((t) => onHome(t, false)), [
+      "checklist",
+      "cue-button",
+      "home-attention",
+      "home-live-status",
+      "home-recording",
+      "home-recording-obs",
+      "home-recording-reaper",
+      "live-controls",
+      "message-composer",
+      "messages",
+      "notes",
+      "osc-button",
+      "rosstalk-button",
+      "screen-embed",
+      "timer",
+      "view-embed",
+    ]);
+  });
+
+  test("while the page is being arranged, none sends", async () => {
+    assert.deepEqual(await sendersAmong((t) => onHome(t, true)), []);
+  });
+
+  test("a message written before Arrange was pressed is not sent from under the editor", async () => {
+    const { container, rerender } = render(onHome("message-composer", false));
+    const button = (name: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === name)!;
+    fireEvent.click(button("Band"));
+    fireEvent.click(button("Wrap up"));
+    rerender(onHome("message-composer", true));
+    fireEvent.click(button("Send"));
+    await act(async () => settle());
+    assert.deepEqual(sent, []);
+    rerender(onHome("message-composer", false));
+    fireEvent.click(button("Send"));
+    await act(async () => settle());
+    assert.deepEqual(sent, ["POST /api/messages"], "the message is still there to send once arranging is done");
+  });
+});
