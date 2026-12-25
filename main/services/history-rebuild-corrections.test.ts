@@ -12,7 +12,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
+import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-corrections-", { home: true });
@@ -27,6 +29,23 @@ const KEY = "st1:plan-1:t-1";
 const DATE = "2026-11-08";
 const at = (hms: string) => `${DATE}T${hms}.000Z`;
 
+/** An item as an older install kept it, before a run was marked pre-service. */
+function ran(over: Partial<ServiceTimelineItem>): ServiceTimelineItem {
+  const { preService: _preService, ...item } = timelineItem(over);
+  return item;
+}
+
+/** The service on DATE, as an older install kept it: no opening item or pacing reset yet. The
+ *  rebuild carries a prior record's pacing reset, so the one the builder gives would show in the result. */
+function sunday(over: Partial<ServiceTimeline>): ServiceTimeline {
+  const { openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
+    serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
+    serviceDate: DATE, serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
+    ...over,
+  });
+  return record;
+}
+
 describe("Rebuild from raw and a correction set within seconds of go-live", () => {
   it("leaves out the correction that ends before its rebuilt run starts, and names it", async (t) => {
     const lines = captureConsole(t, "log", "warn");
@@ -38,16 +57,17 @@ describe("Rebuild from raw and a correction set within seconds of go-live", () =
       ["at,source,kind,detail,itemId,plannedLengthSec,preService", `${at("09:13:05")},pco,item,Great Are You Lord,912345670,300,false`, `${at("09:30:00")},pco,item,Message,912345671,1800,false`, ""].join("\n"),
       "utf8",
     );
-    await serviceTimelineStore.upsert({
-      serviceKey: KEY, serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
-      serviceDate: DATE, serviceTimeId: "t-1", serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
-      items: [
-        { itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 },
-        { itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("10:00:00"), actualDurationSec: 1800 },
-      ],
-      // The operator stopped the song three seconds in: a false start.
-      itemTimeEdits: [{ itemId: "912345670", sequence: 0, endedAt: at("09:13:03"), editedAt: at("11:00:00") }],
-    });
+    await serviceTimelineStore.upsert(
+      sunday({
+        serviceKey: KEY, serviceTimeId: "t-1",
+        items: [
+          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
+          ran({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("10:00:00"), actualDurationSec: 1800 }),
+        ],
+        // The operator stopped the song three seconds in: a false start.
+        itemTimeEdits: [{ itemId: "912345670", sequence: 0, endedAt: at("09:13:03"), editedAt: at("11:00:00") }],
+      }),
+    );
 
     const outcome = await rebuildServiceRecords(KEY);
 
@@ -82,12 +102,13 @@ describe("Rebuild from raw and a record holding what is not an item or a correct
       "utf8",
     );
     // What an import stores as it came when the archive held it (flagged).
-    await serviceTimelineStore.upsert({
-      serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
-      serviceDate: DATE, serviceTimeId: "t-null", serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
-      items: [null, { itemId: "912345670", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("10:00:00"), actualDurationSec: 2820 }],
-      itemTimeEdits: [null, { itemId: "912345670", sequence: 1, endedAt: at("09:20:00"), editedAt: at("11:00:00") }],
-    } as never);
+    await serviceTimelineStore.upsert(
+      sunday({
+        serviceKey: key, serviceTimeId: "t-null",
+        items: [null, ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("10:00:00"), actualDurationSec: 2820 })] as never,
+        itemTimeEdits: [null, { itemId: "912345670", sequence: 1, endedAt: at("09:20:00"), editedAt: at("11:00:00") }] as never,
+      }),
+    );
 
     const outcome = await rebuildServiceRecords(key);
 
@@ -113,16 +134,17 @@ describe("Rebuild from raw and a correction whose run the raw rows no longer pro
       ["at,source,kind,detail,itemId,plannedLengthSec,preService", `${at("09:13:00")},pco,item,Great Are You Lord,912345670,300,false`, `${at("09:30:00")},pco,item,Message,912345671,1800,false`, ""].join("\n"),
       "utf8",
     );
-    await serviceTimelineStore.upsert({
-      serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
-      serviceDate: DATE, serviceTimeId: "t-gone", serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
-      items: [
-        { itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 },
-        { itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("09:50:00"), actualDurationSec: 1200 },
-        { itemId: "912345670", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 300, startedAt: at("09:50:00"), endedAt: at("10:00:00"), actualDurationSec: 600 },
-      ],
-      itemTimeEdits: [{ itemId: "912345670", sequence: 2, startedAt: at("09:51:00"), endedAt: at("09:56:00"), editedAt: at("11:00:00") }],
-    });
+    await serviceTimelineStore.upsert(
+      sunday({
+        serviceKey: key, serviceTimeId: "t-gone",
+        items: [
+          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
+          ran({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("09:50:00"), actualDurationSec: 1200 }),
+          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 300, startedAt: at("09:50:00"), endedAt: at("10:00:00"), actualDurationSec: 600 }),
+        ],
+        itemTimeEdits: [{ itemId: "912345670", sequence: 2, startedAt: at("09:51:00"), endedAt: at("09:56:00"), editedAt: at("11:00:00") }],
+      }),
+    );
 
     const outcome = await rebuildServiceRecords(key);
 
