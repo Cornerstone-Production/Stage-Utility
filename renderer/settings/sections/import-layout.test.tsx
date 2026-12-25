@@ -17,6 +17,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test, after, afterEach } from "node:test";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
 
 const teardown = installDom();
@@ -67,26 +68,26 @@ function planFile(over: Record<string, unknown> = {}, sideOver: Record<string, u
   };
 }
 
-/** What the Confirm button posted, and the render handle. */
-function mount(file: unknown) {
-  const posted: Record<string, unknown>[] = [];
-  const before = globalThis.fetch;
-  globalThis.fetch = (async (_url: string, init: { body?: string }) => {
-    posted.push(JSON.parse(init.body ?? "{}") as Record<string, unknown>);
-    return {
-      ok: true, status: 200,
-      json: async () => ({
-        views: [{ id: "v-new", name: "Mic Board" }],
-        targetsAdded: [], targetsKept: [], images: { written: 0, shared: 0, failed: [] },
-        skipped: [], rebind: [],
-        plan: { serviceTypeId: "st-other", serviceTypeName: "Sunday AM", retypedFrom: "st-here" },
-        slotBoards: 1, slotRows: 2,
-        patchVariants: [{ sheetName: "Analog", variantName: "Sunday rig", outcome: "added" }],
-        presets: { added: 1, kept: 0, replaced: 0 },
-      }),
-    };
-  }) as unknown as typeof fetch;
+const net = fakeNetwork({
+  "POST /api/views/import": {
+    views: [{ id: "v-new", name: "Mic Board" }],
+    targetsAdded: [], targetsKept: [], images: { written: 0, shared: 0, failed: [] },
+    skipped: [], rebind: [],
+    plan: { serviceTypeId: "st-other", serviceTypeName: "Sunday AM", retypedFrom: "st-here" },
+    slotBoards: 1, slotRows: 2,
+    patchVariants: [{ sheetName: "Analog", variantName: "Sunday rig", outcome: "added" }],
+    presets: { added: 1, kept: 0, replaced: 0 },
+  },
+});
+afterEach(() => {
+  net.requests.length = 0;
+});
 
+/** What the Confirm button posted. */
+const posted = () => net.sent("POST /api/views/import").map((r) => r.body as Record<string, unknown>);
+
+/** The render handle. */
+function mount(file: unknown) {
   const r = render(
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
@@ -96,8 +97,6 @@ function mount(file: unknown) {
   );
   return {
     ...r,
-    posted,
-    restore: () => { globalThis.fetch = before; },
     /** Feed the review a file the way the file input does. */
     async take(): Promise<void> {
       const input = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -131,7 +130,6 @@ describe("the service type picker", () => {
     assert.equal(chosenTypeId(), "st-here");
     assert.ok(!!screen.queryByText("The file's type id matches one here."));
     m.unmount();
-    m.restore();
   });
 
   test("falls back to the machine's current type when it does not, and says so", async () => {
@@ -142,7 +140,6 @@ describe("the service type picker", () => {
     assert.equal(chosenTypeId(), "st-other");
     assert.ok(!!screen.queryByText("No type here has that id; pick one."));
     m.unmount();
-    m.restore();
   });
 
   test("is not offered at all for a plain view export", async () => {
@@ -153,7 +150,6 @@ describe("the service type picker", () => {
     await m.take();
     assert.ok(!screen.queryByText("Import as service type"));
     m.unmount();
-    m.restore();
   });
 });
 
@@ -163,15 +159,14 @@ describe("what Confirm posts", () => {
     await m.take();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace mine" })); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Import 1 view/ })); });
-    for (let i = 0; i < 100 && m.posted.length === 0; i++) {
+    for (let i = 0; i < 100 && posted().length === 0; i++) {
       await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
     }
-    assert.equal(m.posted.length, 1);
-    assert.equal(m.posted[0]!.serviceTypeId, "st-here");
-    assert.equal(m.posted[0]!.onClash, "replace");
-    assert.equal((m.posted[0]!.bundle as { kind: string }).kind, "stage-utility-view");
+    assert.equal(posted().length, 1);
+    assert.equal(posted()[0]!.serviceTypeId, "st-here");
+    assert.equal(posted()[0]!.onClash, "replace");
+    assert.equal((posted()[0]!.bundle as { kind: string }).kind, "stage-utility-view");
     m.unmount();
-    m.restore();
   });
 
   test("a plain view export is posted bare, with no type or clash choice", async () => {
@@ -183,13 +178,12 @@ describe("what Confirm posts", () => {
     const m = mount(file);
     await m.take();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Import 1 view/ })); });
-    for (let i = 0; i < 100 && m.posted.length === 0; i++) {
+    for (let i = 0; i < 100 && posted().length === 0; i++) {
       await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
     }
-    assert.equal(m.posted[0]!.kind, "stage-utility-view", "the bundle was wrapped for a file with no plan");
-    assert.equal(m.posted[0]!.serviceTypeId, undefined);
+    assert.equal(posted()[0]!.kind, "stage-utility-view", "the bundle was wrapped for a file with no plan");
+    assert.equal(posted()[0]!.serviceTypeId, undefined);
     m.unmount();
-    m.restore();
   });
 });
 
@@ -199,7 +193,6 @@ describe("the clash choice", () => {
     await m.take();
     assert.ok(!!screen.queryByRole("button", { name: "Keep mine where they clash" }));
     m.unmount();
-    m.restore();
   });
 
   test("is not offered when nothing in the file can clash", async () => {
@@ -209,7 +202,6 @@ describe("the clash choice", () => {
     await m.take();
     assert.ok(!screen.queryByRole("button", { name: "Keep mine where they clash" }));
     m.unmount();
-    m.restore();
   });
 });
 
@@ -231,7 +223,6 @@ describe("what the review calls each view", () => {
       "a root was described as something another layout embeds",
     );
     m.unmount();
-    m.restore();
   });
 
   test("two views with the same name are two rows, not one key", async (t) => {
@@ -259,7 +250,6 @@ describe("what the review calls each view", () => {
       "the review keys its rows on a name two views can share",
     );
     m.unmount();
-    m.restore();
   });
 
   test("a view export still says which layout was picked", async () => {
@@ -270,7 +260,6 @@ describe("what the review calls each view", () => {
     await m.take();
     assert.ok(!!screen.queryByText("the layout you picked"));
     m.unmount();
-    m.restore();
   });
 });
 
@@ -296,7 +285,6 @@ describe("the rebind list on the review", () => {
     assert.ok(screen.queryAllByText("hh-1").length > 0, "the first root's binding is missing from the review");
     assert.ok(screen.queryAllByText("hh-2").length > 0, "the second root's binding is missing from the review");
     m.unmount();
-    m.restore();
   });
 });
 
@@ -318,6 +306,5 @@ describe("the report", () => {
     assert.ok(!!screen.queryByText('"Sunday rig" on Analog'));
     assert.ok(!!screen.queryByText("1 added, 0 kept, 0 replaced"));
     m.unmount();
-    m.restore();
   });
 });

@@ -7,9 +7,11 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 import type { ServerIdentity } from "@main/types/kiosk";
+import type { UpdateStatus } from "@main/types/state";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -22,25 +24,40 @@ const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
-let newIdPosts = 0;
-const stub = stubFetchWithLog((url, init) => {
-  if (url.includes("/api/server-id/new") && init?.method === "POST") {
-    newIdPosts += 1;
-    return ok({});
-  }
-  if (url.includes("/api/update/status")) return ok(null);
-  if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-  return ok([]);
-});
+const IDLE_STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  canUpdate: false,
+  selfRecovers: false,
+};
 
-after(() => {
-  stub.restore();
-  unmountAndTeardown(cleanup, teardown);
+const net = fakeNetwork({
+  "POST /api/server-id/new": DEFAULT_STAGE_STATE,
+  "GET /api/update/status": IDLE_STATUS,
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
 });
+const newIdPosts = () => net.sent("POST /api/server-id/new").length;
+
+after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();
-  newIdPosts = 0;
+  net.requests.length = 0;
 });
 
 function mount(serverIdentity: ServerIdentity) {
@@ -88,7 +105,7 @@ describe("New server id", () => {
     assert.match(said, /Give this server a new id\?/);
     assert.match(said, /The server at 192\.168\.1\.60 keeps the current id/);
     fireEvent.click(within(dialog).getByRole("button", { name: "New id" }));
-    await eventually(() => assert.equal(newIdPosts, 1));
+    await eventually(() => assert.equal(newIdPosts(), 1));
   });
 
   test("cancelled, sends nothing", async () => {
@@ -98,6 +115,6 @@ describe("New server id", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await settle();
-    assert.equal(newIdPosts, 0);
+    assert.equal(newIdPosts(), 0);
   });
 });

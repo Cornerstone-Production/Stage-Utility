@@ -18,7 +18,8 @@
 // and was killed with no assertion text at all.
 
 import assert from "node:assert/strict";
-import { describe, test, after, afterEach } from "node:test";
+import { describe, test, after, afterEach, beforeEach } from "node:test";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
 
 const teardown = installDom();
@@ -46,33 +47,33 @@ const PREVIEW = {
   serviceCueLayouts: 1,
 };
 
-/** Every URL the dialog asked for, as STRINGS — see the note at the top. */
-const asked: string[] = [];
-
 /** The dialog reads its counts over HTTP. Answered here rather than mocked at
  *  the api layer, so the real invoke() and the real query hook both run. Every
  *  request is recorded: a preview that never refetches is invisible on screen,
  *  because the stub answers both scopes with the same body. */
-function stubFetch(body: unknown, ok = true): () => void {
-  asked.length = 0;
-  const before = globalThis.fetch;
-  // api.ts arms AbortSignal.timeout(15000) on every request. The stub never
-  // reads the signal, but the TIMER outlives the test, and firing it after
-  // installDom's teardown threw "parameter 1 is not of type Event" out of a
-  // finished test. A controller's signal never fires and holds no timer.
-  const beforeTimeout = AbortSignal.timeout;
-  AbortSignal.timeout = () => new AbortController().signal;
-  globalThis.fetch = (async (url: unknown) => (asked.push(String(url)), {
-    ok,
-    status: ok ? 200 : 400,
-    statusText: ok ? "OK" : "Bad Request",
-    json: async () => body,
-  })) as unknown as typeof fetch;
-  return () => {
-    globalThis.fetch = before;
-    AbortSignal.timeout = beforeTimeout;
-  };
+let preview: () => unknown = () => PREVIEW;
+const net = fakeNetwork({ "GET /api/plans/export/preview": () => preview() });
+/** Every URL the dialog asked for, as STRINGS — see the note at the top. */
+const asked = (): string[] => net.requests.map((r) => r.url);
+
+/** What the preview answers: `body`, or a 400 with it. */
+function serve(body: unknown, ok = true): void {
+  preview = ok ? () => body : () => reply(400, body);
 }
+
+// api.ts arms AbortSignal.timeout(15000) on every request. The stub never
+// reads the signal, but the TIMER outlives the test, and firing it after
+// installDom's teardown threw "parameter 1 is not of type Event" out of a
+// finished test. A controller's signal never fires and holds no timer.
+const realTimeout = AbortSignal.timeout;
+AbortSignal.timeout = () => new AbortController().signal;
+after(() => {
+  AbortSignal.timeout = realTimeout;
+});
+beforeEach(() => {
+  preview = () => PREVIEW;
+  net.requests.length = 0;
+});
 
 const clients: InstanceType<typeof QueryClient>[] = [];
 
@@ -131,55 +132,50 @@ async function press(el: Element): Promise<void> {
 
 describe("the download link reflects the checklist", () => {
   test("the defaults: this type's boards, the patch variant, no presets", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     const href = await download();
     assert.equal(href, "/api/plans/export?serviceTypeId=st-1&slots=type&patch=1&presets=0");
     unmount();
-    restore();
   });
 
   test("turning presets on puts them in the query", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
     await press(screen.getByLabelText("Include the slot presets"));
     assert.match(await download(/presets=/), /presets=1/);
     unmount();
-    restore();
   });
 
   test("turning the patch variant off takes it out", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
     await press(screen.getByLabelText("Include the patch sheet variant"));
     assert.match(await download(/patch=0/), /patch=0/);
     unmount();
-    restore();
   });
 
   test("the other slots scope changes the query, not just the button", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
     await press(screen.getByRole("button", { name: "Every type on those views" }));
     assert.match(await download(/slots=all/), /slots=all/);
     unmount();
-    restore();
   });
 
   test("a type with no patch variant cannot turn one on", async () => {
     // The switch is disabled AND the query says 0: a checklist row that reads as
     // on with nothing behind it would promise a section the file does not have.
-    const restore = stubFetch({ ...PREVIEW, patchVariants: [] });
+    serve({ ...PREVIEW, patchVariants: [] });
     const { unmount } = open();
     const href = await download();
     assert.match(href, /patch=0/);
     const sw = screen.getByLabelText("Include the patch sheet variant") as HTMLButtonElement;
     assert.equal(sw.disabled, true, "the switch is offered with nothing to include");
     unmount();
-    restore();
   });
 });
 
@@ -188,35 +184,33 @@ describe("the preview follows the slots scope", () => {
     // The counts differ between the two scopes. Keyed on the service type
     // alone, the query never refetched: the boards and rows line sat still
     // while the file the Download link points at grew.
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
-    const before = asked.filter((u) => u.includes("/api/plans/export/preview")).length;
+    const before = asked().filter((u) => u.includes("/api/plans/export/preview")).length;
     await press(screen.getByRole("button", { name: "Every type on those views" }));
     for (let i = 0; i < 200; i++) {
-      if (asked.some((u) => u.includes("/api/plans/export/preview") && u.includes("slots=all"))) break;
+      if (asked().some((u) => u.includes("/api/plans/export/preview") && u.includes("slots=all"))) break;
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     }
-    const previews = asked.filter((u) => u.includes("/api/plans/export/preview"));
+    const previews = asked().filter((u) => u.includes("/api/plans/export/preview"));
     assert.equal(previews.length, before + 1, `the preview was asked ${previews.length} times: ${previews.join(", ")}`);
     assert.match(previews.at(-1)!, /slots=all/);
     unmount();
-    restore();
   });
 
   test("the first ask carries the default scope rather than leaving it off", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
-    assert.match(asked.find((u) => u.includes("/api/plans/export/preview"))!, /serviceTypeId=st-1&slots=type/);
+    assert.match(asked().find((u) => u.includes("/api/plans/export/preview"))!, /serviceTypeId=st-1&slots=type/);
     unmount();
-    restore();
   });
 });
 
 describe("the counts", () => {
   test("come from the preview, so the dialog cannot disagree with the file", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open();
     await download();
     // Booleans, never the node: see the note at the top of the file.
@@ -224,12 +218,11 @@ describe("the counts", () => {
     assert.ok(!!screen.queryByText("Analog: Sunday rig"), "the patch variant is not named");
     assert.ok(!!screen.queryByText(/4 saved arrangements/), "the preset count is not on screen");
     unmount();
-    restore();
   });
 
   test("a preview that fails says so and offers no Download", async () => {
     // Downloading anyway would navigate to the same 400 the preview just got.
-    const restore = stubFetch({ error: "nothing to export for Youth" }, false);
+    serve({ error: "nothing to export for Youth" }, false);
     const { unmount } = open();
     for (let i = 0; i < 200 && !screen.queryByRole("alert"); i++) {
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
@@ -244,7 +237,6 @@ describe("the counts", () => {
     // node:test reports "asynchronous activity after the test ended" from inside
     // react-query's error path and fails the whole FILE.
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    restore();
   });
 });
 
@@ -265,16 +257,15 @@ describe("what the dialog opens on", () => {
   test("a default the picker does not offer gives way to the first type it does", async () => {
     // The allowlist can hide the type the machine is on. Seeding from it exported
     // a type whose row the picker did not have, so it showed blank.
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open([{ id: "st-2", name: "Youth", itemTypeColors: [] }], "st-hidden");
     assert.match(await download(), /serviceTypeId=st-2&/);
-    assert.ok(asked.every((u) => !u.includes("st-hidden")), `it asked about the hidden type: ${asked.join(" ")}`);
+    assert.ok(asked().every((u) => !u.includes("st-hidden")), `it asked about the hidden type: ${asked().join(" ")}`);
     unmount();
-    restore();
   });
 
   test("with no types it says so rather than spinning forever", async () => {
-    const restore = stubFetch(PREVIEW);
+    serve(PREVIEW);
     const { unmount } = open([], "st-1");
     assert.match(document.body.textContent ?? "", /No service types to export\./);
     assert.equal(
@@ -283,6 +274,5 @@ describe("what the dialog opens on", () => {
       "the spinner runs for a query that is disabled and never answers",
     );
     unmount();
-    restore();
   });
 });
