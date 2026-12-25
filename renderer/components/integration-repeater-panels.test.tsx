@@ -1,6 +1,6 @@
 // The two panels that buffer rows behind a Save button: Ross TSL feeds and the
 // extra ProPresenter instances. Add, edit, remove and Save, driven through the real
-// panels over a fake server.
+// panels over the fake network.
 //
 // Pins what both did before they shared one repeater hook, so the move is provably
 // only a move: the row a new feed or instance is born as, the exact body a Save
