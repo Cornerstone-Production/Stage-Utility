@@ -17,7 +17,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { ServiceTimeline, ServiceTimelineItem } from "../../types/stage.js";
-import { timelineItem, timelineRecord } from "../fixtures/history-records.js";
+import { timelineItem, timelineRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-item-times-", { home: true });
@@ -65,15 +65,12 @@ const broadcasts: { channel: string; payload: unknown }[] = [];
 addBroadcastListener((channel, payload) => broadcasts.push({ channel, payload }));
 
 /** A run as an older install kept it, before runs were marked pre-service. */
-function ran(over: Partial<ServiceTimelineItem>): ServiceTimelineItem {
-  const { preService: _preService, ...item } = timelineItem(over);
-  return item;
-}
+const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
 
 /** The evening service as an older install kept it: no service type name, opening item or pacing
  *  reset yet. A test about the reset gives `pacingResetAt` itself. */
 function evening(over: Partial<ServiceTimeline>): ServiceTimeline {
-  const { serviceTypeName: _name, openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
+  return without(timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "st1",
     planId: "plan9",
@@ -83,8 +80,7 @@ function evening(over: Partial<ServiceTimeline>): ServiceTimeline {
     serviceTimeId: "evening",
     serviceTimeStartsAt: WINDOW_START,
     ...over,
-  });
-  return record;
+  }), "serviceTypeName", "openingItemId", "pacingResetAt");
 }
 
 /** The pre-roll video and the welcome that follows, as the recorder wrote them. */

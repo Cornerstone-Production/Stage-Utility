@@ -14,7 +14,7 @@ import { describe, it } from "node:test";
 
 import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { timelineItem, timelineRecord } from "./fixtures/history-records.js";
+import { timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-corrections-", { home: true });
@@ -30,20 +30,16 @@ const DATE = "2026-11-08";
 const at = (hms: string) => `${DATE}T${hms}.000Z`;
 
 /** An item as an older install kept it, before a run was marked pre-service. */
-function ran(over: Partial<ServiceTimelineItem>): ServiceTimelineItem {
-  const { preService: _preService, ...item } = timelineItem(over);
-  return item;
-}
+const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
 
 /** The service on DATE, as an older install kept it: no opening item or pacing reset yet. The
  *  rebuild carries a prior record's pacing reset, so the one the builder gives would show in the result. */
 function sunday(over: Partial<ServiceTimeline>): ServiceTimeline {
-  const { openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
+  return without(timelineRecord({
     serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
     serviceDate: DATE, serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
     ...over,
-  });
-  return record;
+  }), "openingItemId", "pacingResetAt");
 }
 
 describe("Rebuild from raw and a correction set within seconds of go-live", () => {

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-import { attendanceRecord, splRecord } from "../fixtures/history-records.js";
+import { attendanceRecord, splRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -30,10 +30,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const timedOut = Symbol("timed out");
 
 /** A record as an older install kept it, without the opening item added since. */
-function older<T extends { openingItemId?: unknown }>(record: T) {
-  const { openingItemId: _opening, ...rest } = record;
-  return rest;
-}
+const older = <T extends { openingItemId?: unknown }>(record: T) => without(record, "openingItemId");
 
 function spl(serviceKey: string, planTitle: string) {
   return older(splRecord({

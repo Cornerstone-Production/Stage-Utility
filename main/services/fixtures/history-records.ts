@@ -106,3 +106,9 @@ export function baptismSession(over: Partial<BaptismSession> = {}): BaptismSessi
     ...over,
   };
 }
+
+/** `record` without `fields`: a test about a record an older install kept takes off what
+ *  that install did not store yet, so the code reading it finds the field absent. */
+export function without<T extends object, K extends keyof T>(record: T, ...fields: K[]): Omit<T, K> {
+  return Object.fromEntries(Object.entries(record).filter(([name]) => !fields.includes(name as K))) as Omit<T, K>;
+}

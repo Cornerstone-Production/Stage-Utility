@@ -22,7 +22,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
-import { attendanceRecord } from "./fixtures/history-records.js";
+import { attendanceRecord, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -58,10 +58,9 @@ const RECORDERS: [string, Held][] = [
 /** A stored attendance record of a service the 9am's recorder has not reached, as an older install kept it:
  *  no opening item yet. Which service, when and the people counted are the test's own. */
 function storedRamp(over: Partial<ServiceAttendance>): ServiceAttendance {
-  const { openingItemId: _opening, ...record } = attendanceRecord({
+  return without(attendanceRecord({
     serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Early", seriesTitle: null, serviceDate: "2026-11-08", ...over,
-  });
-  return record;
+  }), "openingItemId");
 }
 
 const MIN = 60_000;

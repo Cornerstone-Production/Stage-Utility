@@ -12,7 +12,7 @@ import { describe, it, beforeEach } from "node:test";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { attendanceRecord, baptismSession, splItem as splRun, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
+import { attendanceRecord, baptismSession, splItem as splRun, splRecord, timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-edit-", { home: true });
@@ -50,12 +50,6 @@ function removalsSince(from: number): string[] {
     .filter((b) => b.channel.endsWith(":removed"))
     .map((b) => `${b.channel} ${(b.payload as { serviceKey: string }).serviceKey}`)
     .sort();
-}
-
-/** `record` without the fields an older install did not keep yet: what the builders give, and a record
- *  of the age these tests are about lacks. A field left out stays out, so code reading it sees it absent. */
-function without<T extends object, K extends keyof T>(record: T, ...fields: K[]): Omit<T, K> {
-  return Object.fromEntries(Object.entries(record).filter(([name]) => !fields.includes(name as K))) as Omit<T, K>;
 }
 
 /** A run as an older install kept it, before runs were marked pre-service. */

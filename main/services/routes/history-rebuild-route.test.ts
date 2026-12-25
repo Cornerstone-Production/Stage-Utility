@@ -14,7 +14,7 @@ import { after, beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
+import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-", { home: true });
@@ -45,10 +45,7 @@ const EVENTS = [
 ].join("\n");
 
 /** A record as an older install kept it, without the opening item and pacing reset added since. */
-function older<T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T): Omit<T, "openingItemId" | "pacingResetAt"> {
-  const { openingItemId: _opening, pacingResetAt: _reset, ...rest } = record;
-  return rest;
-}
+const older = <T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T) => without(record, "openingItemId", "pacingResetAt");
 
 /** What names one Weekend service, in each of the stores. */
 function weekend(serviceKey: string, planId: string, planTitle: string, serviceDate: string, serviceTimeId: string) {
@@ -80,7 +77,7 @@ function corruptedTimeline() {
 
 /** The people counts, as an older install kept them: no start of the service proper yet. */
 function attendance() {
-  const { serviceStartedAt: _started, ...record } = older(
+  return without(older(
     attendanceRecord({
       ...weekend(KEY, "plan-1", "Sunday Gathering", DATE, "t-1"),
       startedAt: "2026-09-17T23:23:48.789Z",
@@ -98,8 +95,7 @@ function attendance() {
       lastAttendance: 0,
       lastOccupancy: 0,
     }),
-  );
-  return record;
+  ), "serviceStartedAt");
 }
 
 /** Six 1 Hz readings across the two items, as the meter reported them. The
@@ -736,7 +732,7 @@ describe("POST /api/history/rebuild", () => {
       // Real samples, not deleted — this rebuild must have SOMETHING to
       // derive, or the whole request refuses 409 with "No raw rows exist"
       // before baptism's own leg-level handling is even reached.
-      const { serviceStartedAt: _started, ...record } = older(
+      const record = without(older(
         attendanceRecord({
           ...weekend(KEY3, "plan-3", "Pre-Raw-Layer Service", DATE3, "pre-raw-layer"),
           startedAt: "2026-09-12T09:00:00.000Z",
@@ -753,7 +749,7 @@ describe("POST /api/history/rebuild", () => {
           lastAttendance: 0,
           lastOccupancy: 0,
         }),
-      );
+      ), "serviceStartedAt");
       await attendanceStore.upsert(record);
       await splHistoryStore.delete(KEY3);
       // No baptism.csv written at all — this service predates the raw layer.

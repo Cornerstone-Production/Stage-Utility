@@ -14,7 +14,7 @@ import * as path from "node:path";
 
 import type { BaptismSpan } from "../archive/baptism-lane.js";
 import { sleep } from "../baptism-save-harness.js";
-import { timelineRecord } from "../fixtures/history-records.js";
+import { timelineRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-baptism-lane-route-", { home: true });
@@ -36,7 +36,7 @@ const recorder = serviceTimelineRecorder as unknown as Held;
 
 /** The service's timeline as an older install kept it, without the opening item and pacing reset added since. */
 function timeline(serviceKey: string) {
-  const { openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
+  return without(timelineRecord({
     serviceKey,
     serviceTypeId: "st1",
     serviceTypeName: null,
@@ -49,8 +49,7 @@ function timeline(serviceKey: string) {
     startedAt: `${DATE}T15:00:00.000Z`,
     endedAt: null,
     items: [],
-  });
-  return record;
+  }), "openingItemId", "pacingResetAt");
 }
 
 /** The timer idle and grouped, BEFORE the service opens, so the reset row lands

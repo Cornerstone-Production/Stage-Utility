@@ -21,7 +21,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
-import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-reconcile-repair-", { home: true });
@@ -55,16 +55,10 @@ function identity(): { serviceKey: string; planId: string } {
 }
 
 /** A record as an older install kept it, without the opening item and pacing reset added since. */
-function older<T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T): Omit<T, "openingItemId" | "pacingResetAt"> {
-  const { openingItemId: _opening, pacingResetAt: _reset, ...rest } = record;
-  return rest;
-}
+const older = <T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T) => without(record, "openingItemId", "pacingResetAt");
 
 /** A run as an older install kept it, before runs were marked pre-service. */
-function ran(over: Partial<ServiceTimelineItem>): ServiceTimelineItem {
-  const { preService: _preService, ...item } = timelineItem(over);
-  return item;
-}
+const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
 
 /** A timeline the pre-1.29.0 boot close wrote: MESSAGE ended at the record's
  *  end, which was its own start, with no length. */
@@ -85,11 +79,10 @@ function oldClosedTimeline(id: { serviceKey: string; planId: string }): ServiceT
 function oldClosedSpl(id: { serviceKey: string; planId: string }): ServiceSplHistory {
   /** An SPL item as an older install kept it: no equivalent level yet, and no type. */
   const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => {
-    const { leqSpl: _leq, ...run } = splItem({
+    return without(splItem({
       itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
       startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
-    });
-    return run;
+    }), "leqSpl");
   };
   return older(
     splRecord({
