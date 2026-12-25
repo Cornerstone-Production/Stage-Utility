@@ -4,11 +4,9 @@ import { CableIcon, ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AppLink } from "../app/app-link";
 import { invoke } from "../lib/api";
-import { logReadFailure } from "../lib/client-log";
 import { Button, ErrorNote } from "../components/ui";
-import { errorMessage } from "@main/services/errors";
 import { useStageState } from "./use-stage-state";
-import { useStatusChannel } from "./use-status-channel";
+import { usePatchFile } from "./use-patch-file";
 import { resolvePatch, endpointKey } from "../lib/patch-resolve";
 import { useElementTier } from "../lib/use-element-width";
 import { chainNodes, collectChanges, noRowsMessage, rackSections, sourceColor, withOwnerHeadings } from "../lib/patch-view-model";
@@ -93,24 +91,11 @@ export function PatchView() {
   const [q, setQ] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  // Read once, then live on "patch:updated". The ordering between the two is
-  // useStatusChannel's job — see the note there: the read used to be dispatched
-  // first and could land after a push, putting the pre-edit sheet back on a wall
-  // display until somebody saved the patch again. A read that fails is not an
-  // empty patch: `failed` says so below, with the reason and a Retry (a new
-  // `attempt` opens a fresh window), and a push before or after it replaces it.
-  // clearOnReadFailure is left off so a push that landed first is not dropped.
-  const [attempt, setAttempt] = useState(0);
-  const [readError, setReadError] = useState("");
+  // Read once, then live on "patch:updated", and read again by itself after a failure
+  // (usePatchFile). A read that fails is not an empty patch: it is said below with its
+  // reason and a Retry, until a read or a push brings the patch.
   const readPatch = useCallback(() => invoke<PatchFile>("patch:get"), []);
-  const onReadFailure = (err: unknown) => {
-    logReadFailure("patch", "the patch", err);
-    setReadError(errorMessage(err));
-  };
-  const { value: file, known, failed } = useStatusChannel<PatchFile>(readPatch, "patch:updated", true, {
-    resubscribeKey: attempt,
-    onReadFailure,
-  });
+  const { file, known, failed, reason, retry } = usePatchFile(readPatch, "patch", "the patch");
   useEffect(() => {
     document.title = `${state?.appName ?? "Stage Utility"} — Patch`;
   }, [state?.appName]);
@@ -208,8 +193,8 @@ export function PatchView() {
       <p className="mt-6 rounded-xl border border-line bg-surface px-4 py-10 text-center text-footnote text-fg-subtle">Loading…</p>
     ) : !file && failed ? (
       <div className="mt-6 flex flex-col items-start gap-2">
-        <ErrorNote>Couldn&apos;t load the patch: {readError}.</ErrorNote>
-        <Button variant="filled" size="small" onClick={() => setAttempt((a) => a + 1)}>
+        <ErrorNote>Couldn&apos;t load the patch: {reason}.</ErrorNote>
+        <Button variant="filled" size="small" onClick={retry}>
           Retry
         </Button>
       </div>

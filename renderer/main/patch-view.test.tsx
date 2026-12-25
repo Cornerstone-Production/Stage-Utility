@@ -35,7 +35,7 @@
 // Every name, label and colour below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -61,6 +61,7 @@ const { render, cleanup, screen, within, fireEvent } = await import("@testing-li
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { PatchView } = await import("./patch-view.js");
+const { PATCH_REREAD } = await import("./use-patch-file.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../test-fixtures/router.js");
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
@@ -571,6 +572,7 @@ describe("at desk width", () => {
         const path = url.split("?")[0];
         if (path === "/api/patch") return patch();
         if (path === "/api/state") return ok(STATE);
+        if (path === "/api/events/subscribe") return ok({});
         throw new Error(`unexpected request: ${url}`);
       });
     }
@@ -596,7 +598,9 @@ describe("at desk width", () => {
         assert.equal(screen.queryByText(EMPTY), null);
         assert.equal(screen.queryByText("Loading…"), null);
         assert.ok(screen.getByRole("button", { name: "Retry" }));
-        assert.ok(f.logs.some((l) => l.tag === "patch" && /could not read the patch: .*unreadable/.test(l.message)), JSON.stringify(f.logs));
+        const lines = f.logs.filter((l) => l.tag === "patch");
+        assert.equal(lines.length, 1, JSON.stringify(f.logs));
+        assert.match(lines[0]!.message, /could not read the patch: .*unreadable/);
       } finally {
         f.restore();
       }
@@ -637,40 +641,119 @@ describe("at desk width", () => {
       }
     });
 
-    test("a push after a failed read replaces the failure", async () => {
-      const f = serve(failRead);
-      try {
-        await mount();
-        assert.match(alerts(), /Couldn't load the patch/);
-        await act(async () => {
-          FakeEventSource.last!.push("patch:updated", FILE);
-        });
-        await settle();
-        assert.equal(alerts(), "");
-        assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
-      } finally {
-        f.restore();
-      }
-    });
+    // Both widths: at desk width the wide layout needs a sheet to draw anything, so the
+    // stacked column's notice is what a phone and a wall without a sheet both show.
+    for (const w of [1400, 400]) {
+      test(`a push after a failed read replaces the failure (${w}px)`, async () => {
+        width = w;
+        const f = serve(failRead);
+        try {
+          await mount();
+          assert.match(alerts(), /Couldn't load the patch/);
+          await act(async () => {
+            FakeEventSource.last!.push("patch:updated", FILE);
+          });
+          await settle();
+          assert.equal(alerts(), "");
+          assert.ok(screen.getAllByText("Kick").length > 0, "the pushed patch is not on screen");
+        } finally {
+          f.restore();
+        }
+      });
 
-    test("a push that lands before the read fails is not put back to a failure", async () => {
-      let fail: (e: Error) => void = () => {};
-      const f = serve(() => new Promise((_, reject) => (fail = reject)));
-      try {
-        await mount();
+      test(`a push that lands before the read fails is not put back to a failure (${w}px)`, async () => {
+        width = w;
+        let fail: (e: Error) => void = () => {};
+        const f = serve(() => new Promise((_, reject) => (fail = reject)));
+        try {
+          await mount();
+          await act(async () => {
+            FakeEventSource.last!.push("patch:updated", FILE);
+          });
+          await settle();
+          await act(async () => {
+            fail(new TypeError("fetch failed"));
+          });
+          await settle();
+          assert.equal(alerts(), "");
+          assert.ok(screen.getAllByText("Kick").length > 0, "the pushed patch is not on screen");
+        } finally {
+          f.restore();
+        }
+      });
+    }
+
+    describe("read again on its own", () => {
+      afterEach(() => mock.timers.reset());
+      const tick = async (ms: number) => {
         await act(async () => {
-          FakeEventSource.last!.push("patch:updated", FILE);
+          mock.timers.tick(ms);
         });
         await settle();
-        await act(async () => {
-          fail(new TypeError("fetch failed"));
-        });
         await settle();
-        assert.equal(alerts(), "");
-        assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
-      } finally {
-        f.restore();
-      }
+      };
+
+      test("after the first wait, with the failure still up while that read is out, and the patch drawn when it answers", async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        let reads = 0;
+        let answer: (r: unknown) => void = () => {};
+        const f = serve(() => {
+          if (++reads === 1) return failRead();
+          return new Promise((resolve) => (answer = resolve));
+        });
+        try {
+          await mount();
+          assert.equal(reads, 1);
+          await tick(PATCH_REREAD.firstMs);
+          assert.equal(reads, 2, "no read again went out after the first wait");
+          assert.match(alerts(), /Couldn't load the patch/, "the failure went away while the read again was out");
+          assert.equal(screen.queryByText("Loading…"), null);
+          await act(async () => answer(ok(FILE)));
+          await settle();
+          assert.equal(alerts(), "");
+          assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"));
+        } finally {
+          f.restore();
+        }
+      });
+
+      test("keeps asking on a longer wait, and says a failure once, again when the reason changes", async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        let reads = 0;
+        const f = serve(() => (++reads < 4 ? failRead() : reply(500, { error: "the disk is gone" })));
+        try {
+          await mount();
+          await tick(PATCH_REREAD.firstMs);
+          await tick(PATCH_REREAD.firstMs * 2);
+          assert.equal(reads, 3, "the wait did not double");
+          assert.equal(f.logs.filter((l) => l.tag === "patch").length, 1, `the same failure was logged again: ${JSON.stringify(f.logs)}`);
+          await tick(PATCH_REREAD.firstMs * 4);
+          assert.equal(reads, 4);
+          const lines = f.logs.filter((l) => l.tag === "patch");
+          assert.equal(lines.length, 2, JSON.stringify(f.logs));
+          assert.match(lines[1]!.message, /the disk is gone/);
+          assert.match(alerts(), /the disk is gone/);
+        } finally {
+          f.restore();
+        }
+      });
+
+      test("stops asking once a push has brought the patch", async () => {
+        mock.timers.enable({ apis: ["setTimeout"] });
+        let reads = 0;
+        const f = serve(() => (++reads, failRead()));
+        try {
+          await mount();
+          await act(async () => {
+            FakeEventSource.last!.push("patch:updated", FILE);
+          });
+          await settle();
+          await tick(PATCH_REREAD.firstMs * 4);
+          assert.equal(reads, 1);
+        } finally {
+          f.restore();
+        }
+      });
     });
   });
 

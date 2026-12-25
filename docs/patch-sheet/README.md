@@ -110,8 +110,9 @@ the week's variant and tweaks applied. It follows the live or next Planning Cent
 and updates without a reload. When a patch has more than one sheet with devices, a tab
 per sheet sits across the top. An install with no patch yet shows "No patch has been set
 up yet."; the footer links to the editor. While the patch is being read the page says
-"Loading…", and a read that fails says why, with a **Retry**, and is logged on the `[patch]`
-tag; a patch saved in the meantime replaces that message.
+"Loading…", and a read that fails (a `patch.json` the server cannot read is one, not an empty patch) says why, with a
+**Retry**, and is read again by itself on a backoff, a minute up to fifteen; it is logged once on the
+`[patch]` tag per run of failures, and a patch saved in the meantime replaces the message.
 
 ![The volunteer patch sheet: this week, what changed and a rack list in a row above a table per rack, each input with its signal path](../images/patch-sheet.png)
 
