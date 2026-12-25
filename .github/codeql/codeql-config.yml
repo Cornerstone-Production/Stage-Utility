@@ -44,6 +44,7 @@ paths-ignore:
   - "**/*-test-helpers.ts"
   - renderer/test-dom.ts
   - renderer/main/test-render-ctx.ts
+  - scripts/run-in-order.ts
   - renderer/test-fixtures/**
   - main/services/fixtures/**
   - helper/macos/Tests/**
