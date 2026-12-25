@@ -6,8 +6,9 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
-import type { ServiceAttendance, ServiceTimeline } from "../types/stage.js";
+import type { SplItemHistory } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-merge-outcome-", { home: true });
@@ -21,49 +22,13 @@ const { replyStatus } = await import("./reply-error.js");
 const T = Date.parse("2026-09-20T14:00:00.000Z");
 const iso = (offsetMs: number) => new Date(T + offsetMs).toISOString();
 
-const identity = (key: string) => ({
-  serviceKey: key,
-  serviceTypeId: "st1",
-  serviceTypeName: null,
-  planId: "p1",
-  planTitle: "Sunday",
-  seriesTitle: null,
-  serviceDate: "2026-09-20",
-  serviceTimeId: key,
-  serviceTimeStartsAt: iso(0),
-  startedAt: iso(0),
-  endedAt: iso(60 * 60_000),
-});
+const span = (key: string) => ({ serviceKey: key, serviceDate: "2026-09-20", startedAt: iso(0), endedAt: iso(60 * 60_000) });
 
-function timeline(key: string, items: { itemId: string; sequence: number; at: number }[]): ServiceTimeline {
-  return {
-    ...identity(key),
-    items: items.map(({ itemId, sequence, at }) => ({
-      itemId,
-      title: itemId,
-      sequence,
-      plannedLengthSec: 300,
-      startedAt: iso(at),
-      endedAt: iso(at + 300_000),
-      actualDurationSec: 300,
-    })),
-  } as unknown as ServiceTimeline;
-}
+const timeline = (key: string, items: { itemId: string; sequence: number; at: number }[]) =>
+  timelineRecord({ ...span(key), items: items.map(({ itemId, sequence, at }) => timelineItem({ itemId, sequence, startedAt: iso(at), endedAt: iso(at + 300_000) })) });
 
-function attendance(key: string): ServiceAttendance {
-  return {
-    ...identity(key),
-    serviceStartedAt: iso(0),
-    samples: [{ t: iso(0), attendance: 0, occupancy: 10 }],
-    attendanceBaseline: 10,
-    totalAttendance: 10,
-    peakAttendance: 0,
-    peakOccupancy: 10,
-    minOccupancy: 10,
-    lastAttendance: 0,
-    lastOccupancy: 10,
-  } as unknown as ServiceAttendance;
-}
+const attendance = (key: string) =>
+  attendanceRecord({ ...span(key), serviceStartedAt: iso(0), samples: [{ t: iso(0), attendance: 0, occupancy: 10 }], attendanceBaseline: 10, totalAttendance: 10 });
 
 beforeEach(async () => {
   for (const k of ["m-src", "m-tgt"]) {
@@ -194,14 +159,14 @@ describe("two recordings with different primary readings", () => {
   // into a target under LAeq showed the source's Peak as LAeq.
   it("puts the source's runs in the target's reading, and keeps the source's own by name", async (t) => {
     const lines = captureConsole(t, "log", "warn");
-    const spl = (key: string, metricKey: string, items: unknown[]) => ({ ...identity(key), meterId: "m", metricKey, items });
+    const spl = (key: string, metricKey: string, items: SplItemHistory[]) => splRecord({ ...span(key), metricKey, items });
     await splHistoryStore.upsert(spl("m-tgt", "LAeq", [
-      { itemId: "a", title: "a", sequence: 0, metrics: { LAeq: { max: 85, avg: null, leq: 80, count: 6 } }, maxSpl: 85, leqSpl: 80, sampleCount: 6, startedAt: iso(0), endedAt: iso(300_000) },
-    ]) as never);
+      splItem({ itemId: "a", sequence: 0, metrics: { LAeq: { max: 85, avg: null, leq: 80, count: 6 } }, maxSpl: 85, leqSpl: 80, sampleCount: 6, startedAt: iso(0), endedAt: iso(300_000) }),
+    ]));
     await splHistoryStore.upsert(spl("m-src", "Peak", [
-      { itemId: "b", title: "b", sequence: 0, metrics: { Peak: { max: 110, avg: null, leq: 99, count: 3 }, LAeq: { max: 88, avg: null, leq: 82, count: 3 } }, maxSpl: 110, leqSpl: 99, sampleCount: 3, startedAt: iso(600_000), endedAt: iso(900_000) },
-      { itemId: "c", title: "c", sequence: 1, metrics: {}, maxSpl: 112, leqSpl: 100, sampleCount: 2, startedAt: iso(900_000), endedAt: iso(1_200_000) },
-    ]) as never);
+      splItem({ itemId: "b", sequence: 0, metrics: { Peak: { max: 110, avg: null, leq: 99, count: 3 }, LAeq: { max: 88, avg: null, leq: 82, count: 3 } }, maxSpl: 110, leqSpl: 99, sampleCount: 3, startedAt: iso(600_000), endedAt: iso(900_000) }),
+      splItem({ itemId: "c", sequence: 1, metrics: {}, maxSpl: 112, leqSpl: 100, sampleCount: 2, startedAt: iso(900_000), endedAt: iso(1_200_000) }),
+    ]));
     await mergeServiceRecords("m-src", "m-tgt");
     const items = (await splHistoryStore.get("m-tgt"))!.items;
     assert.deepEqual(items.map((i) => [i.itemId, i.sequence, i.maxSpl, i.leqSpl, i.sampleCount]), [

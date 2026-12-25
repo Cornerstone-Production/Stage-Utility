@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 
 import type { ServiceTimeline } from "../types/stage.js";
+import { timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-persist-retry-", { home: true });
@@ -30,23 +31,6 @@ type Held = {
 const rec = serviceTimelineRecorder as unknown as Held;
 const KEY = "st1:plan-retry:11am";
 
-function open(): ServiceTimeline {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: null,
-    planId: "plan-retry",
-    planTitle: "Retry",
-    seriesTitle: null,
-    serviceDate: "2026-11-22",
-    serviceTimeId: "11am",
-    serviceTimeStartsAt: "2026-11-22T17:00:00.000Z",
-    startedAt: "2026-11-22T17:00:00.000Z",
-    endedAt: null,
-    items: [],
-  } as unknown as ServiceTimeline;
-}
-
 /** Let the stubbed write's promise settle. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -54,7 +38,7 @@ let lines: string[] = [];
 beforeEach((t) => {
   mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-22T17:05:00.000Z") });
   lines = captureConsole(t as TestContext, "log", "error");
-  rec.current = open();
+  rec.current = timelineRecord({ serviceKey: KEY, endedAt: null });
   rec.currentKey = KEY;
 });
 
