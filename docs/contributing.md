@@ -869,12 +869,15 @@ answered only the right one: assert what it matched on, read from `net.sent(…)
 
 Call it once at the top of the file when every test has the same routes, a route's
 function reading what the test set. Pass the test's own `t` when each test has its own.
+A held answer is rejected once its request is aborted, as a real fetch is. A test about a
+file that lands after that returns a `Response` whose body is held instead.
 A mistake inside a route's function reads as a dead network, so look there first when a
 read fails that should not.
 
 A page that opens many live reads and is about none answers them with `idleReads("GET /api/…")`
 (renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
-each read it makes; `layoutEditorReads()` is the layout editor's set.
+each read it makes; `layoutEditorReads()` is the layout editor's set and
+`settingsHookReads()` the one `useStageSettings` makes.
 
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and

@@ -22,21 +22,21 @@
 // version changes), not asserted in this file.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
+import { after, afterEach, beforeEach, describe, mock, test, type TestContext } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installRenderDom, unmountAndTeardown } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom({ clientHeight: 270 });
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render, cleanup } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 const { ObjectContent, PLAN_ATTACHMENT_RETRY_MS, PLAN_ATTACHMENT_RECHECK_MS, PLAN_ATTACHMENT_REVALIDATE_MS, PLAN_ATTACHMENT_FETCH_TIMEOUT_MS } = await import("./layout-renderer.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
 
 /** Let resolved fetch promises and React's state updates land. setImmediate is
  *  real even while setTimeout is mocked, which is what makes this usable under
@@ -57,33 +57,44 @@ const PLOT = {
 type Answer = "404" | "502" | "file" | "boom";
 /** The ETag every "file" answer carries; a test changes it to replace the file. */
 let etag: string | null = '"v1"';
-interface Call { url: string; init: RequestInit | undefined }
 
-/** A fetch that answers each plan-file request from `answer(n)`, n counting the
- *  requests for the file (1-based), and records the client-log posts apart. */
-function scriptFetch(answer: (n: number) => Answer | "hang" | Promise<Answer>) {
-  const calls: Call[] = [];
-  const logs: string[] = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.startsWith("/api/log/client")) {
-      logs.push(String(init?.body));
-      return new Response("{}", { status: 200 });
-    }
-    calls.push({ url, init });
-    const a = await answer(calls.length);
-    if (a === "hang") {
-      // A server that accepts the connection and never answers: settles only when aborted.
-      return new Promise<Response>((_, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-      });
-    }
-    if (a === "boom") throw new TypeError("boom");
-    if (a === "file") return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png", ...(etag ? { etag } : {}) } });
-    return new Response("no", { status: a === "404" ? 404 : 502 });
-  }) as typeof fetch;
-  return { calls, logs, restore: () => { globalThis.fetch = original; } };
+/** The request for the plan's file: with the plan's id, once a plan is on screen. */
+const PLAN_FILE = "GET /api/pco/attachment?match";
+const PLAN_FILE_OF_PLAN = `${PLAN_FILE}&plan`;
+
+/** A network that answers each plan-file request from `answer(n)`, n counting the
+ *  requests for the file (1-based), as the real route does: a 404 and a 502 in
+ *  plain words, the file with its ETag. An answer that is a promise is a file whose
+ *  headers are in and whose bytes land when it settles, even after the request was
+ *  aborted: what the widget does with a late file is under test. `calls` are the requests for the file and
+ *  `logs` the lines the widget put on /log, as `tag: message`. */
+function scriptFetch(t: TestContext, answer: (n: number) => Answer | "hang" | Promise<void>, { withPlan = false } = {}) {
+  const route = withPlan ? PLAN_FILE_OF_PLAN : PLAN_FILE;
+  const fileHeaders = () => ({ "content-type": "image/png", ...(etag ? { etag } : {}) });
+  const net = fakeNetwork(
+    {
+      [route]: () => {
+        const a = answer(net.sent(route).length);
+        if (a instanceof Promise) {
+          return Object.assign(new Response(null, { headers: fileHeaders() }), { arrayBuffer: () => a.then(() => new Uint8Array([1, 2, 3]).buffer) });
+        }
+        // A server that accepts the connection and never answers: settles only when aborted.
+        if (a === "hang") return new Promise<never>(() => {});
+        if (a === "boom") throw new TypeError("boom");
+        if (a === "file") return new Response(new Uint8Array([1, 2, 3]), { headers: fileHeaders() });
+        return a === "404" ? reply(404, "No matching attachment on the current plan") : reply(502, "Could not download attachment from Planning Center");
+      },
+    },
+    t,
+  );
+  return {
+    get calls() {
+      return net.sent(route);
+    },
+    get logs() {
+      return net.logs.map((l) => `${l.tag}: ${l.message}`);
+    },
+  };
 }
 
 /** The decode path a browser has and jsdom lacks: an Image that "loads", and a
@@ -134,11 +145,7 @@ function ctxFor(planId: string | null) {
   return makeRenderCtx({ state: { ...DEFAULT_STAGE_STATE, planId } });
 }
 function tree(planId: string | null = null) {
-  return React.createElement(
-    TooltipProvider as never,
-    null,
-    React.createElement(ObjectContent, { o: PLOT, ctx: ctxFor(planId) } as never),
-  );
+  return React.createElement(ObjectContent, { o: PLOT, ctx: ctxFor(planId) } as never);
 }
 function draw(planId: string | null = null) {
   return render(tree(planId));
@@ -152,9 +159,8 @@ async function tick(ms: number) {
 }
 
 describe("a plan attachment that fails to load", () => {
-  test("retries on the fast schedule, then keeps retrying slowly, then recovers", async () => {
-    const f = scriptFetch((n) => (n < 7 ? "502" : "file"));
-    restore.push(f.restore);
+  test("retries on the fast schedule, then keeps retrying slowly, then recovers", async (t) => {
+    const f = scriptFetch(t, (n) => (n < 7 ? "502" : "file"));
 
     const view = draw();
     await flush();
@@ -196,9 +202,8 @@ describe("a plan attachment that fails to load", () => {
     assert.match(f.logs[1], /draws again/);
   });
 
-  test("a retry goes around the browser's HTTP cache; the first load does not", async () => {
-    const f = scriptFetch((n) => (n < 2 ? "502" : "file"));
-    restore.push(f.restore);
+  test("a retry goes around the browser's HTTP cache; the first load does not", async (t) => {
+    const f = scriptFetch(t, (n) => (n < 2 ? "502" : "file"));
     draw();
     await flush();
     await tick(PLAN_ATTACHMENT_RETRY_MS[0]);
@@ -208,9 +213,8 @@ describe("a plan attachment that fails to load", () => {
 });
 
 describe("why a load failed", () => {
-  test("a changed reason is logged, the same reason again is not", async () => {
-    const f = scriptFetch((n) => (n <= 2 ? "502" : n === 3 ? "boom" : "file"));
-    restore.push(f.restore);
+  test("a changed reason is logged, the same reason again is not", async (t) => {
+    const f = scriptFetch(t, (n) => (n <= 2 ? "502" : n === 3 ? "boom" : "file"));
     draw();
     await flush();
     assert.equal(f.logs.length, 1);
@@ -224,9 +228,8 @@ describe("why a load failed", () => {
     assert.match(f.logs[1], /boom/);
   });
 
-  test("a timeout says so", async () => {
-    const f = scriptFetch((n) => (n === 1 ? "hang" : "file"));
-    restore.push(f.restore);
+  test("a timeout says so", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 1 ? "hang" : "file"));
     draw();
     await flush();
     await tick(PLAN_ATTACHMENT_FETCH_TIMEOUT_MS);
@@ -236,9 +239,8 @@ describe("why a load failed", () => {
 });
 
 describe("a load nobody is waiting for", () => {
-  test("is aborted when the widget unmounts", async () => {
-    const f = scriptFetch(() => "hang");
-    restore.push(f.restore);
+  test("is aborted when the widget unmounts", async (t) => {
+    const f = scriptFetch(t, () => "hang");
     const view = draw();
     await flush();
     const signal = f.calls[0].init?.signal;
@@ -248,9 +250,8 @@ describe("a load nobody is waiting for", () => {
     assert.equal(signal.aborted, true, "the download of an unmounted widget ran on");
   });
 
-  test("is aborted when the plan changes", async () => {
-    const f = scriptFetch((n) => (n === 1 ? "hang" : "404"));
-    restore.push(f.restore);
+  test("is aborted when the plan changes", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 1 ? "hang" : "404"), { withPlan: true });
     const view = draw("plan-a");
     await flush();
     const signal = f.calls[0].init?.signal;
@@ -259,11 +260,10 @@ describe("a load nobody is waiting for", () => {
     assert.equal(signal?.aborted, true, "the old plan's download ran on after the plan changed");
   });
 
-  test("is not rasterized when it lands after the abort", async () => {
+  test("is not rasterized when it lands after the abort", async (t) => {
     let release!: () => void;
-    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
-    const f = scriptFetch((n) => (n === 1 ? held : "404"));
-    restore.push(f.restore);
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    scriptFetch(t, (n) => (n === 1 ? held : "404"), { withPlan: true });
     const view = draw("plan-a");
     await flush();
     view.unmount();
@@ -274,9 +274,8 @@ describe("a load nobody is waiting for", () => {
 });
 
 describe("a server that never answers", () => {
-  test("is a failure after the timeout, so the retries carry on", async () => {
-    const f = scriptFetch((n) => (n === 1 ? "hang" : "file"));
-    restore.push(f.restore);
+  test("is a failure after the timeout, so the retries carry on", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 1 ? "hang" : "file"));
     const view = draw();
     await flush();
     assert.equal(f.calls.length, 1);
@@ -292,9 +291,8 @@ describe("a server that never answers", () => {
     assert.equal(drawn(view), PNG(0));
   });
 
-  test("a re-validation that hangs leaves the picture and is asked again", async () => {
-    const f = scriptFetch((n) => (n === 2 ? "hang" : "file"));
-    restore.push(f.restore);
+  test("a re-validation that hangs leaves the picture and is asked again", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 2 ? "hang" : "file"));
     const view = draw();
     await flush();
     await tick(PLAN_ATTACHMENT_REVALIDATE_MS);
@@ -307,9 +305,8 @@ describe("a server that never answers", () => {
 });
 
 describe("a plan attachment that is not on the plan", () => {
-  test("is checked again, and drawn when the file is attached", async () => {
-    const f = scriptFetch((n) => (n < 3 ? "404" : "file"));
-    restore.push(f.restore);
+  test("is checked again, and drawn when the file is attached", async (t) => {
+    const f = scriptFetch(t, (n) => (n < 3 ? "404" : "file"));
 
     const view = draw();
     await flush();
@@ -328,9 +325,8 @@ describe("a plan attachment that is not on the plan", () => {
     assert.equal(drawn(view), PNG(0), "the file that was attached later was not drawn");
   });
 
-  test("a failure on a re-check leaves the notice, and the checks go on", async () => {
-    const f = scriptFetch((n) => (n === 2 ? "502" : n < 4 ? "404" : "file"));
-    restore.push(f.restore);
+  test("a failure on a re-check leaves the notice, and the checks go on", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 2 ? "502" : n < 4 ? "404" : "file"));
 
     const view = draw();
     await flush();
@@ -348,9 +344,8 @@ describe("a plan attachment that is not on the plan", () => {
 });
 
 describe("a plan attachment that is drawn", () => {
-  test("is re-validated every few minutes, and an unchanged file is not redrawn", async () => {
-    const f = scriptFetch(() => "file");
-    restore.push(f.restore);
+  test("is re-validated every few minutes, and an unchanged file is not redrawn", async (t) => {
+    const f = scriptFetch(t, () => "file");
 
     const view = draw();
     await flush();
@@ -377,10 +372,9 @@ describe("a plan attachment that is drawn", () => {
     assert.doesNotMatch(text(view), /Loading|Couldn.t load/);
   });
 
-  test("a file that changed is drawn over the old one, which stays up until then", async () => {
+  test("a file that changed is drawn over the old one, which stays up until then", async (t) => {
     let release!: () => void;
-    const f = scriptFetch((n) => (n === 2 ? new Promise<Answer>((r) => { release = () => r("file"); }) : "file"));
-    restore.push(f.restore);
+    const f = scriptFetch(t, (n) => (n === 2 ? new Promise<void>((resolve) => { release = resolve; }) : "file"));
 
     const view = draw();
     await flush();
@@ -402,9 +396,8 @@ describe("a plan attachment that is drawn", () => {
     assert.equal(decodes, 2, "the new version was redrawn although it had not changed again");
   });
 
-  test("a failed re-validation leaves the picture, whatever it fails with", async () => {
-    const f = scriptFetch((n) => (n === 1 ? "file" : n === 2 ? "502" : n === 3 ? "404" : "file"));
-    restore.push(f.restore);
+  test("a failed re-validation leaves the picture, whatever it fails with", async (t) => {
+    const f = scriptFetch(t, (n) => (n === 1 ? "file" : n === 2 ? "502" : n === 3 ? "404" : "file"));
 
     const view = draw();
     await flush();
@@ -423,12 +416,11 @@ describe("a plan attachment that is drawn", () => {
     assert.match(f.logs[1], /draws again/);
   });
 
-  test("a file served without an ETag is not asked about again", async () => {
+  test("a file served without an ETag is not asked about again", async (t) => {
     // Nothing to compare against, so asking would download and rasterize the file
     // every interval.
     etag = null;
-    const f = scriptFetch(() => "file");
-    restore.push(f.restore);
+    const f = scriptFetch(t, () => "file");
     const view = draw();
     await flush();
     assert.equal(drawn(view), PNG(0));
@@ -437,9 +429,8 @@ describe("a plan attachment that is drawn", () => {
     assert.equal(decodes, 1);
   });
 
-  test("stops re-validating when unmounted", async () => {
-    const f = scriptFetch(() => "file");
-    restore.push(f.restore);
+  test("stops re-validating when unmounted", async (t) => {
+    const f = scriptFetch(t, () => "file");
     const view = draw();
     await flush();
     view.unmount();
@@ -449,10 +440,9 @@ describe("a plan attachment that is drawn", () => {
 });
 
 describe("a plan change", () => {
-  test("re-fetches at once, from every state, without waiting for a timer", async () => {
+  test("re-fetches at once, from every state, without waiting for a timer", async (t) => {
     // First plan: a file. Second: not on it. Third: broken. Each swap must ask now.
-    const f = scriptFetch((n) => (n === 1 ? "file" : n === 2 ? "404" : "502"));
-    restore.push(f.restore);
+    const f = scriptFetch(t, (n) => (n === 1 ? "file" : n === 2 ? "404" : "502"), { withPlan: true });
 
     const view = draw("plan-a");
     await flush();
@@ -461,23 +451,22 @@ describe("a plan change", () => {
     view.rerender(tree("plan-b"));
     await flush();
     assert.equal(f.calls.length, 2, "a plan change did not re-fetch");
-    assert.match(f.calls[1].url, /plan=plan-b/);
+    assert.equal(f.calls[1].query.get("plan"), "plan-b");
     assert.equal(drawn(view), null, "the previous plan's picture lingered over the new plan");
     assert.match(text(view), /No "stage plot" on this plan/);
 
     view.rerender(tree("plan-c"));
     await flush();
     assert.equal(f.calls.length, 3, "a plan change while on the notice waited for the slow re-check");
-    assert.match(f.calls[2].url, /plan=plan-c/);
+    assert.equal(f.calls[2].query.get("plan"), "plan-c");
   });
 
-  test("a response that arrives after the plan changed is not drawn", async () => {
+  test("a response that arrives after the plan changed is not drawn", async (t) => {
     // Plan A's request is held. The plan changes to B (no file). Then A's file
     // arrives: it belongs to the old plan and must not be drawn over B's notice.
     let release!: () => void;
-    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
-    const f = scriptFetch((n) => (n === 1 ? held : "404"));
-    restore.push(f.restore);
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const f = scriptFetch(t, (n) => (n === 1 ? held : "404"), { withPlan: true });
 
     const view = draw("plan-a");
     await flush();
@@ -494,9 +483,8 @@ describe("a plan change", () => {
     assert.match(text(view), /No "stage plot" on this plan/);
   });
 
-  test("the old plan's loop stops, so a late timer cannot ask for the old plan", async () => {
-    const f = scriptFetch(() => "404");
-    restore.push(f.restore);
+  test("the old plan's loop stops, so a late timer cannot ask for the old plan", async (t) => {
+    const f = scriptFetch(t, () => "404", { withPlan: true });
     const view = draw("plan-a");
     await flush();
     view.rerender(tree("plan-b"));
@@ -506,14 +494,13 @@ describe("a plan change", () => {
     await tick(PLAN_ATTACHMENT_RECHECK_MS);
     const urls = f.calls.slice(2).map((c) => c.url);
     assert.equal(urls.length, 1, `one loop should be left, found ${urls.length} re-checks: ${urls.join(", ")}`);
-    assert.match(urls[0], /plan=plan-b/);
+    assert.equal(f.calls[2].query.get("plan"), "plan-b");
   });
 });
 
 describe("unmounting", () => {
-  test("stops the retries of a failing load", async () => {
-    const f = scriptFetch(() => "502");
-    restore.push(f.restore);
+  test("stops the retries of a failing load", async (t) => {
+    const f = scriptFetch(t, () => "502");
     const view = draw();
     await flush();
     view.unmount();
@@ -521,9 +508,8 @@ describe("unmounting", () => {
     assert.equal(f.calls.length, 1, "a failing widget kept retrying after it was unmounted");
   });
 
-  test("stops the re-checks of an empty one", async () => {
-    const f = scriptFetch(() => "404");
-    restore.push(f.restore);
+  test("stops the re-checks of an empty one", async (t) => {
+    const f = scriptFetch(t, () => "404");
     const view = draw();
     await flush();
     view.unmount();
