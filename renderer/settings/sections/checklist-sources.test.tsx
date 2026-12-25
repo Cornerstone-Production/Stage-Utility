@@ -21,22 +21,23 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionProps } from "../types";
 
 const teardown = installDom();
 
-/** What the fake `checklist:sources` route answers. */
+/** What the checklist-sources read answers. */
 let sourcesReply: () => Promise<unknown> = async () => ({ categories: [], teams: [] });
 let resolveSources: (() => void) | null = null;
 
-/** Every write the panel made, as "METHOD url". */
-let writes: string[] = [];
+const net = fakeNetwork({
+  "GET /api/pco/checklist-sources": () => sourcesReply(),
+  // Clearing answers the checklist it leaves, which is empty.
+  "POST /api/pco/checklist/clear": { planId: "plan-invented-1", rows: [], unconfigured: false },
+});
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  if (init?.method && init.method !== "GET") writes.push(`${init.method} ${url}`);
-  const payload = url.includes("checklist") ? await sourcesReply() : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+/** Every write the panel made, as "METHOD url". */
+const writes = () => net.requests.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.url}`);
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
@@ -48,7 +49,7 @@ const { ConfirmHost } = await import("../../components/ui/index.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
-  writes = [];
+  net.requests.length = 0;
   resolveSources = null;
   sourcesReply = async () => ({
     categories: ["Production Notes", "Band Notes"],
@@ -335,15 +336,15 @@ describe("Clear ticks", () => {
   it("asks first, and clears nothing until the answer is yes", async () => {
     await press();
     assert.match(document.body.textContent ?? "", /Clear every tick\?/);
-    assert.deepEqual(writes, [], "the ticks were cleared before anyone said yes");
+    assert.deepEqual(writes(), [], "the ticks were cleared before anyone said yes");
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    await eventually(() => assert.equal(writes.some((w) => w.includes("clear")), true, "confirming never cleared them"));
+    await eventually(() => assert.equal(net.sent("POST /api/pco/checklist/clear").length > 0, true, "confirming never cleared them"));
   });
 
   it("cancelling clears nothing", async () => {
     await press();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await settle();
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 });
