@@ -14,6 +14,7 @@ import { after, beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-", { home: true });
@@ -43,61 +44,62 @@ const EVENTS = [
   "",
 ].join("\n");
 
-/** The corrupted summary: one item, running the whole evening. */
-function corruptedTimeline() {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday Gathering",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-17T23:23:48.789Z",
-    endedAt: ENDED,
-    items: [
-      {
-        itemId: "pco-1",
-        title: "Doors",
-        sequence: 0,
-        plannedLengthSec: 900,
-        startedAt: "2026-09-17T23:23:48.789Z",
-        endedAt: ENDED,
-        actualDurationSec: 4766,
-        preService: true,
-      },
-    ],
-  };
+/** A record as an older install kept it, without the opening item and pacing reset added since. */
+function older<T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T): Omit<T, "openingItemId" | "pacingResetAt"> {
+  const { openingItemId: _opening, pacingResetAt: _reset, ...rest } = record;
+  return rest;
 }
 
+/** What names one Weekend service, in each of the stores. */
+function weekend(serviceKey: string, planId: string, planTitle: string, serviceDate: string, serviceTimeId: string) {
+  return { serviceKey, serviceTypeName: "Weekend", planId, planTitle, seriesTitle: null, serviceDate, serviceTimeId, serviceTimeStartsAt: null };
+}
+
+/** The corrupted summary: one item, running the whole evening. */
+function corruptedTimeline() {
+  return older(
+    timelineRecord({
+      ...weekend(KEY, "plan-1", "Sunday Gathering", DATE, "t-1"),
+      startedAt: "2026-09-17T23:23:48.789Z",
+      endedAt: ENDED,
+      items: [
+        timelineItem({
+          itemId: "pco-1",
+          title: "Doors",
+          sequence: 0,
+          plannedLengthSec: 900,
+          startedAt: "2026-09-17T23:23:48.789Z",
+          endedAt: ENDED,
+          actualDurationSec: 4766,
+          preService: true,
+        }),
+      ],
+    }),
+  );
+}
+
+/** The people counts, as an older install kept them: no start of the service proper yet. */
 function attendance() {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday Gathering",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-17T23:23:48.789Z",
-    endedAt: ENDED,
-    samples: [
-      { t: "2026-09-17T23:25:00.000Z", attendance: 0, occupancy: 40 },
-      { t: "2026-09-17T23:35:00.000Z", attendance: 60, occupancy: 100 },
-      { t: "2026-09-17T23:45:00.000Z", attendance: 90, occupancy: 130 },
-    ],
-    attendanceBaseline: 0,
-    totalAttendance: 90,
-    peakAttendance: 0, // stale on purpose — the rebuild must correct it
-    peakOccupancy: 0,
-    minOccupancy: null,
-    lastAttendance: 0,
-    lastOccupancy: 0,
-  };
+  const { serviceStartedAt: _started, ...record } = older(
+    attendanceRecord({
+      ...weekend(KEY, "plan-1", "Sunday Gathering", DATE, "t-1"),
+      startedAt: "2026-09-17T23:23:48.789Z",
+      endedAt: ENDED,
+      samples: [
+        { t: "2026-09-17T23:25:00.000Z", attendance: 0, occupancy: 40 },
+        { t: "2026-09-17T23:35:00.000Z", attendance: 60, occupancy: 100 },
+        { t: "2026-09-17T23:45:00.000Z", attendance: 90, occupancy: 130 },
+      ],
+      attendanceBaseline: 0,
+      totalAttendance: 90,
+      peakAttendance: 0, // stale on purpose — the rebuild must correct it
+      peakOccupancy: 0,
+      minOccupancy: null,
+      lastAttendance: 0,
+      lastOccupancy: 0,
+    }),
+  );
+  return record;
 }
 
 /** Six 1 Hz readings across the two items, as the meter reported them. The
@@ -118,35 +120,29 @@ const SPL_CSV = [
  *  readings than the rows, as a record the recorder saved on a debounce has: a
  *  rebuild never replaces a record with fewer (rebuild.test.ts). */
 function corruptedSpl() {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday Gathering",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-17T23:23:48.789Z",
-    endedAt: ENDED,
-    meterId: "m1",
-    metricKey: "SPL A Slow",
-    items: [
-      {
-        itemId: "pco-1",
-        title: "Doors",
-        itemType: "item",
-        sequence: 0,
-        metrics: { "SPL A Slow": { max: 131, avg: null, leq: 131, count: 1 } },
-        maxSpl: 131,
-        leqSpl: 131,
-        sampleCount: 1,
-        startedAt: "2026-09-17T23:23:48.789Z",
-        endedAt: ENDED,
-      },
-    ],
-  };
+  return older(
+    splRecord({
+      ...weekend(KEY, "plan-1", "Sunday Gathering", DATE, "t-1"),
+      startedAt: "2026-09-17T23:23:48.789Z",
+      endedAt: ENDED,
+      meterId: "m1",
+      metricKey: "SPL A Slow",
+      items: [
+        splItem({
+          itemId: "pco-1",
+          title: "Doors",
+          itemType: "item",
+          sequence: 0,
+          metrics: { "SPL A Slow": { max: 131, avg: null, leq: 131, count: 1 } },
+          maxSpl: 131,
+          leqSpl: 131,
+          sampleCount: 1,
+          startedAt: "2026-09-17T23:23:48.789Z",
+          endedAt: ENDED,
+        }),
+      ],
+    }),
+  );
 }
 
 const broadcasts: string[] = [];
@@ -160,15 +156,15 @@ async function seed(): Promise<void> {
   const dir = serviceDirPath(KEY, DATE);
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, "events.csv"), EVENTS, "utf8");
-  await serviceTimelineStore.upsert(corruptedTimeline() as never);
-  await attendanceStore.upsert(attendance() as never);
+  await serviceTimelineStore.upsert(corruptedTimeline());
+  await attendanceStore.upsert(attendance());
   await splHistoryStore.delete(KEY); // the SPL leg is opted into per test
 }
 
 /** Add the SPL half: a record that disagrees with its own raw samples. */
 async function seedSpl(): Promise<void> {
   await fs.writeFile(path.join(serviceDirPath(KEY, DATE), "spl.csv"), SPL_CSV, "utf8");
-  await splHistoryStore.upsert(corruptedSpl() as never);
+  await splHistoryStore.upsert(corruptedSpl());
 }
 
 describe("POST /api/history/rebuild", () => {
@@ -672,20 +668,16 @@ describe("POST /api/history/rebuild", () => {
     const DATE2 = "2026-09-19";
 
     it("answers normally rather than refusing 'No raw rows exist'", async () => {
-      await serviceTimelineStore.upsert({
-        serviceKey: KEY2,
-        serviceTypeId: "st1",
-        serviceTypeName: "Weekend",
-        planId: "plan-2",
-        planTitle: "Nothing Reconstructs Service",
-        seriesTitle: null,
-        serviceDate: DATE2,
-        serviceTimeId: "reconstructs-nothing",
-        serviceTimeStartsAt: null,
-        startedAt: "2026-09-19T09:00:00.000Z",
-        endedAt: "2026-09-19T10:30:00.000Z",
-        items: [], // no events.csv at all — timeline has nothing to derive from
-      } as never);
+      await serviceTimelineStore.upsert(
+        older(
+          timelineRecord({
+            ...weekend(KEY2, "plan-2", "Nothing Reconstructs Service", DATE2, "reconstructs-nothing"),
+            startedAt: "2026-09-19T09:00:00.000Z",
+            endedAt: "2026-09-19T10:30:00.000Z",
+            items: [], // no events.csv at all — timeline has nothing to derive from
+          }),
+        ),
+      );
       await attendanceStore.delete(KEY2);
       await splHistoryStore.delete(KEY2);
 
@@ -731,60 +723,53 @@ describe("POST /api/history/rebuild", () => {
     const DATE3 = "2026-09-12";
 
     it("reports the stored session as left alone, not missing", async () => {
-      await serviceTimelineStore.upsert({
-        serviceKey: KEY3,
-        serviceTypeId: "st1",
-        serviceTypeName: "Weekend",
-        planId: "plan-3",
-        planTitle: "Pre-Raw-Layer Service",
-        seriesTitle: null,
-        serviceDate: DATE3,
-        serviceTimeId: "pre-raw-layer",
-        serviceTimeStartsAt: null,
-        startedAt: "2026-09-12T09:00:00.000Z",
-        endedAt: "2026-09-12T10:30:00.000Z",
-        items: [], // no events.csv — nothing for the OTHER legs to derive from either
-      } as never);
+      await serviceTimelineStore.upsert(
+        older(
+          timelineRecord({
+            ...weekend(KEY3, "plan-3", "Pre-Raw-Layer Service", DATE3, "pre-raw-layer"),
+            startedAt: "2026-09-12T09:00:00.000Z",
+            endedAt: "2026-09-12T10:30:00.000Z",
+            items: [], // no events.csv — nothing for the OTHER legs to derive from either
+          }),
+        ),
+      );
       // Real samples, not deleted — this rebuild must have SOMETHING to
       // derive, or the whole request refuses 409 with "No raw rows exist"
       // before baptism's own leg-level handling is even reached.
-      await attendanceStore.upsert({
-        serviceKey: KEY3,
-        serviceTypeId: "st1",
-        serviceTypeName: "Weekend",
-        planId: "plan-3",
-        planTitle: "Pre-Raw-Layer Service",
-        seriesTitle: null,
-        serviceDate: DATE3,
-        serviceTimeId: "pre-raw-layer",
-        serviceTimeStartsAt: null,
-        startedAt: "2026-09-12T09:00:00.000Z",
-        endedAt: "2026-09-12T10:30:00.000Z",
-        samples: [
-          { t: "2026-09-12T09:05:00.000Z", attendance: 0, occupancy: 40 },
-          { t: "2026-09-12T09:35:00.000Z", attendance: 60, occupancy: 100 },
-        ],
-        attendanceBaseline: 0,
-        totalAttendance: 60,
-        peakAttendance: 0,
-        peakOccupancy: 0,
-        minOccupancy: 0,
-        lastAttendance: 0,
-        lastOccupancy: 0,
-      } as never);
+      const { serviceStartedAt: _started, ...record } = older(
+        attendanceRecord({
+          ...weekend(KEY3, "plan-3", "Pre-Raw-Layer Service", DATE3, "pre-raw-layer"),
+          startedAt: "2026-09-12T09:00:00.000Z",
+          endedAt: "2026-09-12T10:30:00.000Z",
+          samples: [
+            { t: "2026-09-12T09:05:00.000Z", attendance: 0, occupancy: 40 },
+            { t: "2026-09-12T09:35:00.000Z", attendance: 60, occupancy: 100 },
+          ],
+          attendanceBaseline: 0,
+          totalAttendance: 60,
+          peakAttendance: 0,
+          peakOccupancy: 0,
+          minOccupancy: 0,
+          lastAttendance: 0,
+          lastOccupancy: 0,
+        }),
+      );
+      await attendanceStore.upsert(record);
       await splHistoryStore.delete(KEY3);
       // No baptism.csv written at all — this service predates the raw layer.
       await fs.rm(serviceDirPath(KEY3, DATE3), { recursive: true, force: true });
-      await baptismStore.addSession({
-        id: baptismSessionId("2026-09-12T09:20:00.000Z"),
-        startedAt: "2026-09-12T09:20:00.000Z",
-        finishedAt: "2026-09-12T09:25:00.000Z",
-        people: [{ testimonyMs: 60_000, baptizeMs: 30_000 }],
-        title: "Pre-Raw-Layer Service",
-        serviceTypeId: "st1",
-        planId: "plan-3",
-        serviceKey: KEY3,
-      } as never);
+      await baptismStore.addSession(
+        baptismSession({
+          id: baptismSessionId("2026-09-12T09:20:00.000Z"),
+          startedAt: "2026-09-12T09:20:00.000Z",
+          finishedAt: "2026-09-12T09:25:00.000Z",
+          people: [{ testimonyMs: 60_000, baptizeMs: 30_000 }],
+          title: "Pre-Raw-Layer Service",
+          serviceTypeId: "st1",
+          planId: "plan-3",
+          serviceKey: KEY3,
+        }),
+      );
 
       const out = await callRoute(historyRoutes, "/api/history/rebuild", { method: "POST", body: { serviceKey: KEY3 } });
       assert.equal(out.status, 200, `expected 200, got ${out.status}: ${out.body}`);

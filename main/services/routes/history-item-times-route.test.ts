@@ -16,7 +16,8 @@ import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { ServiceTimeline } from "../../types/stage.js";
+import type { ServiceTimeline, ServiceTimelineItem } from "../../types/stage.js";
+import { timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-item-times-", { home: true });
@@ -63,8 +64,16 @@ function goLive() {
 const broadcasts: { channel: string; payload: unknown }[] = [];
 addBroadcastListener((channel, payload) => broadcasts.push({ channel, payload }));
 
-async function seed(): Promise<void> {
-  await serviceTimelineStore.upsert({
+/** A run as an older install kept it, before runs were marked pre-service. */
+function ran(over: Partial<ServiceTimelineItem>): ServiceTimelineItem {
+  const { preService: _preService, ...item } = timelineItem(over);
+  return item;
+}
+
+/** The evening service as an older install kept it: no service type name, opening item or pacing
+ *  reset yet. A test about the reset gives `pacingResetAt` itself. */
+function evening(over: Partial<ServiceTimeline>): ServiceTimeline {
+  const { serviceTypeName: _name, openingItemId: _opening, pacingResetAt: _reset, ...record } = timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "st1",
     planId: "plan9",
@@ -73,13 +82,22 @@ async function seed(): Promise<void> {
     serviceDate: "2026-09-17",
     serviceTimeId: "evening",
     serviceTimeStartsAt: WINDOW_START,
-    startedAt: WINDOW_START,
-    endedAt: WINDOW_END,
-    items: [
-      { itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_END, actualDurationSec: 682 },
-      { itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_END, endedAt: "2026-09-17T20:31:22.000Z", actualDurationSec: 300 },
-    ],
-  } as ServiceTimeline);
+    ...over,
+  });
+  return record;
+}
+
+/** The pre-roll video and the welcome that follows, as the recorder wrote them. */
+const preRoll = () => ran({ itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_END, actualDurationSec: 682 });
+
+async function seed(): Promise<void> {
+  await serviceTimelineStore.upsert(
+    evening({
+      startedAt: WINDOW_START,
+      endedAt: WINDOW_END,
+      items: [preRoll(), ran({ itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_END, endedAt: "2026-09-17T20:31:22.000Z", actualDurationSec: 300 })],
+    }),
+  );
 }
 
 /**
@@ -299,21 +317,13 @@ describe("POST /api/history/item-times", () => {
   // stamps back on screen for a service being corrected mid-evening.
   describe("the live-record reads", () => {
     const liveRecord = () => ({
-      serviceKey: KEY,
-      serviceTypeId: "st1",
-      planId: "plan9",
-      planTitle: "Evening",
-      seriesTitle: null,
-      serviceDate: "2026-09-17",
-      serviceTimeId: "evening",
-      serviceTimeStartsAt: WINDOW_START,
-      startedAt: WINDOW_START,
-      endedAt: null,
+      ...evening({
+        startedAt: WINDOW_START,
+        endedAt: null,
+        items: [preRoll()],
+        itemTimeEdits: [{ itemId: "vid-1", sequence: 0, endedAt: FIXED_END, editedAt: WINDOW_END }],
+      }),
       pacingResetAt: null,
-      items: [
-        { itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_END, actualDurationSec: 682 },
-      ],
-      itemTimeEdits: [{ itemId: "vid-1", sequence: 0, endedAt: FIXED_END, editedAt: WINDOW_END }],
     });
 
     it("GET /api/service-timeline/current answers the EFFECTIVE record", async () => {
@@ -361,22 +371,12 @@ describe("POST /api/history/item-times", () => {
 describe("the hello burst", () => {
   it("hydrates service-timeline:history with the overlay applied", async () => {
     const { writeHelloBurst } = await import("../event-stream.js");
-    (serviceTimelineRecorder as unknown as { current: unknown }).current = {
-      serviceKey: KEY,
-      serviceTypeId: "st1",
-      planId: "plan9",
-      planTitle: "Evening",
-      seriesTitle: null,
-      serviceDate: "2026-09-17",
-      serviceTimeId: "evening",
-      serviceTimeStartsAt: WINDOW_START,
+    (serviceTimelineRecorder as unknown as { current: unknown }).current = evening({
       startedAt: WINDOW_START,
       endedAt: null,
-      items: [
-        { itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_END, actualDurationSec: 682 },
-      ],
+      items: [preRoll()],
       itemTimeEdits: [{ itemId: "vid-1", sequence: 0, endedAt: FIXED_END, editedAt: WINDOW_END }],
-    };
+    });
 
     const sink = { collected: [] as { channel: string; serialized: string }[] };
     writeHelloBurst(sink);
