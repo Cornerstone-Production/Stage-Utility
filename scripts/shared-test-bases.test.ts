@@ -294,7 +294,6 @@ const BASES: Base[] = [
       "main/services/stale-read-host-change.test.ts",
       "main/services/youtube-free-fields.test.ts",
       "main/services/youtube-oauth-request.test.ts",
-      "renderer/app/bar-editor.test.tsx",
       "renderer/app/home/attention/attention-card.test.tsx",
       "renderer/app/home/attention/use-note-categories.test.tsx",
       "renderer/app/home/card-actions.test.tsx",
@@ -470,7 +469,6 @@ const BASES: Base[] = [
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/app/automation-tab-routes.test.tsx",
-      "renderer/app/bar-editor.test.tsx",
       "renderer/app/home/button-press-sheet.test.tsx",
       "renderer/app/home/home-route-drag.test.tsx",
       "renderer/app/home/home-route-press.test.tsx",
