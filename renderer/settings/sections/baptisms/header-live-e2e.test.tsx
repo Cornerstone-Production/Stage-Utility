@@ -21,6 +21,7 @@ tempDataDir("stage-baptism-header-e2e-", { home: true });
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
+import { fakeNetwork, reply } from "../../../../main/services/fixtures/fake-network.js";
 const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -102,23 +103,22 @@ async function flush(): Promise<void> {
   }
 }
 
+// The one read the header makes goes to the real history route.
+fakeNetwork({
+  "GET /api/history/live": async (req) => {
+    const out = await callRoute(historyRoutes, req.url);
+    return reply(out.status ?? 500, out.json);
+  },
+});
+
 async function mountHeader(serviceKey: string, wait: () => Promise<void> = settle) {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/api/service-timeline/current") || url.includes("/api/history/live")) {
-      const out = await callRoute(historyRoutes, url);
-      return { ok: (out.status ?? 500) < 400, status: out.status, json: async () => out.json, text: async () => out.body };
-    }
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }) as unknown as typeof fetch;
   const state = { ...IDLE, serviceKey, finishedAt: new Date().toISOString() } as BaptismState;
   const view = render(React.createElement(TooltipProvider, null,
     React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
     React.createElement(ConfirmHost)));
   await wait();
   await wait();
-  return { view, restore: () => { globalThis.fetch = realFetch; } };
+  return view;
 }
 const btn = (root: ParentNode) => rebuildButtonsIn(root)[0] as HTMLButtonElement;
 
@@ -126,7 +126,7 @@ test("live on the real recorders disables the button; PCO reporting mode 'none' 
   freshPlan();
   await pollerTick(liveItem("song-1"));
   const key = keyNow();
-  const { view, restore } = await mountHeader(key);
+  const view = await mountHeader(key);
   try {
     const disabledWhileLive = btn(view.container).disabled;
     await act(async () => {
@@ -138,7 +138,6 @@ test("live on the real recorders disables the button; PCO reporting mode 'none' 
     assert.equal(disabledWhileLive, true, "the real recorders were live, but the button was not disabled");
     assert.equal(btn(view.container).disabled, false, "the service ended on the real recorders, but the button stayed disabled");
   } finally {
-    restore();
     forgetAll(key);
   }
 });
@@ -149,7 +148,7 @@ test("no live-poller tick for a while (a dropped PCO poll, or the plan deselecte
     freshPlan();
     await pollerTick(liveItem("song-1"));
     const key = keyNow();
-    const { view, restore } = await mountHeader(key, flush);
+    const view = await mountHeader(key, flush);
     try {
       assert.equal(btn(view.container).disabled, true, "precondition: the real recorders are live on this key");
 
@@ -176,7 +175,6 @@ test("no live-poller tick for a while (a dropped PCO poll, or the plan deselecte
         "the service went silent with no push to announce it, and the 30-second backstop did not catch it",
       );
     } finally {
-      restore();
       forgetAll(key);
     }
   } finally {

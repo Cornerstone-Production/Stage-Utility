@@ -16,6 +16,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -44,26 +46,23 @@ type Served = Rule & { issues?: Issue[] };
 /** Served as given: a half with no `issues` key arrives with none, as an older server's would. */
 let SERVED: Served[] = [];
 let DISARMED = false;
-let requests: { method: string; url: string; body: string | null }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  let body: unknown = {};
-  if (method === "POST" && url.endsWith("/run")) {
-    requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    body = { outcome: "fired", detail: "x" };
-  } else if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) body = { rules: SERVED, settings: { simulate: false, disarmed: DISARMED } };
-  else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  else if (url.includes("/api/companion/pairs")) body = { ok: true, pairs: [], buttons: [], customVariables: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: SERVED, settings: { simulate: false, disarmed: DISARMED } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "POST /api/automation/rules/:id/run": { outcome: "fired", detail: "x" },
+});
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -108,7 +107,7 @@ const guard = (): string | null => row().querySelector("[data-service-guard]")?.
 beforeEach(() => {
   SERVED = [half("on"), half("off")];
   DISARMED = false;
-  requests = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -212,7 +211,7 @@ describe("a pair row's actions", () => {
     });
     await settle();
     assert.deepEqual(
-      requests.map((r) => r.url.split("/").at(-2)),
+      net.sent("POST /api/automation/rules/:id/run").map((r) => r.url.split("/").at(-2)),
       ["rule-off", "rule-on"],
     );
     const lines = [...row().querySelectorAll("[data-run-half]")].map((n) => n.textContent ?? "");
@@ -230,6 +229,6 @@ describe("a pair row's actions", () => {
       fireEvent.click(b);
     }
     await settle();
-    assert.deepEqual(requests, []);
+    assert.deepEqual(net.sent("POST /api/automation/rules/:id/run"), []);
   });
 });

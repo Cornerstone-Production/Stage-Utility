@@ -17,9 +17,11 @@
 // driven in Chrome against a real server over plain HTTP.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, mock, test } from "node:test";
+import { after, afterEach, before, beforeEach, mock, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
@@ -69,13 +71,11 @@ function fakeCanvas(): () => void {
 }
 let restoreCanvas = () => {};
 
-const realFetch = globalThis.fetch;
 const realTimeout = AbortSignal.timeout;
 afterEach(async () => {
   cleanup();
   mock.restoreAll();
   restoreCanvas();
-  globalThis.fetch = realFetch;
   AbortSignal.timeout = realTimeout;
   // The page "came back", so one test's tab close does not make the next test's writes keepalive.
   window.dispatchEvent(new window.Event("pageshow"));
@@ -98,34 +98,21 @@ const BASE = {
   showQr: true,
 };
 
-interface Sent {
-  url: string;
-  method: string | undefined;
-  keepalive: boolean | undefined;
-  body: unknown;
-}
-
-/** Every request the page sent; the answer to a branding write is the state it sent. */
-function network(opts: { hold?: Promise<void> } = {}) {
-  const sent: Sent[] = [];
+let hold: Promise<void> | undefined;
+const net = fakeNetwork({
+  "GET /api/state": BASE,
+  "GET /api/branding/source": async () => {
+    await hold;
+    return { original: null, crop: { scale: 1, x: 0, y: 0 }, art: BASE.appIconArt };
+  },
+  "POST /api/branding": ({ body }) => ({ ...BASE, ...(body as object) }),
+});
+beforeEach(() => {
+  hold = undefined;
+  net.requests.length = 0;
   restoreCanvas = fakeCanvas();
   AbortSignal.timeout = () => new AbortController().signal;
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    sent.push({ url, method: init?.method, keepalive: init?.keepalive, body });
-    if (url.includes("/api/branding/source")) {
-      await opts.hold;
-      return { ok: true, status: 200, json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: BASE.appIconArt }) };
-    }
-    return { ok: true, status: 200, statusText: "OK", json: async () => ({ ...BASE, ...(body ?? {}) }), text: async () => "{}" };
-  }) as unknown as typeof fetch;
-  return {
-    sent,
-    brandingWrites: () => sent.filter((s) => s.url === "/api/branding" && s.method === "POST"),
-    logs: () => sent.filter((s) => s.url.includes("/api/log/client")).map((s) => s.body as { tag: string; message: string }),
-  };
-}
+});
 
 const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const press = async (el: Element) => {
@@ -163,71 +150,66 @@ const type = (row: string, value: string) =>
   });
 
 test("a tab colour pending when the tab closes is sent alone, as a keepalive request", async () => {
-  const net = network();
   await openCustom("Tab background");
   await type("Tab background", "#123456");
-  assert.equal(net.brandingWrites().length, 0, "written before the pause was over");
+  assert.equal(net.sent("POST /api/branding").length, 0, "written before the pause was over");
   await pagehide();
   await wait(20);
-  const writes = net.brandingWrites();
+  const writes = net.sent("POST /api/branding");
   assert.equal(writes.length, 1, "the tab colour picked just before the tab closed was not sent");
-  assert.equal(writes[0]!.keepalive, true, "not a keepalive request: an ordinary one is cancelled with the page");
+  assert.equal(writes[0]!.init?.keepalive, true, "not a keepalive request: an ordinary one is cancelled with the page");
   assert.deepEqual(writes[0]!.body, { iconTabBackground: "#123456" }, "the request carried more than the colour");
-  assert.deepEqual(net.logs().filter((l) => /keepalive/.test(l.message)), [], "a body over the keepalive limit was sent");
+  assert.deepEqual(net.logs.filter((l) => /keepalive/.test(l.message)), [], "a body over the keepalive limit was sent");
   cleanup();
   await wait(500);
-  assert.equal(net.brandingWrites().length, 1, "the timer or the unmount sent it a second time");
+  assert.equal(net.sent("POST /api/branding").length, 1, "the timer or the unmount sent it a second time");
 });
 
 test("a tab colour picked from a swatch is the same small write, with no icon redrawn", async () => {
-  const net = network();
   const d = await openCustom("Tab background");
   await press(d.getByRole("button", { name: "Tab background black" }));
   await wait(20);
-  assert.deepEqual(net.brandingWrites().map((w) => w.body), [{ iconTabBackground: "#000000" }]);
+  assert.deepEqual(net.sent("POST /api/branding").map((w) => w.body), [{ iconTabBackground: "#000000" }]);
 });
 
 test("a tab colour pending while an icon is being drawn still leaves with the page", async () => {
   let release: () => void = () => {};
-  const hold = new Promise<void>((r) => (release = r));
-  const net = network({ hold });
+  hold = new Promise<void>((r) => (release = r));
   const d = await openCustom("Tab background");
   // A home-screen swatch starts a redraw, which waits on the held source read.
   await press(d.getByRole("button", { name: "Home-screen background white" }));
   await type("Tab background", "#123456");
   await pagehide();
   await wait(20);
-  assert.deepEqual(net.brandingWrites().map((w) => w.body), [{ iconTabBackground: "#123456" }], "the tab colour waited behind the redraw and never left");
-  assert.equal(net.brandingWrites()[0]!.keepalive, true);
+  assert.deepEqual(net.sent("POST /api/branding").map((w) => w.body), [{ iconTabBackground: "#123456" }], "the tab colour waited behind the redraw and never left");
+  assert.equal(net.sent("POST /api/branding")[0]!.init?.keepalive, true);
   release();
   await wait(20);
 });
 
 test("a home-screen colour pending when the tab closes is sent alone, as a keepalive request", async () => {
-  const net = network();
   await openCustom("Home-screen background");
   await type("Home-screen background", "#123456");
-  assert.equal(net.brandingWrites().length, 0, "written before the pause was over");
+  assert.equal(net.sent("POST /api/branding").length, 0, "written before the pause was over");
   await pagehide();
   await wait(20);
-  const writes = net.brandingWrites();
+  const writes = net.sent("POST /api/branding");
   assert.equal(writes.length, 1, "the home-screen colour picked just before the tab closed was not sent");
-  assert.equal(writes[0]!.keepalive, true, "not a keepalive request: an ordinary one is cancelled with the page");
+  assert.equal(writes[0]!.init?.keepalive, true, "not a keepalive request: an ordinary one is cancelled with the page");
   assert.deepEqual(writes[0]!.body, { iconBackground: "#123456" }, "the request carried more than the colour: an icon redraw cannot leave with the page");
-  assert.deepEqual(net.logs().filter((l) => /keepalive|not saved/.test(l.message)), [], "a body over the keepalive limit was sent, or the colour was logged as lost");
+  assert.deepEqual(net.logs.filter((l) => /keepalive|not saved/.test(l.message)), [], "a body over the keepalive limit was sent, or the colour was logged as lost");
   cleanup();
   await wait(500);
-  assert.equal(net.brandingWrites().length, 1, "the timer or the unmount sent it a second time");
+  assert.equal(net.sent("POST /api/branding").length, 1, "the timer or the unmount sent it a second time");
 });
 
 // The redraw Branding makes on opening is not something the operator did, so it says nothing;
 // a save they made does.
 test("the redraw on opening Branding shows no toast, and a swatch the operator picks still does", async () => {
-  const net = network();
   const success = mock.method(toast, "success", () => "");
   const d = await openCustom("Home-screen background", { ...BASE, appIconBackground: "#123456" });
   await wait(50);
-  assert.equal(net.brandingWrites().filter((w) => (w.body as { icon?: unknown }).icon).length, 1, "the icons were not redrawn on open");
+  assert.equal(net.sent("POST /api/branding").filter((w) => (w.body as { icon?: unknown }).icon).length, 1, "the icons were not redrawn on open");
   assert.deepEqual(success.mock.calls.map((c) => c.arguments[0]), [], "the open-redraw toasted");
   await press(d.getByRole("button", { name: "Home-screen background white" }));
   await wait(50);

@@ -25,6 +25,8 @@ import { after, afterEach, before, beforeEach, describe, mock, test } from "node
 import { captureConsole } from "../../../main/services/fixtures/capture-console.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+
 tempDataDir("su-rename-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
@@ -41,17 +43,34 @@ const { automationLog } = await import("../../../main/services/automation-log.js
 const { stageController } = await import("../../../main/services/stage-controller.js");
 const { viewsStore } = await import("../../../main/services/views-store.js");
 
-const { installRealRoutesFetch } = await import("../../test-fixtures/real-routes-fetch.js");
-const bridge = installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/views", handler: viewRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-    { prefix: "/api/log/client", handler: clientLogRoutes },
-  ],
-  callRoute,
-);
+const { BROWSER } = await import("../../test-fixtures/real-routes-fetch.js");
+let usageUnavailable = false;
+
+// These answers come from the real server handlers without a socket.
+const answerFrom = (handler: Parameters<typeof callRoute>[0]) => async (req: FakeRequest) => {
+  const out = await callRoute(handler, req.url, { method: req.method, headers: BROWSER, body: req.body });
+  return new Response(out.body, { status: out.status ?? 500, headers: out.headers });
+};
+
+const cueUsage = answerFrom(cueRoutes);
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": answerFrom(automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(automationRoutes),
+  "GET /api/automation/registry": answerFrom(automationRoutes),
+  "GET /api/automation/rules": answerFrom(automationRoutes),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": (req) => usageUnavailable ? reply(503, { error: "views.json could not be read" }) : cueUsage(req),
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": answerFrom(stateRoutes),
+  "PATCH /api/automation/rules/:id": answerFrom(automationRoutes),
+  "PATCH /api/views/:id": answerFrom(viewRoutes),
+  "POST /api/log/client": answerFrom(clientLogRoutes),
+});
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -168,9 +187,7 @@ async function rename(to: string) {
  */
 let warned: string[] = [];
 const automationLines = (): string[] =>
-  bridge.writes
-    .filter((w) => w.url === "/api/log/client")
-    .map((w) => JSON.parse(w.body ?? "{}") as { tag: string; message: string })
+  net.logs
     .filter((l) => l.tag === "automation")
     .map((l) => `[${l.tag}] ${l.message}`);
 /** The same line, as the server's own log received it. */
@@ -201,7 +218,7 @@ beforeEach(async (t) => {
   await seedViews();
   Object.assign(consoleButtonDeps, realDeps);
   resetClientLogLimits();
-  bridge.writes.length = 0;
+  net.requests.length = 0;
   warned = captureConsole(t, "warn");
 });
 afterEach(async () => {
@@ -223,7 +240,7 @@ describe("renaming a command", () => {
     assert.match(text, /FOH · Screens follows the new name/);
     assert.match(text, /Booth follows the new name/);
     assert.match(text, /Home follows the new name/);
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "a view was written before Save");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "a view was written before Save");
 
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false, "the dialog did not close"));
@@ -240,8 +257,8 @@ describe("renaming a command", () => {
     await rename("take_the_screens");
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
-    const viewWrites = bridge.writes.filter((w) => w.url.startsWith("/api/views"));
-    const byView = new Map(viewWrites.map((w) => [w.url.split("/").pop(), JSON.parse(w.body ?? "{}").layoutRev]));
+    const viewWrites = net.sent("PATCH /api/views/:id");
+    const byView = new Map(viewWrites.map((w) => [w.url.split("/").pop(), (w.body as { layoutRev: number }).layoutRev]));
     assert.deepEqual([...byView].sort(), [["booth", 1], ["foh", 4], ["home", 1]]);
   });
 
@@ -320,22 +337,18 @@ describe("renaming a command", () => {
     await mount();
     await openRow("Take screens");
     await rename("take_the_screens");
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-      if (String(input).startsWith("/api/cues/usage")) return { ok: false, status: 503, statusText: "503", json: async () => ({ error: "views.json could not be read" }), text: async () => "" };
-      return real(input as never, init);
-    }) as typeof fetch;
+    usageUnavailable = true;
     try {
       await press(button("Save"), "Save");
       await eventually(() => assert.ok(document.querySelector("[data-repoint-unread]"), "the unread usage is not said"));
     } finally {
-      globalThis.fetch = real;
+      usageUnavailable = false;
     }
     assert.equal(editorOpen(), true, "the dialog closed over Buttons that were not repointed");
     assert.match(document.querySelector("[data-repoint-unread]")?.textContent ?? "", /could not be read: views\.json could not be read/);
     assert.equal(rules()[0]!.trigger.params.name, "take_the_screens");
     assert.equal(String(rules()[0]!.trigger.params.aliases), "take_screens");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0);
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0);
     assert.ok(automationLines().some((l) => /could not read where it is used, so no button was repointed/.test(l)), JSON.stringify(automationLines()));
   });
 
@@ -348,7 +361,7 @@ describe("renaming a command", () => {
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
     assert.equal(rules()[0]!.trigger.params.name, "take_the_screens");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0);
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0);
     assert.deepEqual(automationLines(), []);
   });
 
@@ -367,7 +380,7 @@ describe("renaming a command", () => {
     await rename("taken_name");
     await press(button("Save"), "Save");
     assert.equal(editorOpen(), true, "a refused save closed the dialog");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "Buttons were pointed at a name the server refused");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "Buttons were pointed at a name the server refused");
     assert.deepEqual(cuesIn("booth"), { b1: "take_screens" });
   });
 });
@@ -424,7 +437,7 @@ describe("Make it automatic", () => {
     });
     await press([...ask.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save anyway"), "Save anyway");
     await eventually(() => assert.equal(editorOpen(), false));
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "Make it automatic wrote a view");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "Make it automatic wrote a view");
     assert.deepEqual(cuesIn("booth"), { b1: "take_screens" }, "a Button was repointed at a command that no longer exists");
     assert.deepEqual(automationLines(), []);
   });

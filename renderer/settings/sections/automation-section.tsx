@@ -55,6 +55,7 @@ import { DownloadIcon, OctagonXIcon, PlayIcon, PlusIcon } from "lucide-react";
 
 import { invoke, onNotification } from "../../lib/api";
 import { automationRegistryQuery } from "../../lib/automation-registry";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
 import { Button, Switch, toast } from "../../components/ui";
 import { formatClock, viewerZone } from "../../lib/clock-format";
 import { logReadFailure, logToServer } from "../../lib/client-log";
@@ -124,7 +125,7 @@ function withPush(drawn: LogEntry[], pushed: LogEntry[]): LogEntry[] | null {
 
 function ActivityLog() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, error, isFetching, refetch } = useQuery({
     queryKey: ["automation:log"],
     queryFn: async () => ({ entries: (await invoke<{ entries: LogEntry[] }>("automation:log")).entries.slice(0, LOG_DRAWN) }),
   });
@@ -142,6 +143,11 @@ function ActivityLog() {
       }),
     [qc, refresh],
   );
+
+  useLogLoadFailure("automation", "the activity log", error);
+  // An unread log is not an empty one: "Nothing yet" over a failed read says rules never fired.
+  const unread = listLoadState({ loading: isFetching, error, hasRows: !!data, onRetry: () => void refetch(), noun: "the activity log" });
+  if (unread) return <div data-automation-activity="">{unread}</div>;
 
   const entries = data?.entries ?? [];
 
@@ -687,12 +693,22 @@ export function AutomationSection({
   const [creating, setCreating] = useState<{ kind: CueKind | null } | null>(null);
   const openNewCue = useCallback((kind: CueKind | null) => setCreating({ kind }), []);
   useNewCueLink(openNewCue);
-  const { data: registry } = useQuery(automationRegistryQuery);
-  const { data } = useQuery({
+  const registryQ = useQuery(automationRegistryQuery);
+  const registry = registryQ.data;
+  const rulesQ = useQuery({
     queryKey: ["automation:rules"],
     queryFn: () =>
       invoke<{ rules: RuleWithIssues[]; settings: { simulate: boolean; disarmed: boolean } }>("automation:rules"),
   });
+  const data = rulesQ.data;
+  // The registry's own queryFn puts its failure on /log; the rules read has none, so this does.
+  useLogLoadFailure("automation", "the automation rules", rulesQ.error);
+  // Not read is not empty: until both reads have answered, the tabs that list rules draw this, a
+  // spinner or the reason and a Retry, and never a list with nothing in it. Activity and Access
+  // read neither and always draw.
+  const readGate =
+    listLoadState({ loading: rulesQ.isFetching, error: rulesQ.error, hasRows: !!data, onRetry: () => void rulesQ.refetch(), noun: "the automation rules" }) ??
+    listLoadState({ loading: registryQ.isFetching, error: registryQ.error, hasRows: !!registry, onRetry: () => void registryQ.refetch(), noun: "the automation registry" });
   const refreshRules = useCallback(() => void qc.invalidateQueries({ queryKey: ["automation:rules"] }), [qc]);
   // After a write of this page's own: the rules, and where the commands are used, because a
   // save can rename a command and its Buttons with it. A broadcast refreshes the rules only:
@@ -739,6 +755,10 @@ export function AutomationSection({
   // Memoised because the pair resolution below depends on it: `data?.rules ?? []`
   // is a new array on every render, which would re-resolve every pair each time.
   const rules = useMemo(() => data?.rules ?? [], [data]);
+  // Until the rules are read the mode is not known: Simulate cannot be pressed and the note is not
+  // written, or a default here would say "Simulate mode" over an install that may be armed.
+  // Disarm all stays live. It is the stop, and it means the same whatever the mode is.
+  const settingsRead = data !== undefined;
   const settings = data?.settings ?? { simulate: true, disarmed: false };
 
   // A rule a Button made for itself is listed under "Belongs to a button", not
@@ -1176,8 +1196,8 @@ export function AutomationSection({
     </div>
   );
 
-  const panel =
-    tab === "commands" ? commandsTab : tab === "rules" ? rulesTab : tab === "activity" ? <ActivityLog /> : tab === "access" ? <CueAccessCard /> : searchTab;
+  const listPanel = tab === "commands" ? commandsTab : tab === "rules" ? rulesTab : searchTab;
+  const panel = tab === "activity" ? <ActivityLog /> : tab === "access" ? <CueAccessCard /> : registry && data ? listPanel : readGate;
 
   return (
     // The same wrapper every other section uses. This one had no horizontal or
@@ -1191,6 +1211,7 @@ export function AutomationSection({
         <label className="flex items-center gap-2 text-footnote font-medium text-fg">
           <Switch
             checked={settings.simulate}
+            disabled={!settingsRead}
             onCheckedChange={(v) => void setSettings({ simulate: v })}
             aria-label="Simulate mode"
           />
@@ -1205,9 +1226,14 @@ export function AutomationSection({
           {settings.disarmed ? "Re-arm" : "Disarm all"}
         </Button>
       </div>
-      <p className={`-mt-2 text-caption1 ${note.tone}`} data-automation-note="">
-        {note.text}
-      </p>
+      {settingsRead ? (
+        <p className={`-mt-2 text-caption1 ${note.tone}`} data-automation-note="">
+          {note.text}
+        </p>
+      ) : (
+        // Its line is kept, so the tabs do not move down when the mode is read.
+        <p className="-mt-2 text-caption1" aria-hidden="true">&nbsp;</p>
+      )}
 
       <PageTabBar<AutomationPageTab>
         label="Automation"
@@ -1219,7 +1245,7 @@ export function AutomationSection({
         idPrefix="automation-tab"
         panelId="automation-tab-panel"
         markFor={(id) =>
-          Object.hasOwn(counts, id)
+          settingsRead && Object.hasOwn(counts, id)
             ? {
                 said: String(counts[id]),
                 mark: (
@@ -1233,7 +1259,7 @@ export function AutomationSection({
       />
 
       <div role="tabpanel" id="automation-tab-panel" aria-labelledby={`automation-tab-${tab}`} className="flex flex-col gap-3">
-        {registry ? panel : null}
+        {panel}
       </div>
 
       {/* The editor, over the list. Mounted only while something is being

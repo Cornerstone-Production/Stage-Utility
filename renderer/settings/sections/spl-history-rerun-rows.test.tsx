@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, pinPageClock } from "../../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -74,19 +75,19 @@ const DETAIL = {
   items: [run(0, 104, 101), run(1, 78, 74)],
 };
 
-test("two runs of one item are two rows, with no duplicate-key warning", async () => {
+test("two runs of one item are two rows, with no duplicate-key warning", async (t) => {
   // The record is open, so its chart runs its axis to the page's clock: pinned to
   // the record's evening, or the axis reaches back to it from the host's today.
   await pinPageClock(Date.parse("2026-09-18T23:40:00.000Z"));
-  const beforeFetch = globalThis.fetch;
-  // Routed by URL. A single catch-all answer handed the SERIES route the
-  // visible-metrics body, and the section then read `.buckets` off it — a
-  // stub that answers everything with one shape tests the stub.
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/series")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
-    return { ok: true, status: 200, json: async () => ({ metrics: [METRIC] }) };
-  }) as unknown as typeof fetch;
+  // The series read fails (404): the chart has no curve, and the table is what is
+  // asserted. Nothing is being recorded, so the open record is not live.
+  fakeNetwork(
+    {
+      "GET /api/spl/history/:key/series": () => reply(404, {}),
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
   const errors: string[] = [];
   const beforeError = console.error;
   console.error = (...args: unknown[]) => {
@@ -118,6 +119,5 @@ test("two runs of one item are two rows, with no duplicate-key warning", async (
     r.unmount();
   } finally {
     console.error = beforeError;
-    globalThis.fetch = beforeFetch;
   }
 });

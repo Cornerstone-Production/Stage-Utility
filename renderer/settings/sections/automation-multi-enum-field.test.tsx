@@ -21,6 +21,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -85,42 +87,39 @@ let GROUPS = [
 ];
 /** GET /api/messaging answers 500. */
 let MESSAGING_DOWN = false;
-let requests: { method: string; url: string; body: string | null }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  let body: unknown = {};
-  if (method !== "GET") {
-    requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    if (method === "PATCH") {
-      body = { id: "rule-1", issues: [] };
-    }
-  } else if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/messaging") && MESSAGING_DOWN) {
-    return { ok: false, status: 500, statusText: "Server Error", json: async () => ({ error: "boom" }), text: async () => '{"error":"boom"}' };
-  } else if (url.includes("/api/messaging")) body = { version: 1, groups: GROUPS, quickMessages: [], quickReplies: [] };
-  else if (url.includes("/api/automation/rules")) {
-    body = {
-      rules: [
-        {
-          id: "rule-1",
-          name: "Pick days",
-          enabled: true,
-          trigger: { id: "service.live", params: {} },
-          conditions: [],
-          action: { id: actionId, params },
-          cooldownSec: 0,
-          oncePerService: false,
-          issues: [],
-        },
-      ],
-      settings: { simulate: true, disarmed: false },
-    };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({
+    rules: [
+      {
+        id: "rule-1",
+        name: "Pick days",
+        enabled: true,
+        trigger: { id: "service.live", params: {} },
+        conditions: [],
+        action: { id: actionId, params },
+        cooldownSec: 0,
+        oncePerService: false,
+        issues: [],
+      },
+    ],
+    settings: { simulate: true, disarmed: false },
+  }),
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": () => MESSAGING_DOWN
+    ? reply(500, { error: "boom" })
+    : { version: 1, groups: GROUPS, quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/rule-1": { id: "rule-1", issues: [] },
+});
 
 const { render, cleanup, act, fireEvent, screen, within } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -163,13 +162,13 @@ async function tick(label: string): Promise<void> {
 }
 
 const saved = (): { action: { params: Record<string, string> } }[] =>
-  requests.filter((r) => r.method === "PATCH").map((r) => JSON.parse(r.body ?? "{}"));
+  net.sent("PATCH /api/automation/rules/rule-1").map((r) => r.body as { action: { params: Record<string, string> } });
 
 beforeEach(() => {
   MESSAGING_DOWN = false;
   actionId = "x.pick";
   params = {};
-  requests = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -311,7 +310,7 @@ describe("the To picker on Send a stage message", () => {
     MESSAGING_DOWN = true;
     await open();
     assert.match(document.body.textContent ?? "", /The message groups could not be read\./);
-    const logged = requests.filter((r) => r.url.endsWith("/api/log/client")).map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+    const logged = net.logs;
     assert.ok(
       logged.some((l) => l.tag === "messages" && /could not read the groups for the rule editor/.test(l.message)),
       `expected a [messages] line, got ${JSON.stringify(logged)}`,
