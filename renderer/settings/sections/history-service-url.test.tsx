@@ -59,7 +59,7 @@ function timeline() {
 
 let server: { recordFails?: boolean; heldList?: Promise<void> } = {};
 
-fakeNetwork({
+const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
   "GET /api/history/milestones": [],
@@ -88,6 +88,11 @@ const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterP
 const { ServiceHistorySection, historyServiceHref } = await import("./service-history-section.js");
 
 afterEach(cleanup);
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();

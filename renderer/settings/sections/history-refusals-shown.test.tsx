@@ -13,7 +13,7 @@
 // the operator reads and what reached the server's log.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -82,6 +82,11 @@ const net = fakeNetwork({
   [`DELETE /api/service-timeline/${encodeURIComponent(A)}`]: refuse,
   "POST /api/history/item-times": refuse,
   "POST /api/history/item-counted": refuse,
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");

@@ -83,7 +83,7 @@ async function readList(list: ListRead) {
   return list === "timeline" ? server.services.map(timeline) : server.services.map(attendance);
 }
 
-fakeNetwork({
+const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
   "GET /api/history/milestones": [],
@@ -108,6 +108,11 @@ afterEach(() => {
   server.failing.clear();
   cleanup();
   __resetReplayCacheForTests();
+});
+
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
 /** The app around History: the provider stays mounted while the page comes and goes. */
