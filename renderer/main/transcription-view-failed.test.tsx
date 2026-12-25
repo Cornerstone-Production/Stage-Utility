@@ -13,17 +13,19 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
 const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js");
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  if (String(input) === "/api/state") throw new Error("no route to host");
-  if (String(input).startsWith("/api/prodcom/transcript")) return { ok: true, status: 200, json: async () => [], text: async () => "[]" };
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+fakeNetwork({
+  "GET /api/state": () => {
+    throw new Error("no route to host");
+  },
+  "GET /api/prodcom/transcript": [],
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

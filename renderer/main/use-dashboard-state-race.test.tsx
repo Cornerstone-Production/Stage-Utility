@@ -15,6 +15,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -24,18 +25,15 @@ const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js"
 /** Reads by path, in the order they went out, answered when the test says. */
 const reads = new Map<string, ((body: unknown) => void)[]>();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  if (url === "/api/pco/live" || url === "/api/propresenter/instances") {
-    const body = await new Promise<unknown>((resolve) => {
-      const list = reads.get(url) ?? [];
-      list.push(resolve);
-      reads.set(url, list);
-    });
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+const held = ({ path }: FakeRequest): Promise<unknown> =>
+  new Promise((resolve) => {
+    reads.set(path, [...(reads.get(path) ?? []), resolve]);
+  });
+fakeNetwork({
+  "GET /api/pco/live": held,
+  "GET /api/propresenter/instances": held,
+  "GET /api/state": {},
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
