@@ -13,65 +13,46 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { INTEGRATION_DESCRIPTOR_FIXTURE } from "../test-fixtures/integration-descriptors.js";
 import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+
+import { fakeNetwork, reply, type FakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { installFakeServer, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
+const { blankState, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel, integrationFlashId } = await import("./integrations-panel.js");
 const { ConfirmHost } = await import("./ui/index.js");
 
-let server = installFakeServer();
-let restoreFetch: (() => void) | null = null;
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
+
+let overrides: Record<string, Partial<IntegrationState>>;
+const panelRoutes = {
+  "GET /api/state": { serviceTypeId: null, planTitle: null, lastRefreshedAt: null, slots: [], items: [] },
+  "GET /api/integrations": () => ({
+    descriptors: INTEGRATION_DESCRIPTOR_FIXTURE,
+    states: INTEGRATION_DESCRIPTOR_FIXTURE.map(({ id }) => blankState(id, overrides[id])),
+  }),
+};
+const dialogRoutes = { ...panelRoutes, "GET /api/update/status": { branch: null } };
 
 beforeEach(() => {
   cleanup();
-  restoreFetch?.();
-  restoreFetch = null;
-  server.restore();
+  overrides = {};
 });
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    restoreFetch?.();
-    server.restore();
-    teardown();
-  }),
-);
-
-/** Answer some paths yourself, ahead of the fake server; the rest fall through. */
-function intercept(answer: (path: string, method: string) => Response | Promise<Response> | undefined): void {
-  const inner = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
-    answer(String(input), init?.method ?? "GET") ?? inner(input as string, init)) as typeof fetch;
-  restoreFetch = () => {
-    globalThis.fetch = inner;
-  };
-}
-
-const refuse = (message: string): Response =>
-  ({ ok: false, status: 500, statusText: "Internal Server Error", json: async () => ({ error: message }) }) as unknown as Response;
+after(() => unmountAndTeardown(cleanup, teardown));
 
 /** What reached /log, as "[tag] message". */
-const logged = (): string[] =>
-  server.posts
-    .filter((p) => p.path.includes("/api/log/client"))
-    .map((p) => {
-      const b = p.body as { tag: string; message: string };
-      return `[${b.tag}] ${b.message}`;
-    });
+const logged = (net: FakeNetwork) => net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
 
 const dialog = (): HTMLElement => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const button = (label: string): HTMLButtonElement =>
   [...dialog().querySelectorAll("button")].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
-
-function fresh(overrides: Parameters<typeof installFakeServer>[0] = {}): void {
-  server.restore();
-  server = installFakeServer(overrides);
-}
 
 async function mountAndOpen(id: string) {
   const c = render(
@@ -92,69 +73,89 @@ async function mountAndOpen(id: string) {
 const COMPANION = { companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } };
 
 describe("a failure reaches /log under [integrations]", () => {
-  test("Save", async () => {
-    fresh(COMPANION);
-    intercept((p, m) => (m === "POST" && p === "/api/integrations/companion/config" ? refuse("the host is refused") : undefined));
+  test("Save", async (t) => {
+    overrides = COMPANION;
+    const net = fakeNetwork({
+      ...dialogRoutes,
+      "POST /api/integrations/companion/config": () => ({ ...reply(500, { error: "the host is refused" }), statusText: "Internal Server Error" }),
+    }, t);
     await mountAndOpen("companion");
     const host = dialog().querySelector('[data-config-field="host"] input') as HTMLInputElement;
     fireEvent.change(host, { target: { value: "10.0.0.9" } });
     await settleFor(20);
     fireEvent.click(button("Save"));
-    await eventually(() => assert.deepEqual(logged(), ["[integrations] could not save Bitfocus Companion settings (companion): the host is refused"]));
+    await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not save Bitfocus Companion settings (companion): the host is refused"]));
   });
 
-  test("a toggle", async () => {
-    server.restore();
-    server = installFakeServer({}, {}, { id: "video", error: "the relay is not running" });
+  test("a toggle", async (t) => {
+    const net = fakeNetwork({
+      ...panelRoutes,
+      "POST /api/integrations/video/enabled": () => ({ ...reply(500, { error: "the relay is not running" }), statusText: "Internal Server Error" }),
+    }, t);
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
     await actIdle();
     const card = await integrationCard(c.container, "video");
     act(() => {
       fireEvent.click(card.querySelector<HTMLElement>('[aria-label="Enable Video feeds"]')!);
     });
-    await eventually(() => assert.deepEqual(logged(), ["[integrations] could not enable Video feeds (video): the relay is not running"]));
+    await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not enable Video feeds (video): the relay is not running"]));
   });
 
-  test("Test", async () => {
-    fresh(COMPANION);
-    intercept((p, m) => (m === "POST" && p === "/api/integrations/companion/test" ? refuse("no route to host") : undefined));
+  test("Test", async (t) => {
+    overrides = COMPANION;
+    const net = fakeNetwork({
+      ...dialogRoutes,
+      "POST /api/integrations/companion/test": () => ({ ...reply(500, { error: "no route to host" }), statusText: "Internal Server Error" }),
+    }, t);
     await mountAndOpen("companion");
     fireEvent.click(button("Test"));
-    await eventually(() => assert.deepEqual(logged(), ["[integrations] could not test Bitfocus Companion (companion): no route to host"]));
+    await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not test Bitfocus Companion (companion): no route to host"]));
   });
 
-  test("Clear transcript", async () => {
-    fresh({ prodcom: { enabled: true, configured: true } });
-    intercept((p, m) => (m === "POST" && p === "/api/prodcom/transcript/clear" ? refuse("ProdCom is away") : undefined));
+  test("Clear transcript", async (t) => {
+    overrides = { prodcom: { enabled: true, configured: true } };
+    const net = fakeNetwork({
+      ...dialogRoutes,
+      "GET /api/prodcom/transcript": [],
+      "GET /api/prodcom/channels": [],
+      "POST /api/prodcom/transcript/clear": () => ({ ...reply(500, { error: "ProdCom is away" }), statusText: "Internal Server Error" }),
+    }, t);
     await mountAndOpen("prodcom");
     fireEvent.click(button("Clear transcript"));
     await settleFor(40);
     const confirmButton = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear" && b !== button("Clear transcript"));
     assert.ok(confirmButton, "no Clear in the confirm");
     fireEvent.click(confirmButton!);
-    await eventually(() => assert.deepEqual(logged(), ["[integrations] could not clear the transcript: ProdCom is away"]));
+    await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not clear the transcript: ProdCom is away"]));
   });
 
-  test("the list read", async () => {
-    fresh();
-    intercept((p) => (p === "/api/integrations" ? refuse("the list is unreadable") : undefined));
+  test("the list read", async (t) => {
+    const net = fakeNetwork({
+      ...panelRoutes,
+      "GET /api/integrations": () => ({ ...reply(500, { error: "the list is unreadable" }), statusText: "Internal Server Error" }),
+    }, t);
     render(withQueryClientAndRouter(<IntegrationsPanel />));
-    await eventually(() => assert.deepEqual(logged(), ["[integrations] could not load integrations: the list is unreadable"]));
+    await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not load integrations: the list is unreadable"]));
   });
 });
 
 describe("a save in flight", () => {
-  test("holds the form: what is typed meanwhile is not thrown away when the reply re-seeds it", async () => {
-    fresh(COMPANION);
+  test("holds the form: what is typed meanwhile is not thrown away when the reply re-seeds it", async (t) => {
+    overrides = COMPANION;
     let release!: () => void;
-    const held = new Promise<void>((r) => {
+    const heldSave = new Promise<void>((r) => {
       release = r;
     });
-    const inner = globalThis.fetch;
-    intercept((p, m) => {
-      if (m !== "POST" || p !== "/api/integrations/companion/config") return undefined;
-      return held.then(() => inner(p, { method: m, body: JSON.stringify({ config: { host: "10.0.0.9", port: 8000 } }) }));
-    });
+    fakeNetwork({
+      ...dialogRoutes,
+      "POST /api/integrations/companion/config": async ({ body }) => {
+        await heldSave;
+        return blankState("companion", {
+          ...COMPANION.companion,
+          config: { ...COMPANION.companion.config, ...(body as { config: Record<string, unknown> }).config },
+        });
+      },
+    }, t);
     await mountAndOpen("companion");
     const field = (key: string) => dialog().querySelector(`[data-config-field="${key}"] input`) as HTMLInputElement;
     fireEvent.change(field("host"), { target: { value: "10.0.0.9" } });
@@ -169,8 +170,8 @@ describe("a save in flight", () => {
 });
 
 describe("a password field", () => {
-  test("is not autofilled with the operator's own login; a text field asks the same", async () => {
-    fresh();
+  test("is not autofilled with the operator's own login; a text field asks the same", async (t) => {
+    fakeNetwork(dialogRoutes, t);
     await mountAndOpen("smaart");
     const password = dialog().querySelector('input[type="password"]') as HTMLInputElement;
     assert.ok(password, "smaart has no password field");
@@ -185,41 +186,51 @@ describe("a stored password", () => {
   // The server sends a stored secret as the mask. The field once held it as its value, so typing
   // after the bullets saved "••••••••abc" as the credential.
   const STORED_SMAART = { smaart: { config: { host: "smaart.example", password: "••••" }, configured: true } };
-  const saved = () => server.posts.filter((p) => p.path === "/api/integrations/smaart/config").map((p) => (p.body as { config: Record<string, unknown> }).config);
+  const storedRoutes = {
+    ...dialogRoutes,
+    "POST /api/integrations/smaart/config": ({ body }: FakeRequest) => blankState("smaart", {
+      ...STORED_SMAART.smaart,
+      config: { ...STORED_SMAART.smaart.config, ...(body as { config: Record<string, unknown> }).config },
+    }),
+  };
+  const saved = (net: FakeNetwork) => net.sent("POST /api/integrations/smaart/config").map((p) => (p.body as { config: Record<string, unknown> }).config);
   async function open() {
-    fresh(STORED_SMAART);
+    overrides = STORED_SMAART;
     await mountAndOpen("smaart");
     return dialog().querySelector('input[type="password"]') as HTMLInputElement;
   }
-  async function save() {
+  async function save(net: FakeNetwork) {
     await settleFor(20);
     fireEvent.click(button("Save"));
-    await eventually(() => assert.equal(saved().length, 1, "Save sent nothing"));
+    await eventually(() => assert.equal(saved(net).length, 1, "Save sent nothing"));
   }
 
-  test("starts empty with the mask as its placeholder, and a save that leaves it alone sends no password", async () => {
+  test("starts empty with the mask as its placeholder, and a save that leaves it alone sends no password", async (t) => {
+    const net = fakeNetwork(storedRoutes, t);
     const password = await open();
     assert.equal(password.value, "", "the stored mask is the field's value, so typing appends to it");
     assert.equal(password.placeholder, "••••••••");
     const host = dialog().querySelector('[data-config-field="host"] input') as HTMLInputElement;
     fireEvent.change(host, { target: { value: "smaart-b.example" } });
-    await save();
-    assert.equal(Object.hasOwn(saved()[0]!, "password"), false, `an untouched password was sent: ${JSON.stringify(saved()[0])}`);
+    await save(net);
+    assert.equal(Object.hasOwn(saved(net)[0]!, "password"), false, `an untouched password was sent: ${JSON.stringify(saved(net)[0])}`);
   });
 
-  test("typed into, sends exactly what was typed", async () => {
+  test("typed into, sends exactly what was typed", async (t) => {
+    const net = fakeNetwork(storedRoutes, t);
     const password = await open();
     fireEvent.change(password, { target: { value: "new-secret" } });
-    await save();
-    assert.equal(saved()[0]!.password, "new-secret");
+    await save(net);
+    assert.equal(saved(net)[0]!.password, "new-secret");
   });
 
-  test("Backspace over the mask, then Save, sends the clear", async () => {
+  test("Backspace over the mask, then Save, sends the clear", async (t) => {
+    const net = fakeNetwork(storedRoutes, t);
     const password = await open();
     fireEvent.keyDown(password, { key: "Backspace" });
     assert.notEqual(password.placeholder, "••••••••", "the field still shows a password stored after it was cleared");
-    await save();
-    assert.equal(saved()[0]!.password, "");
+    await save(net);
+    assert.equal(saved(net)[0]!.password, "");
   });
 });
 
