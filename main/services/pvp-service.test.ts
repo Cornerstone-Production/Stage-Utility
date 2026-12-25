@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { afterEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { afterEach, describe, test, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
 
 import { addBroadcastListener } from "./broadcaster.js";
 import { PvpService } from "./pvp-service.js";
@@ -94,35 +95,61 @@ describe("shouldEmit", () => {
   });
 });
 
-// ── The real command(), against a stubbed transport ─────────────────────────
+// ── The real command(), against a fake PVP ──────────────────────────────────
 //
 // pvp-actions.test.ts exercises the actions against a DOUBLE for command(). A
 // double proves the double. These run the REAL method — the post, the retry
-// loop, the predicate and the failure wording — over a fetch that answers the
+// loop, the predicate and the failure wording — over a network that answers the
 // way PVP was observed to: 200 with an empty body, whatever it did or did not do.
 
-const realFetch = globalThis.fetch;
 /** Every service a test started, so none is left polling after it ends. */
 const started: PvpService[] = [];
 afterEach(() => {
   while (started.length) started.pop()?.stop();
-  globalThis.fetch = realFetch;
 });
 
-/** A PVP that answers `posts` with 200/empty and serves `readBody()` on a GET. */
-function stubPvp(readBody: () => string): { posts: string[]; gets: number } {
-  const log = { posts: [] as string[], gets: 0 };
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    if ((init?.method ?? "GET") === "POST") {
-      log.posts.push(url);
-      // Exactly what PVP does: 200, and nothing at all in the body.
-      return new Response("", { status: 200 });
-    }
-    log.gets++;
-    return new Response(readBody(), { status: 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  return log;
+const PVP = "http://pvp.invalid:1/api/0";
+const WORKSPACE = `GET ${PVP}/transportState/workspace`;
+/** The playlist tree is not what is under test: PVP answers 404 for a disabled Network API, a shape this integration already handles. */
+const PLAYLISTS = `GET ${PVP}/data/playlists`;
+const POST = (path: string) => `POST ${PVP}${path}`;
+
+/** What the PVP at pvp.invalid:1 answers, as a test sets it. Until a test says, every read fails, as against a host nobody has set up. */
+class Pvp {
+  /** Reads answered since `serves`. */
+  gets = 0;
+  read: () => unknown = () => {
+    throw new Error("no transport stub installed");
+  };
+  /** Exactly what PVP does for a write: 200, and nothing at all in the body. */
+  write: () => unknown = () => new Response("", { status: 200 });
+  net!: FakeNetwork;
+
+  /** PVP answers a read with `readBody()`, counting it. */
+  serves(readBody: () => string): void {
+    this.read = () => {
+      this.gets++;
+      return new Response(readBody(), { status: 200, headers: { "content-type": "application/json" } });
+    };
+  }
+  /** The writes that went out to `path`, as their URLs. */
+  posted(path: string): string[] {
+    return this.net.sent(POST(path)).map((req) => req.url);
+  }
+}
+
+/** A fake PVP at pvp.invalid:1 that takes writes to `posts`, and the playlist read when the test's service makes it. */
+function fakePvp(t: TestContext, posts: string[] = [], playlists = false): Pvp {
+  const pvp = new Pvp();
+  pvp.net = fakeNetwork(
+    {
+      [WORKSPACE]: () => pvp.read(),
+      ...(playlists ? { [PLAYLISTS]: () => reply(404, {}) } : {}),
+      ...Object.fromEntries(posts.map((path) => [POST(path), () => pvp.write()])),
+    },
+    t,
+  );
+  return pvp;
 }
 
 /**
@@ -133,14 +160,11 @@ function stubPvp(readBody: () => string): { posts: string[]; gets: number } {
  * is switched on, so a stopped service is the wrong fixture for testing what an
  * action does. afterEach stops it instead.
  *
- * configure() starts the poll immediately, and its first fetch would otherwise
- * reach the real network — so a rejecting stub goes in FIRST. A test suite that
- * dials out is a test suite that fails on an aeroplane.
+ * configure() starts the poll immediately, and its first read fails until the test
+ * says what PVP answers. A test suite that dials out is a test suite that fails on
+ * an aeroplane.
  */
 function serviceUnderTest(token: string | null = null): PvpService {
-  globalThis.fetch = (async () => {
-    throw new Error("no transport stub installed");
-  }) as typeof fetch;
   const svc = new PvpService();
   svc.configure("pvp.invalid", 1, false, token, 20);
   started.push(svc);
@@ -148,26 +172,28 @@ function serviceUnderTest(token: string | null = null): PvpService {
 }
 
 describe("command() proves the write landed", () => {
-  test("a write the state confirms succeeds", async () => {
+  test("a write the state confirms succeeds", async (t) => {
+    const pvp = fakePvp(t, ["/hide/layer/layer-0004"]);
     const svc = serviceUnderTest();
-    const log = stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     const res = await svc.command("/hide/layer/layer-0004", undefined, {
       what: "layer Hidden layer hidden",
       holds: (layers) => layers.find((l) => l.uuid === "layer-0004")?.hidden === true,
     });
     assert.equal(res.ok, true, res.detail);
     assert.equal(res.detail, "layer Hidden layer hidden");
-    assert.deepEqual(log.posts, ["http://pvp.invalid:1/api/0/hide/layer/layer-0004"]);
-    assert.ok(log.gets >= 1, "the write was never read back");
+    assert.deepEqual(pvp.posted("/hide/layer/layer-0004"), ["http://pvp.invalid:1/api/0/hide/layer/layer-0004"]);
+    assert.ok(pvp.gets >= 1, "the write was never read back");
   });
 
-  test("PVP ANSWERING 200 AND DOING NOTHING IS A FAILURE", async () => {
+  test("PVP ANSWERING 200 AND DOING NOTHING IS A FAILURE", async (t) => {
     // The whole reason this method exists. The stub accepts the POST and serves
     // an unchanged workspace, which is precisely what PVP does for a request it
     // ignored — and what the research's first pass misread as four dead trigger
     // forms.
+    const pvp = fakePvp(t, ["/clear/layer/layer-0001"]);
     const svc = serviceUnderTest();
-    stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     const res = await svc.command("/clear/layer/layer-0001", undefined, {
       what: "layer Graphics cleared",
       holds: (layers) => layers.find((l) => l.uuid === "layer-0001")?.state === "empty",
@@ -176,13 +202,14 @@ describe("command() proves the write landed", () => {
     assert.match(res.detail, /answered 200 but layer Graphics cleared did not take effect/);
   });
 
-  test("a change that lands LATE is still caught, because the read is retried", async () => {
+  test("a change that lands LATE is still caught, because the read is retried", async (t) => {
     // PVP applies a change a beat after the 200. A verifier that read once,
     // immediately, would call this working action a failure — the exact mistake
     // that produced the "four forms are no-ops" finding.
+    const pvp = fakePvp(t, ["/clear/layer/layer-0001"]);
     const svc = serviceUnderTest();
     let reads = 0;
-    stubPvp(() => {
+    pvp.serves(() => {
       reads++;
       if (reads < 3) return FIXTURE_TEXT;
       const j = JSON.parse(FIXTURE_TEXT) as { data: { transportState: Record<string, unknown> }[] };
@@ -196,28 +223,25 @@ describe("command() proves the write landed", () => {
     assert.equal(res.ok, true, res.detail);
   });
 
-  test("a POST that PVP rejects is a failure, with PVP's own status in it", async () => {
+  test("a POST that PVP rejects is a failure, with PVP's own status in it", async (t) => {
+    const pvp = fakePvp(t, ["/hide/layer/99"]);
     const svc = serviceUnderTest();
-    globalThis.fetch = (async () => new Response("", { status: 400 })) as typeof fetch;
+    pvp.read = pvp.write = () => reply(400, {});
     const res = await svc.command("/hide/layer/99", undefined, { what: "layer 99 hidden", holds: () => true });
     assert.equal(res.ok, false);
     assert.match(res.detail, /400/);
   });
 
-  test("a write we cannot read back reports THAT, not success", async () => {
+  test("a write we cannot read back reports THAT, not success", async (t) => {
     // The write may well have landed. Saying "done" when we cannot see the
     // result is the failure this path exists to prevent.
+    const pvp = fakePvp(t, ["/clear/workspace"]);
     const svc = serviceUnderTest();
-    let posted = false;
-    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
-      if ((init?.method ?? "GET") === "POST") {
-        posted = true;
-        return new Response("", { status: 200 });
-      }
+    pvp.read = () => {
       throw new Error("connect ECONNREFUSED");
-    }) as typeof fetch;
+    };
     const res = await svc.command("/clear/workspace", undefined, { what: "every layer cleared", holds: () => true });
-    assert.ok(posted);
+    assert.equal(pvp.posted("/clear/workspace").length, 1, "the write never went out");
     assert.equal(res.ok, false);
     assert.match(res.detail, /could not read the state back to confirm it: .*ECONNREFUSED/);
   });
@@ -229,14 +253,15 @@ describe("command() proves the write landed", () => {
     assert.match(res.detail, /not connected/);
   });
 
-  test("A SWITCHED-OFF INTEGRATION DOES NOT STILL DRIVE PVP", async () => {
+  test("A SWITCHED-OFF INTEGRATION DOES NOT STILL DRIVE PVP", async (t) => {
     // Switching the integration off calls stop(), which clears `running` but
     // leaves `target` set — nothing re-runs configure(). A guard on `target`
     // alone would let an armed rule go on clearing layers after the operator had
     // switched PVP off, which is a switch that appears to do something and does
     // not.
+    const pvp = fakePvp(t);
+    pvp.serves(() => FIXTURE_TEXT);
     const svc = new PvpService();
-    const log = stubPvp(() => FIXTURE_TEXT);
     svc.configure("pvp.invalid", 1, false, null, 20);
     svc.stop();
 
@@ -244,12 +269,13 @@ describe("command() proves the write landed", () => {
     assert.equal(res.ok, false);
     assert.match(res.detail, /not connected/);
     await assert.rejects(() => svc.readLayers(), /not connected/);
-    assert.deepEqual(log.posts, [], "a POST went out while the integration was switched off");
+    assert.deepEqual(pvp.net.requests.filter((req) => req.method === "POST"), [], "a POST went out while the integration was switched off");
   });
 
-  test("a verify read that lands after the integration was switched off publishes nothing", async () => {
+  test("a verify read that lands after the integration was switched off publishes nothing", async (t) => {
+    const pvp = fakePvp(t, ["/clear/workspace"]);
     const svc = serviceUnderTest();
-    const log = stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     const frames: boolean[] = [];
     let stopped = false;
     addBroadcastListener((channel, payload) => {
@@ -257,7 +283,7 @@ describe("command() proves the write landed", () => {
     });
 
     const pending = svc.command("/clear/workspace", undefined, { what: "x", holds: () => false });
-    while (log.posts.length === 0) await new Promise((r) => setImmediate(r));
+    while (pvp.posted("/clear/workspace").length === 0) await new Promise((r) => setImmediate(r));
     svc.stop();
     stopped = true;
     await pending;
@@ -265,20 +291,20 @@ describe("command() proves the write landed", () => {
     assert.deepEqual(frames.filter(Boolean), [], "a verify read published a connected frame after stop()");
   });
 
-  test("THREE CLEAN READS SHOWING NO CHANGE OUTRANK A FOURTH THAT FAILED", async () => {
+  test("THREE CLEAN READS SHOWING NO CHANGE OUTRANK A FOURTH THAT FAILED", async (t) => {
     // The two failure messages answer different questions, and this is the
     // direction that hides a failure: if reads 1-3 came back clean and showed
     // nothing had changed, we KNOW the write did not land. Letting the fourth
     // read's timeout overwrite that hands the operator "we could not check",
     // which points them at the network instead of at PVP ignoring the command.
+    const pvp = fakePvp(t, ["/clear/layer/layer-0001"]);
     const svc = serviceUnderTest();
     let reads = 0;
-    globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
-      if ((init?.method ?? "GET") === "POST") return new Response("", { status: 200 });
+    pvp.read = () => {
       reads++;
       if (reads >= 4) throw new Error("connect ETIMEDOUT");
       return new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
-    }) as typeof fetch;
+    };
     const res = await svc.command("/clear/layer/layer-0001", undefined, {
       what: "layer Graphics cleared",
       holds: (layers) => layers.find((l) => l.uuid === "layer-0001")?.state === "empty",
@@ -290,79 +316,72 @@ describe("command() proves the write landed", () => {
     assert.match(res.detail, /ETIMEDOUT/);
   });
 
-  test("A 200 THAT IS NOT A WORKSPACE IS NOT A CONNECTION", async () => {
+  test("A 200 THAT IS NOT A WORKSPACE IS NOT A CONNECTION", async (t) => {
     // The setup mistake this integration warns about twice: PVP serves its API
     // DOCUMENTATION on a different port, and that port answers 200 with JSON.
     // parseWorkspace returns [] for it, which is indistinguishable from a real
     // empty workspace — so without a shape check, Test connection would report
     // "Connected — 0 layers" for the exact wrong port it exists to catch.
-    globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ openapi: "3.0.0", paths: {} }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })) as typeof fetch;
+    fakeNetwork({ [WORKSPACE]: () => ({ openapi: "3.0.0", paths: {} }) }, t);
     const probe = await new PvpService().test("pvp.invalid", 1, false, null);
     assert.equal(probe.ok, false, probe.message);
     assert.match(probe.message ?? "", /not a ProVideoPlayer workspace/);
     assert.match(probe.message ?? "", /documentation/);
   });
 
-  test("but a genuinely EMPTY workspace still connects", async () => {
+  test("but a genuinely EMPTY workspace still connects", async (t) => {
     // `{ data: [] }` is a real answer from a real PVP with nothing loaded, and
     // must not be swept up by the check above.
-    globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })) as typeof fetch;
+    fakeNetwork({ [WORKSPACE]: () => ({ data: [] }) }, t);
     const probe = await new PvpService().test("pvp.invalid", 1, false, null);
     assert.equal(probe.ok, true, probe.message);
     assert.match(probe.message ?? "", /0 layers/);
   });
 
-  test("a 404 says the port may be the documentation port, not the API port", async () => {
+  test("a 404 says the port may be the documentation port, not the API port", async (t) => {
     // A 404 does not distinguish a wrong path from a disabled Network API, and
     // probing the documentation port looks identical to "the API is off". That
     // cost the research an hour; the message says so rather than guessing.
+    const pvp = fakePvp(t, ["/clear/workspace"]);
     const svc = serviceUnderTest();
-    globalThis.fetch = (async () => new Response("", { status: 404 })) as typeof fetch;
+    pvp.read = pvp.write = () => reply(404, {});
     const res = await svc.command("/clear/workspace", undefined, { what: "x", holds: () => true });
     assert.equal(res.ok, false);
     assert.match(res.detail, /documentation port/);
   });
 
-  test("the API token never appears in a failure message", async () => {
+  test("the API token never appears in a failure message", async (t) => {
     // It is a secret. It rides in a header and must not come back out through a
     // toast, the Activity log, or a console line.
+    const pvp = fakePvp(t, ["/clear/workspace"]);
     const svc = serviceUnderTest("s3cret-token-value");
-    globalThis.fetch = (async () => new Response("", { status: 401 })) as typeof fetch;
+    pvp.read = pvp.write = () => reply(401, {});
     const res = await svc.command("/clear/workspace", undefined, { what: "x", holds: () => true });
     const probe = await svc.test("pvp.invalid", 1, false, "s3cret-token-value");
     assert.ok(!res.detail.includes("s3cret-token-value"), res.detail);
     assert.ok(!(probe.message ?? "").includes("s3cret-token-value"), probe.message);
   });
 
-  test("Test connection sends the token the live poll sends", async () => {
+  test("Test connection sends the token the live poll sends", async (t) => {
     // GUARD. configure() trimmed the saved token and test() sent it raw, so a
     // token pasted with a trailing newline polled fine and failed Test.
-    const sent: (string | null)[] = [];
-    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
-      sent.push(new Headers(init?.headers).get("authorization"));
-      return new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
-    }) as typeof fetch;
+    const pvp = fakePvp(t, [], true);
+    pvp.serves(() => FIXTURE_TEXT);
     const svc = new PvpService();
     started.push(svc);
     svc.configure("pvp.invalid", 1, false, " tok\n", 20);
     await svc.readLayers();
     await svc.test("pvp.invalid", 1, false, " tok\n");
+    const sent = pvp.net.requests.map((req) => req.headers.get("authorization"));
     assert.deepEqual([...new Set(sent)], ["Bearer tok"], "Test and the live poll sent different tokens");
   });
 });
 
 describe("readLayers", () => {
-  test("hands back exactly the fold the poll uses", async () => {
+  test("hands back exactly the fold the poll uses", async (t) => {
+    const pvp = fakePvp(t);
     const svc = serviceUnderTest();
-    stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     assert.deepEqual(await svc.readLayers(), LAYERS);
   });
 
@@ -374,10 +393,10 @@ describe("readLayers", () => {
 });
 
 describe("configure() and the image duration default", () => {
-  test("a value in range is stamped on every status frame", async () => {
+  test("a value in range is stamped on every status frame", async (t) => {
     const svc = new PvpService();
     started.push(svc);
-    globalThis.fetch = (async () => new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    fakePvp(t, [], true).serves(() => FIXTURE_TEXT);
     svc.configure("pvp.invalid", 1, false, null, 45);
     await settle();
     assert.equal(svc.getLatest().imageDurationSec, 45);
@@ -386,21 +405,21 @@ describe("configure() and the image duration default", () => {
   test("A VALUE OUTSIDE 1-3600s IS IGNORED, LOGS, AND FALLS BACK TO 20", async (t) => {
     const svc = new PvpService();
     started.push(svc);
-    globalThis.fetch = (async () => new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
-    const warnings = captureConsole(t, "warn");
+    fakePvp(t, [], true).serves(() => FIXTURE_TEXT);
+    const said = recordConsole(t);
     svc.configure("pvp.invalid", 1, false, null, 0);
     await settle();
     assert.equal(svc.getLatest().imageDurationSec, 20);
     assert.ok(
-      warnings.some((w) => /\[pvp\] image duration 0 ignored, using 20/.test(w)),
-      `expected a log line about the ignored value, got ${JSON.stringify(warnings)}`,
+      said.text("warn").some((w) => /\[pvp\] image duration 0 ignored, using 20/.test(w)),
+      `expected a log line about the ignored value, got ${JSON.stringify(said.text("warn"))}`,
     );
   });
 
-  test("3601s and NaN are ALSO out of range", async () => {
+  test("3601s and NaN are ALSO out of range", async (t) => {
     const svc = new PvpService();
     started.push(svc);
-    globalThis.fetch = (async () => new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    fakePvp(t, [], true).serves(() => FIXTURE_TEXT);
     svc.configure("pvp.invalid", 1, false, null, 3601);
     await settle();
     assert.equal(svc.getLatest().imageDurationSec, 20);
@@ -409,18 +428,21 @@ describe("configure() and the image duration default", () => {
 
 describe("a host change forgets the old machine's playlists", () => {
   test("the new machine's first frame names no next cue from the old machine's tree", async (t) => {
-    captureConsole(t, "warn");
+    recordConsole(t);
     const playlists = readFileSync(new URL("./fixtures/pvp-playlists.json", import.meta.url), "utf8");
     const svc = new PvpService();
     started.push(svc);
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      const json = { status: 200, headers: { "content-type": "application/json" } };
-      if (url.includes("/data/playlists")) {
-        return url.includes("old-desk.invalid") ? new Response(playlists, json) : new Response("", { status: 404 });
-      }
-      return new Response(FIXTURE_TEXT, json);
-    }) as typeof fetch;
+    const json = { status: 200, headers: { "content-type": "application/json" } };
+    fakeNetwork(
+      {
+        "GET http://old-desk.invalid:8080/api/0/transportState/workspace": () => new Response(FIXTURE_TEXT, json),
+        "GET http://old-desk.invalid:8080/api/0/data/playlists": () => new Response(playlists, json),
+        "POST http://old-desk.invalid:8080/api/0/noop": () => new Response("", { status: 200 }),
+        "GET http://new-desk.invalid:8080/api/0/transportState/workspace": () => new Response(FIXTURE_TEXT, json),
+        "GET http://new-desk.invalid:8080/api/0/data/playlists": () => reply(404, {}),
+      },
+      t,
+    );
 
     svc.configure("old-desk.invalid", 8080, false, null, 20);
     await settle();
@@ -447,15 +469,19 @@ describe("a host change forgets what was said about the old machine", () => {
     // run was still current, so a dead old desk's read timing out after the
     // switch marked the new desk's failure as already said, and the new desk's
     // missing next-cue line had nothing in /log to explain it.
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const pending = new Map<string, (r: Response) => void>();
-    globalThis.fetch = ((input: string | URL | Request) => {
-      const url = String(input);
-      if (url.includes("/data/playlists")) {
-        return new Promise<Response>((resolve) => pending.set(url.includes("old-desk") ? "old" : "new", resolve));
-      }
-      return Promise.resolve(new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } }));
-    }) as typeof fetch;
+    const holdPlaylists = (which: string) => () => new Promise<Response>((resolve) => pending.set(which, resolve));
+    const workspace = () => new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
+    fakeNetwork(
+      {
+        "GET http://old-desk.invalid:8080/api/0/transportState/workspace": workspace,
+        "GET http://old-desk.invalid:8080/api/0/data/playlists": holdPlaylists("old"),
+        "GET http://new-desk.invalid:8080/api/0/transportState/workspace": workspace,
+        "GET http://new-desk.invalid:8080/api/0/data/playlists": holdPlaylists("new"),
+      },
+      t,
+    );
     const svc = new PvpService();
     started.push(svc);
 
@@ -471,18 +497,25 @@ describe("a host change forgets what was said about the old machine", () => {
     await settle();
 
     assert.ok(
-      lines.some((l) => l.includes("playlist tree unavailable") && l.includes("HTTP 404")),
-      `the new machine's playlist failure was never said:\n${lines.join("\n")}`,
+      said.text("warn").some((l) => l.includes("playlist tree unavailable") && l.includes("HTTP 404")),
+      `the new machine's playlist failure was never said:\n${said.text("warn").join("\n")}`,
     );
   });
 
   test("a duplicated layer name is said again for the new machine", (t) => {
     // GUARD. The note of which duplicates were last said outlived a host change,
     // so a new desk with the same duplicated name never said so.
-    const lines = captureConsole(t, "warn");
-    globalThis.fetch = (async () => {
+    const said = recordConsole(t);
+    const down = (): never => {
       throw new Error("no transport stub installed");
-    }) as typeof fetch;
+    };
+    fakeNetwork(
+      {
+        "GET http://old-desk.invalid:8080/api/0/transportState/workspace": down,
+        "GET http://new-desk.invalid:8080/api/0/transportState/workspace": down,
+      },
+      t,
+    );
     const svc = new PvpService();
     started.push(svc);
     const twice = parseWorkspace(JSON.parse(FIXTURE_TEXT)).slice(0, 2).map((l) => ({ ...l, name: "Lyrics" }));
@@ -494,17 +527,18 @@ describe("a host change forgets what was said about the old machine", () => {
     note(Date.now() + 1);
 
     assert.equal(
-      lines.filter((l) => l.includes('more than one layer is called "Lyrics"')).length,
+      said.text("warn").filter((l) => l.includes('more than one layer is called "Lyrics"')).length,
       2,
-      `the new machine's duplicate went unsaid:\n${lines.join("\n")}`,
+      `the new machine's duplicate went unsaid:\n${said.text("warn").join("\n")}`,
     );
   });
 });
 
 describe("mediaSinceAt — how long a still's current media has been up", () => {
-  test("the first read stamps every layer with content, and it survives an unrelated re-read", async () => {
+  test("the first read stamps every layer with content, and it survives an unrelated re-read", async (t) => {
+    const pvp = fakePvp(t, ["/noop"]);
     const svc = serviceUnderTest();
-    stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     // command()'s own retry loop re-reads and folds the result back through the
     // exact same emitFresh path the poll uses.
     const res = await svc.command("/noop", undefined, { what: "x", holds: () => true });
@@ -520,10 +554,11 @@ describe("mediaSinceAt — how long a still's current media has been up", () => 
     assert.equal(stillSecond?.mediaSinceAt, stillFirst?.mediaSinceAt, "an unchanged still got a fresh timestamp");
   });
 
-  test("a cue change on the layer resets it; an emptied layer clears it", async () => {
+  test("a cue change on the layer resets it; an emptied layer clears it", async (t) => {
+    const pvp = fakePvp(t, ["/noop"]);
     const svc = serviceUnderTest();
     let body = FIXTURE_TEXT;
-    stubPvp(() => body);
+    pvp.serves(() => body);
     await svc.command("/noop", undefined, { what: "x", holds: () => true });
     const first = svc.getLatest().layers.find((l) => l.uuid === "layer-0002")?.mediaSinceAt;
     assert.ok(first);
@@ -545,12 +580,13 @@ describe("mediaSinceAt — how long a still's current media has been up", () => 
     );
   });
 
-  test("a fresh (re)connect after an outage starts the map over", async () => {
+  test("a fresh (re)connect after an outage starts the map over", async (t) => {
     // The documented, deliberate choice: a still already up when we reconnect
     // counts its hold from the connection, not from a guess about how long it
     // had already been up while nobody was watching.
+    const pvp = fakePvp(t, ["/noop"], true);
     const svc = serviceUnderTest();
-    stubPvp(() => FIXTURE_TEXT);
+    pvp.serves(() => FIXTURE_TEXT);
     await svc.command("/noop", undefined, { what: "x", holds: () => true });
     const before = svc.getLatest().layers.find((l) => l.uuid === "layer-0002")?.mediaSinceAt;
     assert.ok(before);
@@ -564,7 +600,6 @@ describe("mediaSinceAt — how long a still's current media has been up", () => 
     const reconfiguredAtMs = Date.now();
     svc.configure("pvp.invalid", 1, false, null, 20);
     await settle();
-    stubPvp(() => FIXTURE_TEXT);
     await svc.command("/noop", undefined, { what: "x", holds: () => true });
     const after = svc.getLatest().layers.find((l) => l.uuid === "layer-0002")?.mediaSinceAt;
     assert.ok(after, "the still lost its media-since stamp entirely after a reconfigure");
@@ -801,7 +836,7 @@ async function settle(): Promise<void> {
 }
 
 describe("the target changing while a read is in flight", () => {
-  test("THE GUARD: the old host's failure does not blank the new one", async () => {
+  test("THE GUARD: the old host's failure does not blank the new one", async (t) => {
     // configure() calls restart(), which clears `running` and sets it straight
     // back — so a check on `running` alone never sees a host change, and the
     // in-flight read against the machine the operator just moved away from
@@ -813,20 +848,19 @@ describe("the target changing while a read is in flight", () => {
     svc.setConnectionListener((state, message) => reports.push({ state, message }));
 
     let failOldHost!: (err: Error) => void;
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      // The old box never answers until this test says so.
-      if (url.includes("old-desk.invalid")) {
-        return await new Promise<Response>((_resolve, reject) => (failOldHost = reject));
-      }
-      // The playlist tree is not what is under test, and PVP answers 404 for a
-      // disabled Network API — a shape this integration already handles.
-      if (url.includes("/data/playlists")) return new Response("", { status: 404 });
-      return new Response(FIXTURE_TEXT, {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }) as typeof fetch;
+    fakeNetwork(
+      {
+        // The old box never answers until this test says so.
+        "GET http://old-desk.invalid:8080/api/0/transportState/workspace": () =>
+          new Promise<Response>((_resolve, reject) => (failOldHost = reject)),
+        "GET http://new-desk.invalid:8080/api/0/transportState/workspace": () =>
+          new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } }),
+        // The playlist tree is not what is under test, and PVP answers 404 for a
+        // disabled Network API — a shape this integration already handles.
+        "GET http://new-desk.invalid:8080/api/0/data/playlists": () => reply(404, {}),
+      },
+      t,
+    );
 
     svc.configure("old-desk.invalid", 8080, false, null, 20);
     await settle();
@@ -861,7 +895,7 @@ describe("the target changing while a read is in flight", () => {
     );
   });
 
-  test("THE GUARD: a SUCCESSFUL read from the old host does not carry on down the poll", async () => {
+  test("THE GUARD: a SUCCESSFUL read from the old host does not carry on down the poll", async (t) => {
     // The other side of the same guard. The read against the machine the
     // operator moved away from can also succeed — two boxes running the same
     // show is the normal case for a switch — and connect() then ran its whole
@@ -881,12 +915,16 @@ describe("the target changing while a read is in flight", () => {
     const holding = new Map<string, (res: Response) => void>();
     const workspace = (): Response =>
       new Response(FIXTURE_TEXT, { status: 200, headers: { "content-type": "application/json" } });
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.includes("/data/playlists")) return new Response("", { status: 404 });
-      const which = url.includes("old-desk.invalid") ? "old" : "new";
-      return await new Promise<Response>((resolve) => holding.set(which, resolve));
-    }) as typeof fetch;
+    const hold = (which: string) => () => new Promise<Response>((resolve) => holding.set(which, resolve));
+    // Only the new host's playlist tree is declared: a read of the old host's is what this guards against.
+    fakeNetwork(
+      {
+        "GET http://old-desk.invalid:8080/api/0/transportState/workspace": hold("old"),
+        "GET http://new-desk.invalid:8080/api/0/transportState/workspace": hold("new"),
+        "GET http://new-desk.invalid:8080/api/0/data/playlists": () => reply(404, {}),
+      },
+      t,
+    );
 
     svc.configure("old-desk.invalid", 8080, false, null, 20);
     await settle();
