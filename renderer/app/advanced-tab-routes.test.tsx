@@ -15,9 +15,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import type { UpdateStatus } from "@main/types/state";
 import { DEFAULT_VIDEO_PORTS, type FfmpegStatus, type VideoState } from "@main/types/video";
 import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { idleReads, settingsHookReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -32,10 +32,6 @@ const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("./destinations.js");
 
 after(teardown);
 
-const IDLE_STATUS: UpdateStatus = {
-  isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-  latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null, error: null,
-};
 const VIDEO: VideoState = { rev: 1, relay: { state: "off" }, kinds: ["embed", "external"], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
 const FFMPEG: FfmpegStatus = { ok: true, version: "6.0", source: "automatic" };
 
@@ -43,13 +39,10 @@ fakeNetwork({
   "GET /api/state": () => DEFAULT_STAGE_STATE,
   // What the settings hook reads on mount, and what the tabs read as they draw. Only
   // which tab is selected is under test, so each is an idle server's.
-  "GET /api/integrations/wireless/channels": [],
-  "GET /api/layout-templates": [],
-  "GET /api/presets": [],
-  "GET /api/update/status": IDLE_STATUS,
+  ...settingsHookReads(),
   "GET /api/backup/schedule": { enabled: false, intervalDays: 7, keep: 5, includeArchive: false, destination: "" },
   "GET /api/config/snapshots": [],
-  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+  ...idleReads("GET /api/security/host-names"),
   "GET /api/video/state": VIDEO,
   "GET /api/video/ffmpeg": { path: "", status: FFMPEG },
 });

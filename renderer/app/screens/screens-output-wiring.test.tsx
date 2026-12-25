@@ -23,6 +23,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { installRenderDom, settle } from "../../test-dom.js";
+import { settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -76,13 +77,7 @@ const net = fakeNetwork({
   // What the rest of the page reads on mount, and the scan it holds open; none of it is under test.
   "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
   "GET /api/video/state": VIDEO,
-  "GET /api/layout-templates": [],
-  "GET /api/presets": [],
-  "GET /api/integrations/wireless/channels": [],
-  "GET /api/update/status": {
-    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-  },
+  ...settingsHookReads(),
 });
 /** Every write the page made to a screen, a view or a claim, in order. */
 const writes = () =>

@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../test-dom.js";
+import { settingsHookReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -29,13 +30,7 @@ test("the page draws although the stage state failed to load, with no screen cou
     {
       "GET /api/messaging": () => CONFIG,
       // What the settings hook reads on mount; none of it is under test, so each is empty.
-      "GET /api/integrations/wireless/channels": [],
-      "GET /api/layout-templates": [],
-      "GET /api/presets": [],
-      "GET /api/update/status": {
-        isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-        latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-      },
+      ...settingsHookReads(),
       // The stage state fails: the page must not be waiting on it.
       "GET /api/state": () => {
         const refusal = reply(500, { error: "boom" });

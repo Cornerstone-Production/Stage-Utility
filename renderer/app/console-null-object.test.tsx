@@ -16,6 +16,7 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
+import { settingsHookReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -67,13 +68,7 @@ describe("a console whose stored layout holds an entry that is not a layout obje
         "GET /api/service-types": [],
         "GET /api/pco/live": null,
         // What the settings hook reads on mount; none of it is under test, so each is empty.
-        "GET /api/integrations/wireless/channels": [],
-        "GET /api/layout-templates": [],
-        "GET /api/presets": [],
-        "GET /api/update/status": {
-          isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-          latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-        },
+        ...settingsHookReads(),
       },
       t,
     );

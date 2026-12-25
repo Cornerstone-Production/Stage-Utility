@@ -13,6 +13,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -40,11 +41,7 @@ const net = fakeNetwork({
   "GET /api/state": () => ({ views: [], outputs: [], appName: APP }),
   "GET /api/devices": () => devices(),
   // What the rail reads beside these; none of it is under test, so each is idle.
-  "GET /api/update/status": {
-    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-  },
-  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+  ...idleReads("GET /api/security/host-names", "GET /api/update/status"),
 });
 
 beforeEach(() => {

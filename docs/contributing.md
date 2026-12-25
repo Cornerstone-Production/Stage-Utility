@@ -874,7 +874,8 @@ read fails that should not.
 
 A page that opens many live reads and is about none answers them with `idleReads("GET /api/…")`
 (renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
-each read it makes; `layoutEditorReads()` is the layout editor's set.
+each read it makes; `layoutEditorReads()` is the layout editor's set and
+`settingsHookReads()` the one `useStageSettings` makes.
 
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and

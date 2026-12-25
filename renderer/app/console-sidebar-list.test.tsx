@@ -23,6 +23,7 @@ import { after, afterEach, describe, test, type TestContext } from "node:test";
 import { fakeNetwork, reply, type Route } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 import type { View } from "../../main/types/views.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -120,12 +121,8 @@ describe("the real rail", () => {
       {
         "GET /api/state": () => stateOf(views),
         // What the rail reads beside the state; none of it is under test, so each is idle.
-        "GET /api/update/status": {
-          isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-          latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-        },
+        ...idleReads("GET /api/security/host-names", "GET /api/update/status"),
         "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: null, matches: {} },
-        "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
         ...(write ? { "PATCH /api/views/:id": write } : {}),
       },
       t,

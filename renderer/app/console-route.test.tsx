@@ -17,7 +17,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
-import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
+import { layoutEditorReads, settingsHookReads } from "../test-fixtures/idle-reads.js";
 import { eventually, installDom, resetClientCaches, settle } from "../test-dom.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
@@ -79,13 +79,7 @@ async function openConsole(t: TestContext, id: string, routes: Record<string, Ro
       // Planning Center is on, so the settings hook lists its service types; not under test.
       "GET /api/service-types": [],
       // What the settings hook reads on mount; none of it is under test, so each is empty.
-      "GET /api/integrations/wireless/channels": [],
-      "GET /api/layout-templates": [],
-      "GET /api/presets": [],
-      "GET /api/update/status": {
-        isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
-        latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
-      },
+      ...settingsHookReads(),
       ...routes,
     },
     t,
