@@ -129,8 +129,6 @@ const BASES: Base[] = [
     byHand: [
       "main/services/history-edit.test.ts",
       "main/services/merge-corrections-property.test.ts",
-      "main/services/reconcile-records.test.ts",
-      "main/services/reconcile-repair.test.ts",
       "main/services/recorders-early-item.test.ts",
       "main/services/routes/history-item-times-route.test.ts",
       "main/services/routes/history-rebuild-route.test.ts",
