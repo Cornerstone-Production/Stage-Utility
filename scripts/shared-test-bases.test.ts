@@ -408,7 +408,6 @@ const BASES: Base[] = [
       "renderer/main/people-graph-recorded-reads.test.tsx",
       "renderer/main/plan-attachment-retry.test.tsx",
       "renderer/main/screen-embed.test.tsx",
-      "renderer/main/servicecue-view-reads.test.tsx",
       "renderer/main/servicecue-view-text-size.test.tsx",
       "renderer/main/servicecue-zone.test.tsx",
       "renderer/main/stage-view-boundary.test.tsx",
