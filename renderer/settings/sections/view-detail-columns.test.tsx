@@ -13,21 +13,21 @@
 // useful time. Every query is coerced to a boolean or a string first.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, type FakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
+const { render, screen, act } = await appProviders();
 const React = await import("react");
 const { ViewDetail } = await import("./view-detail.js");
 const { VIEW_LAYOUT_FLASH_ID } = await import("../../app/flash.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const VIEW = {
   id: "v1",
@@ -59,142 +59,114 @@ function props(kind: ViewKind = "script"): Parameters<typeof ViewDetail>[0] {
   } as unknown as Parameters<typeof ViewDetail>[0];
 }
 
-function stubFetch(fail: boolean) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/servicecue/layouts")) {
-      if (fail) throw new TypeError("fetch failed");
-      return ok([{ id: "svl-audio", name: "Audio", order: 0 }]);
-    }
-    return ok({});
-  });
+const LAYOUTS = [{ id: "svl-audio", name: "Audio", order: 0 }];
+
+/** The ServiceCue layouts read, answered by `layouts`; the page makes no other request. */
+function stubNetwork(t: TestContext, layouts: (req: FakeRequest) => unknown = () => LAYOUTS) {
+  return fakeNetwork({ "GET /api/servicecue/layouts": layouts }, t);
 }
+
+/** A layouts read that fails. */
+const fails = () => {
+  throw new TypeError("fetch failed");
+};
 
 async function mount(): Promise<void> {
-  // The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx).
-  render(React.createElement(TooltipProvider, null, React.createElement(ViewDetail, props())));
+  render(React.createElement(ViewDetail, props()));
   await settle();
   await settle();
 }
 
-test("a failed column-set read says so in the picker's place, and reaches the log", async () => {
-  const f = stubFetch(true);
-  try {
-    await mount();
-    assert.match(alerts(), /Couldn't load the ServiceCue layouts/i);
-    assert.equal(
-      !!screen.queryByRole("combobox", { name: "Layout" }),
-      false,
-      "no picker to switch to All columns while the list is missing",
-    );
-    assert.equal(!!screen.queryByText(/not found/i), false, "the view's column set was not deleted — the read failed");
-    assert.ok(
-      f.logs.some((l) => l.tag === "servicecue" && /the ServiceCue layouts for a view/.test(l.message)),
-      `expected a [servicecue] line naming the layouts — got ${JSON.stringify(f.logs)}`,
-    );
-  } finally {
-    f.restore();
-  }
+test("a failed column-set read says so in the picker's place, and reaches the log", async (t) => {
+  const net = stubNetwork(t, fails);
+  await mount();
+  assert.match(alerts(), /Couldn't load the ServiceCue layouts/i);
+  assert.equal(
+    !!screen.queryByRole("combobox", { name: "Layout" }),
+    false,
+    "no picker to switch to All columns while the list is missing",
+  );
+  assert.equal(!!screen.queryByText(/not found/i), false, "the view's column set was not deleted — the read failed");
+  assert.ok(
+    net.logs.some((l) => l.tag === "servicecue" && /the ServiceCue layouts for a view/.test(l.message)),
+    `expected a [servicecue] line naming the layouts — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
-test("a slow failure from before a kind change does not replace the picker", async () => {
+test("a slow failure from before a kind change does not replace the picker", async (t) => {
   // Script, then Stage, then Script again: the first read is still out, and
   // fails only after the second one has filled the picker.
   let failFirst: (e: Error) => void = () => {};
-  let reads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (!url.includes("/api/servicecue/layouts")) return ok({});
-    reads += 1;
-    if (reads === 1) return new Promise((_, reject) => { failFirst = reject; });
-    return ok([{ id: "svl-audio", name: "Audio", order: 0 }]);
+  const net: FakeNetwork = stubNetwork(t, () => {
+    if (net.sent("GET /api/servicecue/layouts").length === 1) return new Promise((_, reject) => { failFirst = reject; });
+    return LAYOUTS;
   });
-  try {
-    const el = (kind: ViewKind) => React.createElement(TooltipProvider, null, React.createElement(ViewDetail, props(kind)));
-    const view = render(el("script"));
-    await settle();
-    view.rerender(el("stage"));
-    await settle();
-    view.rerender(el("script"));
-    await settle();
-    await settle();
-    assert.equal(!!screen.queryByRole("option", { name: "Audio" }), true, "the second read filled the picker");
-    await act(async () => failFirst(new TypeError("fetch failed")));
-    await settle();
-    assert.equal(alerts(), "", "the first read no longer applies; its failure must not land");
-    assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
-  } finally {
-    f.restore();
-  }
+  const el = (kind: ViewKind) => React.createElement(ViewDetail, props(kind));
+  const view = render(el("script"));
+  await settle();
+  view.rerender(el("stage"));
+  await settle();
+  view.rerender(el("script"));
+  await settle();
+  await settle();
+  assert.equal(!!screen.queryByRole("option", { name: "Audio" }), true, "the second read filled the picker");
+  assert.equal(net.sent("GET /api/servicecue/layouts").length, 2, "the first read is the one still out");
+  await act(async () => failFirst(new TypeError("fetch failed")));
+  await settle();
+  assert.equal(alerts(), "", "the first read no longer applies; its failure must not land");
+  assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
 });
 
-test("a read that works after a failed one brings the picker back", async () => {
+test("a read that works after a failed one brings the picker back", async (t) => {
   // Script fails; Stage, then Script again, reads the layouts.
-  let reads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (!url.includes("/api/servicecue/layouts")) return ok({});
-    reads += 1;
-    if (reads === 1) throw new TypeError("fetch failed");
-    return ok([{ id: "svl-audio", name: "Audio", order: 0 }]);
+  const net: FakeNetwork = stubNetwork(t, () => {
+    if (net.sent("GET /api/servicecue/layouts").length === 1) throw new TypeError("fetch failed");
+    return LAYOUTS;
   });
-  try {
-    const el = (kind: ViewKind) => React.createElement(TooltipProvider, null, React.createElement(ViewDetail, props(kind)));
-    const view = render(el("script"));
-    await settle();
-    await settle();
-    assert.match(alerts(), /Couldn't load the ServiceCue layouts/i);
-    view.rerender(el("stage"));
-    await settle();
-    view.rerender(el("script"));
-    await settle();
-    await settle();
-    assert.equal(alerts(), "", "the layouts loaded; the note must go with the failure");
-    assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
-  } finally {
-    f.restore();
-  }
+  const el = (kind: ViewKind) => React.createElement(ViewDetail, props(kind));
+  const view = render(el("script"));
+  await settle();
+  await settle();
+  assert.match(alerts(), /Couldn't load the ServiceCue layouts/i);
+  view.rerender(el("stage"));
+  await settle();
+  view.rerender(el("script"));
+  await settle();
+  await settle();
+  assert.equal(alerts(), "", "the layouts loaded; the note must go with the failure");
+  assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
 });
 
-test("control: the layouts load, the picker offers them, nothing alerts", async () => {
-  const f = stubFetch(false);
-  try {
-    await mount();
-    assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
-    assert.equal(!!screen.queryByRole("option", { name: "Audio" }), true);
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+test("control: the layouts load, the picker offers them, nothing alerts", async (t) => {
+  const net = stubNetwork(t);
+  await mount();
+  assert.equal(!!screen.queryByRole("combobox", { name: "Layout" }), true);
+  assert.equal(!!screen.queryByRole("option", { name: "Audio" }), true);
+  assert.equal(alerts(), "");
+  assert.deepEqual(net.logs, []);
 });
 
 // ── Finding 1: one name, Layout, above the preview ──────────────────────────
 
-test("the view's layout is called Layout, and its picker sits above the preview", async () => {
+test("the view's layout is called Layout, and its picker sits above the preview", async (t) => {
   // The picker was below a ~675px preview, off the screen at 900px, and called Columns.
-  const f = stubFetch(false);
-  try {
-    await mount();
-    const picker = screen.getByRole("combobox", { name: "Layout" });
-    const shape = screen.getByText("Preview shape");
-    // Document order, read as a boolean: DOCUMENT_POSITION_FOLLOWING is set when the
-    // shape control comes after the picker.
-    assert.equal((picker.compareDocumentPosition(shape) & 4) !== 0, true, "the Layout picker is below the preview");
-    assert.equal(!!screen.queryByRole("combobox", { name: "Columns" }), false, "still called Columns");
-    assert.equal(!!screen.queryByText("Columns"), false);
-    assert.equal(!!screen.queryByText("Layout", { selector: "span" }), true);
-    // The Embedded view inspector's Change link flashes this select (see embedded-view-rows).
-    assert.equal(picker.getAttribute("data-flash-id"), VIEW_LAYOUT_FLASH_ID);
-  } finally {
-    f.restore();
-  }
+  stubNetwork(t);
+  await mount();
+  const picker = screen.getByRole("combobox", { name: "Layout" });
+  const shape = screen.getByText("Preview shape");
+  // Document order, read as a boolean: DOCUMENT_POSITION_FOLLOWING is set when the
+  // shape control comes after the picker.
+  assert.equal((picker.compareDocumentPosition(shape) & 4) !== 0, true, "the Layout picker is below the preview");
+  assert.equal(!!screen.queryByRole("combobox", { name: "Columns" }), false, "still called Columns");
+  assert.equal(!!screen.queryByText("Columns"), false);
+  assert.equal(!!screen.queryByText("Layout", { selector: "span" }), true);
+  // The Embedded view inspector's Change link flashes this select (see embedded-view-rows).
+  assert.equal(picker.getAttribute("data-flash-id"), VIEW_LAYOUT_FLASH_ID);
 });
 
-test("the load-failure note says layout, not columns", async () => {
-  const f = stubFetch(true);
-  try {
-    await mount();
-    assert.match(alerts(), /so this view's layout can't be changed right now/);
-    assert.doesNotMatch(alerts(), /view's columns/);
-  } finally {
-    f.restore();
-  }
+test("the load-failure note says layout, not columns", async (t) => {
+  stubNetwork(t, fails);
+  await mount();
+  assert.match(alerts(), /so this view's layout can't be changed right now/);
+  assert.doesNotMatch(alerts(), /view's columns/);
 });

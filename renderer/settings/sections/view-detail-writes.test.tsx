@@ -12,20 +12,19 @@
 // useful time. Every query is coerced to a boolean or a string first.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent } = await appProviders();
 const React = await import("react");
 const { ViewDetail } = await import("./view-detail.js");
-const { TooltipProvider, Toaster, ConfirmHost } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** The newest toast only. Toasts linger across tests in one jsdom document, so
  *  reading document.body lets a PREVIOUS test's message satisfy an assertion
@@ -80,128 +79,94 @@ function props(view: View): Parameters<typeof ViewDetail>[0] {
 
 function mount(view: View, outputs: Partial<Output>[] = []) {
   const p = props(view);
-  return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(ViewDetail, { ...p, stageState: { ...p.stageState, outputs } } as unknown as Parameters<typeof ViewDetail>[0]),
-      React.createElement(Toaster),
-      React.createElement(ConfirmHost),
-    ),
-  );
+  return render(React.createElement(ViewDetail, { ...p, stageState: { ...p.stageState, outputs } } as unknown as Parameters<typeof ViewDetail>[0]));
 }
 
-test("a failed console-chrome toggle toasts, rather than doing nothing silently", async () => {
-  const f = stubFetchWithLog((url, init) => {
-    if (init?.method === "PATCH" && url.includes(`/api/views/${CONSOLE_VIEW.id}`)) return reply(500, { error: "boom" });
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    return ok({});
-  });
-  try {
-    mount(CONSOLE_VIEW);
-    await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Hide the app's bars on this console/i })));
-    await settle();
-    await eventually(() => assert.match(lastToast(), /Could not change this console's chrome/i));
-  } finally {
-    f.restore();
-  }
+test("a failed console-chrome toggle toasts, rather than doing nothing silently", async (t) => {
+  fakeNetwork({ "PATCH /api/views/v1": () => reply(500, { error: "boom" }) }, t);
+  mount(CONSOLE_VIEW);
+  await settle();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Hide the app's bars on this console/i })));
+  await settle();
+  await eventually(() => assert.match(lastToast(), /Could not change this console's chrome/i));
 });
 
-test("a failed Layout save toasts, rather than doing nothing silently", async () => {
-  const f = stubFetchWithLog((url, init) => {
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl-audio", name: "Audio", order: 0 }]);
-    if (init?.method === "PATCH" && url.includes(`/api/views/${SERVICE_CUE_VIEW.id}`)) return reply(500, { error: "boom" });
-    return ok({});
+test("a failed Layout save toasts, rather than doing nothing silently", async (t) => {
+  fakeNetwork(
+    {
+      "GET /api/servicecue/layouts": [{ id: "svl-audio", name: "Audio", order: 0 }],
+      "PATCH /api/views/v2": () => reply(500, { error: "boom" }),
+    },
+    t,
+  );
+  mount(SERVICE_CUE_VIEW);
+  await settle();
+  // The layouts are a read behind the first paint; the option the test picks
+  // is one of them.
+  const columns = await eventually(() => {
+    const box = screen.getByRole("combobox", { name: "Layout" });
+    assert.ok([...(box as HTMLSelectElement).options].some((o) => o.value === "svl-audio"), "the layouts never loaded");
+    return box;
   });
-  try {
-    mount(SERVICE_CUE_VIEW);
-    await settle();
-    // The layouts are a read behind the first paint; the option the test picks
-    // is one of them.
-    const columns = await eventually(() => {
-      const box = screen.getByRole("combobox", { name: "Layout" });
-      assert.ok([...(box as HTMLSelectElement).options].some((o) => o.value === "svl-audio"), "the layouts never loaded");
-      return box;
-    });
-    fireEvent.change(columns, { target: { value: "svl-audio" } });
-    await settle();
-    await eventually(() => assert.match(lastToast(), /Could not change this view's layout/i));
-  } finally {
-    f.restore();
-  }
+  fireEvent.change(columns, { target: { value: "svl-audio" } });
+  await settle();
+  await eventually(() => assert.match(lastToast(), /Could not change this view's layout/i));
 });
 
-test("deleting a view names a screen that has no name by its id, not as an empty pair of quotes", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    mount(CONSOLE_VIEW, [{ id: "display-7", name: "", viewId: "v1" }, { id: "o2", name: "Stage panel", viewId: "v1" }]);
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
-    await settle();
-    const dialog = text(document.querySelector('[role="alertdialog"]')!);
-    assert.match(dialog, /"display-7" and "Stage panel" show it/);
-    assert.equal(/""/.test(dialog), false, "an unnamed screen was named with empty quotes");
-  } finally {
-    f.restore();
-  }
+test("deleting a view names a screen that has no name by its id, not as an empty pair of quotes", async (t) => {
+  fakeNetwork({}, t);
+  mount(CONSOLE_VIEW, [{ id: "display-7", name: "", viewId: "v1" }, { id: "o2", name: "Stage panel", viewId: "v1" }]);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
+  await settle();
+  const dialog = text(document.querySelector('[role="alertdialog"]')!);
+  assert.match(dialog, /"display-7" and "Stage panel" show it/);
+  assert.equal(/""/.test(dialog), false, "an unnamed screen was named with empty quotes");
 });
 
 // Deleting a view un-routes every screen showing it. A control surface's screens
 // were live, so the operator is told its buttons stop working, not only that the
 // screens lose their view.
-test("deleting a console's view says its screens' buttons will stop working; a wall view's does not", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    const screens = [{ id: "o1", name: "Booth panel", viewId: "v1" }, { id: "o2", name: "Stage panel", viewId: "v1" }, { id: "o3", name: "Elsewhere", viewId: "other" }];
-    mount(CONSOLE_VIEW, screens);
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
-    await settle();
-    const dialog = text(document.querySelector('[role="alertdialog"]')!);
-    assert.match(dialog, /"Booth panel" and "Stage panel" show it, and will show nothing until you pick another view\. Their buttons stop working\./);
-    assert.equal(/Elsewhere/.test(dialog), false, "a screen showing another view was named");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await settle();
-    cleanup();
+test("deleting a console's view says its screens' buttons will stop working; a wall view's does not", async (t) => {
+  fakeNetwork({}, t);
+  const screens = [{ id: "o1", name: "Booth panel", viewId: "v1" }, { id: "o2", name: "Stage panel", viewId: "v1" }, { id: "o3", name: "Elsewhere", viewId: "other" }];
+  mount(CONSOLE_VIEW, screens);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
+  await settle();
+  const dialog = text(document.querySelector('[role="alertdialog"]')!);
+  assert.match(dialog, /"Booth panel" and "Stage panel" show it, and will show nothing until you pick another view\. Their buttons stop working\./);
+  assert.equal(/Elsewhere/.test(dialog), false, "a screen showing another view was named");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await settle();
+  cleanup();
 
-    mount({ ...CONSOLE_VIEW, surface: "display" } as View, screens);
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
-    await settle();
-    const wall = text(document.querySelector('[role="alertdialog"]')!);
-    assert.match(wall, /will show nothing until you pick another view\./);
-    assert.equal(/buttons will stop working/.test(wall), false);
-  } finally {
-    f.restore();
-  }
+  mount({ ...CONSOLE_VIEW, surface: "display" } as View, screens);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Delete view" }));
+  await settle();
+  const wall = text(document.querySelector('[role="alertdialog"]')!);
+  assert.match(wall, /will show nothing until you pick another view\./);
+  assert.equal(/buttons will stop working/.test(wall), false);
 });
 
 // handleRenameView answers false once it has toasted the failure. The view's name did
 // not change, so nothing else would put the field back.
-test("a refused view rename puts the saved name back in the field", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    const renames: string[] = [];
-    const p = props(CONSOLE_VIEW);
-    render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ViewDetail, {
-          ...p,
-          handlers: { handleRenameView: async (_id: string, name: string) => { renames.push(name); return false; } },
-        } as unknown as Parameters<typeof ViewDetail>[0]),
-      ),
-    );
-    await settle();
-    const input = screen.getByRole("textbox", { name: "View name" }) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "Renamed" } });
-    fireEvent.blur(input);
-    await settle();
-    assert.deepEqual(renames, ["Renamed"]);
-    assert.equal(input.value, CONSOLE_VIEW.name, "a refused name was left in the field");
-  } finally {
-    f.restore();
-  }
+test("a refused view rename puts the saved name back in the field", async (t) => {
+  fakeNetwork({}, t);
+  const renames: string[] = [];
+  const p = props(CONSOLE_VIEW);
+  render(
+    React.createElement(ViewDetail, {
+      ...p,
+      handlers: { handleRenameView: async (_id: string, name: string) => { renames.push(name); return false; } },
+    } as unknown as Parameters<typeof ViewDetail>[0]),
+  );
+  await settle();
+  const input = screen.getByRole("textbox", { name: "View name" }) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Renamed" } });
+  fireEvent.blur(input);
+  await settle();
+  assert.deepEqual(renames, ["Renamed"]);
+  assert.equal(input.value, CONSOLE_VIEW.name, "a refused name was left in the field");
 });
