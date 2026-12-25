@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -71,11 +71,10 @@ describe("a refusal the server declares", () => {
 
 describe("the log for a refusal", () => {
   it("is one info line naming the route and the reason, and never a handler error", async (t) => {
-    const errors = captureConsole(t, "error");
-    const infos = captureConsole(t, "info");
+    const said = recordConsole(t);
     await ask("POST", "/api/home/snoozes", { key: "no subject", severity: "warn" });
-    assert.deepEqual(errors, []);
-    assert.deepEqual(infos, ["[remote-server] refused /api/home/snoozes: key must look like source:subject"]);
+    assert.deepEqual(said.text("error"), []);
+    assert.deepEqual(said.text("info"), ["[remote-server] refused /api/home/snoozes: key must look like source:subject"]);
   });
 });
 

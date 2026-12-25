@@ -84,9 +84,9 @@ function fakeServer(t: TestContext, initial: string[], opts: { refuse?: boolean 
       "GET /api/servicecue/layouts": [],
       "GET /api/servicecue/publish": PUBLISH,
       "GET /api/servicecue/roles": [],
-      "GET /api/servicecue/note-categories": [],
+      "GET /api/servicecue/note-categories?serviceTypeId": [],
       // A type with no upcoming plan.
-      "GET /api/servicecue/rundown": (req) => ({ ...NO_PLAN, serviceTypeId: req.query.get("serviceTypeId") ?? "" }),
+      "GET /api/servicecue/rundown?serviceTypeId": (req) => ({ ...NO_PLAN, serviceTypeId: req.query.get("serviceTypeId") ?? "" }),
     },
     t,
   );

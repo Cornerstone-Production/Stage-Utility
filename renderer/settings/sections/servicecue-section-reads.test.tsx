@@ -108,8 +108,8 @@ function stubFetch(t: TestContext, { failing, pcoConfigured = true, noteCats, ru
       "GET /api/servicecue/config": () => (config ? config() : { serviceTypeIds: ["st1"] }),
       "GET /api/servicecue/publish": PUBLISH,
       "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: [] }],
-      "GET /api/servicecue/note-categories": (req) => (noteCats ? noteCats(typeOf(req.url)) : read("noteCats", ["Audio", "Lighting"])),
-      "GET /api/servicecue/rundown": (req) => (rundown ? rundown(typeOf(req.url)) : read("rundown", RUNDOWN)),
+      "GET /api/servicecue/note-categories?serviceTypeId": (req) => (noteCats ? noteCats(typeOf(req.url)) : read("noteCats", ["Audio", "Lighting"])),
+      "GET /api/servicecue/rundown?serviceTypeId": (req) => (rundown ? rundown(typeOf(req.url)) : read("rundown", RUNDOWN)),
     },
     t,
   );

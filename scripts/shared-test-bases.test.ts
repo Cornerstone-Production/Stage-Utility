@@ -3,9 +3,12 @@
 //
 // More than three hundred test files stood in for the network themselves, nearly
 // all differently, and most answered a URL they never thought of with a quiet 200, so a
-// wrong or missing route could not turn them red. BASES below is one entry per base:
-// what doing its job by hand looks like, the module to use instead, and the files that
-// still do. A file not on the list fails, and so does a line no longer needed.
+// wrong or missing route could not turn them red. Eighty-two wrote out a History record's
+// identity, many of them cast past the type that would have named a missing field. About
+// four hundred took the console over at the levels each had thought of, and a line at any
+// other was seen by nobody. BASES below is one entry per base: what doing its job by hand
+// looks like, the module to use instead, and the files that still do. A file not on the
+// list fails, and so does a line no longer needed.
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
@@ -45,29 +48,67 @@ function bare(e: ts.Expression): ts.Expression {
 const GLOBALS = ["global", "globalThis", "self", "window"];
 
 /** Does the file replace the global `name`: an assignment to it, `mock.method` or `property`,
- *  `Object.defineProperty` or `Object.assign`, on the global or a name declared as it? */
-function replacesGlobal(name: string, file: string, text: string): boolean {
-  const globals = new Set(GLOBALS);
-  const isGlobal = (e: ts.Expression | undefined): boolean => {
+ *  `Object.defineProperty` or `Object.assign`, on the global or a name declared as it?
+ *  With `anyMember`, does it replace a member of the global, whichever, instead? */
+function replacesGlobal(name: string, file: string, text: string, anyMember = false): boolean {
+  const owners = new Set(anyMember ? [name] : GLOBALS);
+  const nameOf = (e: ts.Expression): string | undefined => (ts.isPropertyAccessExpression(e) ? e.name.text : ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined);
+  const isOwner = (e: ts.Expression | undefined): boolean => {
     const b = e && bare(e);
-    return b !== undefined && ts.isIdentifier(b) && globals.has(b.text);
+    if (b === undefined) return false;
+    if (ts.isIdentifier(b)) return owners.has(b.text);
+    // `globalThis.console` is console.
+    if (!anyMember || nameOf(b) !== name) return false;
+    const holder = bare((b as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression);
+    return ts.isIdentifier(holder) && GLOBALS.includes(holder.text);
   };
-  const isName = (e: ts.Node | undefined): boolean => e !== undefined && ts.isStringLiteralLike(e) && e.text === name;
+  const isName = (e: ts.Node | undefined): boolean => anyMember || (e !== undefined && ts.isStringLiteralLike(e) && e.text === name);
   const isTarget = (e: ts.Expression): boolean => {
     const b = bare(e);
-    if (ts.isPropertyAccessExpression(b)) return b.name.text === name && isGlobal(b.expression);
-    return ts.isElementAccessExpression(b) && isName(b.argumentExpression) && isGlobal(b.expression);
+    return (ts.isPropertyAccessExpression(b) || ts.isElementAccessExpression(b)) && isOwner(b.expression) && (anyMember || nameOf(b) === name);
   };
   return (
     scanSource(
       file,
       (node) => {
-        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isGlobal(node.initializer)) globals.add(node.name.text);
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isOwner(node.initializer)) owners.add(node.name.text);
         if (ts.isBinaryExpression(node)) return node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isTarget(node.left);
-        if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !isGlobal(node.arguments[0])) return false;
+        if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || !isOwner(node.arguments[0])) return false;
         const given = node.arguments[1];
         if (["defineProperty", "method", "property"].includes(node.expression.name.text)) return isName(given);
-        return node.expression.name.text === "assign" && given !== undefined && ts.isObjectLiteralExpression(given) && given.properties.some((p) => p.name !== undefined && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text === name);
+        if (node.expression.name.text !== "assign" || given === undefined) return false;
+        return anyMember || (ts.isObjectLiteralExpression(given) && given.properties.some((p) => p.name !== undefined && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text === name));
+      },
+      text,
+    ).length > 0
+  );
+}
+
+/** The capture helpers older than recordConsole, each of which sees only the levels it is given. */
+const CAPTURES = ["captureConsole", "captureConsoleDuring", "captureConsoleDuringAsync", "captureLeveledConsole"];
+
+/** Does the file replace the console, or a method of it, or call an older capture of it? */
+function recordsConsole(file: string, text: string): boolean {
+  return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text) || CAPTURES.some((name) => callsHelper(name, file, text));
+}
+
+const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "serviceDate"];
+const RECORD_BUILDERS = ["attendanceRecord", "splRecord", "timelineRecord"];
+
+/** Does the file write out a history record: an object literal naming every field that
+ *  says which service it is? One handed to a builder as its overrides is not one. It does
+ *  not see one put together from two literals, one with a field left out, or a baptism
+ *  session, which has no such set of fields to know it by. */
+function writesRecord(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (!ts.isObjectLiteralExpression(node)) return false;
+        const call = node.parent;
+        if (ts.isCallExpression(call) && ts.isIdentifier(call.expression) && RECORD_BUILDERS.includes(call.expression.text)) return false;
+        const names = node.properties.map((p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : ""));
+        return IDENTITY.every((field) => names.includes(field));
       },
       text,
     ).length > 0
@@ -80,6 +121,73 @@ function callsHelper(name: string, file: string, text: string): boolean {
 }
 
 const BASES: Base[] = [
+  {
+    name: "a history record",
+    use: "the builders in main/services/fixtures/history-records.ts",
+    word: "planTitle",
+    byHandIn: writesRecord,
+    byHand: [
+      "main/services/archive/archive-hold-deadline.test.ts",
+      "main/services/archive/archive-import-corrections.test.ts",
+      "main/services/archive/archive-import-open.test.ts",
+      "main/services/archive/archive-item-time-dropped.test.ts",
+      "main/services/archive/archive-refusals.test.ts",
+      "main/services/archive/rebuild-timeline.test.ts",
+      "main/services/archive/rebuild.test.ts",
+      "main/services/history-edit-failed-save.test.ts",
+      "main/services/history-edit.test.ts",
+      "main/services/history-export.test.ts",
+      "main/services/history-item-times.test.ts",
+      "main/services/history-rebuild-corrections.test.ts",
+      "main/services/history-unreadable.test.ts",
+      "main/services/merge-corrections-property.test.ts",
+      "main/services/reconcile-records.test.ts",
+      "main/services/reconcile-repair.test.ts",
+      "main/services/recorders-early-item.test.ts",
+      "main/services/routes/archive-import-refuses-edits.test.ts",
+      "main/services/routes/baptism-lane-route.test.ts",
+      "main/services/routes/history-item-times-route.test.ts",
+      "main/services/routes/history-rebuild-route.test.ts",
+      "renderer/app/shared-history-readonly.test.ts",
+      "renderer/main/card-toggle-parity.test.tsx",
+      "renderer/main/projected-end-widget.test.tsx",
+      "renderer/main/service-pacing.test.ts",
+      "renderer/main/use-service-timeline.test.ts",
+      "renderer/settings/sections/attendance-large-record.test.tsx",
+      "renderer/settings/sections/baptisms/session-chart.test.tsx",
+      "renderer/settings/sections/history-arriving.test.tsx",
+      "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
+      "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
+      "renderer/settings/sections/history-delete-navigation.test.tsx",
+      "renderer/settings/sections/history-detail-reads.test.tsx",
+      "renderer/settings/sections/history-edit-guards.test.tsx",
+      "renderer/settings/sections/history-edit-times-zone.test.tsx",
+      "renderer/settings/sections/history-item-time-edits.test.tsx",
+      "renderer/settings/sections/history-list-live-pushes.test.tsx",
+      "renderer/settings/sections/history-list-push-races.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-merge-not-applied.test.tsx",
+      "renderer/settings/sections/history-merge-stopped-notice.test.tsx",
+      "renderer/settings/sections/history-rebuild-cap-e2e.test.tsx",
+      "renderer/settings/sections/history-rebuild-from-raw.test.tsx",
+      "renderer/settings/sections/history-refusal-reasons.test.tsx",
+      "renderer/settings/sections/history-refusals-shown.test.tsx",
+      "renderer/settings/sections/history-row-spl-reads.test.tsx",
+      "renderer/settings/sections/history-sections-chart.test.tsx",
+      "renderer/settings/sections/history-service-header.test.tsx",
+      "renderer/settings/sections/history-service-page.test.tsx",
+      "renderer/settings/sections/history-service-url.test.tsx",
+      "renderer/settings/sections/history-shown.test.tsx",
+      "renderer/settings/sections/history-sound-plot-page.test.tsx",
+      "renderer/settings/sections/history-trends-metric.test.tsx",
+      "renderer/settings/sections/sound-plot-card.test.tsx",
+      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
+      "renderer/settings/sections/spl-lane-planned.test.tsx",
+      "renderer/settings/sections/spl-metric-toggle.test.tsx",
+      "renderer/settings/sections/spl-series-live.test.tsx",
+    ],
+    exceptions: {},
+  },
   {
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
@@ -369,6 +477,403 @@ const BASES: Base[] = [
     ],
     exceptions: {},
   },
+  {
+    name: "the console record",
+    use: "recordConsole in main/services/fixtures/console-record.ts",
+    word: "console",
+    byHandIn: recordsConsole,
+    byHand: [
+      "main/providers/wireless/meter-rate.test.ts",
+      "main/providers/wireless/sennheiser-renew-and-wake.test.ts",
+      "main/providers/wireless/shure-charger-quiet.test.ts",
+      "main/providers/wireless/shure-close-keeps-error.test.ts",
+      "main/providers/wireless/shure-heartbeat.test.ts",
+      "main/providers/wireless/shure-receive-buffer.test.ts",
+      "main/providers/wireless/spectera-stream-liveness.test.ts",
+      "main/providers/wireless/wireless-failure-log.test.ts",
+      "main/providers/wireless/wireless-reconnect-sequence.test.ts",
+      "main/services/action-button-migration-unreadable.test.ts",
+      "main/services/action-button-migration.test.ts",
+      "main/services/action-invoke.test.ts",
+      "main/services/app-paths-legacy.test.ts",
+      "main/services/archive/archive-baptism-unreadable.test.ts",
+      "main/services/archive/archive-bundle.test.ts",
+      "main/services/archive/archive-hold-deadline.test.ts",
+      "main/services/archive/archive-hold-import.test.ts",
+      "main/services/archive/archive-hold-merge.test.ts",
+      "main/services/archive/archive-import-corrections.test.ts",
+      "main/services/archive/archive-import-open.test.ts",
+      "main/services/archive/archive-item-time-dropped.test.ts",
+      "main/services/archive/archive-merge-retry.test.ts",
+      "main/services/archive/archive-open-records.test.ts",
+      "main/services/archive/archive-refusals.test.ts",
+      "main/services/archive/archive-scratch.test.ts",
+      "main/services/archive/archive-spl-only.test.ts",
+      "main/services/archive/archive-write-temp.test.ts",
+      "main/services/archive/csv-appender.test.ts",
+      "main/services/archive/rebuild-baptism-merge.test.ts",
+      "main/services/archive/rebuild-timeline.test.ts",
+      "main/services/archive/rebuild.test.ts",
+      "main/services/archive/sample-archive-hold.test.ts",
+      "main/services/attendance-mode-drop-into-ramp.test.ts",
+      "main/services/attendance-recorder-ramp.test.ts",
+      "main/services/attendance-resume-raw.test.ts",
+      "main/services/attendance-taper-parked.test.ts",
+      "main/services/automation-engine.test.ts",
+      "main/services/automation-init-validates-cues.test.ts",
+      "main/services/automation-rules-from-disk.test.ts",
+      "main/services/background-timers-unref.test.ts",
+      "main/services/backup-scheduler.test.ts",
+      "main/services/baptism-autostart-silent.test.ts",
+      "main/services/baptism-flush.test.ts",
+      "main/services/baptism-save-error.test.ts",
+      "main/services/baptism-store.test.ts",
+      "main/services/baptism-timer-autostart-log.test.ts",
+      "main/services/baptism-timer-raw.test.ts",
+      "main/services/boards-boot.test.ts",
+      "main/services/builtin-cues-manifest.test.ts",
+      "main/services/builtin-cues.test.ts",
+      "main/services/cache-maintenance-helper.test.ts",
+      "main/services/cache-maintenance.test.ts",
+      "main/services/cache-prune.test.ts",
+      "main/services/calendar-broadcaster.test.ts",
+      "main/services/channel-reports.test.ts",
+      "main/services/checklist-ticks-cold.test.ts",
+      "main/services/companion-api.test.ts",
+      "main/services/companion-page-text.test.ts",
+      "main/services/companion-reconcile-health.test.ts",
+      "main/services/companion-state-probe.test.ts",
+      "main/services/config-backup-bad-view.test.ts",
+      "main/services/config-import-body.test.ts",
+      "main/services/config-restore-bindings-race.test.ts",
+      "main/services/config-restore-bounds.test.ts",
+      "main/services/config-restore-checks.test.ts",
+      "main/services/config-restore-clean.test.ts",
+      "main/services/config-restore-server-id-route.test.ts",
+      "main/services/config-snapshot-ceiling.test.ts",
+      "main/services/config-snapshot-integrity.test.ts",
+      "main/services/config-snapshot-routes-failure.test.ts",
+      "main/services/config-snapshot-server-id.test.ts",
+      "main/services/cue-hidden-from-home.test.ts",
+      "main/services/cue-live.test.ts",
+      "main/services/cue-states.test.ts",
+      "main/services/data-store.test.ts",
+      "main/services/device-credential-moves.test.ts",
+      "main/services/device-manager-lifecycle.test.ts",
+      "main/services/discovery-wiring.test.ts",
+      "main/services/encryption.test.ts",
+      "main/services/event-poll.test.ts",
+      "main/services/event-stream-bounds.test.ts",
+      "main/services/failed-collection-save.test.ts",
+      "main/services/failed-setter-save.test.ts",
+      "main/services/history-edit-failed-save.test.ts",
+      "main/services/history-edit-open-record.test.ts",
+      "main/services/history-edit.test.ts",
+      "main/services/history-export-baptism-unreadable.test.ts",
+      "main/services/history-export-undated-baptism.test.ts",
+      "main/services/history-item-times.test.ts",
+      "main/services/history-merge-baptism-session.test.ts",
+      "main/services/history-merge-corrections.test.ts",
+      "main/services/history-merge-outcome.test.ts",
+      "main/services/history-milestone-label-rules.test.ts",
+      "main/services/history-milestones-store.test.ts",
+      "main/services/history-rebuild-corrections.test.ts",
+      "main/services/history-unreadable.test.ts",
+      "main/services/history-window-mode-drop.test.ts",
+      "main/services/home-assistant-yaml.test.ts",
+      "main/services/home-snoozes-load-not-a-list.test.ts",
+      "main/services/home-snoozes-load.test.ts",
+      "main/services/home-snoozes.test.ts",
+      "main/services/host-names.test.ts",
+      "main/services/integration-base.test.ts",
+      "main/services/integration-credential-moves.test.ts",
+      "main/services/integration-reconnect-sequence.test.ts",
+      "main/services/integration-secret-fold.test.ts",
+      "main/services/integration-settle.test.ts",
+      "main/services/integration-test-switched-off.test.ts",
+      "main/services/kept-entry-leak.test.ts",
+      "main/services/keyed-record-store.test.ts",
+      "main/services/kiosk-duplicate-check.test.ts",
+      "main/services/kiosk-presence.test.ts",
+      "main/services/kiosk-responder-duplicate.test.ts",
+      "main/services/kiosk-responder-socket.test.ts",
+      "main/services/kiosk-responder.test.ts",
+      "main/services/layout-image-read-and-touch.test.ts",
+      "main/services/layout-library-log.test.ts",
+      "main/services/list-enabled-rows.test.ts",
+      "main/services/live-poller-one-chain.test.ts",
+      "main/services/log-injection.test.ts",
+      "main/services/log-persist.test.ts",
+      "main/services/machine-updates.test.ts",
+      "main/services/mask-with-text-refused.test.ts",
+      "main/services/merge-corrections-property.test.ts",
+      "main/services/message-text-rules.test.ts",
+      "main/services/messages-actions.test.ts",
+      "main/services/messages-boot-heal.test.ts",
+      "main/services/messages-service.test.ts",
+      "main/services/messages-store.test.ts",
+      "main/services/messaging-store-cap-file.test.ts",
+      "main/services/messaging-store-file.test.ts",
+      "main/services/messaging-store-keep-file.test.ts",
+      "main/services/messaging-store-shape-file.test.ts",
+      "main/services/new-server-id-route.test.ts",
+      "main/services/obs-anchor-outage.test.ts",
+      "main/services/obs-lifecycle.test.ts",
+      "main/services/obs-service.test.ts",
+      "main/services/one-button-server.test.ts",
+      "main/services/osc-manager.test.ts",
+      "main/services/outage-once.test.ts",
+      "main/services/output-helper-download.test.ts",
+      "main/services/output-patch-removed.test.ts",
+      "main/services/output-reconnect.test.ts",
+      "main/services/output-text-size.test.ts",
+      "main/services/parse-errors-quote-nothing.test.ts",
+      "main/services/patch-shape.test.ts",
+      "main/services/patch-store-overlap.test.ts",
+      "main/services/patch-store-unfollowed-bounded.test.ts",
+      "main/services/pco-account.test.ts",
+      "main/services/pco-api-error.test.ts",
+      "main/services/pco-attachment-cache.test.ts",
+      "main/services/pco-boot-order.test.ts",
+      "main/services/pco-calendar-service.test.ts",
+      "main/services/pco-client-seams.test.ts",
+      "main/services/pco-failed-reads.test.ts",
+      "main/services/pco-fetch-timeout.test.ts",
+      "main/services/pco-live-length.test.ts",
+      "main/services/pco-rate-headroom.test.ts",
+      "main/services/pco-read-cache-behaviour.test.ts",
+      "main/services/pco-retry-after.test.ts",
+      "main/services/pco-rundown-recovery.test.ts",
+      "main/services/pco-verify-queue-failure.test.ts",
+      "main/services/person-directory.test.ts",
+      "main/services/photo-cache-cap.test.ts",
+      "main/services/photo-cache.test.ts",
+      "main/services/pinned-fetch.test.ts",
+      "main/services/preset-bad-entry.test.ts",
+      "main/services/prodcom-backfill.test.ts",
+      "main/services/prodcom-backoff.test.ts",
+      "main/services/prodcom-boot.test.ts",
+      "main/services/prodcom-connection-race.test.ts",
+      "main/services/prodcom-line-age.test.ts",
+      "main/services/prodcom-request-limits.test.ts",
+      "main/services/prodcom-silent-websocket.test.ts",
+      "main/services/prodcom-stale-partial.test.ts",
+      "main/services/prodcom-test-key.test.ts",
+      "main/services/prodcom-transport-invariants.test.ts",
+      "main/services/prodcom-websocket.test.ts",
+      "main/services/prodcom-ws-retry.test.ts",
+      "main/services/propresenter-row.test.ts",
+      "main/services/propresenter-stream.test.ts",
+      "main/services/pvp-duplicate-layer-name.test.ts",
+      "main/services/pvp-service.test.ts",
+      "main/services/reconcile-records.test.ts",
+      "main/services/reconcile-repair.test.ts",
+      "main/services/recorder-merge-resume.test.ts",
+      "main/services/recorders-early-item.test.ts",
+      "main/services/recorders-parked-split.test.ts",
+      "main/services/recorders-read-for.test.ts",
+      "main/services/remote-server-failed-save-reply.test.ts",
+      "main/services/remote-server-host-names.test.ts",
+      "main/services/reply-error.test.ts",
+      "main/services/resi-encoder-names.test.ts",
+      "main/services/resi-poll.test.ts",
+      "main/services/restore-credentials.test.ts",
+      "main/services/roster-window-refresh.test.ts",
+      "main/services/routes/archive-import-refuses-edits.test.ts",
+      "main/services/routes/automation-propresenter-options.test.ts",
+      "main/services/routes/automation-rule-name-route.test.ts",
+      "main/services/routes/automation-rules-validation.test.ts",
+      "main/services/routes/baptism-autostart-stored.test.ts",
+      "main/services/routes/baptism-lane-hold.test.ts",
+      "main/services/routes/baptism-rebuild-route.test.ts",
+      "main/services/routes/board-integrity.test.ts",
+      "main/services/routes/board-routes.test.ts",
+      "main/services/routes/caption-channel-route.test.ts",
+      "main/services/routes/cue-import-names.test.ts",
+      "main/services/routes/cue-routes.test.ts",
+      "main/services/routes/history-item-times-route.test.ts",
+      "main/services/routes/history-rebuild-route.test.ts",
+      "main/services/routes/home-routes.test.ts",
+      "main/services/routes/kiosk-device-routes-unreadable.test.ts",
+      "main/services/routes/kiosk-helper-download-route.test.ts",
+      "main/services/routes/log-routes.test.ts",
+      "main/services/routes/messages-replies-route.test.ts",
+      "main/services/routes/messages-routes.test.ts",
+      "main/services/routes/output-claim-route.test.ts",
+      "main/services/routes/output-health-route.test.ts",
+      "main/services/routes/output-token-rotation-route.test.ts",
+      "main/services/routes/patch-save-follower-failure.test.ts",
+      "main/services/routes/patch-save-stale.test.ts",
+      "main/services/routes/patch-xlsx-parse-failure.test.ts",
+      "main/services/routes/pco-id-routes.test.ts",
+      "main/services/routes/pco-outage-status.test.ts",
+      "main/services/routes/photo-proxy-route.test.ts",
+      "main/services/routes/plan-routes.test.ts",
+      "main/services/routes/preset-routes.test.ts",
+      "main/services/routes/proxy-failure-log.test.ts",
+      "main/services/routes/servicecue-config-shape.test.ts",
+      "main/services/routes/servicecue-deploy-routes.test.ts",
+      "main/services/routes/servicecue-layouts-shape.test.ts",
+      "main/services/routes/servicecue-note-categories-failure.test.ts",
+      "main/services/routes/servicecue-publish-routes.test.ts",
+      "main/services/routes/servicecue-rundown-categories-failure.test.ts",
+      "main/services/routes/stageplots-drafts-damaged.test.ts",
+      "main/services/routes/stageplots-link-last-name.test.ts",
+      "main/services/routes/stageplots-patch-route.test.ts",
+      "main/services/routes/stageplots-routes.test.ts",
+      "main/services/routes/team-positions-route.test.ts",
+      "main/services/routes/update-lock-route.test.ts",
+      "main/services/routes/update-release-notes-route.test.ts",
+      "main/services/routes/video-proxy-listen.test.ts",
+      "main/services/routes/video-proxy-routes.test.ts",
+      "main/services/routes/video-routes.test.ts",
+      "main/services/routes/video-transfer-routes.test.ts",
+      "main/services/routes/youtube-connect-routes.test.ts",
+      "main/services/saved-list.test.ts",
+      "main/services/scores-favourites-load.test.ts",
+      "main/services/screen-roles-boot.test.ts",
+      "main/services/screen-roles-crash.test.ts",
+      "main/services/screen-roles-interrupted.test.ts",
+      "main/services/secret-migration-failure.test.ts",
+      "main/services/secrets-damaged-plaintext.test.ts",
+      "main/services/secrets-unreadable.test.ts",
+      "main/services/secrets-wrong-key.test.ts",
+      "main/services/secrets.test.ts",
+      "main/services/sensource-attendance-cadence.test.ts",
+      "main/services/sensource-day-aggregates.test.ts",
+      "main/services/sensource-reconfigure-mid-poll.test.ts",
+      "main/services/sensource-safespace.test.ts",
+      "main/services/server-port.test.ts",
+      "main/services/service-activity.test.ts",
+      "main/services/service-recorder-opening-item.test.ts",
+      "main/services/service-recorder-persist-retry.test.ts",
+      "main/services/service-recorder-split-save.test.ts",
+      "main/services/service-recorder.test.ts",
+      "main/services/service-timeline-recorder.test.ts",
+      "main/services/service-timeline-unreadable-start.test.ts",
+      "main/services/service-window.test.ts",
+      "main/services/servicecue-deployer.test.ts",
+      "main/services/servicecue-layout-slugs.test.ts",
+      "main/services/servicecue-layouts-migration-race.test.ts",
+      "main/services/servicecue-layouts-migration-race2.test.ts",
+      "main/services/servicecue-layouts-migration-race3.test.ts",
+      "main/services/servicecue-layouts-migration-retry.test.ts",
+      "main/services/servicecue-live-follows-plan.test.ts",
+      "main/services/servicecue-migration.test.ts",
+      "main/services/servicecue-publisher-pco.test.ts",
+      "main/services/servicecue-restore-lines.test.ts",
+      "main/services/servicecue-seed-log.test.ts",
+      "main/services/settings-restore-check.test.ts",
+      "main/services/shutdown.test.ts",
+      "main/services/slot-presets-unreadable.test.ts",
+      "main/services/slot-restore.test.ts",
+      "main/services/slots-store-kept.test.ts",
+      "main/services/smaart-lifecycle.test.ts",
+      "main/services/smaart-protocol.test.ts",
+      "main/services/spl-recorder-archive-close.test.ts",
+      "main/services/stage-controller.allowed-ids-boot.test.ts",
+      "main/services/stage-controller.failed-save.test.ts",
+      "main/services/stage-controller.followed-pair.test.ts",
+      "main/services/stage-controller.homebrew-restart.test.ts",
+      "main/services/stage-controller.plan-interleavings.test.ts",
+      "main/services/stage-controller.plan-outage.test.ts",
+      "main/services/stage-controller.plan-select.test.ts",
+      "main/services/stage-controller.prep-tags.test.ts",
+      "main/services/stage-controller.refresh-calendar-cache.test.ts",
+      "main/services/stage-controller.roster-plan-switch.test.ts",
+      "main/services/stage-controller.rundown-default.test.ts",
+      "main/services/stage-controller.scan-overtaken.test.ts",
+      "main/services/stage-controller.service-times-known.test.ts",
+      "main/services/stage-controller.slot-preview.test.ts",
+      "main/services/stage-controller.slot-targets.test.ts",
+      "main/services/stage-controller.surface.test.ts",
+      "main/services/stage-controller.upcoming-cache.test.ts",
+      "main/services/stageplots-files.test.ts",
+      "main/services/stageplots-publish-instance.test.ts",
+      "main/services/stageplots-publish.test.ts",
+      "main/services/stageplots-restore-drive.test.ts",
+      "main/services/stageplots-store.test.ts",
+      "main/services/stale-read-host-change.test.ts",
+      "main/services/static-files.test.ts",
+      "main/services/store-file-adoption.test.ts",
+      "main/services/store-keep-aside.test.ts",
+      "main/services/target-list.test.ts",
+      "main/services/timers.test.ts",
+      "main/services/trends-prefs-load.test.ts",
+      "main/services/trends-prefs.test.ts",
+      "main/services/update-log.test.ts",
+      "main/services/update/git-strategy.test.ts",
+      "main/services/update/pinned-line-ends.test.ts",
+      "main/services/update/relaunch.test.ts",
+      "main/services/update/running-notes.test.ts",
+      "main/services/updater-fail-closed.test.ts",
+      "main/services/updater-install-kinds.test.ts",
+      "main/services/updater-notice.test.ts",
+      "main/services/updater-stall.test.ts",
+      "main/services/updater-step-down.test.ts",
+      "main/services/updater-tarball-git.test.ts",
+      "main/services/updater-waits-for-release.test.ts",
+      "main/services/video/acquire.test.ts",
+      "main/services/video/ffmpeg-system.test.ts",
+      "main/services/video/relay-lifecycle.test.ts",
+      "main/services/video/supervisor.test.ts",
+      "main/services/video/video-service-feed-secrets.test.ts",
+      "main/services/video/video-service-lifetimes.test.ts",
+      "main/services/video/video-service-listen.test.ts",
+      "main/services/video/video-service-playback-health.test.ts",
+      "main/services/video/video-service-probe.test.ts",
+      "main/services/video/video-service-screens-cache.test.ts",
+      "main/services/video/video-service.test.ts",
+      "main/services/view-export-limits.test.ts",
+      "main/services/view-import.test.ts",
+      "main/services/view-layout-rev-load.test.ts",
+      "main/services/view-role.test.ts",
+      "main/services/wireless-test-connection.test.ts",
+      "main/services/write-queue.test.ts",
+      "main/services/youtube-connect.test.ts",
+      "main/services/youtube-poll.test.ts",
+      "publish/servicecue/src/build.test.ts",
+      "publish/servicecue/src/handle.test.ts",
+      "publish/servicecue/src/stageplots.test.ts",
+      "renderer/app/home/home-route-saves.test.tsx",
+      "renderer/app/live-wiring-pco-connect.test.tsx",
+      "renderer/app/screens/kept-screens.test.tsx",
+      "renderer/components/ui/error-boundary-view.test.tsx",
+      "renderer/editor/messages-groups-picker.test.tsx",
+      "renderer/lib/apply-favicon.test.ts",
+      "renderer/lib/live-refresh.test.ts",
+      "renderer/lib/public-live.test.ts",
+      "renderer/lib/public-mode-api.test.ts",
+      "renderer/lib/server-clock-line.test.ts",
+      "renderer/lib/sse-frame-and-pagehide.test.ts",
+      "renderer/lib/sse-shared-worker.test.ts",
+      "renderer/lib/sse-worker-recovery.test.ts",
+      "renderer/main/message-composer-object.test.tsx",
+      "renderer/main/messages-object.test.tsx",
+      "renderer/main/stage-view-messages.test.tsx",
+      "renderer/main/use-message-groups.test.tsx",
+      "renderer/main/use-messages-state.test.tsx",
+      "renderer/main/video/listen-meter.test.ts",
+      "renderer/main/video/use-video-session.test.ts",
+      "renderer/main/video/video-object.test.tsx",
+      "renderer/public/public-viewer.test.tsx",
+      "renderer/public/stageplots-public.test.tsx",
+      "renderer/settings/sections/baptisms/timer-card.test.tsx",
+      "renderer/settings/sections/history-list-rows.test.tsx",
+      "renderer/settings/sections/history-trends/trends-card.test.tsx",
+      "renderer/settings/sections/import-layout.test.tsx",
+      "renderer/settings/sections/lazy-preview-kept.test.tsx",
+      "renderer/settings/sections/lazy-preview-stable.test.tsx",
+      "renderer/settings/sections/rule-rename-repoints.test.tsx",
+      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
+      "renderer/settings/sections/stageplots-publish-card.test.tsx",
+      "renderer/test-dom.test.ts",
+    ],
+    exceptions: {
+      "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
+      "main/services/fixtures/console-record.test.ts": "the base's own test: it puts a console of its own under the recorder",
+    },
+  },
 ];
 
 function testFiles(dir: string): string[] {
@@ -414,6 +919,50 @@ describe("a test starts from the shared bases", () => {
   });
 });
 
+describe("recording the console by hand", () => {
+  const records = (text: string) => recordsConsole("x.test.ts", text);
+
+  for (const text of [
+    "console.warn = () => {};",
+    "console.log = console.info = grab;",
+    "console[level] = (...args) => seen.push(args);",
+    "(console as unknown as Record<string, unknown>).error = stub;",
+    "globalThis.console.log = stub;",
+    'globalThis["console"].log = stub;',
+    "globalThis.console = quiet;",
+    "const c = console; c.warn = stub;",
+    "const c = globalThis.console; Object.assign(c, quiet);",
+    "Object.assign(console, { log, warn });",
+    "Object.assign(console, saved);",
+    'Object.defineProperty(console, "error", { value: stub });',
+    'Object.defineProperty(globalThis, "console", { value: quiet });',
+    'mock.method(console, "warn", () => {});',
+    't.mock.method(console, level, stub);',
+    't.mock.property(console, "warn", stub);',
+    'const lines = captureConsole(t, "warn");',
+    "captureLeveledConsole(t);",
+    'captureConsoleDuring(["warn"], () => run());',
+    'await captureConsoleDuringAsync(["log"], run);',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(records(text)));
+  }
+
+  for (const text of [
+    "// console.warn = () => {};",
+    "const child = 'console.log = stub; mock.method(console, \"log\", stub); captureConsole(t)';",
+    'console.warn("x"); console[level](line);',
+    "const { warn } = console; const real = console.log;",
+    "if (console.log === real) {}",
+    "consoleButtonDeps.log = stub; Object.assign(consoleButtonDeps, real);",
+    'mock.method(logger, "warn", stub);',
+    "holder.console.log = stub;",
+    "const said = recordConsole(t); said.lines.length = 0;",
+    'import { captureConsole } from "./capture-console.js";',
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!records(text)));
+  }
+});
+
 describe("replacing fetch by hand", () => {
   const replaces = (text: string) => replacesGlobal("fetch", "x.test.ts", text);
 
@@ -443,5 +992,30 @@ describe("replacing fetch by hand", () => {
     'fakeNetwork({ "GET /api/state": {} });',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("writing out a history record by hand", () => {
+  const whole = "serviceKey: k, serviceTypeId: null, planId: 'p', planTitle, serviceDate: d";
+
+  for (const text of [
+    `const r = { ${whole} };`,
+    `const identity = (k: string) => ({ ${whole}, seriesTitle: null });`,
+    `const r = { "serviceKey": k, "serviceTypeId": s, "planId": p, "planTitle": t, "serviceDate": d };`,
+    `store.upsert({ ${whole}, items: [] } as never);`,
+    `const r = splRecord({ ...{ ${whole} } });`,
+  ]) {
+    it(`is: ${text}`, () => assert.ok(writesRecord("x.test.ts", text)));
+  }
+
+  for (const text of [
+    `// const r = { ${whole} };`,
+    `const doc = "const r = { ${whole} };";`,
+    `timelineRecord({ ${whole}, items: [] });`,
+    "const r = { serviceKey: k, serviceTypeId: s, planId: p, serviceDate: d };",
+    `const { serviceKey, serviceTypeId, planId, planTitle, serviceDate } = r;`,
+    `interface R { serviceKey: string; serviceTypeId: string; planId: string; planTitle: string; serviceDate: string }`,
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!writesRecord("x.test.ts", text)));
   }
 });

@@ -74,8 +74,8 @@ function stubFetch(t: TestContext, rundown: ServiceCueRundownDTO = RUNDOWN): voi
       "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
       "GET /api/servicecue/publish": PUBLISH,
       "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: ["Audio"] }],
-      "GET /api/servicecue/note-categories": ["Audio"],
-      "GET /api/servicecue/rundown": rundown,
+      "GET /api/servicecue/note-categories?serviceTypeId": ["Audio"],
+      "GET /api/servicecue/rundown?serviceTypeId": rundown,
     },
     t,
   );

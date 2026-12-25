@@ -12,6 +12,7 @@ import { beforeEach, describe, it } from "node:test";
 
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { attendanceRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-merge-corrections-", { home: true });
@@ -28,21 +29,14 @@ const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
 const SRC = "mc-src";
 const TGT = "mc-tgt";
 
-function run(itemId: string, sequence: number, fromSec: number, toSec: number): ServiceTimelineItem {
-  return {
-    itemId, title: itemId, sequence, plannedLengthSec: 300,
-    startedAt: iso(fromSec), endedAt: iso(toSec), actualDurationSec: toSec - fromSec,
-  };
-}
+// `preService` is left unset, as on a record older than the field: whether a run counts
+// is then worked out from the scheduled start, which two of these are about.
+const run = (itemId: string, sequence: number, fromSec: number, toSec: number) =>
+  timelineItem({ itemId, title: itemId, sequence, startedAt: iso(fromSec), endedAt: iso(toSec), actualDurationSec: toSec - fromSec, preService: undefined });
 
-function timeline(key: string, items: ServiceTimelineItem[], edits?: ServiceItemTimeEdit[]): ServiceTimeline {
-  return {
-    serviceKey: key, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
-    seriesTitle: null, serviceDate: "2026-10-04", serviceTimeId: key, serviceTimeStartsAt: iso(0),
-    startedAt: iso(0), endedAt: iso(3600), items,
-    ...(edits ? { itemTimeEdits: edits } : {}),
-  };
-}
+const timeline = (key: string, items: ServiceTimelineItem[], edits?: ServiceItemTimeEdit[]) =>
+  // The date is the one T is on: a log line leaves the day out of a time on that day.
+  timelineRecord({ serviceKey: key, serviceDate: "2026-10-04", startedAt: iso(0), endedAt: iso(3600), items, ...(edits ? { itemTimeEdits: edits } : {}) });
 
 /** A time as a log line shows it: the app zone's clock. */
 const clock = (sec: number) => clockOf(T + sec * 1000);
@@ -507,10 +501,7 @@ describe("a History merge and the counted setting it does not keep", () => {
 describe("a History merge that moves a source-only timeline", () => {
   it("keeps the source's corrections as they were, each one the edit route takes on the moved record", async () => {
     await attendanceStore.delete(TGT);
-    await attendanceStore.upsert({
-      ...timeline(TGT, []), samples: [{ t: iso(120), attendance: 5, occupancy: 50 }], attendanceBaseline: 0,
-      totalAttendance: 5, peakAttendance: 5, peakOccupancy: 50, minOccupancy: 50, lastAttendance: 5, lastOccupancy: 50,
-    } as never);
+    await attendanceStore.upsert(attendanceRecord({ serviceKey: TGT }));
     const edits = [edit("song", 0, { startedAt: iso(620) }), edit("outro", 1, { endedAt: iso(1150) })];
     await serviceTimelineStore.upsert(source(edits));
 

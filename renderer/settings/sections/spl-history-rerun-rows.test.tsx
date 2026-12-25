@@ -83,7 +83,7 @@ test("two runs of one item are two rows, with no duplicate-key warning", async (
   // asserted. Nothing is being recorded, so the open record is not live.
   fakeNetwork(
     {
-      "GET /api/spl/history/:key/series": () => reply(404, {}),
+      "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, {}),
       "GET /api/spl/history/current": null,
     },
     t,

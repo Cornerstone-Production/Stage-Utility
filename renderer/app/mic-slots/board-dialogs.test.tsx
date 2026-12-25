@@ -21,7 +21,7 @@ const PLAN = { serviceTypeId: "st-sun", serviceTypeName: "Sunday", planId: "p1",
 let stageState: { timezone: string | null; hostTimezone: string } = { timezone: null, hostTimezone: "UTC" };
 
 fakeNetwork({
-  "GET /api/plans/upcoming": { plans: [PLAN], cacheAgeMs: 0 },
+  "GET /api/plans/upcoming?days": { plans: [PLAN], cacheAgeMs: 0 },
   "GET /api/state": () => stageState,
 });
 

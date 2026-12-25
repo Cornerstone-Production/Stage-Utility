@@ -15,7 +15,7 @@ const SPANS = [
   { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:24:00.000Z" },
   { kind: "baptism", person: 1, startedAt: "2026-09-20T15:24:00.000Z", endedAt: "2026-09-20T15:25:00.000Z" },
 ];
-fakeNetwork({ "GET /api/baptism/lane": () => ({ spans: SPANS }) });
+fakeNetwork({ "GET /api/baptism/lane?serviceKey": () => ({ spans: SPANS }) });
 
 // jsdom's getBoundingClientRect is all zeros and onMove bails on a zero-width box.
 const SVG_W = 640;

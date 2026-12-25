@@ -52,7 +52,7 @@ const PREVIEW = {
  *  request is recorded: a preview that never refetches is invisible on screen,
  *  because the stub answers both scopes with the same body. */
 let preview: () => unknown = () => PREVIEW;
-const net = fakeNetwork({ "GET /api/plans/export/preview": () => preview() });
+const net = fakeNetwork({ "GET /api/plans/export/preview?serviceTypeId&slots": () => preview() });
 /** Every URL the dialog asked for, as STRINGS — see the note at the top. */
 const asked = (): string[] => net.requests.map((r) => r.url);
 

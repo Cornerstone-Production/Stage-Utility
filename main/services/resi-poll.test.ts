@@ -31,7 +31,7 @@ function fakeResi(t: TestContext, status: () => Response, events: () => Response
       [SIGN_IN]: () => answer({ access_token: "t", expires_in: 86_400 }),
       "GET https://central.resi.io/api_v2.svc/users/me": () => answer({ customerId: "c1" }),
       "GET https://central.resi.io/api/v3/customers/c1/events": events,
-      "GET https://central.resi.io/api/v3/customers/c1/encoders/status": status,
+      "GET https://central.resi.io/api/v3/customers/c1/encoders/status?wide": status,
     },
     t,
   );

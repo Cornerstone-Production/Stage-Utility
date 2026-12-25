@@ -40,9 +40,9 @@ async function flush() {
   }
 }
 
-const net = fakeNetwork({ "GET /api/baptism/lane": { spans: [] } });
+const net = fakeNetwork({ "GET /api/baptism/lane?serviceKey": { spans: [] } });
 /** The lane reads so far in this test. */
-const laneReads = () => net.sent("GET /api/baptism/lane");
+const laneReads = () => net.sent("GET /api/baptism/lane?serviceKey");
 beforeEach(() => {
   net.requests.length = 0;
 });

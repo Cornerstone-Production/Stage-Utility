@@ -88,7 +88,7 @@ const SPL = {
 /** The 404 an old record gets, which is the per-item fallback path — the lane
  *  draws either way, and the fallback needs no series fixture. */
 fakeNetwork({
-  "GET /api/spl/history/1%3A2%3A3/series": () => reply(404, {}),
+  "GET /api/spl/history/1%3A2%3A3/series?bucketSec&metric": () => reply(404, {}),
 });
 
 const flushReact = () => sharedSettle({ turns: 10 });

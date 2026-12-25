@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { MAX_VIEWS_VISITED, viewsDrawnBy } from "./screen-reach.js";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import type { LayoutObject, Output, View } from "../types/views.js";
 
 const view = (id: string, ...configs: unknown[]): View =>
@@ -38,24 +38,22 @@ describe("viewsDrawnBy", () => {
     assert.deepEqual([...viewsDrawnBy(outputs[0], views, outputs)].sort(), ["deep", "mid", "top"]);
   });
 
-  it("ends on a loop, and on a screen routed to nothing or embedding one that is", () => {
+  it("ends on a loop, and on a screen routed to nothing or embedding one that is", (t) => {
     const views = [view("a", { type: "view-embed", viewId: "b" }), view("b", { type: "view-embed", viewId: "a" }, { type: "screen-embed", outputId: "none" }, { type: "screen-embed", outputId: "gone" })];
     const outputs = [out("main", "a"), out("none", null)];
-    const lines = captureConsoleDuring(["warn"], () => {
-      assert.deepEqual([...viewsDrawnBy(outputs[0], views, outputs)].sort(), ["a", "b"]);
-      assert.deepEqual([...viewsDrawnBy(out("empty", null), views, outputs)], []);
-    });
+    const said = recordConsole(t);
+    assert.deepEqual([...viewsDrawnBy(outputs[0], views, outputs)].sort(), ["a", "b"]);
+    assert.deepEqual([...viewsDrawnBy(out("empty", null), views, outputs)], []);
     // A loop is cut by the seen set, not by running into the cap.
-    assert.deepEqual(lines, [], "the loop ran until the hard cap");
+    assert.deepEqual(said.text(), [], "the loop ran until the hard cap");
   });
 
-  it("stops at a hard cap and says so, so a runaway fails with a message rather than at the job timeout", () => {
+  it("stops at a hard cap and says so, so a runaway fails with a message rather than at the job timeout", (t) => {
     // 300 distinct views, each embedding the next: no loop for the seen set to cut.
     const views = Array.from({ length: 300 }, (_, i) => view(`v${i}`, { type: "view-embed", viewId: `v${i + 1}` }));
-    const lines = captureConsoleDuring(["warn"], () => {
-      const reached = viewsDrawnBy(out("main", "v0"), views, []);
-      assert.equal(reached.size, MAX_VIEWS_VISITED, "the walk did not stop at the cap");
-    });
-    assert.deepEqual(lines, [`[messages] the views screen main draws run past ${MAX_VIEWS_VISITED}; stopped looking for the widget there`]);
+    const said = recordConsole(t);
+    const reached = viewsDrawnBy(out("main", "v0"), views, []);
+    assert.equal(reached.size, MAX_VIEWS_VISITED, "the walk did not stop at the cap");
+    assert.deepEqual(said.text(), [`[messages] the views screen main draws run past ${MAX_VIEWS_VISITED}; stopped looking for the widget there`]);
   });
 });
