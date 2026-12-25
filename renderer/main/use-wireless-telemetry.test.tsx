@@ -19,23 +19,26 @@ import { after, afterEach, beforeEach, test } from "node:test";
 
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
+import type { DeviceStatus } from "@main/types/devices";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-let statusReads = 0;
+/** A status as the server sends one. */
+const status = (channelId: string): DeviceStatus => ({
+  channelId, name: null, deviceType: "receiver", online: true, rfBars: null, rfLevelDbm: null, battery: null, batteryMinutes: null,
+  charging: null, frequencyLabel: null, audioLevel: null, cycles: null, health: null, tempC: null, updatedAt: "2026-01-01T00:00:00.000Z",
+});
+
 /** Answers the FIRST statuses read, late, when the test says so; every later read answers at once. */
-let releaseFirstRead: (rows: unknown[]) => void = () => {};
-const reply = (rows: unknown[]) => ({ ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) });
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (url.includes("/api/integrations/wireless/statuses")) {
-    statusReads += 1;
-    if (statusReads === 1) return new Promise((resolve) => (releaseFirstRead = (rows) => resolve(reply(rows))));
-    return reply([{ id: "new" }]);
-  }
-  return reply([]);
-};
+let releaseFirstRead: (rows: DeviceStatus[]) => void = () => {};
+const net = fakeNetwork({
+  "GET /api/integrations/wireless/statuses": () => {
+    if (net.sent("GET /api/integrations/wireless/statuses").length === 1) return new Promise((resolve) => (releaseFirstRead = (rows) => resolve(ok(rows))));
+    return [status("new")];
+  },
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -46,7 +49,7 @@ after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
   __resetReplayCacheForTests();
-  statusReads = 0;
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -54,35 +57,35 @@ afterEach(async () => {
 });
 
 test("wireless:connections-changed re-reads wireless:channelStatuses, and the replaced window cannot land late", async () => {
-  let channels: { id: string }[] = [];
+  let channels: DeviceStatus[] = [];
   function Probe(): React.ReactElement {
-    channels = useWirelessTelemetryStatus().channels as unknown as { id: string }[];
+    channels = useWirelessTelemetryStatus().channels;
     return React.createElement("output", null, String(channels.length));
   }
   await act(async () => {
     render(React.createElement(Probe));
     await settle();
   });
-  assert.equal(statusReads, 1, "the first mount reads once");
+  assert.equal(net.sent("GET /api/integrations/wireless/statuses").length, 1, "the first mount reads once");
 
   // The first read is still in flight when a connection is added.
   await act(async () => {
     FakeEventSource.last!.push("wireless:connections-changed", []);
     await settle();
   });
-  assert.equal(statusReads, 2, "a connection change reads again");
-  assert.deepEqual(channels.map((c) => c.id), ["new"]);
+  assert.equal(net.sent("GET /api/integrations/wireless/statuses").length, 2, "a connection change reads again");
+  assert.deepEqual(channels.map((c) => c.channelId), ["new"]);
 
   // The replaced window's read answers now. Torn down, it must not overwrite.
   await act(async () => {
-    releaseFirstRead([{ id: "stale" }]);
+    releaseFirstRead([status("stale")]);
     await settle();
   });
-  assert.deepEqual(channels.map((c) => c.id), ["new"], "a read from the replaced window landed over the new one");
+  assert.deepEqual(channels.map((c) => c.channelId), ["new"], "a read from the replaced window landed over the new one");
 
   await act(async () => {
     FakeEventSource.last!.push("wireless:connections-changed", []);
     await settle();
   });
-  assert.equal(statusReads, 3, "and again on the next change");
+  assert.equal(net.sent("GET /api/integrations/wireless/statuses").length, 3, "and again on the next change");
 });

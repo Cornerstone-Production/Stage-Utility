@@ -377,7 +377,6 @@ const BASES: Base[] = [
       "renderer/main/use-service-timeline.test.ts",
       "renderer/main/use-stage-state.test.tsx",
       "renderer/main/use-status-channel.test.tsx",
-      "renderer/main/use-wireless-telemetry.test.tsx",
       "renderer/main/video/listen-control.test.tsx",
       "renderer/main/video/listen-meter.test.ts",
       "renderer/main/video/use-video-session.test.ts",
