@@ -1,5 +1,6 @@
-// idle-reads.ts — what a server with nothing set up answers to the app's live reads,
-// for a test whose page opens many of them and is about none.
+// idle-reads.ts — quiet answers to the app's live reads: nothing connected, nothing listed.
+// For a test whose page opens many of them and is about none. They have the server's shapes, not
+// what a new install says: that one lists its integrations and has default quick messages.
 //
 //   fakeNetwork({ ...layoutEditorReads(), "GET /api/state": DEFAULT_STAGE_STATE, … });
 //   fakeNetwork({ ...idleReads("GET /api/pvp/status", "GET /api/osc/targets"), … });
@@ -7,6 +8,8 @@
 // A test names the reads its page makes, no more: a read declared here for all would
 // hide one that should not be happening. One it is about, it answers itself, after these.
 
+import type { PresenceSnapshot } from "@main/services/display-presence";
+import type { IntegrationDescriptor, IntegrationState } from "@main/types/integrations";
 import type { ObsStatusDTO, PeopleCountDTO, ProPresenterStatusDTO, PropInstancesDTO, ReaperStatusDTO, SplMetricsDTO, StreamStatusDTO, YouTubeStatusDTO } from "@main/types/live";
 import type { MessagesState } from "@main/types/messages";
 import type { OscFeedbackDTO } from "@main/types/osc";
@@ -19,8 +22,8 @@ import { baptismState } from "./baptism-state.js";
 const answers = () => ({
   "GET /api/attendance/history/current": null,
   "GET /api/baptism": baptismState(),
-  "GET /api/displays/presence": { connected: [], rev: 0, lastSeen: [] },
-  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/displays/presence": { connected: [], rev: 0, lastSeen: [] } satisfies PresenceSnapshot,
+  "GET /api/integrations": { descriptors: [], states: [] } satisfies { descriptors: IntegrationDescriptor[]; states: IntegrationState[] },
   "GET /api/integrations/wireless/channels": [],
   "GET /api/integrations/wireless/chargers": [],
   "GET /api/integrations/wireless/statuses": [],

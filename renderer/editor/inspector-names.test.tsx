@@ -213,7 +213,7 @@ fakeNetwork({
   "GET /api/rosstalk/targets": { targets: [], simulate: true },
   "GET /api/cues/manifest?all": MANIFEST,
   "GET /api/pco/attachments": () => attachments,
-  // What a server with nothing set up answers to the rest of what the inspector reads.
+  // Quiet answers to the rest of what the inspector reads.
   "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
   "GET /api/boards": [],
   "GET /api/companion/buttons": { ok: true, buttons: [], pages: [], cachedAt: 0 },

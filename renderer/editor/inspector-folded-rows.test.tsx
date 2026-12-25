@@ -10,6 +10,7 @@ import { after, afterEach, describe, test } from "node:test";
 
 import { settle, installRenderDom, unmountAndTeardown } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -20,11 +21,10 @@ const { TooltipProvider } = await import("../components/ui/index.js");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
 
-// What the inspector reads of a people counter and of an integration status, from a server with neither set up.
+// What the inspector reads of a people counter and of an integration status: nothing connected.
 fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
-  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
-  "GET /api/integrations": { descriptors: [], states: [] },
+  ...idleReads("GET /api/people/count", "GET /api/integrations"),
 });
 
 after(() => unmountAndTeardown(cleanup, teardown));

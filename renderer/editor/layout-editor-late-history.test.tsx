@@ -13,7 +13,7 @@ import { after, afterEach, describe, test } from "node:test";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../test-fixtures/no-stream.js";
-import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
+import { idleReads, layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
@@ -49,16 +49,16 @@ describe("a Button pick, landing after the operator typed", () => {
     fakeNetwork(
       {
         ...layoutEditorReads(),
+        ...idleReads("GET /api/osc/targets"),
         "GET /api/state": DEFAULT_STAGE_STATE,
         "GET /api/cues/manifest?all": { version: 1, switches: [], buttons: [] },
         "GET /api/layout-groups": [],
-        // What the App action picker lists once open, from a server with none of it set up.
+        // What the App action picker lists once open: nothing to pick.
         "GET /api/automation/plan-items": { items: [] },
         "GET /api/automation/propresenter-instances": { items: [] },
         "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
         "GET /api/companion/buttons": { ok: true, buttons: [], pages: [], cachedAt: 0 },
         "GET /api/messaging": { version: 0, groups: [], quickMessages: [], quickReplies: [] },
-        "GET /api/osc/targets": [],
         "GET /api/rosstalk/commands": [],
         "GET /api/rosstalk/targets": { targets: [], simulate: true },
         "GET /api/automation/registry": { triggers: [], conditions: [], actions: [{ id: "display.refresh", label: "Refresh displays", params: [] }] },

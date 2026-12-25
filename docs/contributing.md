@@ -873,7 +873,7 @@ A mistake inside a route's function reads as a dead network, so look there first
 read fails that should not.
 
 A page that opens many live reads and is about none answers them with `idleReads("GET /api/…")`
-(renderer/test-fixtures/idle-reads.ts), the answers of a server with nothing set up, naming
+(renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
 each read it makes; `layoutEditorReads()` is the layout editor's set.
 
 `appProviders` is called once at the top of the file, after `installDom`. It returns
