@@ -163,7 +163,7 @@ describe("matching", () => {
     assert.equal(net.sent("GET /api/spl?metric&bucketSec").length, 1);
   });
 
-  it("refuses a request fetch would send wrongly: no leading slash, patch in lower case, an object for a body", () => {
+  it("refuses a request fetch would send wrongly: no leading slash, patch in lower case, an object for a body, a GET with one", () => {
     const { failed, output } = runFile(`
       const routes = { "GET /api/x": {}, "PATCH /api/x": {}, "DELETE /api/x": {} };
       const send = (url, init) => fetch(url, init).catch(() => {});
@@ -171,6 +171,7 @@ describe("matching", () => {
       test("patch", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "patch", body: "{}" }); });
       test("an object", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: { a: 1 } }); });
       test("a list", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: [1] }); });
+      test("a GET with a body", (t) => { fakeNetwork(routes, t); return send("/api/x", { body: "{}" }); });
       test("delete, which fetch puts in capitals", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "delete" }); });
       test("a form", (t) => { fakeNetwork(routes, t); return send("/api/x", { method: "PATCH", body: new URLSearchParams("a=1") }); });`);
     assert.ok(failed);
@@ -179,9 +180,11 @@ describe("matching", () => {
       "not ok: patch",
       "not ok: an object",
       "not ok: a list",
+      "not ok: a GET with a body",
       "ok: delete, which fetch puts in capitals",
       "ok: a form",
     ]);
+    for (const why of [/GET api\/x, which has no leading "\/"/, /patch \/api\/x, a method fetch leaves in lower case/, /PATCH \/api\/x, whose body is an object and not JSON/, /GET \/api\/x, which fetch cannot send/]) assert.match(output, why);
   });
 
   it("refuses a request with a parameter missing, or one too many, and names the routes there are", () => {
@@ -212,6 +215,23 @@ describe("matching", () => {
       "not ok: a shorter path",
       "not ok: nothing where a :name goes",
     ]);
+  });
+
+  it("answers a path written out from its own routes alone, and records what it refuses", () => {
+    const { failed, output } = runFile(`
+      test("the pattern has those parameters", async (t) => {
+        const net = fakeNetwork({ "GET /b/main": 1, "GET /b/:id?x": 2 }, t);
+        await appRead("/b/main?x=1");
+        await appRead("b/main");
+        console.log("recorded " + net.requests.map((r) => r.url + " " + r.route).join(", "));
+      });`);
+    assert.ok(failed);
+    assert.match(output, /unexpected GET \/b\/main\?x=1, whose parameters are not those of "GET \/b\/main"/);
+    assert.match(output, /recorded \/b\/main\?x=1 null, b\/main null/);
+  });
+
+  it("refuses a route written twice, its parameters in another order", (t) => {
+    assert.throws(() => fakeNetwork({ "GET /x?a&b": 1, "GET /x?b&a": 2 }, t), /"GET \/x\?b&a" is in the table twice/);
   });
 
   it("refuses a key that is not a route", (t) => {
