@@ -865,7 +865,8 @@ read fails that should not.
 
 The history builders each give a whole, valid record of the same service. A test passes
 the fields it is about, and always sets a field it asserts on, even where the builder's
-value happens to match.
+value happens to match. `older`, `olderItem` and `without` take off the fields a record from
+an older install lacks.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it

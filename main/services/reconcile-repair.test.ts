@@ -20,8 +20,8 @@ import { describe, it, beforeEach, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
-import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
+import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
+import { attendanceRecord, splItem, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-reconcile-repair-", { home: true });
@@ -54,22 +54,21 @@ function identity(): { serviceKey: string; planId: string } {
   return { serviceKey: `75953:${planId}:occ-a`, planId };
 }
 
-/** A record as an older install kept it, without the opening item and pacing reset added since. */
-const older = <T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T) => without(record, "openingItemId", "pacingResetAt");
-
-/** A run as an older install kept it, before runs were marked pre-service. */
-const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
+/** What each of the service's records says of which service it is, and when it started. */
+const service = (id: { serviceKey: string; planId: string }) => ({
+  ...id, serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Crash", seriesTitle: null,
+  serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0),
+});
 
 /** A timeline the pre-1.29.0 boot close wrote: MESSAGE ended at the record's
  *  end, which was its own start, with no length. */
 function oldClosedTimeline(id: { serviceKey: string; planId: string }): ServiceTimeline {
   return older(
     timelineRecord({
-      serviceKey: id.serviceKey, serviceTypeId: "75953", serviceTypeName: "Service", planId: id.planId, planTitle: "Crash", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0), endedAt: iso(OLD_END),
+      ...service(id), endedAt: iso(OLD_END),
       items: [
-        ran({ itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 }),
-        ran({ itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: iso(OLD_END), actualDurationSec: null }),
+        olderItem({ itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 }),
+        olderItem({ itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: iso(OLD_END), actualDurationSec: null }),
       ],
     }),
   );
@@ -77,7 +76,7 @@ function oldClosedTimeline(id: { serviceKey: string; planId: string }): ServiceT
 
 /** An SPL record the pre-1.29.0 boot close wrote: the record ended, MESSAGE did not. */
 function oldClosedSpl(id: { serviceKey: string; planId: string }): ServiceSplHistory {
-  /** An SPL item as an older install kept it: no equivalent level yet, and no type. */
+  /** An SPL item as an older install kept it: no equivalent level yet. */
   const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => {
     return without(splItem({
       itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
@@ -86,8 +85,7 @@ function oldClosedSpl(id: { serviceKey: string; planId: string }): ServiceSplHis
   };
   return older(
     splRecord({
-      serviceKey: id.serviceKey, serviceTypeId: "75953", serviceTypeName: "Service", planId: id.planId, planTitle: "Crash", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0), endedAt: iso(OLD_END),
+      ...service(id), endedAt: iso(OLD_END),
       meterId: null,
       metricKey: null,
       items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)],
@@ -101,8 +99,7 @@ function attendance(id: { serviceKey: string; planId: string }, lastInServiceAt:
   for (let at = T0; at <= lastInServiceAt; at += 5 * MIN) samples.push({ t: iso(at), attendance: 200, occupancy: 180 } as never);
   return older(
     attendanceRecord({
-      serviceKey: id.serviceKey, serviceTypeId: "75953", serviceTypeName: "Service", planId: id.planId, planTitle: "Crash", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0), endedAt: iso(lastInServiceAt),
+      ...service(id), endedAt: iso(lastInServiceAt),
       serviceStartedAt: iso(T0),
       samples,
       attendanceBaseline: 0,

@@ -12,7 +12,7 @@ import { describe, it, beforeEach } from "node:test";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { attendanceRecord, baptismSession, splItem as splRun, splRecord, timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
+import { attendanceRecord, baptismSession, splItem as splRun, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-edit-", { home: true });
@@ -52,12 +52,9 @@ function removalsSince(from: number): string[] {
     .sort();
 }
 
-/** A run as an older install kept it, before runs were marked pre-service. */
-const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
-
 /** A record whose samples are already baselined against `baseline`. */
 function record(key: string, baseline: number, raws: number[], startMin: number): ServiceAttendance {
-  return without(
+  return older(
     attendanceRecord({
       serviceKey: key,
       serviceTypeId: "st1",
@@ -84,7 +81,6 @@ function record(key: string, baseline: number, raws: number[], startMin: number)
       lastAttendance: (raws[raws.length - 1] ?? 0) - baseline,
       lastOccupancy: raws[raws.length - 1] ?? 0,
     }),
-    "openingItemId",
   );
 }
 
@@ -242,8 +238,7 @@ async function seedAll(key = LIVE_KEY) {
       "serviceTypeName", "openingItemId", "serviceStartedAt",
     ),
   );
-  // No meterId, as an older install's record lacks it: past the type, on purpose.
-  await splHistoryStore.upsert(without(splRecord({ ...identity, serviceKey: key, metricKey: null, items: [] }), "serviceTypeName", "openingItemId", "meterId") as never);
+  await splHistoryStore.upsert(without(splRecord({ ...identity, serviceKey: key, meterId: null, metricKey: null, items: [] }), "serviceTypeName", "openingItemId"));
 }
 
 describe("deleteServiceRecords", () => {
@@ -408,7 +403,7 @@ describe("editServiceWindow and recalcAttendance", () => {
           ...identity,
           serviceKey: LIVE_KEY,
           items: [
-            ran({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: null, startedAt: "2026-07-26T11:00:00.000Z", endedAt: "2026-07-26T11:10:00.000Z", actualDurationSec: 600 }),
+            olderItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: null, startedAt: "2026-07-26T11:00:00.000Z", endedAt: "2026-07-26T11:10:00.000Z", actualDurationSec: 600 }),
           ],
           itemTimeEdits: [{ itemId: "a", sequence: 0, endedAt: "2026-07-26T12:30:00.000Z", editedAt: "2026-07-26T13:00:00.000Z" }],
         }),
@@ -439,8 +434,8 @@ describe("editServiceWindow and recalcAttendance", () => {
           ...identity,
           serviceKey: LIVE_KEY,
           items: [
-            ran({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: null, startedAt: "2026-07-26T11:00:00.000Z", endedAt: "2026-07-26T11:10:00.000Z", actualDurationSec: 600 }),
-            ran({ itemId: "b", title: "Message", sequence: 1, plannedLengthSec: null, startedAt: "2026-07-26T11:40:00.000Z", endedAt: "2026-07-26T11:50:00.000Z", actualDurationSec: 600 }),
+            olderItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: null, startedAt: "2026-07-26T11:00:00.000Z", endedAt: "2026-07-26T11:10:00.000Z", actualDurationSec: 600 }),
+            olderItem({ itemId: "b", title: "Message", sequence: 1, plannedLengthSec: null, startedAt: "2026-07-26T11:40:00.000Z", endedAt: "2026-07-26T11:50:00.000Z", actualDurationSec: 600 }),
           ],
           itemTimeEdits: [{ itemId: "b", sequence: 1, endedAt: "2026-07-26T11:42:00.000Z", editedAt: "2026-07-26T13:00:00.000Z" }],
         }),
@@ -530,7 +525,7 @@ describe("merging when only one side has a record in a store", () => {
     await attendanceStore.upsert(record("tgt", 100, [100, 110], 0));
     await attendanceStore.upsert(record("src", 200, [200, 210], 30));
     await splHistoryStore.upsert(
-      without(
+      older(
         splRecord({
           serviceKey: "src",
           serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
@@ -539,7 +534,6 @@ describe("merging when only one side has a record in a store", () => {
           startedAt: new Date(T0).toISOString(), endedAt: null,
           meterId: null, metricKey: null, items: [],
         }),
-        "openingItemId",
       ),
     );
 
@@ -694,7 +688,7 @@ describe("a window edit that would delete recorded data", () => {
     startedAt: START, endedAt: END,
   };
   const item = (itemId: string, sequence: number, startMin: number, endMin: number) =>
-    ran({
+    olderItem({
       itemId, title: itemId, sequence, plannedLengthSec: null,
       startedAt: shift(START, startMin * 60_000), endedAt: shift(START, endMin * 60_000),
       actualDurationSec: (endMin - startMin) * 60,
@@ -846,8 +840,8 @@ describe("a refused window edit leaves the recorders alone", () => {
           serviceKey: KEY, serviceTypeId: "st1", planId: "plan-forget", planTitle: null, seriesTitle: null,
           serviceDate: "2026-11-22", serviceTimeId: "9am", serviceTimeStartsAt: START, startedAt: START, endedAt: END,
           items: [
-            ran({ itemId: "a", title: "a", sequence: 0, plannedLengthSec: null, startedAt: at(0), endedAt: at(40), actualDurationSec: 2400 }),
-            ran({ itemId: "b", title: "b", sequence: 1, plannedLengthSec: null, startedAt: at(40), endedAt: at(85), actualDurationSec: 2700 }),
+            olderItem({ itemId: "a", title: "a", sequence: 0, plannedLengthSec: null, startedAt: at(0), endedAt: at(40), actualDurationSec: 2400 }),
+            olderItem({ itemId: "b", title: "b", sequence: 1, plannedLengthSec: null, startedAt: at(40), endedAt: at(85), actualDurationSec: 2700 }),
           ],
         }),
         "serviceTypeName", "openingItemId", "pacingResetAt",
@@ -932,7 +926,7 @@ describe("editing a service window keeps the ramp and the taper", () => {
       ...(phase ? { phase } : {}),
     });
     await attendanceStore.upsert(
-      without(
+      older(
         attendanceRecord({
           serviceKey: KEY,
           serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
@@ -953,7 +947,6 @@ describe("editing a service window keeps the ramp and the taper", () => {
           peakAttendance: 10, peakOccupancy: 10, minOccupancy: 10,
           lastAttendance: 10, lastOccupancy: 10,
         }),
-        "openingItemId",
       ),
     );
   }
@@ -1018,7 +1011,7 @@ describe("setItemCounted with an item that ran twice", () => {
     const { setItemCounted } = await import("./history-edit.js");
     const key = "st1:p1:twice";
     await serviceTimelineStore.upsert(
-      without(
+      older(
         timelineRecord({
           serviceKey: key,
           serviceTypeId: "st1",
@@ -1032,12 +1025,11 @@ describe("setItemCounted with an item that ran twice", () => {
           startedAt: new Date(T0).toISOString(),
           endedAt: new Date(T0 + 60 * 60_000).toISOString(),
           items: [
-            ran({ itemId: "doors", title: "Doors", sequence: 0, plannedLengthSec: 378, startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 500_000).toISOString(), actualDurationSec: 500 }),
-            ran({ itemId: "song", title: "Song", sequence: 1, plannedLengthSec: 300, startedAt: new Date(T0 + 500_000).toISOString(), endedAt: new Date(T0 + 800_000).toISOString(), actualDurationSec: 300 }),
-            ran({ itemId: "doors", title: "Doors", sequence: 2, plannedLengthSec: 378, startedAt: new Date(T0 + 800_000).toISOString(), endedAt: new Date(T0 + 1_200_000).toISOString(), actualDurationSec: 400 }),
+            olderItem({ itemId: "doors", title: "Doors", sequence: 0, plannedLengthSec: 378, startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 500_000).toISOString(), actualDurationSec: 500 }),
+            olderItem({ itemId: "song", title: "Song", sequence: 1, plannedLengthSec: 300, startedAt: new Date(T0 + 500_000).toISOString(), endedAt: new Date(T0 + 800_000).toISOString(), actualDurationSec: 300 }),
+            olderItem({ itemId: "doors", title: "Doors", sequence: 2, plannedLengthSec: 378, startedAt: new Date(T0 + 800_000).toISOString(), endedAt: new Date(T0 + 1_200_000).toISOString(), actualDurationSec: 400 }),
           ],
         }),
-        "openingItemId", "pacingResetAt",
       ),
     );
 
@@ -1064,7 +1056,7 @@ describe("mergeServiceRecords with an item that ran twice on the source", () => 
   const iso = (offset: number) => new Date(T + offset).toISOString();
 
   function timeline(key: string, items: ServiceTimelineItem[]) {
-    return without(
+    return older(
       timelineRecord({
         serviceKey: key,
         serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
@@ -1072,11 +1064,10 @@ describe("mergeServiceRecords with an item that ran twice on the source", () => 
         serviceTimeStartsAt: iso(0), startedAt: iso(0), endedAt: iso(90 * 60_000),
         items,
       }),
-      "openingItemId", "pacingResetAt",
     );
   }
   function spl(key: string, items: ServiceSplHistory["items"]) {
-    return without(
+    return older(
       splRecord({
         serviceKey: key,
         serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday",
@@ -1084,11 +1075,10 @@ describe("mergeServiceRecords with an item that ran twice on the source", () => 
         serviceTimeStartsAt: iso(0), startedAt: iso(0), endedAt: iso(90 * 60_000),
         meterId: "m1", metricKey: "SPL A Slow", items,
       }),
-      "openingItemId",
     );
   }
   const tlItem = (id: string, seq: number, at: number, dur: number) =>
-    ran({
+    olderItem({
       itemId: id, title: id, sequence: seq, plannedLengthSec: 300,
       startedAt: iso(at), endedAt: iso(at + dur * 1000), actualDurationSec: dur,
     });
@@ -1188,11 +1178,11 @@ describe("window edits and merges end every kind of record alike", () => {
     serviceTimeStartsAt: iso(0), startedAt: iso(startMin), endedAt: iso(endMin),
   });
   const tlRecord = (key: string, startMin: number, endMin: number, items: ServiceTimelineItem[]) =>
-    without(timelineRecord({ ...ident(key, startMin, endMin), items }), "openingItemId", "pacingResetAt");
+    older(timelineRecord({ ...ident(key, startMin, endMin), items }));
   const splOf = (key: string, startMin: number, endMin: number, items: ServiceSplHistory["items"]) =>
-    without(splRecord({ ...ident(key, startMin, endMin), meterId: "m1", metricKey: "SPL A Slow", items }), "openingItemId");
+    older(splRecord({ ...ident(key, startMin, endMin), meterId: "m1", metricKey: "SPL A Slow", items }));
   const tlItem = (id: string, seq: number, from: number, to: number) =>
-    ran({
+    olderItem({
       itemId: id, title: id, sequence: seq, plannedLengthSec: 300,
       startedAt: iso(from), endedAt: iso(to), actualDurationSec: (to - from) * 60,
     });

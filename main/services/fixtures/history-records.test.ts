@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, without } from "./history-records.js";
+import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, older, olderItem, without } from "./history-records.js";
 import { tempDataDir } from "./temp-data-dir.js";
 
 tempDataDir("stage-history-records-", { home: true });
@@ -101,4 +101,11 @@ it("a field taken off is absent, not undefined, and the record it came from keep
   const bare = without(whole, "preService", "title");
   assert.deepEqual(Object.keys(whole).filter((k) => !Object.hasOwn(bare, k)), ["title", "preService"]);
   assert.deepEqual({ ...bare, title: whole.title, preService: whole.preService }, whole);
+});
+
+it("an older install's record and item lack what was added since, and nothing else", () => {
+  const lacks = (whole: object, old: object) => Object.keys(whole).filter((k) => !Object.hasOwn(old, k)).sort();
+  assert.deepEqual(lacks(timelineRecord(), older(timelineRecord())), ["openingItemId", "pacingResetAt"]);
+  assert.deepEqual(lacks(splRecord(), older(splRecord())), ["openingItemId"]);
+  assert.deepEqual(lacks(timelineItem(), olderItem()), ["preService"]);
 });

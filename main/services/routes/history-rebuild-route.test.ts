@@ -14,7 +14,7 @@ import { after, beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, without } from "../fixtures/history-records.js";
+import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, older, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-", { home: true });
@@ -43,9 +43,6 @@ const EVENTS = [
   "2026-09-17T23:32:03.584Z,pco,item,Thank God I'm Free",
   "",
 ].join("\n");
-
-/** A record as an older install kept it, without the opening item and pacing reset added since. */
-const older = <T extends { openingItemId?: unknown; pacingResetAt?: unknown }>(record: T) => without(record, "openingItemId", "pacingResetAt");
 
 /** What names one Weekend service, in each of the stores. */
 function weekend(serviceKey: string, planId: string, planTitle: string, serviceDate: string, serviceTimeId: string) {

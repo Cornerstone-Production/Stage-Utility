@@ -12,9 +12,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import type { ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
+import type { ServiceTimeline } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
-import { timelineItem, timelineRecord, without } from "./fixtures/history-records.js";
+import { timelineRecord, older, olderItem } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-corrections-", { home: true });
@@ -29,17 +29,14 @@ const KEY = "st1:plan-1:t-1";
 const DATE = "2026-11-08";
 const at = (hms: string) => `${DATE}T${hms}.000Z`;
 
-/** An item as an older install kept it, before a run was marked pre-service. */
-const ran = (over: Partial<ServiceTimelineItem>) => without(timelineItem(over), "preService");
-
 /** The service on DATE, as an older install kept it: no opening item or pacing reset yet. The
  *  rebuild carries a prior record's pacing reset, so the one the builder gives would show in the result. */
 function sunday(over: Partial<ServiceTimeline>): ServiceTimeline {
-  return without(timelineRecord({
+  return older(timelineRecord({
     serviceTypeId: "st1", serviceTypeName: null, planId: "plan-1", planTitle: "Sunday", seriesTitle: null,
     serviceDate: DATE, serviceTimeStartsAt: at("09:00:00"), startedAt: at("09:00:00"), endedAt: at("10:00:00"),
     ...over,
-  }), "openingItemId", "pacingResetAt");
+  }));
 }
 
 describe("Rebuild from raw and a correction set within seconds of go-live", () => {
@@ -57,8 +54,8 @@ describe("Rebuild from raw and a correction set within seconds of go-live", () =
       sunday({
         serviceKey: KEY, serviceTimeId: "t-1",
         items: [
-          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
-          ran({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("10:00:00"), actualDurationSec: 1800 }),
+          olderItem({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
+          olderItem({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("10:00:00"), actualDurationSec: 1800 }),
         ],
         // The operator stopped the song three seconds in: a false start.
         itemTimeEdits: [{ itemId: "912345670", sequence: 0, endedAt: at("09:13:03"), editedAt: at("11:00:00") }],
@@ -101,7 +98,7 @@ describe("Rebuild from raw and a record holding what is not an item or a correct
     await serviceTimelineStore.upsert(
       sunday({
         serviceKey: key, serviceTimeId: "t-null",
-        items: [null, ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("10:00:00"), actualDurationSec: 2820 })] as never,
+        items: [null, olderItem({ itemId: "912345670", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("10:00:00"), actualDurationSec: 2820 })] as never,
         itemTimeEdits: [null, { itemId: "912345670", sequence: 1, endedAt: at("09:20:00"), editedAt: at("11:00:00") }] as never,
       }),
     );
@@ -134,9 +131,9 @@ describe("Rebuild from raw and a correction whose run the raw rows no longer pro
       sunday({
         serviceKey: key, serviceTimeId: "t-gone",
         items: [
-          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
-          ran({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("09:50:00"), actualDurationSec: 1200 }),
-          ran({ itemId: "912345670", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 300, startedAt: at("09:50:00"), endedAt: at("10:00:00"), actualDurationSec: 600 }),
+          olderItem({ itemId: "912345670", title: "Great Are You Lord", sequence: 0, plannedLengthSec: 300, startedAt: at("09:13:00"), endedAt: at("09:30:00"), actualDurationSec: 1020 }),
+          olderItem({ itemId: "912345671", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: at("09:30:00"), endedAt: at("09:50:00"), actualDurationSec: 1200 }),
+          olderItem({ itemId: "912345670", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 300, startedAt: at("09:50:00"), endedAt: at("10:00:00"), actualDurationSec: 600 }),
         ],
         itemTimeEdits: [{ itemId: "912345670", sequence: 2, startedAt: at("09:51:00"), endedAt: at("09:56:00"), editedAt: at("11:00:00") }],
       }),
