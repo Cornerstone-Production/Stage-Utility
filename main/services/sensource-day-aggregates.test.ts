@@ -19,7 +19,7 @@
 // reflex on a 401 was exactly "drop the token and mint another, inline", which
 // is that loop.
 //
-// These cases drive the REAL poll (connect()) against a stubbed global fetch,
+// These cases drive the REAL poll (connect()) against the shared fake network,
 // counting the requests it issues and reading the DTOs it emits, rather than
 // calling the reducers directly — every part under test here is about which
 // request goes out and what survives when one does not.
@@ -37,15 +37,16 @@ const { setAppTimeZone, zonedDateKey } = await import("./app-timezone.js");
 setAppTimeZone("America/Chicago");
 const { sensourceService } = await import("./sensource-service.js");
 import { OutageLog } from "./repeat-log.js";
-import { captureLeveledConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import {
   createClock,
   recordEmits,
   resetService as sharedResetService,
-  stubFetch as sharedStubFetch,
+  ROUTE,
+  sensourceNetwork,
   stubSchedulers,
-  type StubOptions,
 } from "./fixtures/sensource-stub.js";
+import type { FakeRequest } from "./fixtures/fake-network.js";
 import type { PeopleCountDTO } from "../types/live.js";
 import type { SenSourceConfig } from "./sensource-service.js";
 
@@ -120,20 +121,10 @@ const CFG: SenSourceConfig = {
 // The settle window is whatever configure() derives from CFG's 15s poll: a
 // failing endpoint is ONE outage until a success has held that long, so the
 // alternating 401/200 these cases are built from never ends it.
-/** Every request the stub saw, in order. */
-/** The token endpoint, matched on the exact host — not a substring, which CodeQL
- *  rightly flags: "auth.sensourceinc.com" can appear inside any URL. */
-const isAuthHost = (url: string): boolean => new URL(url).hostname === "auth.sensourceinc.com";
-
-const requests: string[] = [];
 /** DTOs the service actually published this run. */
 const emitted: PeopleCountDTO[] = [];
-/** Console lines the service wrote, joined per call. */
-let logs: string[] = [];
-/** The Authorization header each /data/traffic request carried, in order. */
-const trafficAuth: string[] = [];
-
-const realFetch = globalThis.fetch;
+/** What the service wrote to the console. */
+let logged: ConsoleRecord;
 /** Wall clock the service reads; every case advances it explicitly. */
 const clock = createClock();
 
@@ -147,23 +138,21 @@ const clock = createClock();
 const ZONE_ATTENDANCE = 2020;
 /** Σ sumins over the spaces — what the authoritative total publishes. */
 const SPACE_ATTENDANCE = 1600;
-/** The shared Vea stub, recording into this file's request and traffic-auth lists. */
-function stubFetch(opts: StubOptions = {}): void {
-  sharedStubFetch({ requests, trafficAuth }, opts);
-}
+/** Vea on the shared network, healthy unless a case says otherwise. */
+const { net, answers } = sensourceNetwork();
 
-const dayRequests = (): string[] =>
-  requests.filter((u) => u.includes("/data/occupancy") && !u.includes("dateGroupings=minute"));
-const trafficRequests = (): string[] => requests.filter((u) => u.includes("/data/traffic"));
-const exchangeRequests = (): string[] => requests.filter(isAuthHost);
+const dayRequests = (): FakeRequest[] => net.sent(ROUTE.occupancy).filter((r) => r.query.get("dateGroupings") !== "minute");
+const trafficRequests = (): FakeRequest[] => net.sent(ROUTE.traffic);
+const exchangeRequests = (): FakeRequest[] => net.sent(ROUTE.exchange);
+/** The Authorization header each /data/traffic request carried, in order. */
+const trafficAuth = (): string[] => trafficRequests().map((r) => r.headers.get("authorization") ?? "");
 
 /** Reset every scrap of poller state a previous case could have left behind:
  *  the shared reset drives the real configure(), so nothing is listed by hand. */
 function resetService(): void {
-  requests.length = 0;
-  trafficAuth.length = 0;
+  net.requests.length = 0;
   emitted.length = 0;
-  logs.length = 0;
+  logged.lines.length = 0;
   sharedResetService(svc, CFG);
 }
 
@@ -174,23 +163,23 @@ async function poll(): Promise<void> {
 
 /** The "day aggregates unavailable" lines written so far. Read as a function,
  *  not captured once: the cases below poll again after asserting. */
-const carriedLines = (): string[] => logs.filter((l) => l.includes("day aggregates unavailable"));
+const carriedLines = (): string[] => logged.matching("day aggregates unavailable");
 /** The "day aggregates are available again" lines written so far. */
-const backLines = (): string[] => logs.filter((l) => l.includes("day aggregates are available again"));
+const backLines = (): string[] => logged.matching("day aggregates are available again");
 
 describe("SenSource day aggregates", () => {
   beforeEach((t) => {
+    logged = recordConsole(t);
     stubSchedulers(svc);
     resetService();
     clock.install(t);
     // The poll re-arms itself through these; a test must not leave a timer live.
     stubSchedulers(svc);
     recordEmits(svc, emitted);
-    logs = captureLeveledConsole(t);
+    answers();
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
     svc.running = false;
     svc.cfg = null;
   });
@@ -203,7 +192,7 @@ describe("SenSource day aggregates", () => {
     // the second attempt of a failing poll succeed and there would be no failure
     // left to carry through.
     let dayOk = true;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
 
     for (let i = 0; i < 4; i++) {
       clock.ms += 15_000;
@@ -303,7 +292,7 @@ describe("SenSource day aggregates", () => {
     // is SETTLE_POLLS polls of whatever is configured, floored at the default.
     svc.outages.settleAfter(4 * 300_000);
     let dayOk = true;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
 
     for (let i = 0; i < 6; i++) {
       clock.ms += 300_000;
@@ -339,7 +328,7 @@ describe("SenSource day aggregates", () => {
     // that lasts writes a line every 15s until it ends. Three consecutive
     // failures after one good poll.
     let dayOk = true;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
 
     for (let i = 0; i < 4; i++) {
       clock.ms += 15_000;
@@ -352,7 +341,7 @@ describe("SenSource day aggregates", () => {
       assert.equal(dto.total.peak, 1511, `poll ${i + 1} lost the peak`);
       assert.equal(dto.total.capacity, 2120, `poll ${i + 1} lost the capacity`);
     }
-    const carried = logs.filter((l) => l.includes("day aggregates unavailable"));
+    const carried = logged.matching("day aggregates unavailable");
     assert.equal(
       carried.length,
       1,
@@ -370,7 +359,7 @@ describe("SenSource day aggregates", () => {
     // Traffic, not the day aggregates: losing traffic ends the poll, which is the
     // path that writes "poll error".
     let trafficOk = true;
-    stubFetch({ trafficStatus: () => (trafficOk ? 200 : 500) });
+    answers({ trafficStatus: () => (trafficOk ? 200 : 500) });
 
     for (let i = 0; i < 8; i++) {
       clock.ms += 15_000;
@@ -378,7 +367,7 @@ describe("SenSource day aggregates", () => {
       await poll();
     }
 
-    const errs = logs.filter((l) => l.includes("poll error"));
+    const errs = logged.matching("poll error");
     assert.equal(
       errs.length,
       1,
@@ -391,7 +380,7 @@ describe("SenSource day aggregates", () => {
       clock.ms += 15_000;
       await poll();
     }
-    const back = logs.filter((l) => l.includes("the poll is answering again"));
+    const back = logged.matching("the poll is answering again");
     assert.equal(back.length, 1, `the recovery logged ${back.length} times`);
     assert.match(back[0], /after 4 failed attempts/, "the recovery did not account for the outage");
   });
@@ -402,7 +391,7 @@ describe("SenSource day aggregates", () => {
     // every 15 seconds — in the field attendance-recorder folds into service
     // history, which is to say a corrupted record, not just a jumpy tile.
     let dayOk = true;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
 
     const seen: number[] = [];
     for (let i = 0; i < 4; i++) {
@@ -426,7 +415,7 @@ describe("SenSource day aggregates", () => {
   it("advances a carried attendance by what the doors counted since", async () => {
     // The carry is not a freeze: people keep arriving while the day endpoint is
     // down, and the zone delta is the only live evidence of how many.
-    stubFetch({ dayStatus: () => 401 });
+    answers({ dayStatus: () => 401 });
     svc.carriedDay = {
       peak: 1511,
       min: 3,
@@ -449,7 +438,7 @@ describe("SenSource day aggregates", () => {
   });
 
   it("stops carrying values older than ten minutes", async () => {
-    stubFetch({ dayStatus: () => 401 });
+    answers({ dayStatus: () => 401 });
     // A good set from eleven minutes ago — older than DAY_AGGREGATE_STALE_MS.
     svc.carriedDay = {
       peak: 1511,
@@ -469,7 +458,7 @@ describe("SenSource day aggregates", () => {
     assert.equal(dto.total.min, null, "an eleven-minute-old min was published");
     assert.equal(dto.total.avg, null, "an eleven-minute-old avg was published");
     assert.match(
-      logs.find((l) => l.includes("day aggregates unavailable")) ?? "",
+      logged.matching("day aggregates unavailable")[0] ?? "",
       /nothing recent enough to carry/,
       "the log claimed to be carrying values it had discarded",
     );
@@ -482,7 +471,7 @@ describe("SenSource day aggregates", () => {
     // box runs UTC, so this is the normal case at every Sunday evening service.
     clock.ms = Date.UTC(2026, 8, 7, 3, 0, 0);
     assert.equal(zonedDateKey(clock.ms), "2026-09-06", "the fixture is not the case it claims to be");
-    stubFetch({ dayStatus: () => 401 });
+    answers({ dayStatus: () => 401 });
     svc.carriedDay = {
       peak: 1511,
       min: 3,
@@ -500,7 +489,7 @@ describe("SenSource day aggregates", () => {
     assert.notEqual(svc.carriedDay, null, "an evening service's aggregates were dropped at UTC midnight");
     assert.equal(emitted.at(-1)!.total.peak, 1511, "the peak was lost to the host clock's date");
     assert.equal(
-      logs.filter((l) => l.includes("the date rolled over")).length,
+      logged.matching("the date rolled over").length,
       0,
       "a rollover was reported in the middle of a service",
     );
@@ -510,7 +499,7 @@ describe("SenSource day aggregates", () => {
     // The zone→location join is best-effort and its failure is not fatal, which
     // is exactly why it wrote a line every poll for as long as it lasted. Fifth
     // and last of the warn-per-poll sites in this file.
-    stubFetch({ sensorStatus: () => 500 });
+    answers({ sensorStatus: () => 500 });
     svc.cfg = { ...CFG, locationId: "l1" };
 
     for (let i = 0; i < 3; i++) {
@@ -519,7 +508,7 @@ describe("SenSource day aggregates", () => {
       clock.ms += 15_000;
     }
 
-    const said = logs.filter((l) => l.includes("/sensor join failed"));
+    const said = logged.matching("/sensor join failed");
     assert.equal(said.length, 1, `three polls wrote ${said.length} /sensor join warnings`);
   });
 
@@ -527,7 +516,6 @@ describe("SenSource day aggregates", () => {
     // The THIRD copy of the same mistake in this file: a misconfiguration that
     // lasts for weeks wrote a line on every poll. Found by grepping for the
     // shape after fixing the first two, per the repeated-pattern rule.
-    stubFetch();
     svc.cfg = { ...CFG, locationId: "l1" }; // the /zone listing answers with none
 
     for (let i = 0; i < 3; i++) {
@@ -535,7 +523,7 @@ describe("SenSource day aggregates", () => {
       clock.ms += 15_000;
     }
 
-    const said = logs.filter((l) => l.includes("no zones map to it"));
+    const said = logged.matching("no zones map to it");
     assert.equal(said.length, 1, `three polls wrote ${said.length} zone-scope warnings`);
   });
 
@@ -546,7 +534,7 @@ describe("SenSource day aggregates", () => {
     // nothing about the capacity has changed, and loses the number for every
     // later poll too.
     let spaceOk = true;
-    stubFetch({ spaceStatus: () => (spaceOk ? 200 : 500) });
+    answers({ spaceStatus: () => (spaceOk ? 200 : 500) });
 
     await poll(); // capacity 2120, carried
     assert.equal(emitted.at(-1)!.total.capacity, 2120, "the healthy poll did not read the capacity");
@@ -565,18 +553,18 @@ describe("SenSource day aggregates", () => {
     // spaces", "no scope", "no capacity" — so a listing answering 500 for an
     // hour looked exactly like a site that has no spaces. Same wrong question
     // B3 was about, one layer down.
-    stubFetch({ dayStatus: () => 200, spaceStatus: () => 500 });
+    answers({ dayStatus: () => 200, spaceStatus: () => 500 });
 
     for (let i = 0; i < 3; i++) {
       await poll();
       clock.ms += 15_000;
     }
 
-    const said = logs.filter((l) => l.includes("space listing could not be read"));
+    const said = logged.matching("space listing could not be read");
     assert.equal(
       said.length,
       1,
-      `three polls with an unreadable space listing wrote ${said.length} lines:\n${logs.join("\n")}`,
+      `three polls with an unreadable space listing wrote ${said.length} lines:\n${logged.text().join("\n")}`,
     );
     assert.equal(emitted.length, 3, "the poll stopped publishing the counts it did have");
   });
@@ -585,7 +573,7 @@ describe("SenSource day aggregates", () => {
     // Ten minutes is the staleness rule, but midnight is a different one: at
     // 00:02 a peak from 23:58 is under the age limit and belongs to yesterday.
     // The date is the APP time zone's, not the host's — the box runs UTC.
-    stubFetch({ dayStatus: () => 401 });
+    answers({ dayStatus: () => 401 });
     svc.carriedDay = {
       peak: 1511,
       min: 3,
@@ -603,7 +591,7 @@ describe("SenSource day aggregates", () => {
     assert.equal(svc.carriedDay, null, "yesterday's aggregates were kept into today");
     assert.equal(emitted.at(-1)!.total.peak, null, "yesterday's peak was published as today's");
     assert.equal(
-      logs.filter((l) => l.includes("the date rolled over")).length,
+      logged.matching("the date rolled over").length,
       1,
       "the rollover was not reported",
     );
@@ -614,8 +602,6 @@ describe("SenSource day aggregates", () => {
     // today's ATTENDANCE, which moves by ~31 people a minute on an arrival ramp.
     // Freezing that to save four requests is worse than the requests it saves,
     // and request volume was never what caused the 401s.
-    stubFetch();
-
     for (let i = 0; i < 8; i++) {
       await poll();
       clock.ms += 15_000;
@@ -635,16 +621,16 @@ describe("SenSource day aggregates", () => {
 
 describe("SenSource token rejection", () => {
   beforeEach((t) => {
+    logged = recordConsole(t);
     stubSchedulers(svc);
     resetService();
     clock.install(t);
     stubSchedulers(svc);
     recordEmits(svc, emitted);
-    logs = captureLeveledConsole(t);
+    answers();
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
     svc.running = false;
     svc.cfg = null;
   });
@@ -654,7 +640,7 @@ describe("SenSource token rejection", () => {
     // seconds ago and every request 401s, because the other instance on the same
     // API client has just authenticated. Minting again invalidates THEIR token,
     // and the two of them walk the exchange endpoint into a 429.
-    stubFetch({ dataStatus: () => 401 });
+    answers({ dataStatus: () => 401 });
     svc.session.token = "issued-just-now";
     // A hand-injected token needs a generation: the poll's verdict asks "is the
     // token that was rejected still the one in hand", and generation 0 means
@@ -670,8 +656,8 @@ describe("SenSource token rejection", () => {
       0,
       `a 401 on a 5s-old token sent ${exchangeRequests().length} client-credentials exchange(s) inside the same poll`,
     );
-    const shared = logs.filter((l) => l.includes("another instance may be using the same API client"));
-    assert.equal(shared.length, 1, `expected one shared-client line, got ${shared.length}:\n${logs.join("\n")}`);
+    const shared = logged.matching("another instance may be using the same API client");
+    assert.equal(shared.length, 1, `expected one shared-client line, got ${shared.length}:\n${logged.text().join("\n")}`);
     assert.match(shared[0], /token rejected 5s after issue/);
 
     assert.equal(svc.session.token, null, "the rejected token was not marked due for the next poll");
@@ -691,7 +677,7 @@ describe("SenSource token rejection", () => {
       "a second exchange went out 15s after the last; MIN_EXCHANGE_GAP_MS is 30s",
     );
     assert.equal(
-      logs.filter((l) => l.includes("another instance may be using")).length,
+      logged.matching("another instance may be using").length,
       1,
       "the shared-client warning repeated inside its hour",
     );
@@ -703,7 +689,7 @@ describe("SenSource token rejection", () => {
     // the next poll mint, and stalled the poll after that on the 30s exchange
     // gate — so one failing endpoint cost whole polls, traffic and all.
     let dayOk = true;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
 
     await poll(); // proves the token
     const proven = svc.session.token;
@@ -716,7 +702,7 @@ describe("SenSource token rejection", () => {
     assert.equal(svc.session.token, proven, "an endpoint's 401 threw away a token that was working");
     assert.equal(exchangeRequests().length, 1, "a proven token was re-minted over one endpoint's 401");
     assert.equal(
-      logs.filter((l) => l.includes("another instance may be using")).length,
+      logged.matching("another instance may be using").length,
       0,
       "one endpoint's 401 was blamed on a second instance",
     );
@@ -730,7 +716,7 @@ describe("SenSource token rejection", () => {
     // moments ago was rejected" — a shared-client accusation the retry
     // manufactured out of its own mint.
     let expired = false;
-    stubFetch({
+    answers({
       dataStatus: () => 401,
       // Expire the token the moment the first rejection goes out, i.e. inside
       // the pause before the retry.
@@ -752,12 +738,12 @@ describe("SenSource token rejection", () => {
     // The first ATTEMPT and its retry. (What follows is the rollover re-run on a
     // replacement token, which is the verdict's job and is asserted elsewhere.)
     assert.deepEqual(
-      trafficAuth.slice(0, 2),
+      trafficAuth().slice(0, 2),
       ["Bearer the-one-that-was-sent", "Bearer the-one-that-was-sent"],
-      `the retry was sent with a different token: ${trafficAuth.join(" | ")}`,
+      `the retry was sent with a different token: ${trafficAuth().join(" | ")}`,
     );
     assert.equal(
-      logs.filter((l) => l.includes("another instance may be using")).length,
+      logged.matching("another instance may be using").length,
       0,
       "the retry minted a token and then blamed its rejection on a second instance",
     );
@@ -768,7 +754,7 @@ describe("SenSource token rejection", () => {
     // wrong, would otherwise stop the people count for the rest of the service
     // with nothing an operator could do about it.
     let exchanges = 0;
-    stubFetch({
+    answers({
       exchange: () => {
         exchanges++;
         return new Response("rate limited", { status: 429, headers: { "retry-after": "86400" } });
@@ -778,7 +764,7 @@ describe("SenSource token rejection", () => {
     await poll();
     assert.equal(exchanges, 1);
     assert.match(
-      logs.find((l) => l.includes("the token exchange is rate-limited")) ?? "",
+      logged.matching("the token exchange is rate-limited")[0] ?? "",
       /waiting 900s/,
       "a 24-hour Retry-After was honoured in full",
     );
@@ -797,7 +783,7 @@ describe("SenSource token rejection", () => {
     // M12. A poll is several round-trips long. An operator clearing the
     // credentials mid-poll must not then see counts arrive from the scope they
     // just removed, nor have that scope's aggregates carried for ten minutes.
-    stubFetch({
+    answers({
       dayStatus: () => {
         // Reconfigured to something unconfigured, so no new poll starts and what
         // is asserted below is only about the one already in flight.
@@ -815,7 +801,7 @@ describe("SenSource token rejection", () => {
     assert.equal(emitted.length, 0, "a poll published counts for a configuration that had been replaced");
     assert.equal(svc.carriedDay, null, "the replaced configuration's aggregates were carried forward");
     assert.equal(
-      logs.filter((l) => l.includes("reconfigured mid-poll")).length,
+      logged.matching("reconfigured mid-poll").length,
       1,
       "the dropped poll was not reported",
     );
@@ -827,7 +813,7 @@ describe("SenSource token rejection", () => {
     // in flight is judged by that older request's rejection — it looks seconds
     // old and perfectly good, and gets thrown away with a shared-client
     // accusation attached.
-    stubFetch({ dataStatus: () => 401, trafficDelayMs: 400 });
+    answers({ dataStatus: () => 401, trafficDelayMs: 400 });
     svc.session.token = "gen-one";
     svc.session.tokenGen = 1;
     svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
@@ -845,7 +831,7 @@ describe("SenSource token rejection", () => {
 
     assert.equal(svc.session.token, "gen-two", "a token minted mid-poll was thrown away by an older request's 401");
     assert.equal(
-      logs.filter((l) => l.includes("another instance may be using")).length,
+      logged.matching("another instance may be using").length,
       0,
       "an older request's rejection was blamed on the token that replaced it",
     );
@@ -853,7 +839,7 @@ describe("SenSource token rejection", () => {
 
   it("waits out a 429's Retry-After before exchanging again", async () => {
     let exchanges = 0;
-    stubFetch({
+    answers({
       exchange: () => {
         exchanges++;
         return new Response("rate limited", { status: 429, headers: { "retry-after": "120" } });
@@ -875,7 +861,7 @@ describe("SenSource token rejection", () => {
     assert.equal(exchanges, 2, "the exchange never resumed after the Retry-After elapsed");
 
     // The service's own warn line, not the poll error that quotes it back.
-    const limited = logs.filter((l) => l.includes("the token exchange is rate-limited"));
+    const limited = logged.matching("the token exchange is rate-limited");
     assert.equal(limited.length, 1, `the 429 logged ${limited.length} times`);
     assert.match(limited[0], /waiting 120s/, "the log did not say how long it would wait");
   });
@@ -885,7 +871,7 @@ describe("SenSource token rejection", () => {
     // "at least 2 data requests", which a poll makes anyway — it passed with the
     // retry deleted. Traffic 401s, the day request does not, so nothing here is
     // a token verdict: the retry is the only thing that can move this number.
-    stubFetch({ trafficStatus: () => 401 });
+    answers({ trafficStatus: () => 401 });
     svc.session.token = "old-but-unexpired";
     svc.session.tokenGen = 1;
     svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
@@ -899,9 +885,9 @@ describe("SenSource token rejection", () => {
       `traffic was requested ${trafficRequests().length} times; expected the attempt and one retry`,
     );
     assert.deepEqual(
-      [...new Set(trafficAuth)],
+      [...new Set(trafficAuth())],
       ["Bearer old-but-unexpired"],
-      `the retry did not reuse the token it was rejected on: ${trafficAuth.join(" | ")}`,
+      `the retry did not reuse the token it was rejected on: ${trafficAuth().join(" | ")}`,
     );
     assert.equal(exchangeRequests().length, 0, "one endpoint's 401 minted a new token");
     assert.equal(svc.session.token, "old-but-unexpired", "one endpoint's 401 threw the token away");
@@ -912,7 +898,7 @@ describe("SenSource token rejection", () => {
     // invalidated one is kept until tokenExpiresAt — up to 59 minutes of
     // connected:false and blank tiles, with one exchange ever issued.
     let allOk = true;
-    stubFetch({ dataStatus: () => (allOk ? 200 : 401) });
+    answers({ dataStatus: () => (allOk ? 200 : 401) });
 
     await poll(); // mints and uses a token
     const dead = svc.session.token;
@@ -938,7 +924,7 @@ describe("SenSource token rejection", () => {
     // delayed 200 on the SAME freshly minted token, condemned it, and had a
     // single instance re-minting every other poll and accusing itself of being
     // two. The verdict is per poll now, so arrival order cannot reach it.
-    stubFetch({ dayStatus: () => 401, trafficDelayMs: 30 });
+    answers({ dayStatus: () => 401, trafficDelayMs: 30 });
 
     for (let i = 0; i < 4; i++) {
       await poll();
@@ -951,7 +937,7 @@ describe("SenSource token rejection", () => {
       `${exchangeRequests().length} tokens were minted across 4 polls; one good token needs one`,
     );
     assert.equal(
-      logs.filter((l) => l.includes("another instance may be using")).length,
+      logged.matching("another instance may be using").length,
       0,
       "a single instance accused itself of sharing its API client",
     );
@@ -963,18 +949,18 @@ describe("SenSource token rejection", () => {
     // failing. The old shape decided the site had no spaces, took the zone-net
     // path, discarded the error object unread and logged NOTHING — a broken
     // endpoint with no evidence anywhere that anything was wrong.
-    stubFetch({ dayStatus: () => 500, noSpaces: true });
+    answers({ dayStatus: () => 500, noSpaces: true });
 
     for (let i = 0; i < 3; i++) {
       await poll();
       clock.ms += 15_000;
     }
 
-    const said = logs.filter((l) => l.includes("day aggregates unavailable"));
+    const said = logged.matching("day aggregates unavailable");
     assert.equal(
       said.length,
       1,
-      `three failing polls wrote ${said.length} lines about it:\n${logs.join("\n")}`,
+      `three failing polls wrote ${said.length} lines about it:\n${logged.text().join("\n")}`,
     );
     assert.match(said[0], /HTTP 500/, "the line did not say what the endpoint answered");
     assert.equal(emitted.length, 3, "the poll stopped publishing the counts it did have");
@@ -987,7 +973,7 @@ describe("SenSource token rejection", () => {
     // announced itself and then cleared in total silence, so an operator watching
     // /log had nothing that said it was over.
     let dayOk = false;
-    stubFetch({ dayStatus: () => (dayOk ? 200 : 401) });
+    answers({ dayStatus: () => (dayOk ? 200 : 401) });
     svc.session.token = "old";
     svc.session.tokenGen = 1;
     svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
@@ -998,7 +984,7 @@ describe("SenSource token rejection", () => {
       clock.ms += 15_000;
     }
     assert.equal(
-      logs.filter((l) => l.includes("HTTP 401 from")).length,
+      logged.matching("HTTP 401 from").length,
       1,
       "the outage did not open with a line, so there is nothing to close",
     );
@@ -1010,8 +996,8 @@ describe("SenSource token rejection", () => {
       clock.ms += 15_000;
     }
 
-    const back = logs.filter((l) => l.includes("is answering again"));
-    assert.equal(back.length, 1, `the 401 outage closed with ${back.length} lines:\n${logs.join("\n")}`);
+    const back = logged.matching("is answering again");
+    assert.equal(back.length, 1, `the 401 outage closed with ${back.length} lines:\n${logged.text().join("\n")}`);
     assert.match(back[0], /data\/occupancy/, "the line did not say WHICH endpoint came back");
     assert.match(back[0], /after \d+ failed attempt/, "the line did not account for the run");
   });
@@ -1022,7 +1008,7 @@ describe("SenSource token rejection", () => {
     // for the length of the outage. The line belongs to the transition into
     // failure, not to the text that came back.
     let n = 0;
-    stubFetch({ dayStatus: () => 401, rejectBody: () => `rejected at 10:0${n++} — request ${n}` });
+    answers({ dayStatus: () => 401, rejectBody: () => `rejected at 10:0${n++} — request ${n}` });
     svc.session.token = "old";
     svc.session.tokenGen = 1;
     svc.session.tokenIssuedAt = clock.ms - 30 * 60_000;
@@ -1033,7 +1019,7 @@ describe("SenSource token rejection", () => {
       clock.ms += 15_000;
     }
 
-    const bodies = logs.filter((l) => l.includes("HTTP 401 from"));
+    const bodies = logged.matching("HTTP 401 from");
     assert.equal(
       bodies.length,
       1,
