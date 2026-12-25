@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test, type TestContext } from "node:test";
 
 import { addBroadcastListener, setSubscriberCheck } from "./broadcaster.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { reaperDeps, reaperService } from "./reaper-service.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { smaartDeps, smaartService } from "./smaart-service.js";
@@ -24,37 +25,31 @@ const smaart = {
   configure: (host: string, port: number) => smaartService.configure(host, port, null),
 };
 
-let events: string[] = [];
+let said: ConsoleRecord;
+/** Something that is not a console line, put in the record where it happened among them:
+ *  at debug, a level neither service writes at. */
+const note = (event: string): void => console.debug(event);
 let watching: string | null = null;
 addBroadcastListener((channel, payload) => {
-  if (channel === watching) events.push(`frame connected=${(payload as { connected: boolean }).connected}`);
+  if (channel === watching) note(`frame connected=${(payload as { connected: boolean }).connected}`);
 });
 
-/** Record the service's console lines, reports, frames and armed timers into `events`. */
-function record(t: TestContext, tag: string, channel: string, svc: { setConnectionListener(cb: (s: string, m: string | null) => void): void }): void {
+/** Record the service's console lines, reports, frames and armed timers into `said`, in one order. */
+function record(t: TestContext, channel: string, svc: { setConnectionListener(cb: (s: string, m: string | null) => void): void }): void {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  events = [];
+  said = recordConsole(t);
   watching = channel;
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
   serviceWindow.setWindows([]);
   setSubscriberCheck(() => true);
   const mocked = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    events.push(`timer ${ms}`);
+    note(`timer ${ms}`);
     return mocked(fn, ms);
   }) as typeof setTimeout;
-  const { log, warn, error } = console;
-  const keep = (kind: string) => (...args: unknown[]) => {
-    const line = args.map(String).join(" ");
-    if (line.startsWith(`[${tag}]`)) events.push(`${kind} ${line}`);
-  };
-  console.log = keep("log");
-  console.warn = keep("warn");
-  console.error = keep("error");
-  svc.setConnectionListener((state, message) => events.push(`report ${state} | ${message}`));
+  svc.setConnectionListener((state, message) => note(`report ${state} | ${message}`));
   t.after(() => {
     globalThis.setTimeout = mocked;
-    Object.assign(console, { log, warn, error });
     watching = null;
   });
 }
@@ -65,7 +60,7 @@ async function settle(): Promise<void> {
 
 /** Everything recorded since the last call. */
 function take(): string[] {
-  return events.splice(0);
+  return said.lines.splice(0).map((l) => (l.level === "debug" ? l.text : `${l.level} ${l.text}`));
 }
 
 describe("REAPER's lifecycle sequence", () => {
@@ -80,7 +75,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("a good poll reports, publishes and polls again at the watched cadence", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     reaperDeps.fetch = (async () => ok(0)) as typeof fetch;
     reaper.configure("reaper.example", 8080);
     await settle();
@@ -93,7 +88,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("a failure says so once, backs off, and a recovery reports connected again", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     let fail = true;
     reaperDeps.fetch = (async () => {
       if (fail) throw new Error("connect ECONNREFUSED");
@@ -124,7 +119,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("a reconfigure drops the frame, says the start again and re-reports", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     reaperDeps.fetch = (async () => ok(0)) as typeof fetch;
     reaper.configure("reaper.example", 8080);
     await settle();
@@ -141,7 +136,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("stop publishes offline and arms nothing", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     reaperDeps.fetch = (async () => ok(0)) as typeof fetch;
     reaper.configure("reaper.example", 8080);
     await settle();
@@ -152,7 +147,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("Test connection answers without touching the live row", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     reaperDeps.fetch = (async () => {
       throw new Error("connect ECONNREFUSED");
     }) as typeof fetch;
@@ -163,7 +158,7 @@ describe("REAPER's lifecycle sequence", () => {
   });
 
   test("a read overtaken by a reconfigure is silent, and the new run polls on", async (t) => {
-    record(t, "reaper", "reaper:status", reaperService);
+    record(t, "reaper:status", reaperService);
     let rejectOld!: (e: Error) => void;
     reaperDeps.fetch = ((input: unknown) =>
       String(input).includes("old.example")
@@ -211,7 +206,7 @@ describe("Smaart's lifecycle sequence", () => {
   });
 
   test("a connect reports its inputs and publishes them", async (t) => {
-    record(t, "smaart", "spl:metrics", smaartService);
+    record(t, "spl:metrics", smaartService);
     smaartDeps.adapter = () => new Scripted();
     smaart.configure("smaart.example", 26000);
     await settle();
@@ -223,7 +218,7 @@ describe("Smaart's lifecycle sequence", () => {
   });
 
   test("a refused connect says so once and backs off", async (t) => {
-    record(t, "smaart", "spl:metrics", smaartService);
+    record(t, "spl:metrics", smaartService);
     smaartDeps.adapter = () => new Scripted("ECONNREFUSED");
     smaart.configure("smaart.example", 26000);
     await settle();
@@ -236,7 +231,7 @@ describe("Smaart's lifecycle sequence", () => {
   });
 
   test("a dropped stream reports, blanks and reconnects", async (t) => {
-    record(t, "smaart", "spl:metrics", smaartService);
+    record(t, "spl:metrics", smaartService);
     const live = new Scripted();
     smaartDeps.adapter = () => live;
     smaart.configure("smaart.example", 26000);

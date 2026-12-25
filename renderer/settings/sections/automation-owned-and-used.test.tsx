@@ -21,6 +21,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -45,37 +47,31 @@ let RULES: (Rule & { ownerMissing?: boolean })[] = [];
 let USAGE: Record<string, Use[]> | "fail" = {};
 /** Answer every automation write with a 500. */
 let FAIL_WRITES = false;
-let requests: { method: string; url: string; body: string | null }[] = [];
-/** The lines the page sent to /api/log/client. */
-let logged: { tag: string; message: string }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  let status = 200;
-  let body: unknown = {};
-  if (url.includes("/api/log/client")) logged.push(JSON.parse(String(init?.body ?? "{}")));
-  else if (method !== "GET") {
-    // Only the writes this page makes: the SSE subscribe POST is the harness's own.
-    if (url.includes("/api/automation/")) requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    if (FAIL_WRITES && url.includes("/api/automation/")) {
-      status = 500;
-      body = { error: "write refused" };
-    } else if (!url.includes("/api/automation/")) body = {};
-    else if (method === "DELETE") RULES = RULES.filter((r) => !url.endsWith(`/${r.id}`));
-    if (method === "PATCH") body = { ...RULES.find((r) => url.endsWith(`/${r.id}`)), issues: [] };
-  } else if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/cues/usage")) {
-    if (USAGE === "fail") {
-      status = 503;
-      body = { error: "views.json could not be read" };
-    } else body = USAGE;
-  } else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  return { ok: status < 400, status, statusText: String(status), json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "DELETE /api/automation/rules/rule-btn_shutter": () => {
+    if (FAIL_WRITES) return reply(500, { error: "write refused" });
+    RULES = RULES.filter((r) => r.id !== "rule-btn_shutter");
+    return {};
+  },
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": () => USAGE === "fail" ? reply(503, { error: "views.json could not be read" }) : USAGE,
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/rule-btn_shutter": () => FAIL_WRITES
+    ? reply(500, { error: "write refused" })
+    : { ...RULES.find((r) => r.id === "rule-btn_shutter"), issues: [] },
+});
+const writes = () => net.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/automation/"));
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -130,8 +126,7 @@ beforeEach(() => {
   RULES = [];
   USAGE = {};
   FAIL_WRITES = false;
-  requests = [];
-  logged = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -174,8 +169,8 @@ describe("Used on", () => {
     assert.equal(usedOn("Rule take_screens"), null, "a command read as unused over a failed read");
     assert.match(document.querySelector("[data-cue-usage-error]")?.textContent ?? "", /could not be read/);
     assert.ok(
-      logged.some((l) => l.tag === "automation" && /could not read where each command is used/.test(l.message)),
-      `the failed read never reached /log: ${JSON.stringify(logged)}`,
+      net.logs.some((l) => l.tag === "automation" && /could not read where each command is used/.test(l.message)),
+      `the failed read never reached /log: ${JSON.stringify(net.logs)}`,
     );
   });
 
@@ -226,11 +221,11 @@ describe("Belongs to a button", () => {
     assert.equal(row?.querySelector("[data-owner-state]")?.getAttribute("data-owner-state"), "removed");
     assert.match(row?.textContent ?? "", /Button removed/);
     await press(button("Delete"), "Delete");
-    assert.equal(requests.length, 0, "Delete wrote before it asked");
+    assert.equal(writes().length, 0, "Delete wrote before it asked");
     // Two buttons read Delete now: the row's, and the confirm's, which is last in the DOM.
     await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Delete").at(-1), "the confirm's Delete");
     assert.deepEqual(
-      requests.map((r) => `${r.method} ${r.url.split("/").slice(-2).join("/")}`),
+      writes().map((r) => `${r.method} ${r.url.split("/").slice(-2).join("/")}`),
       ["DELETE rules/rule-btn_shutter"],
     );
   });
@@ -250,9 +245,9 @@ describe("Belongs to a button", () => {
     USAGE = { btn_shutter: [use("Booth console", "o1", "Shutter")] };
     await mount();
     await press(button("List it with the other commands"), "List it");
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0]!.method, "PATCH");
-    assert.deepEqual(JSON.parse(requests[0]!.body ?? "{}"), { ownedBy: null });
+    assert.equal(writes().length, 1);
+    assert.equal(writes()[0]!.method, "PATCH");
+    assert.deepEqual(writes()[0]!.body, { ownedBy: null });
   });
 
   test("a refused List it and a refused Delete each log the failure and leave the row's buttons usable", async () => {
@@ -261,15 +256,15 @@ describe("Belongs to a button", () => {
     await mount();
     await press(button("List it with the other commands"), "List it");
     assert.ok(
-      logged.some((l) => l.tag === "automation" && /could not list btn_shutter: /.test(l.message)),
-      JSON.stringify(logged),
+      net.logs.some((l) => l.tag === "automation" && /could not list btn_shutter: /.test(l.message)),
+      JSON.stringify(net.logs),
     );
     assert.equal(button("List it with the other commands")?.disabled, false, "busy was left set after the failure");
     await press(button("Delete"), "Delete");
     await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Delete").at(-1), "the confirm's Delete");
     assert.ok(
-      logged.some((l) => l.tag === "automation" && /could not delete btn_shutter: /.test(l.message)),
-      JSON.stringify(logged),
+      net.logs.some((l) => l.tag === "automation" && /could not delete btn_shutter: /.test(l.message)),
+      JSON.stringify(net.logs),
     );
     assert.equal(button("List it with the other commands")?.disabled, false, "busy was left set after the failure");
   });

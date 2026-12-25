@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { interceptAddSession, sleep, type AddSession } from "../baptism-save-harness.js";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import type { BaptismState } from "../../types/baptism.js";
 
@@ -54,22 +55,6 @@ const rejecting: AddSession = async () => {
 };
 
 const DATE = "2026-09-20";
-function timeline(serviceKey: string) {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday Gathering",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: `${DATE}T09:00:00.000Z`,
-    endedAt: `${DATE}T10:30:00.000Z`,
-    items: [],
-  };
-}
 
 /**
  * Drive one grouped session to Finish with addSession stubbed to reject — a
@@ -236,7 +221,7 @@ describe("a rebuild that restores a save-failed session clears its note entry", 
   // test. Distinct keys per test sidestep the cache entirely.
   async function prepare(key: string): Promise<void> {
     serviceTimelineRecorder.forget(key);
-    await serviceTimelineStore.upsert(timeline(key) as never);
+    await serviceTimelineStore.upsert(timelineRecord({ serviceKey: key, serviceDate: DATE, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:30:00.000Z`, items: [] }));
     for (const s of (await baptismStore.listSessions()).filter((s) => s.serviceKey === key)) {
       await baptismStore.deleteSession(s.id);
     }

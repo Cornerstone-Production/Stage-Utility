@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { after, test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const SKIP = process.getuid?.() === 0 && "mode bits do not stop root";
@@ -16,15 +17,13 @@ const FILE = path.join(TMP, "patch.json");
 const ORIGINAL = JSON.stringify({ sheets: [], updatedAt: "2026-01-01T00:00:00.000Z" });
 await fs.writeFile(FILE, ORIGINAL);
 await fs.chmod(FILE, 0o000);
-const quiet = console.error;
-console.error = () => undefined;
+recordConsole();
 
 const { callRoute } = await import("./route-harness.js");
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
 
 after(async () => {
-  console.error = quiet;
   await fs.chmod(FILE, 0o600);
 });
 

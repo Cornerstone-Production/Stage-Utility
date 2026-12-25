@@ -1,20 +1,17 @@
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
 
+import { recordConsole } from "../../../../main/services/fixtures/console-record.js";
 import { thenRefresh } from "./use-home-snoozes.js";
 
 describe("thenRefresh", () => {
-  it("a failed re-read does not make a saved snooze read as failed; it is warned", async () => {
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      await thenRefresh(Promise.resolve("saved"), async () => {
-        throw new Error("network");
-      });
-      assert.equal(warn.mock.calls.length, 1);
-      assert.match(String(warn.mock.calls[0].arguments[0]), /^\[home\] saved, but re-reading/);
-    } finally {
-      warn.mock.restore();
-    }
+  it("a failed re-read does not make a saved snooze read as failed; it is warned", async (t) => {
+    const said = recordConsole(t);
+    await thenRefresh(Promise.resolve("saved"), async () => {
+      throw new Error("network");
+    });
+    assert.equal(said.text("warn").length, 1);
+    assert.match(said.text("warn")[0], /^\[home\] saved, but re-reading/);
   });
 
   it("the action's own failure still rejects, and the re-read is not attempted", async () => {

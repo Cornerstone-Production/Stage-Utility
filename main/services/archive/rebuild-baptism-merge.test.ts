@@ -44,6 +44,7 @@ import { describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { dropSessions } from "../baptism-save-harness.js";
 import type { BaptismSession } from "../../types/baptism.js";
@@ -62,25 +63,10 @@ const { freshCtx, openService, sleep, storedSessions } = await import("./baptism
 
 const BAPTISM_JSON = path.join(TMP, "baptism.json");
 
-/** A minimal, valid ServiceTimeline record — just enough for serviceDateOf to
- *  find the archive directory and for the identity fields a NEW session picks
- *  up from it. */
-function timeline(serviceKey: string, serviceDate: string, planTitle = "Sunday Gathering") {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle,
-    seriesTitle: null,
-    serviceDate,
-    serviceTimeId: serviceKey,
-    serviceTimeStartsAt: null,
-    startedAt: `${serviceDate}T09:00:00.000Z`,
-    endedAt: `${serviceDate}T10:30:00.000Z`,
-    items: [],
-  } as never;
-}
+/** The service's timeline record: serviceDateOf finds the archive directory by
+ *  it, and a NEW session picks its identity fields up from it. */
+const timeline = (serviceKey: string, serviceDate: string) =>
+  timelineRecord({ serviceKey, serviceDate, startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:30:00.000Z`, items: [] });
 
 async function readStoreFile(): Promise<string> {
   return fs.readFile(BAPTISM_JSON, "utf8");
@@ -194,7 +180,7 @@ describe("rebuildServiceBaptisms — the skew case", () => {
     // matched session keeps ITS OWN title/serviceTypeId/planId, never the
     // timeline record's — the rows cannot carry those labels at all, and only
     // an UNMATCHED (added) session should ever pick them up from the timeline.
-    await serviceTimelineStore.upsert(timeline(KEY, DATE, "Timeline Title"));
+    await serviceTimelineStore.upsert({ ...timeline(KEY, DATE), planTitle: "Timeline Title" });
 
     // A session recorded before start()/finalize() threaded their own stamp
     // straight through to the row they emit: back then, for both the start
