@@ -13,6 +13,9 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
+import type { ServiceCueRundownDTO, UpcomingPlansDTO } from "../../main/types/pco.js";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
@@ -36,20 +39,42 @@ const READS: [key: string, channel: Parameters<typeof invoke>[0], params: Params
   ["state", "stage:getState", undefined],
 ];
 
+const RUNDOWN: ServiceCueRundownDTO = {
+  serviceTypeId: "100",
+  planId: "1001",
+  planTitle: "Sunday",
+  planSeriesTitle: null,
+  planDates: null,
+  items: [],
+  noteCategories: [],
+  serviceTimes: [],
+  timeZone: null,
+  isActivePlan: false,
+  isDefaultPlan: true,
+};
+const UPCOMING: UpcomingPlansDTO = { plans: [], cacheAgeMs: 0 };
+
+// Every read answers quietly: what a read asks for is the test, not what comes back. The
+// names a route carries are checked by the table; the exact URL, each test reads back.
+const net = fakeNetwork({
+  "GET /api/pco/live": null,
+  "GET /api/plans/upcoming?days": UPCOMING,
+  "GET /api/service-types": [],
+  "GET /api/servicecue/config": { serviceTypeIds: [] },
+  "GET /api/servicecue/layouts": [],
+  "GET /api/servicecue/roles": [],
+  "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+  "GET /api/servicecue/rundown?planId&serviceTypeId": RUNDOWN,
+  "GET /api/spl/history/current": null,
+  "GET /api/state": DEFAULT_STAGE_STATE,
+});
+
 /** The URL invoke() fetches for a read. */
 async function fetched(channel: Parameters<typeof invoke>[0], params: Params): Promise<string> {
-  const real = globalThis.fetch;
-  let url = "";
-  globalThis.fetch = (async (input: unknown) => {
-    url = String(input);
-    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
-  }) as typeof fetch;
-  try {
-    await invoke(channel, params);
-  } finally {
-    globalThis.fetch = real;
-  }
-  return url;
+  net.requests.length = 0;
+  await invoke(channel, params);
+  assert.equal(net.requests.length, 1, `${channel} made ${net.requests.length} requests, not one`);
+  return net.requests[0]!.url;
 }
 
 describe("the documents the page is sent", () => {
