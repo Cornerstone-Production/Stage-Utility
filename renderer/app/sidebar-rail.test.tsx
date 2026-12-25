@@ -10,7 +10,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, resetClientCaches } from "../test-dom.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -44,8 +45,6 @@ let state: { views: unknown[]; outputs: unknown[]; appName: string; sidebar: Sid
 /** What a POST /api/sidebar does: take it, refuse it (or only this one), or wait to be told. */
 let mode: "ok" | "refuse" | "refuse-once" | "hold" | "late" = "ok";
 let release: (() => void) | null = null;
-const saves: Sidebar[] = [];
-let consoleHides = 0;
 /** While set, the next save waits here: a slow link. */
 let hold: Promise<void> | null = null;
 let releaseHold: (() => void) | null = null;
@@ -78,61 +77,60 @@ function emitState(): void {
   for (const h of [...(listeners.get("stage:state-changed") ?? [])]) h(frame);
 }
 
-const json = (status: number, value: unknown) => ({
-  ok: status < 400,
-  status,
-  json: async () => value,
-  text: async () => JSON.stringify(value),
-});
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-  const path = String(input);
-  const method = init?.method ?? "GET";
-  if (method === "GET" && path.startsWith("/api/state")) return json(200, state);
-  if (method === "PATCH" && path.startsWith("/api/views/")) {
-    consoleHides += 1;
+const net = fakeNetwork({
+  "GET /api/state": () => state,
+  "PATCH /api/views/:id": async () => {
     if (hold) {
       const waiting = hold;
       hold = null;
       await waiting;
     }
-    return json(200, state);
-  }
-  if (method === "POST" && path === "/api/branding" && brandingAnswer) {
+    return state;
+  },
+  "POST /api/branding": async () => {
+    if (!brandingAnswer) throw new Error("a branding save with no answer set for it");
     const status = await brandingAnswer;
-    return json(status, status < 400 ? state : { error: "refused for the test" });
-  }
-  if (method === "POST" && path === "/api/sidebar") {
-    const body = JSON.parse(init?.body ?? "{}") as Sidebar;
-    saves.push(body);
+    return reply(status, status < 400 ? state : { error: "refused for the test" });
+  },
+  "POST /api/sidebar": async (req) => {
+    const body = req.body as Sidebar;
     const waiting = hold;
     hold = null; // only this one waits
     if (waiting && holdAt === "request") await waiting;
     if (mode === "refuse" || mode === "refuse-once") {
       if (mode === "refuse-once") mode = "ok";
       if (waiting && holdAt === "answer") await waiting;
-      return json(400, { error: "refused for the test" });
+      return reply(400, { error: "refused for the test" });
     }
     if (mode === "hold") await new Promise<void>((r) => (release = r));
     const answered = serverSaves(body);
     // "late": saved and answered, but the broadcast of it has not arrived yet.
     if (mode !== "late") emitState();
     if (waiting && holdAt === "answer") await waiting;
-    return json(200, answered);
-  }
-  return json(200, {});
-};
+    return answered;
+  },
+  // What the rail reads beside these; none of it is under test, so each is idle.
+  "GET /api/update/status": {
+    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+  },
+  "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: null, matches: {} },
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+});
+/** The arrangements the page saved, in order, as the server was sent them. */
+const saves = (): Sidebar[] => net.sent("POST /api/sidebar").map((req) => req.body as Sidebar);
+/** How many console hides (a PATCH of a view) were sent. */
+const consoleHides = (): number => net.sent("PATCH /api/views/:id").length;
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, act, fireEvent, screen } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
 const { CustomizeProvider, useCustomize } = await import("./customize-mode.js");
-const { Toaster, TooltipProvider } = await import("../components/ui/index.js");
 const { DEFAULT_SIDEBAR } = await import("@main/services/sidebar-arrangement");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => {
   state = {
     views: VIEWS,
@@ -146,13 +144,11 @@ beforeEach(() => {
   hold = null;
   holdAt = "request";
   releaseHold = null;
-  saves.length = 0;
-  consoleHides = 0;
+  net.requests.length = 0;
 });
 afterEach(async () => {
   // A save a failed test left waiting must not keep the run open.
   releaseHold?.();
-  cleanup();
   await resetClientCaches();
   listeners.clear();
 });
@@ -182,19 +178,10 @@ async function mount(): Promise<HTMLElement> {
   const root = createRootRoute({
     component: () =>
       React.createElement(
-        QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(
-            CustomizeProvider,
-            null,
-            React.createElement(Probe),
-            React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
-          ),
-          React.createElement(Toaster),
-        ),
+        CustomizeProvider,
+        null,
+        React.createElement(Probe),
+        React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
       ),
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/"] }) });
@@ -219,7 +206,7 @@ describe("the rail and its saved arrangement", () => {
     const c = await mount();
     mode = "refuse";
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await eventually(() => assert.ok(at(c, "Patch") >= 0, "the rail still shows a hide the server refused"));
   });
 
@@ -242,7 +229,7 @@ describe("the rail and its saved arrangement", () => {
     const c = await mount();
     mode = "late";
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // Answered; the echo is still on its way, and something else broadcasts first.
     await act(async () => {
       state = { ...state, appName: "Rail test app" };
@@ -260,24 +247,24 @@ describe("the rail and its saved arrangement", () => {
     // Another browser hides Baptisms.
     await act(async () => otherBrowserSaves({ sections: [], hidden: ["baptisms"] }));
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
-    assert.deepEqual([...saves[0].hidden].sort(), ["baptisms", "patch"], "this browser's save undid the other's hide");
+    await eventually(() => assert.equal(saves().length, 1));
+    assert.deepEqual([...saves()[0].hidden].sort(), ["baptisms", "patch"], "this browser's save undid the other's hide");
   });
 
   test("a newer change retires the older Undo, so Undo puts back only the latest change", async () => {
     await mount();
     await act(async () => api!.hide("baptisms", "Baptisms"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     // The toast store outlives a test, so earlier tests' toasts may be up too:
     // what matters is that the older change's Undo is gone.
     const offered = screen.getAllByRole("button", { name: "Undo" }).map((u) => text(u.parentElement));
     assert.ok(!offered.some((t) => t.includes("Hid Baptisms")), `the older change's Undo is still on screen: ${offered.join(" / ")}`);
     const undos = screen.getAllByRole("button", { name: "Undo" });
     await act(async () => fireEvent.click(undos[undos.length - 1]));
-    await eventually(() => assert.equal(saves.length, 3));
-    assert.deepEqual(saves[2].hidden, ["baptisms"]);
+    await eventually(() => assert.equal(saves().length, 3));
+    assert.deepEqual(saves()[2].hidden, ["baptisms"]);
   });
 });
 
@@ -288,7 +275,7 @@ describe("saves that are still out", () => {
     mode = "late"; // answered with this save's own arrangement, no echo
     holdNextSave("answer"); // saved at once; the answer is what is slow
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // The other browser saved after this one; its broadcast gets here before this answer does.
     await act(async () => otherBrowserSaves({ sections: [], hidden: ["baptisms"] }));
     await act(async () => releaseHold!());
@@ -304,11 +291,11 @@ describe("saves that are still out", () => {
     await act(async () => {
       added = api!.addSection();
     });
-    await eventually(() => assert.equal(saves.length, 1));
-    const id = saves[0].sections.at(-1)!.id;
+    await eventually(() => assert.equal(saves().length, 1));
+    const id = saves()[0].sections.at(-1)!.id;
     // Drawn while the save is out: the id the save carries, not another one made on a redraw.
     assert.ok(api!.resolved.sections.some((s) => s.id === id), "the drawn section is not the one that was asked for");
-    assert.ok(saves[0].sections.some((s) => s.id === id), "the saved section is not the one that was drawn");
+    assert.ok(saves()[0].sections.some((s) => s.id === id), "the saved section is not the one that was drawn");
     await act(async () => releaseHold!());
     assert.equal(await added, id, "addSection did not answer with the section it added");
     await eventually(() => assert.ok(api!.resolved.sections.some((s) => s.id === id)));
@@ -318,14 +305,14 @@ describe("saves that are still out", () => {
     await mount();
     holdNextSave();
     await act(async () => api!.hide("patch", "Patch held"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     assert.equal(screen.queryAllByText(/Hid Patch held/).length, 0, "Hid toast shown before the save answered");
     await act(async () => releaseHold!());
     await eventually(() => assert.ok(screen.queryAllByText(/Hid Patch held/).length > 0));
 
     mode = "refuse";
     await act(async () => api!.hide("baptisms", "Baptisms refused"));
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     await eventually(() => assert.ok(screen.queryAllByText("refused for the test").length > 0));
     assert.equal(screen.queryAllByText(/Hid Baptisms refused/).length, 0, "Hid toast shown beside the refusal");
   });
@@ -334,7 +321,7 @@ describe("saves that are still out", () => {
     await mount();
     holdNextSave();
     await act(async () => api!.hide("console:view-foh", "FOH held"));
-    await eventually(() => assert.equal(consoleHides, 1));
+    await eventually(() => assert.equal(consoleHides(), 1));
     assert.equal(screen.queryAllByText(/Hid FOH held/).length, 0, "Hid toast shown before the save answered");
     await act(async () => releaseHold!());
     await eventually(() => assert.ok(screen.queryAllByText(/Hid FOH held/).length > 0));
@@ -352,7 +339,7 @@ describe("whose save is newer", () => {
     mode = "late"; // our echo has not arrived when the answer does
     holdNextSave(); // the request is slow: the server has not saved ours yet
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // Another browser's save lands first, and its broadcast arrives while ours is out.
     await act(async () => otherBrowserSaves({ sections: [], hidden: ["baptisms"] }));
     // Ours lands after it, built on what it was clicked on: the server holds ours.
@@ -364,8 +351,8 @@ describe("whose save is newer", () => {
     // A change made now builds on what the server holds, and does not undo our Hide.
     mode = "ok";
     await act(async () => api!.hide("history", "History"));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual([...saves[1].hidden].sort(), ["history", "patch"], "the next save undid our Hide Patch");
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual([...saves()[1].hidden].sort(), ["history", "patch"], "the next save undid our Hide Patch");
   });
 
   test("another browser putting the arrangement back while our save is out is taken in", async () => {
@@ -373,7 +360,7 @@ describe("whose save is newer", () => {
     await mount();
     holdNextSave("answer"); // saved and broadcast at once; the answer is slow
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // Another browser puts it straight back: the same arrangement we last had.
     await act(async () => otherBrowserSaves(before));
     await act(async () => releaseHold!());
@@ -385,7 +372,7 @@ describe("whose save is newer", () => {
   test("a restarted server's changes are taken in, though its count starts again", async () => {
     await mount();
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await eventually(() => assert.deepEqual(api!.resolved.hiddenPages, ["patch"]));
     // The server restarts (or a backup is restored): a new boot, counting from 0
     // again, below the answer this browser holds.
@@ -410,7 +397,7 @@ describe("whose save is newer", () => {
     test("a save answered by the new run is not drawn back by the old run's state", async () => {
       await restartWithStreamDown();
       await act(async () => api!.hide("patch", "Patch"));
-      await eventually(() => assert.equal(saves.length, 1));
+      await eventually(() => assert.equal(saves().length, 1));
       await settle();
       assert.deepEqual(api!.resolved.hiddenPages, ["patch"], "the old run's state was drawn over the new run's answer");
     });
@@ -418,11 +405,11 @@ describe("whose save is newer", () => {
     test("the next change builds on that save, not on the old run's state", async () => {
       await restartWithStreamDown();
       await act(async () => api!.hide("patch", "Patch"));
-      await eventually(() => assert.equal(saves.length, 1));
+      await eventually(() => assert.equal(saves().length, 1));
       await settle();
       await act(async () => api!.hide("history", "History"));
-      await eventually(() => assert.equal(saves.length, 2));
-      assert.deepEqual([...saves[1].hidden].sort(), ["history", "patch"], "the second save dropped the first");
+      await eventually(() => assert.equal(saves().length, 2));
+      assert.deepEqual([...saves()[1].hidden].sort(), ["history", "patch"], "the second save dropped the first");
     });
 
     test("a refused save reads back the new run's arrangement and keeps it", async () => {
@@ -430,7 +417,7 @@ describe("whose save is newer", () => {
       serverSaves({ sections: [], hidden: ["baptisms"] }); // the new run holds this; nobody has heard
       mode = "refuse";
       await act(async () => api!.hide("patch", "Patch"));
-      await eventually(() => assert.equal(saves.length, 1));
+      await eventually(() => assert.equal(saves().length, 1));
       await settle();
       assert.deepEqual(api!.resolved.hiddenPages, ["baptisms"], "the read-back was drawn over by the old run's state");
     });
@@ -448,11 +435,11 @@ describe("what a change lands on", () => {
     holdNextSave();
     mode = "refuse-once";
     await act(async () => api!.hide("patch", "Patch"));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // Clicked while Hide Patch is still drawn; the server refuses Patch and saves this.
     await act(async () => api!.hide("baptisms", "Baptisms"));
     await act(async () => releaseHold!());
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     await eventually(() => assert.deepEqual(state.sidebar.hidden, ["baptisms"]));
     const undo = await eventually(() => {
       const u = screen.getAllByRole("button", { name: "Undo" }).filter((b) => text(b.parentElement).includes("Hid Baptisms"));
@@ -460,8 +447,8 @@ describe("what a change lands on", () => {
       return u[u.length - 1];
     });
     await act(async () => fireEvent.click(undo));
-    await eventually(() => assert.equal(saves.length, 3));
-    assert.deepEqual(saves[2].hidden, [], "Undo of Hid Baptisms put back a Hide the server had refused");
+    await eventually(() => assert.equal(saves().length, 3));
+    assert.deepEqual(saves()[2].hidden, [], "Undo of Hid Baptisms put back a Hide the server had refused");
   });
 
   test("a change that an earlier refusal left nothing to do says nothing and offers no Undo", async () => {
@@ -473,8 +460,8 @@ describe("what a change lands on", () => {
     await act(async () => {
       void api!.addSection();
     });
-    await eventually(() => assert.equal(saves.length, 1));
-    const id = saves[0].sections.at(-1)!.id;
+    await eventually(() => assert.equal(saves().length, 1));
+    const id = saves()[0].sections.at(-1)!.id;
     // Removed while the add is still out; the add is then refused, so there is nothing to remove.
     let removed: Promise<unknown> = Promise.resolve();
     await act(async () => {
@@ -485,7 +472,7 @@ describe("what a change lands on", () => {
       await removed;
     });
     await eventually(() => assert.ok(screen.queryAllByText("refused for the test").length > 0));
-    assert.equal(saves.length, 1, "the no-op was saved");
+    assert.equal(saves().length, 1, "the no-op was saved");
     assert.equal(screen.queryAllByText("Removed the new section.").length, 0, "a change that changed nothing was announced");
   });
 

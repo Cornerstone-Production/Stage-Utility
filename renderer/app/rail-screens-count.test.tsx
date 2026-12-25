@@ -10,17 +10,17 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { createRootRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Rail } = await import("./rail.js");
 const { __resetDevicesForTests } = await import("./screens/use-devices.js");
 const { DISMISSED_KEY, __resetDismissedForTests } = await import("./screens/dismissed-found.js");
@@ -33,45 +33,44 @@ const device = (id: string, over: Partial<SeenDevice> = {}): SeenDevice => ({
 
 const APP = "Rail count test app";
 let seen: SeenDevice[];
-let devicesReads: number;
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
+/** What the devices read answers: the listing, or whatever a test says the server sent instead. */
+let devices: () => unknown;
+
+const net = fakeNetwork({
+  "GET /api/state": () => ({ views: [], outputs: [], appName: APP }),
+  "GET /api/devices": () => devices(),
+  // What the rail reads beside these; none of it is under test, so each is idle.
+  "GET /api/update/status": {
+    isGitRepo: false, branch: null, tracks: [], version: "0.0.0", currentSha: null, currentDate: null, behind: 0,
+    latestSha: null, latestDate: null, changelog: [], lastCheckedAt: null, phase: "idle", step: null, restartPending: false, lastResult: null,
+  },
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+});
 
 beforeEach(() => {
   seen = [];
-  devicesReads = 0;
+  devices = () => ({ scanning: false, seen, matches: {}, bound: [], health: [] });
+  net.requests.length = 0;
   localStorage.clear();
   __resetDismissedForTests();
-  fetchStub = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ views: [], outputs: [], appName: APP });
-    if (url.startsWith("/api/devices")) {
-      devicesReads += 1;
-      return ok({ scanning: false, seen, matches: {}, bound: [], health: [] });
-    }
-    return ok({});
-  });
 });
 afterEach(async () => {
-  cleanup();
-  fetchStub.restore();
   await resetClientCaches();
   __resetDevicesForTests();
 });
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 async function renderRail(url = "/"): Promise<HTMLElement> {
   const rootRoute = createRootRoute({
-    component: () =>
-      React.createElement(
-        QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-        React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
-      ),
+    component: () => React.createElement(Rail, { onToggleCollapsed() {}, dragging: false, onStartResize() {}, onResetWidth() {} }),
   });
   const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: [url] }) });
   const { container } = render(React.createElement(RouterProvider, { router }));
   await eventually(() => assert.ok((container.textContent ?? "").includes(APP), "the rail never read the state"));
   return container;
 }
+
+const devicesReads = () => net.sent("GET /api/devices").length;
 
 /** The Screens row's own button: not Video feeds, not a console called Screens. */
 const screensRow = (c: HTMLElement): HTMLButtonElement => {
@@ -102,8 +101,7 @@ describe("the Screens row's count", () => {
   test("an answer with no lists in it reads as nothing heard, and the navigation still draws", async () => {
     // The count is read on every page, so one odd answer (a server mid-update, a
     // proxy's error body) must not throw inside the rail and take the app with it.
-    fetchStub.restore();
-    fetchStub = stubFetchWithLog((url) => (url.includes("/api/state") ? ok({ views: [], outputs: [], appName: APP }) : ok({})));
+    devices = () => ({});
     const c = await renderRail();
     await act(async () => {
       await settle();
@@ -147,18 +145,18 @@ describe("the Screens row's count", () => {
 
   test("reads the listing once on arrival and again only when told, never on a timer", async () => {
     const c = await renderRail();
-    await eventually(() => assert.ok(devicesReads >= 1, "the listing was never read"));
-    const afterArrival = devicesReads;
+    await eventually(() => assert.ok(devicesReads() >= 1, "the listing was never read"));
+    const afterArrival = devicesReads();
     await act(async () => {
       await new Promise((r) => setTimeout(r, 300));
     });
-    assert.equal(devicesReads, afterArrival, "the listing was read again with nothing pushed");
+    assert.equal(devicesReads(), afterArrival, "the listing was read again with nothing pushed");
     const es = FakeEventSource.last!;
     await act(async () => {
       es.push("kiosk:devices", { scanning: false, seen, health: [] });
       await settle();
     });
-    await eventually(() => assert.equal(devicesReads, afterArrival + 1, "a push did not cause exactly one read"));
+    await eventually(() => assert.equal(devicesReads(), afterArrival + 1, "a push did not cause exactly one read"));
     assert.ok(c.isConnected);
   });
 });
