@@ -1,19 +1,27 @@
-// button-server.ts — an in-memory server for the Button pickers' tests.
+// button-server.ts — an in-memory server for the Button pickers' tests, as routes for fakeNetwork.
 //
 // What the Button inspector and Home's Presses sheet talk to: the rule list (a POST
 // is kept so the next read sees it, a PATCH is merged), the command manifest, usage,
 // the action registry, and a small Companion export with a reference key and a page
-// control. Shared so the two tests answer the same questions the same way.
+// control. Shared so the tests answer the same questions the same way.
 //
-// Imports nothing from Testing Library, as fetch-log.ts does not.
+//   const server = buttonServer({ rules: [owned("btn_a", PRESS_17_2_0)] });
+//   fakeNetwork({ ...actionPaneReads(), ...server.routes, "GET /api/state": () => STATE }, t);
+//   …
+//   assert.equal(server.posts.length, 1);
+//
+// A route a test answers itself is declared after these, so it wins. The server keeps
+// the rules, and what each write came to by its own plan (`posts`, `patches`); what was
+// asked of it is `net.sent(…)`, from the network.
+//
+// Imports nothing from Testing Library: the DOM is installed before that is loaded.
 
+import { reply, type FakeRequest } from "@main/services/fixtures/fake-network.js";
 import { planOwnedPress, rewriteOf, type OwnedPressRequest } from "@main/services/owned-press-plan.js";
 import type { ParamDef, Rule } from "@main/types/automation.js";
-import type { CuesLive } from "../main/use-cue-live.js";
-import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
-import type { FakeRequest } from "@main/services/fixtures/fake-network.js";
 import type { MessagingConfig } from "@main/types/messages.js";
-import { reply, stubFetchWithLog } from "./fetch-log.js";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import type { CuesLive } from "../main/use-cue-live.js";
 
 export const OWNER = { viewId: "booth", objectId: "o1" };
 
@@ -180,101 +188,6 @@ export const actionPaneReads = () => ({
   "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
   "GET /api/messaging": { version: 0, groups: [], quickMessages: [], quickReplies: [] } satisfies MessagingConfig,
 });
-
-// The older form, until the last test that uses it has moved.
-export interface Server {
-  rules: Rule[];
-  posts: Record<string, unknown>[];
-  patches: { id: string; patch: Record<string, unknown> }[];
-}
-
-/**
- * An in-memory server for this panel. Rules POSTed are kept (so the next read sees them),
- * a PATCH is merged, and `refuse` answers every write with a 400.
- */
-export function serve(opts: {
-  rules?: Rule[];
-  usage?: Record<string, unknown>;
-  refuse?: boolean;
-  companionDown?: boolean;
-  /** Companion answers, with no page that has anything on it. */
-  noPages?: boolean;
-  /** The layout's revision after the server's bind of the stored Button, carried on every owned-press reply. */
-  layoutRev?: number;
-  /** Holds every rule write (POST or PATCH) until this settles, so a test can act while one is in flight. */
-  hold?: Promise<void>;
-  /** Answers first: a request it answers (anything but undefined) is not the shared server's. */
-  extra?: (url: string, init?: RequestInit) => unknown;
-} = {}): Server & { restore: () => void } {
-  const s: Server & { restore: () => void } = { rules: opts.rules ?? [], posts: [], patches: [], restore: () => {} };
-  const held = <T>(answer: T): T | Promise<T> => (opts.hold ? opts.hold.then(() => answer) : answer);
-  const f = stubFetchWithLog((url, init) => {
-    const own = opts.extra?.(url, init);
-    if (own !== undefined) return own;
-    const path = url.replace(/^https?:\/\/[^/]+/, "");
-    if (path.startsWith("/api/automation/registry")) return reply(200, { triggers: [], conditions: [], actions: ACTIONS });
-    if (path.startsWith("/api/cues/manifest")) return reply(200, manifest().manifest);
-    if (path.startsWith("/api/cues/usage")) return reply(200, opts.usage ?? {});
-    if (path.startsWith("/api/companion/buttons")) {
-      return opts.companionDown
-        ? reply(200, { ok: false, reason: "Companion refused the connection", buttons: [], pages: [] })
-        : reply(200, { ok: true, buttons: opts.noPages ? [] : BUTTONS, pages: opts.noPages ? [] : PAGES, cachedAt: 1 });
-    }
-    const pageAt = /^\/api\/companion\/pages\/(\d+)/.exec(path);
-    if (pageAt) return reply(200, pageView(Number(pageAt[1])));
-    if (path === "/api/automation/rules") {
-      if (init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-        s.posts.push(body);
-        if (opts.refuse) return reply(400, { error: 'The command name "btn_x" is already used by "Walk"' });
-        const made = { ...body, id: `rule-${s.posts.length}`, issues: [] } as unknown as Rule;
-        s.rules.push(made);
-        return held(reply(201, made));
-      }
-      return reply(200, { rules: s.rules, settings: {} });
-    }
-    if (path === "/api/automation/owned-press" && init?.method === "POST") return (async () => {
-      // The server's one request, answered by the server's own plan over this rule list, and
-      // recorded as the POST or PATCH it comes to: what these tests have always asserted on.
-      const request = JSON.parse(String(init.body)) as OwnedPressRequest;
-      const usage = new Map(Object.entries((opts.usage ?? {}) as Record<string, { viewId: string; objectId: string }[]>));
-      const plan = await planOwnedPress(request, { rules: s.rules, usage: usage as never, manifest: () => manifest().manifest });
-      if (plan.kind === "update") {
-        const at = s.rules.findIndex((r) => r.id === plan.id);
-        const patch = rewriteOf(plan, s.rules[at]!);
-        s.patches.push({ id: plan.id, patch });
-        if (opts.refuse) return reply(400, { error: "refused" });
-        const merged = { ...s.rules[at], ...patch } as unknown as Rule;
-        s.rules[at] = merged;
-        return held(reply(200, { cue: plan.cue, rule: { ...merged, issues: [] }, layoutRev: opts.layoutRev }));
-      }
-      s.posts.push(plan.rule as unknown as Record<string, unknown>);
-      if (opts.refuse) return reply(400, { error: 'The command name "btn_x" is already used by "Walk"' });
-      const made = { ...plan.rule, id: `rule-${s.posts.length}` } as Rule;
-      s.rules.push(made);
-      if (plan.handOver) {
-        const at = s.rules.findIndex((r) => r.id === plan.handOver!.id);
-        s.patches.push({ id: plan.handOver.id, patch: { ownedBy: plan.handOver.to } });
-        s.rules[at] = { ...s.rules[at], ownedBy: plan.handOver.to } as Rule;
-      }
-      return held(reply(201, { cue: plan.cue, rule: { ...made, issues: [] }, layoutRev: opts.layoutRev }));
-    })();
-    const one = /^\/api\/automation\/rules\/([^/]+)$/.exec(path);
-    if (one && init?.method === "PATCH") {
-      const patch = JSON.parse(String(init.body)) as Record<string, unknown>;
-      s.patches.push({ id: one[1]!, patch });
-      if (opts.refuse) return reply(400, { error: "refused" });
-      const at = s.rules.findIndex((r) => r.id === one[1]);
-      const merged = { ...s.rules[at], ...patch } as Record<string, unknown>;
-      if (patch.ownedBy === null) delete merged.ownedBy;
-      s.rules[at] = merged as unknown as Rule;
-      return held(reply(200, { ...merged, issues: [] }));
-    }
-    return reply(200, {});
-  });
-  s.restore = f.restore;
-  return s;
-}
 
 export const owned = (cue: string, action: Rule["action"], over: Partial<Rule> = {}): Rule => ({
   id: "own-1",
