@@ -1,5 +1,5 @@
 // feed-transfer-panels.test.tsx — Export and Import on the Video feeds page,
-// driven through the real route with a stubbed fetch.
+// driven through the real route with the network stood in for.
 //
 // Not covered, and why: jsdom loads no stylesheet and reports every
 // offsetHeight as zero, so the panel's placement beside the list, the tag
@@ -10,6 +10,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 
@@ -85,48 +86,35 @@ const FILE = {
 // What the review saw of each local feed, handed back so the server can tell an edit since.
 const EXPECT = { box: "a".repeat(32), gym: "", resi: "b".repeat(32), odd: "" };
 
-interface Call { method: string; url: string; body?: unknown }
-
 /** What GET /api/state answers: the app's zone and the server clock's. */
 let stageState: { timezone: string | null; hostTimezone: string } | Record<string, never> = {};
 
-function stub(
-  report: unknown = { added: ["GYM"], addedIds: ["gym"], replaced: ["BOX"], kept: [], same: ["Resi"], skipped: [{ name: "Odd", reason: "This build does not offer teleport." }], newPushPasswords: ["OBS"], passwordsCleared: ["BOX"], passwordsLeftBehind: [], passwordsWritten: 0, portsApplied: false },
-  /** Holds the review's answer until it settles, for a test that needs it in flight. */
-  previewGate?: Promise<void>,
-  /** What the review answers; the server's own order, whatever the file's is. */
-  preview: unknown = PREVIEW,
-) {
-  const calls: Call[] = [];
-  const real = globalThis.fetch;
-  const realIo = (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
-  const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => "" }) as unknown as Response;
-  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const url = String(input);
-    calls.push({ method, url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
-    if (url.endsWith("/api/video/state")) return ok(STATE);
-    if (url.endsWith("/api/state")) return ok(stageState);
-    if (url.endsWith("/api/video/probe")) return ok({ feeds: {} });
-    if (url.endsWith("/api/integrations")) return ok({ descriptors: [], states: [] });
-    if (url.endsWith("/usage")) return ok({ layouts: [] });
-    if (/\/push(\?.*)?$/.test(url)) return ok({ protocol: "srt", address: "srt://192.0.2.1:8890", password: "x" });
-    if (url.endsWith("/api/video/import/preview")) {
-      await previewGate;
-      return ok(preview);
-    }
-    if (url.endsWith("/api/video/import")) return ok(report);
-    return ok({});
-  }) as typeof fetch;
-  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = StubIntersectionObserver;
-  return {
-    calls,
-    restore() {
-      globalThis.fetch = real;
-      (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = realIo;
-    },
-  };
-}
+const REPORT = { added: ["GYM"], addedIds: ["gym"], replaced: ["BOX"], kept: [], same: ["Resi"], skipped: [{ name: "Odd", reason: "This build does not offer teleport." }], newPushPasswords: ["OBS"], passwordsCleared: ["BOX"], passwordsLeftBehind: [], passwordsWritten: 0, portsApplied: false };
+/** What the import answers. */
+let report: unknown = REPORT;
+/** Holds the review's answer until it settles, for a test that needs it in flight. */
+let previewGate: Promise<void> | undefined;
+/** What the review answers; the server's own order, whatever the file's is. */
+let reviewAnswer: unknown = PREVIEW;
+
+const net = fakeNetwork({
+  "GET /api/video/state": STATE,
+  "GET /api/state": () => stageState,
+  "GET /api/video/probe": { feeds: {} },
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/video/feeds/:id/usage": { layouts: [] },
+  "POST /api/video/import/preview": async () => {
+    await previewGate;
+    return reviewAnswer;
+  },
+  "POST /api/video/import": () => report,
+});
+
+const realIo = (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
+(globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = StubIntersectionObserver;
+after(() => {
+  (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = realIo;
+});
 
 function mount() {
   const root = createRootRoute({ component: () => React.createElement(VideoFeedsRoute) });
@@ -146,6 +134,10 @@ beforeEach(async () => {
   cleanup();
   await resetClientCaches();
   stageState = {};
+  report = REPORT;
+  previewGate = undefined;
+  reviewAnswer = PREVIEW;
+  net.requests.length = 0;
 });
 afterEach(() => cleanup());
 
@@ -165,180 +157,156 @@ test("exportHref sends no feeds= for every feed, so a later feed is not left out
 });
 
 test("Export opens in place of the editor, builds its link from the ticks, and reads Choose a feed with none", async () => {
-  const g = stub();
-  try {
-    mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Export/ }));
-    await settle();
+  mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Export/ }));
+  await settle();
 
-    assert.equal(screen.getByRole("button", { name: /Export/ }).getAttribute("aria-pressed"), "true");
-    assert.equal(screen.queryByLabelText("Feed settings"), null, "the editor is replaced, not shown beside");
-    assert.equal(link().getAttribute("href"), "/api/video/export");
-    assert.ok(screen.getByText("All 3 feeds"));
+  assert.equal(screen.getByRole("button", { name: /Export/ }).getAttribute("aria-pressed"), "true");
+  assert.equal(screen.queryByLabelText("Feed settings"), null, "the editor is replaced, not shown beside");
+  assert.equal(link().getAttribute("href"), "/api/video/export");
+  assert.ok(screen.getByText("All 3 feeds"));
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "OBS Lobby" }));
-    await settle();
-    assert.ok(screen.getByText("2 of 3 feeds"));
-    assert.equal(screen.getByRole("checkbox", { name: "All feeds" }).getAttribute("aria-checked"), "mixed");
-    assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi");
+  fireEvent.click(screen.getByRole("checkbox", { name: "OBS Lobby" }));
+  await settle();
+  assert.ok(screen.getByText("2 of 3 feeds"));
+  assert.equal(screen.getByRole("checkbox", { name: "All feeds" }).getAttribute("aria-checked"), "mixed");
+  assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi");
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Relay ports" }));
-    await settle();
-    assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi&ports=1");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Relay ports" }));
+  await settle();
+  assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi&ports=1");
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Passwords" }));
-    await settle();
-    assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi&ports=1&passwords=1");
-    assert.ok(screen.getByText(/in plain text/), "the warning shows with passwords ticked");
-    assert.ok(screen.getByText(/log in to the BOX camera/));
-    assert.equal(screen.queryByText(/publish to OBS Lobby/), null, "OBS Lobby is unticked, so it is not named");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Passwords" }));
+  await settle();
+  assert.equal(link().getAttribute("href"), "/api/video/export?feeds=box,resi&ports=1&passwords=1");
+  assert.ok(screen.getByText(/in plain text/), "the warning shows with passwords ticked");
+  assert.ok(screen.getByText(/log in to the BOX camera/));
+  assert.equal(screen.queryByText(/publish to OBS Lobby/), null, "OBS Lobby is unticked, so it is not named");
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "All feeds" }));
-    await settle();
-    fireEvent.click(screen.getByRole("checkbox", { name: "All feeds" }));
-    await settle();
-    assert.equal(screen.queryByRole("link", { name: /Download/ }), null);
-    const disabled = screen.getByRole("button", { name: "Choose a feed" }) as HTMLButtonElement;
-    assert.equal(disabled.disabled, true);
-  } finally {
-    g.restore();
-  }
+  fireEvent.click(screen.getByRole("checkbox", { name: "All feeds" }));
+  await settle();
+  fireEvent.click(screen.getByRole("checkbox", { name: "All feeds" }));
+  await settle();
+  assert.equal(screen.queryByRole("link", { name: /Download/ }), null);
+  const disabled = screen.getByRole("button", { name: "Choose a feed" }) as HTMLButtonElement;
+  assert.equal(disabled.disabled, true);
 });
 
 test("Import: pick a file, review it, choose, and the request carries exactly the choices", async () => {
-  const g = stub();
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
 
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
-    await settle();
-    await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
+  await settle();
+  await settle();
 
-    const preview = await eventually(() => {
-      const found = g.calls.find((c) => c.url.endsWith("/api/video/import/preview"));
-      assert.ok(found, "the file was not sent for review");
-      return found;
-    });
-    assert.deepEqual(preview.body, FILE);
+  const preview = await eventually(() => {
+    const [found] = net.sent("POST /api/video/import/preview");
+    assert.ok(found, "the file was not sent for review");
+    return found;
+  });
+  assert.deepEqual(preview.body, FILE);
 
-    // The review draws once the server has answered the preview.
-    await eventually(() => assert.ok(screen.getByText(/feeds\.json · from Prod · 4 feeds · with passwords/)));
-    assert.ok(screen.getByText("Differs"));
-    assert.ok(screen.getByText("New"));
-    assert.ok(screen.getByText("Same as here"));
-    assert.ok(screen.getByText("Can't import"));
-    assert.ok(screen.getByText("This build does not offer teleport."));
-    assert.ok(screen.getByText("password set in the file · importing replaces this server's"), "a file password is never called same or different");
-    assert.ok(screen.getByText("rtsp://192.0.2.50:554/gym"), "a new feed shows where it comes from");
-    assert.ok(screen.getByText(/OBS Lobby is not in the file/));
-    assert.ok(screen.getByRole("button", { name: "Import 2 feeds" }), "new plus replace");
+  // The review draws once the server has answered the preview.
+  await eventually(() => assert.ok(screen.getByText(/feeds\.json · from Prod · 4 feeds · with passwords/)));
+  assert.ok(screen.getByText("Differs"));
+  assert.ok(screen.getByText("New"));
+  assert.ok(screen.getByText("Same as here"));
+  assert.ok(screen.getByText("Can't import"));
+  assert.ok(screen.getByText("This build does not offer teleport."));
+  assert.ok(screen.getByText("password set in the file · importing replaces this server's"), "a file password is never called same or different");
+  assert.ok(screen.getByText("rtsp://192.0.2.50:554/gym"), "a new feed shows where it comes from");
+  assert.ok(screen.getByText(/OBS Lobby is not in the file/));
+  assert.ok(screen.getByRole("button", { name: "Import 2 feeds" }), "new plus replace");
 
-    // The default for a differing feed is the file's; keeping this server's drops it from the count.
-    const pick = container.querySelector('select[aria-label="BOX: which to keep"]') as HTMLSelectElement;
-    assert.equal(pick.value, "replace");
-    fireEvent.change(pick, { target: { value: "keep" } });
-    await settle();
-    assert.ok(screen.getByRole("button", { name: "Import 1 feed" }));
-    fireEvent.change(pick, { target: { value: "replace" } });
-    await settle();
+  // The default for a differing feed is the file's; keeping this server's drops it from the count.
+  const pick = container.querySelector('select[aria-label="BOX: which to keep"]') as HTMLSelectElement;
+  assert.equal(pick.value, "replace");
+  fireEvent.change(pick, { target: { value: "keep" } });
+  await settle();
+  assert.ok(screen.getByRole("button", { name: "Import 1 feed" }));
+  fireEvent.change(pick, { target: { value: "replace" } });
+  await settle();
 
-    // Ports are off until asked for.
-    const ports = screen.getByRole("checkbox", { name: "Use the file's relay ports" });
-    assert.equal(ports.getAttribute("aria-checked"), "false");
-    fireEvent.click(ports);
-    await settle();
+  // Ports are off until asked for.
+  const ports = screen.getByRole("checkbox", { name: "Use the file's relay ports" });
+  assert.equal(ports.getAttribute("aria-checked"), "false");
+  fireEvent.click(ports);
+  await settle();
 
-    fireEvent.click(screen.getByRole("button", { name: "Import 2 feeds" }));
-    await settle();
-    await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Import 2 feeds" }));
+  await settle();
+  await settle();
 
-    const apply = await eventually(() => {
-      const found = g.calls.find((c) => c.method === "POST" && c.url.endsWith("/api/video/import"));
-      assert.ok(found, "Import never posted");
-      return found;
-    });
-    assert.deepEqual(apply.body, { bundle: FILE, choices: { box: "replace" }, expect: EXPECT, ports: true });
+  const apply = await eventually(() => {
+    const [found] = net.sent("POST /api/video/import");
+    assert.ok(found, "Import never posted");
+    return found;
+  });
+  assert.deepEqual(apply.body, { bundle: FILE, choices: { box: "replace" }, expect: EXPECT, ports: true });
 
-    await eventually(() => assert.ok(screen.getByText("Imported 2 feeds")));
-    assert.ok(screen.getByText(/Added GYM/));
-    assert.ok(screen.getByText(/Replaced BOX with the file's/));
-    assert.ok(screen.getByText(/Resi was already the same/));
-    assert.ok(screen.getByText(/Skipped Odd: This build does not offer teleport\./));
-    assert.ok(screen.getByText(/OBS has a new publish password on this server: paste the new publish password into each device/));
-    assert.ok(screen.getByText(/BOX now pulls from a different address, so the password saved here for the old one was cleared/));
-    assert.ok(screen.getByText(/GYM is pulled from a device/));
-    assert.ok(screen.getByRole("button", { name: "Import another" }));
-  } finally {
-    g.restore();
-  }
+  await eventually(() => assert.ok(screen.getByText("Imported 2 feeds")));
+  assert.ok(screen.getByText(/Added GYM/));
+  assert.ok(screen.getByText(/Replaced BOX with the file's/));
+  assert.ok(screen.getByText(/Resi was already the same/));
+  assert.ok(screen.getByText(/Skipped Odd: This build does not offer teleport\./));
+  assert.ok(screen.getByText(/OBS has a new publish password on this server: paste the new publish password into each device/));
+  assert.ok(screen.getByText(/BOX now pulls from a different address, so the password saved here for the old one was cleared/));
+  assert.ok(screen.getByText(/GYM is pulled from a device/));
+  assert.ok(screen.getByRole("button", { name: "Import another" }));
 });
 
 test("Import shows each new feed's own address when the review lists the feeds in another order than the file", async () => {
-  const g = stub(undefined, undefined, { ...PREVIEW, feeds: [...PREVIEW.feeds].reverse() });
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
-    await settle();
-    await settle();
-    await eventually(() => assert.ok(screen.getByText("rtsp://192.0.2.50:554/gym"), "the new feed showed another feed's address"));
-  } finally {
-    g.restore();
-  }
+  reviewAnswer = { ...PREVIEW, feeds: [...PREVIEW.feeds].reverse() };
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
+  await settle();
+  await settle();
+  await eventually(() => assert.ok(screen.getByText("rtsp://192.0.2.50:554/gym"), "the new feed showed another feed's address"));
 });
 
 test("Import with this server's feed kept and the ports left alone says exactly that", async () => {
-  const g = stub();
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json")] } });
-    await settle();
-    await settle();
-    const keep = await eventually(() => container.querySelector('select[aria-label="BOX: which to keep"]') as HTMLSelectElement);
-    assert.ok(keep, "the review never offered the choice");
-    fireEvent.change(keep, { target: { value: "keep" } });
-    await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Import 1 feed" })));
-    await settle();
-    const apply = await eventually(() => {
-      const found = g.calls.find((c) => c.method === "POST" && c.url.endsWith("/api/video/import"));
-      assert.ok(found, "Import never posted");
-      return found;
-    });
-    assert.deepEqual(apply.body, { bundle: FILE, choices: { box: "keep" }, expect: EXPECT, ports: false });
-  } finally {
-    g.restore();
-  }
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json")] } });
+  await settle();
+  await settle();
+  const keep = await eventually(() => container.querySelector('select[aria-label="BOX: which to keep"]') as HTMLSelectElement);
+  assert.ok(keep, "the review never offered the choice");
+  fireEvent.change(keep, { target: { value: "keep" } });
+  await settle();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: "Import 1 feed" })));
+  await settle();
+  const apply = await eventually(() => {
+    const [found] = net.sent("POST /api/video/import");
+    assert.ok(found, "Import never posted");
+    return found;
+  });
+  assert.deepEqual(apply.body, { bundle: FILE, choices: { box: "keep" }, expect: EXPECT, ports: false });
 });
 
 test("Import refuses a file of the wrong kind by name, without sending it", async () => {
-  const g = stub();
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify({ kind: "stage-utility-view", views: [] })], "view.json")] } });
-    await settle();
-    await settle();
-    await eventually(() => assert.ok(screen.getByText(/That is a "stage-utility-view" file, not a video feeds export\./)));
-    assert.equal(g.calls.some((c) => c.url.includes("/import")), false);
-  } finally {
-    g.restore();
-  }
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify({ kind: "stage-utility-view", views: [] })], "view.json")] } });
+  await settle();
+  await settle();
+  await eventually(() => assert.ok(screen.getByText(/That is a "stage-utility-view" file, not a video feeds export\./)));
+  assert.deepEqual([...net.sent("POST /api/video/import/preview"), ...net.sent("POST /api/video/import")], []);
 });
 
 test("a second file dropped while the first is being reviewed is ignored, so the review shown is the one in flight", async () => {
@@ -346,7 +314,7 @@ test("a second file dropped while the first is being reviewed is ignored, so the
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const g = stub(undefined, gate);
+  previewGate = gate;
   try {
     mount();
     await pageReady();
@@ -365,28 +333,22 @@ test("a second file dropped while the first is being reviewed is ignored, so the
     await settle();
 
     await eventually(() => assert.ok(screen.getByText(/first\.json · from Prod/)));
-    assert.equal(g.calls.filter((c) => c.url.endsWith("/api/video/import/preview")).length, 1, "the second drop was sent for review as well");
+    assert.equal(net.sent("POST /api/video/import/preview").length, 1, "the second drop was sent for review as well");
   } finally {
     release();
-    g.restore();
   }
 });
 
 test("selecting a feed or Add feed returns to the editor", async () => {
-  const g = stub();
-  try {
-    mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Export/ }));
-    await settle();
-    assert.ok(screen.getByRole("complementary", { name: "Export video feeds" }));
-    fireEvent.click(screen.getByRole("button", { name: /Add feed/ }));
-    await settle();
-    assert.equal(screen.queryByRole("complementary", { name: "Export video feeds" }), null);
-    assert.ok(screen.getByRole("complementary", { name: "Feed settings" }));
-  } finally {
-    g.restore();
-  }
+  mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Export/ }));
+  await settle();
+  assert.ok(screen.getByRole("complementary", { name: "Export video feeds" }));
+  fireEvent.click(screen.getByRole("button", { name: /Add feed/ }));
+  await settle();
+  assert.equal(screen.queryByRole("complementary", { name: "Export video feeds" }), null);
+  assert.ok(screen.getByRole("complementary", { name: "Feed settings" }));
 });
 
 // The server names the download by the app's date, which with no zone set is its
@@ -394,63 +356,49 @@ test("selecting a feed or Add feed returns to the editor", async () => {
 test("Export names the file by the server's date when no app time zone is set", async () => {
   const host = serverZoneApartFromBrowser(Date.now());
   stageState = { timezone: null, hostTimezone: host };
-  const g = stub();
-  try {
-    mount();
-    await pageReady();
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: /Export/ }));
-    await settle();
-    const want = `stage-utility-video-feeds-${zonedDateKey(Date.now(), host)}.json`;
-    assert.ok(screen.queryByText(want), `the panel did not show ${want}: ${screen.queryByText(/stage-utility-video-feeds-/)?.textContent ?? "no name at all"}`);
-  } finally {
-    g.restore();
-  }
+  mount();
+  await pageReady();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /Export/ }));
+  await settle();
+  const want = `stage-utility-video-feeds-${zonedDateKey(Date.now(), host)}.json`;
+  assert.ok(screen.queryByText(want), `the panel did not show ${want}: ${screen.queryByText(/stage-utility-video-feeds-/)?.textContent ?? "no name at all"}`);
 });
 
 test("a kind in the file that is an Object.prototype member is shown as written", async () => {
   // KIND_WORD[v] ?? v answered with Object's constructor, a function React draws as nothing.
-  const preview = {
+  reviewAnswer = {
     ...PREVIEW,
     feeds: [{ ...PREVIEW.feeds[0], differences: [{ field: "kind", here: "pull", file: "constructor" }] }],
   };
-  const g = stub(undefined, undefined, preview);
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
-    await settle();
-    await settle();
-    await eventually(() => assert.ok(screen.getByText("pulled"), "a real kind lost its word"));
-    assert.ok(screen.getByText("constructor"), "the file's own text was not shown");
-  } finally {
-    g.restore();
-  }
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json", { type: "application/json" })] } });
+  await settle();
+  await settle();
+  await eventually(() => assert.ok(screen.getByText("pulled"), "a real kind lost its word"));
+  assert.ok(screen.getByText("constructor"), "the file's own text was not shown");
 });
 
 /** Imports FILE against a stubbed reply carrying `passwordsLeftBehind`, and
  *  returns the report's text once it is drawn. */
 async function reportFor(passwordsLeftBehind: string[]): Promise<string> {
-  const g = stub({ added: ["GYM"], addedIds: ["gym"], replaced: [], kept: [], same: [], skipped: [], newPushPasswords: [], passwordsCleared: [], passwordsLeftBehind, passwordsWritten: 0, portsApplied: false });
-  try {
-    const { container } = mount();
-    await pageReady();
-    fireEvent.click(screen.getByRole("button", { name: /Import/ }));
-    await settle();
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json")] } });
-    await settle();
-    await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /^Import \d+ feeds?$/ })));
-    await settle();
-    await eventually(() => assert.ok(screen.getByText(/^Imported /)));
-    return (container.textContent ?? "").replace(/\s+/g, " ");
-  } finally {
-    g.restore();
-  }
+  report = { added: ["GYM"], addedIds: ["gym"], replaced: [], kept: [], same: [], skipped: [], newPushPasswords: [], passwordsCleared: [], passwordsLeftBehind, passwordsWritten: 0, portsApplied: false };
+  const { container } = mount();
+  await pageReady();
+  fireEvent.click(screen.getByRole("button", { name: /Import/ }));
+  await settle();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File([JSON.stringify(FILE)], "feeds.json")] } });
+  await settle();
+  await settle();
+  fireEvent.click(await eventually(() => screen.getByRole("button", { name: /^Import \d+ feeds?$/ })));
+  await settle();
+  await eventually(() => assert.ok(screen.getByText(/^Imported /)));
+  return (container.textContent ?? "").replace(/\s+/g, " ");
 }
 
 test("an import that cleared a leftover password names each feed that needs its password again", async () => {
