@@ -8,7 +8,7 @@
 // can observe. Both terms stay, for the invariant they each document, but only
 // the gate is what this test actually proves.)
 //
-// Driven through the real component with a stubbed fetch answering
+// Driven through the real component with a route answering
 // `GET /api/baptism` with an armed session — not a unit test of the boolean
 // expressions in isolation, because the bug this guards is what the operator
 // SEES, not what a helper returns.
@@ -21,8 +21,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, isPlumbing, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
+
+import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -51,33 +53,39 @@ const ARMED_STATE: BaptismState = baptismState({
 /** A read still on its way when the test ends lands after the DOM is gone. */
 const reads = readLedger();
 
-function stubFetch(state: BaptismState) {
-  reads.reset();
-  return (async (input: string) => {
-    const url = String(input);
-    // The live-update subscription posts on its own schedule and lands whenever it
-    // likes; it is neither a read the page waits on nor one of these counts.
-    if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-    reads.begin(url);
-    const body = url.endsWith("/api/baptism") ? state : url.endsWith("/api/baptism/sessions") ? [] : {};
-    return reads.answer({ ok: true, status: 200, json: async () => body, text: async () => "" });
-  }) as unknown as typeof fetch;
-}
+let state = ARMED_STATE;
+fakeNetwork({
+  "GET /api/baptism": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok(state));
+  },
+  "GET /api/pco/plan-items": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok({ planId: null, items: [], noteCategories: [] }));
+  },
+  "GET /api/state": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok({ baptismAutoStart: null }));
+  },
+  "GET /api/service-timeline/current": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok(null));
+  },
+  "GET /api/baptism/sessions": (req) => {
+    reads.begin(req.url);
+    return reads.answer(ok([]));
+  },
+});
 
-async function mount(state: BaptismState = ARMED_STATE): Promise<void> {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = stubFetch(state);
-  try {
-    render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
-    await settle();
-    // The panel is "Loading…" until the state read lands. Waited for before the
-    // stub comes off, and before any test asserts that something is NOT drawn.
-    await eventually(() => assert.ok(!(document.body.textContent ?? "").includes("Loading…"), "the panel never left Loading…"));
-    // And every other read it began has been received, before the stub comes off.
-    await eventually(reads.landed);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+async function mount(answer: BaptismState = ARMED_STATE): Promise<void> {
+  state = answer;
+  reads.reset();
+  render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  await settle();
+  // Wait for the panel to load before checking what it shows.
+  await eventually(() => assert.ok(!(document.body.textContent ?? "").includes("Loading…"), "the panel never left Loading…"));
+  // Wait until the panel has read every response before ending the test.
+  await eventually(reads.landed);
 }
 
 beforeEach(() => cleanup());
