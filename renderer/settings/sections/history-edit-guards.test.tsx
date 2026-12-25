@@ -4,16 +4,17 @@
 // Two recordings on one date with DIFFERENT times, so a form carried from one
 // to the other is a real change on the second and would be sent: with equal
 // times the stale form would read as untouched and the test would pass on the
-// bug. Driven through the real renderer/lib/api.ts (fetch routed by URL, SSE
+// bug. Driven through the real renderer/lib/api.ts (the shared network, SSE
 // through a fake EventSource, the real confirm dialog), and every assertion is
 // on what was sent or what the operator reads.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok, reply } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -66,39 +67,57 @@ interface Sent {
   body: Record<string, unknown>;
 }
 
-/** What the fake server was sent, and hooks to hold or refuse a write. */
+/** Hooks to hold or refuse what the fake server is sent. */
 interface Server {
-  sent: Sent[];
-  /** Answer a write. Undefined falls through to `{ ok: true }`. */
+  /** Answer a write. Undefined falls through to the route's own answer. */
   answer?: (s: Sent) => unknown;
   /** Answer a read first. Undefined falls through to the records. */
   read?: (url: string) => unknown;
 }
 
-function installFetch(server: Server) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    if (method !== "GET") {
-      const s = { method, url, body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> };
-      server.sent.push(s);
-      return (await server.answer?.(s)) ?? ok({ ok: true });
-    }
-    const own = await server.read?.(url);
-    if (own !== undefined) return own;
-    if (url === "/api/service-timeline") return ok([...RECORDS.values()]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url === "/api/state" || url === "/api/history/trends-prefs") return ok({});
-    if (url === "/api/history/milestones") return ok([]);
-    const one = /^\/api\/service-timeline\/([^/]+)$/.exec(url);
-    if (one) return ok(RECORDS.get(decodeURIComponent(one[1]!)) ?? null);
-    if (/^\/api\/attendance\/history\/[^/]+$/.test(url)) return ok(null);
-    if (/^\/api\/spl\/history\/[^/]+$/.test(url)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+let current: Server = {};
+
+/** A read answers as the test's `read` hook says, if it does, and otherwise as `answer` says. */
+const reads = (answer: (req: FakeRequest) => unknown) => async (req: FakeRequest) => {
+  const own = await current.read?.(req.url);
+  return own !== undefined ? own : answer(req);
+};
+/** A write answers as the test's `answer` hook says, if it does, and otherwise as the real route does. */
+const writes = (answer: (req: FakeRequest) => unknown) => async (req: FakeRequest) => {
+  const own = await current.answer?.({ method: req.method, url: req.url, body: req.body as Record<string, unknown> });
+  return own !== undefined && own !== null ? own : answer(req);
+};
+
+const net = fakeNetwork({
+  "GET /api/service-timeline": reads(() => [...RECORDS.values()]),
+  "GET /api/attendance/history?summary": reads(() => []),
+  "GET /api/spl/summary": reads(() => []),
+  "GET /api/baptism/sessions": reads(() => []),
+  "GET /api/state": reads(() => DEFAULT_STAGE_STATE),
+  "GET /api/history/trends-prefs": reads(() => ({ rev: 0, soundMetric: null })),
+  "GET /api/history/milestones": reads(() => []),
+  "GET /api/service-timeline/:key": reads((req) => RECORDS.get(decodeURIComponent(req.path.split("/").pop()!)) ?? null),
+  "GET /api/attendance/history/:key": reads(() => null),
+  "GET /api/spl/history/:key": reads(() => null),
+  // The writes answer what the real routes do, which the History page reads little of.
+  "POST /api/history/window": writes(() => ({ ok: true, taperNotResumed: false })),
+  "POST /api/history/recalc": writes(() => ({ ok: true })),
+  "POST /api/history/rebuild": writes(() => ({
+    timeline: { rebuilt: true, items: 2, missing: false },
+    spl: { rebuilt: false, items: 0, missing: true },
+    attendance: { rebuilt: false, items: 0, missing: true },
+    baptism: { rebuilt: false, items: 0, missing: true },
+    failed: [],
+    itemTimeEditsRemoved: [],
+  })),
+  "POST /api/history/merge": writes(() => ({ ok: true, merged: [], moved: [], archivesMoved: false, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold: [] })),
+  "POST /api/history/item-times": writes((req) => RECORDS.get((req.body as { serviceKey: string }).serviceKey) ?? null),
+  "POST /api/history/item-counted": writes(() => ({ ok: true })),
+  "DELETE /api/service-timeline/:key": writes((req) => ({ deleted: true, records: [decodeURIComponent(req.path.split("/").pop()!)] })),
+});
+
+/** Every write the page sent, in order. */
+const sentWrites = (): Sent[] => net.requests.filter((r) => r.method !== "GET").map((r) => ({ method: r.method, url: r.url, body: r.body as Record<string, unknown> }));
 
 /** A promise the test resolves by hand: a request held in flight. */
 function held() {
@@ -127,7 +146,7 @@ const toasts = () => [...document.querySelectorAll(".text-footnote")].map(text);
 
 const title = (root: Element) => text(root.querySelector('[data-testid="history-service-header"] .text-title3') ?? root);
 
-const posted = (server: Server, path: string) => server.sent.filter((s) => s.url === path);
+const posted = (path: string) => sentWrites().filter((s) => s.url === path);
 
 describe("History: an edit belongs to the service it was opened for", () => {
   let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
@@ -140,9 +159,14 @@ describe("History: an edit belongs to the service it was opened for", () => {
     cleanup();
     await resetClientCaches();
   });
+  afterEach(() => {
+    // The attendance list is read as a summary; the route names its parameter and not its value.
+    for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
+  });
 
   async function mount(server: Server) {
-    installFetch(server);
+    current = server;
+    net.requests.length = 0;
     const view = render(
       React.createElement(
         TooltipProvider,
@@ -169,7 +193,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
   }
 
   test("a window form opened on one service is not open, or saved, on the next", async () => {
-    const server: Server = { sent: [] };
+    const server: Server = {};
     const view = await mount(server);
     await open(view, "First Service");
     fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
@@ -187,7 +211,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
       await settle();
     }
     assert.deepEqual(
-      posted(server, "/api/history/window").map((s) => s.body),
+      posted("/api/history/window").map((s) => s.body),
       [],
       "the first service's times were sent as an edit to the second",
     );
@@ -195,7 +219,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
   });
 
   test("a merge panel opened on one service is not open on the next", async () => {
-    const server: Server = { sent: [] };
+    const server: Server = {};
     const view = await mount(server);
     await open(view, "First Service");
     fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
@@ -218,7 +242,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
   });
 
   test("a merge whose chosen service has gone is refused out loud, not silently dropped", async () => {
-    const server: Server = { sent: [] };
+    const server: Server = {};
     const view = await mount(server);
     await open(view, "First Service");
     fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
@@ -238,14 +262,14 @@ describe("History: an edit belongs to the service it was opened for", () => {
     const before = toasts().length;
     fireEvent.click(await buttonLater(view.container, "Merge + delete this", "the merge panel closed"));
     await settle();
-    assert.deepEqual(posted(server, "/api/history/merge"), [], "a merge was sent into a service that is gone");
+    assert.deepEqual(posted("/api/history/merge"), [], "a merge was sent into a service that is gone");
     await eventually(() =>
       assert.match(toasts().slice(before).join(" | "), /merge/i, "pressing Merge did nothing and said nothing"),
     );
   });
 
   test("a merge confirmed after the page moved off its service is refused, not sent", async () => {
-    const server: Server = { sent: [] };
+    const server: Server = {};
     const view = await mount(server);
     await open(view, "First Service");
     fireEvent.click(await buttonLater(view.container, "Merge…", "no Merge button"));
@@ -264,7 +288,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     const before = toasts().length;
     fireEvent.click(go);
     await settle();
-    assert.deepEqual(posted(server, "/api/history/merge"), [], "the merge was sent for a service the page had already left");
+    assert.deepEqual(posted("/api/history/merge"), [], "the merge was sent for a service the page had already left");
     await eventually(() =>
       assert.match(toasts().slice(before).join(" | "), /not sent/i, "the refused merge said nothing"),
     );
@@ -272,7 +296,6 @@ describe("History: an edit belongs to the service it was opened for", () => {
 
   test("a trim confirmed after the page moved off its service is refused, not sent", async () => {
     const server: Server = {
-      sent: [],
       answer: (s) =>
         s.url === "/api/history/window" && !s.body.trim
           ? reply(409, { error: "That window would delete 1 timeline item recorded outside it. Nothing was changed.", code: "trims-data" })
@@ -297,7 +320,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     fireEvent.click(trim);
     await settle();
     assert.deepEqual(
-      posted(server, "/api/history/window").map((s) => s.body.trim ?? false),
+      posted("/api/history/window").map((s) => s.body.trim ?? false),
       [false],
       "the trim was sent for a service the page had already left",
     );
@@ -309,7 +332,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
   /** Hold every write to `path` until released; answer the rest at once. */
   function holding(path: string) {
     const h = held();
-    const server: Server = { sent: [], answer: async (s) => (s.url === path ? (await h.gate, ok({ ok: true, rebuilt: [], skipped: [], failed: [] })) : undefined) };
+    const server: Server = { answer: async (s) => (s.url === path ? (await h.gate, undefined) : undefined) };
     return { server, release: h.release };
   }
 
@@ -330,7 +353,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
       fireEvent.click(button);
       fireEvent.click(button);
       await settle();
-      assert.equal(posted(server, path).length, 1, `two ${label} requests were sent for one double-click`);
+      assert.equal(posted(path).length, 1, `two ${label} requests were sent for one double-click`);
       // Re-queried: a disabled Button with a tooltip is re-wrapped, so the
       // element clicked above is not the one on the page now.
       assert.ok((await buttonLater(view.container, label, `${label} went away`)).disabled, `${label} stays enabled while its request is out`);
@@ -355,7 +378,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     fireEvent.click(await buttonLater(view.container, "Rebuild from raw", "Rebuild went away"));
     await settle();
     assert.equal(document.querySelectorAll('[role="alertdialog"]').length, 0, "a second rebuild confirm opened while the first rebuild was out");
-    assert.equal(posted(server, "/api/history/rebuild").length, 1);
+    assert.equal(posted("/api/history/rebuild").length, 1);
     release();
     await settle();
   });
@@ -375,7 +398,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     fireEvent.click(await buttonLater(view.container, "Merge + delete this", "the merge panel closed"));
     await settle();
     assert.equal(document.querySelectorAll('[role="alertdialog"]').length, 0, "a second merge confirm opened while the first merge was out");
-    assert.equal(posted(server, "/api/history/merge").length, 1);
+    assert.equal(posted("/api/history/merge").length, 1);
     release();
     await settle();
   });
@@ -397,7 +420,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     assert.ok(reset, "the edited row offers no Reset");
     fireEvent.click(reset);
     await settle();
-    assert.equal(posted(server, "/api/history/item-times").length, 1, "Reset sent a second write for a row whose Save was still out");
+    assert.equal(posted("/api/history/item-times").length, 1, "Reset sent a second write for a row whose Save was still out");
     assert.ok(reset.disabled, "Reset stays enabled while the row's Save is out");
     release();
     await settle();
@@ -405,7 +428,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
 
   for (const close of ["Save", "Cancel", "Merge…", "Edit times"] as const) {
     test(`${close} asks before it drops a row's unsaved times`, async () => {
-      const server: Server = { sent: [] };
+      const server: Server = {};
       const view = await mount(server);
       await open(view, "First Service");
       fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
@@ -421,7 +444,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
       const dialog = document.querySelector('[role="alertdialog"]');
       assert.ok(dialog, `${close} dropped the typed row times without asking`);
       assert.match(text(dialog), /unsaved/i);
-      assert.deepEqual(server.sent.filter((s) => s.url.startsWith("/api/history/")), [], "something was sent before the operator answered");
+      assert.deepEqual(sentWrites().filter((s) => s.url.startsWith("/api/history/")), [], "something was sent before the operator answered");
 
       // Keep them: the form and the typing stay.
       fireEvent.click(await buttonLater(dialog, "Cancel", "the confirm offers no way back"));
@@ -433,7 +456,6 @@ describe("History: an edit belongs to the service it was opened for", () => {
   test("a refused delete leaves the service listed, even when the list cannot be re-read", async () => {
     let listDown = false;
     const server: Server = {
-      sent: [],
       answer: (s) => (s.method === "DELETE" ? reply(409, { error: "That service is recording right now." }) : undefined),
       read: (url) => {
         if (listDown && (url === "/api/service-timeline" || url === "/api/attendance/history?summary=1")) {
@@ -450,7 +472,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     fireEvent.click(await buttonLater(document.querySelector('[role="alertdialog"]')!, "Delete", "the delete was never confirmed"));
     await settle();
     await settle();
-    assert.equal(server.sent.filter((s) => s.method === "DELETE").length, 1, "the delete was never sent");
+    assert.equal(sentWrites().filter((s) => s.method === "DELETE").length, 1, "the delete was never sent");
     await eventually(() => assert.match(toasts().join(" | "), /Couldn't delete/, "the refusal was not shown"));
     assert.ok(
       [...view.container.querySelectorAll("button")].some((b) => text(b).includes("First Service")),
@@ -460,7 +482,6 @@ describe("History: an edit belongs to the service it was opened for", () => {
 
   test("a delete that removed the record before another store refused does not put the row back", async () => {
     const server: Server = {
-      sent: [],
       answer: (s) => {
         if (s.method !== "DELETE") return undefined;
         // The timing record goes and is announced; the attendance store refuses.
@@ -496,7 +517,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     // Both clicks would send the same value: the box reads the record, and the
     // push that flips it has not landed.
     assert.deepEqual(
-      posted(server, "/api/history/item-counted").map((s) => s.body.counted),
+      posted("/api/history/item-counted").map((s) => s.body.counted),
       [false],
       "a second click sent the same value again while the first was out",
     );
@@ -508,8 +529,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     const h = held();
     const edited = { ...RECORDS.get(A)!, planTitle: "First Service (as saved)" };
     const server: Server = {
-      sent: [],
-      answer: async (s) => (s.url === "/api/history/item-times" ? (await h.gate, ok(edited)) : undefined),
+      answer: async (s) => (s.url === "/api/history/item-times" ? (await h.gate, edited) : undefined),
     };
     const view = await mount(server);
     await open(view, "First Service");
@@ -522,7 +542,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     await settle();
     fireEvent.click(view.container.querySelector<HTMLButtonElement>(`button[aria-label="Save times — ${row}"]`)!);
     await settle();
-    assert.equal(posted(server, "/api/history/item-times").length, 1, "the row's save was never sent");
+    assert.equal(posted("/api/history/item-times").length, 1, "the row's save was never sent");
 
     await back(view);
     await open(view, "Second Service");
@@ -533,8 +553,23 @@ describe("History: an edit belongs to the service it was opened for", () => {
     assert.ok(!text(view.container).includes("First Service sermon"), "the first service's rundown is on the second's page");
   });
 
+  test("a row save answered with something that is not a record leaves the service drawn as it was", async () => {
+    const view = await mount({ answer: (s) => (s.url === "/api/history/item-times" ? { ok: true } : undefined) });
+    await open(view, "First Service");
+    fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
+    await settle();
+    fireEvent.change(view.container.querySelector<HTMLInputElement>('input[aria-label="Started — First Service welcome"]')!, { target: { value: "09:01:00" } });
+    await settle();
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('button[aria-label="Save times — First Service welcome"]')!);
+    await eventually(() => assert.equal(posted("/api/history/item-times").length, 1));
+    await settle();
+    await settle();
+    assert.equal(title(view.container), "First Service", "the answer was drawn as the service");
+    assert.ok(view.container.querySelector('input[aria-label="Started — First Service sermon"]'), "the service's rows went");
+  });
+
   test("leaving the service for the list asks before it drops a row's unsaved times", async () => {
-    const server: Server = { sent: [] };
+    const server: Server = {};
     const view = await mount(server);
     await open(view, "First Service");
     fireEvent.click(await buttonLater(view.container, "Edit times", "no Edit times button"));
