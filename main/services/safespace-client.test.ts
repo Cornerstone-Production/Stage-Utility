@@ -18,45 +18,44 @@
 // goes through redact().
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { redact, resetDelayMs, SafeSpaceClient } from "./safespace-client.js";
 
 const T0 = 1_700_000_000_000;
 const SPACE = "abc123-space-id";
 
-const realFetch = globalThis.fetch;
+/** What the next read is answered with: a test sets it, and a later `stub` replaces it. */
+const unanswered = (): Response => {
+  throw new Error("the test did not say what SafeSpace answers");
+};
+let answer = unanswered;
 
-/** Requests the stub saw, so a case can prove one did NOT go out. */
-let urls: string[] = [];
+const OCCUPANCY = "GET https://app.safespace.io/api/raw-data/live-occupancy/:space";
+const net = fakeNetwork({ [OCCUPANCY]: () => answer() });
 
 /** Answer every read with one body + headers. */
 function stub(
   body: string | (() => string),
   init: ResponseInit | (() => ResponseInit) = {},
 ): void {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    urls.push(String(input));
-    const b = typeof body === "function" ? body() : body;
-    const i = typeof init === "function" ? init() : init;
-    return new Response(b, i);
-  }) as typeof fetch;
+  answer = () => new Response(typeof body === "function" ? body() : body, typeof init === "function" ? init() : init);
 }
 
+beforeEach(() => {
+  net.requests.length = 0;
+  answer = unanswered;
+});
+
 describe("SafeSpace live occupancy", () => {
-  beforeEach(() => {
-    urls = [];
-  });
-  afterEach(() => {
-    globalThis.fetch = realFetch;
-  });
 
   it("reads a bare integer", async () => {
     stub("417");
     const r = await new SafeSpaceClient().read(SPACE, T0);
     assert.equal(r.kind, "ok");
     assert.equal(r.kind === "ok" && r.occupancy, 417);
-    assert.match(urls[0], /live-occupancy\//, "the reading did not go to the live-occupancy endpoint");
+    assert.match(net.requests[0]!.url, /live-occupancy\//, "the reading did not go to the live-occupancy endpoint");
   });
 
   it("reads an EMPTY body as unknown, never as zero", async () => {
@@ -120,11 +119,11 @@ describe("SafeSpace live occupancy", () => {
     const c = new SafeSpaceClient();
     await c.read(SPACE, T0); // remaining 2, no cost known yet
     await c.read(SPACE, T0 + 10_000); // remaining 0, cost 2 → below cost, hold
-    const sent = urls.length;
+    const sent = net.requests.length;
 
     const held = await c.read(SPACE, T0 + 15_000);
     assert.equal(held.kind, "held", "a read went out with the bucket empty");
-    assert.equal(urls.length, sent, "a held read still hit the endpoint");
+    assert.equal(net.requests.length, sent, "a held read still hit the endpoint");
 
     // ...and it resumes once the reset the SERVER named has passed.
     remaining = 40;
@@ -175,9 +174,9 @@ describe("SafeSpace live occupancy", () => {
     const c = new SafeSpaceClient();
     const first = await c.read(SPACE, T0);
     assert.equal(first.kind, "failed");
-    const sent = urls.length;
+    const sent = net.requests.length;
     assert.equal((await c.read(SPACE, T0 + 30_000)).kind, "held", "asked again inside Retry-After");
-    assert.equal(urls.length, sent, "a held read still hit the endpoint");
+    assert.equal(net.requests.length, sent, "a held read still hit the endpoint");
   });
 
   it("forgets the quota, because a different space may be a different bucket", async () => {
@@ -274,14 +273,10 @@ describe("SafeSpace live occupancy", () => {
 });
 
 describe("SafeSpace refusals", () => {
-  afterEach(() => {
-    globalThis.fetch = realFetch;
-  });
-
   /** A response whose body records whether it was cancelled. */
   function stubWithBody(status: number, headers: Record<string, string>): { cancelled: () => boolean } {
     let cancelled = false;
-    globalThis.fetch = (async () =>
+    answer = () =>
       new Response(
         new ReadableStream({
           pull(c) {
@@ -292,7 +287,7 @@ describe("SafeSpace refusals", () => {
           },
         }),
         { status, headers },
-      )) as typeof fetch;
+      );
     return { cancelled: () => cancelled };
   }
 

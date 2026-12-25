@@ -8,7 +8,7 @@
 // cadence that is 180 extra quota units an hour against a 10,000-a-day budget,
 // on a wall display that is on all day.
 //
-// So these tests COUNT THE REQUESTS as well as reading the fields. A stub that
+// So these tests COUNT THE REQUESTS as well as reading the fields. A fake that
 // answered every URL would stay green with an extra call added, which is the
 // vacuous guard this repo keeps warning about.
 //
@@ -17,8 +17,9 @@
 // stops the service afterwards, so no poll timer outlives it.
 
 import { strict as assert } from "node:assert";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type Route } from "./fixtures/fake-network.js";
 import type { YouTubeConfig, YouTubeVideo } from "./youtube-service.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep } from "./fixtures/within.js";
@@ -27,10 +28,8 @@ tempDataDir("stage-utility-youtube-", { home: true });
 
 const { concurrentViewers, nextScheduledStart, youtubeService } = await import("./youtube-service.js");
 
-const realFetch = globalThis.fetch;
 afterEach(() => {
   youtubeService.stop();
-  globalThis.fetch = realFetch;
 });
 
 const KEY: YouTubeConfig = {
@@ -51,26 +50,16 @@ const OAUTH: YouTubeConfig = {
 };
 
 /**
- * A Google that answers the endpoints a path uses, and records EVERY path asked
- * for — including one it has no stub for.
+ * A Google that answers the endpoints a path uses, and returns the path of EVERY
+ * request made to the YouTube API, in order, including one it has no route for.
  *
- * The unstubbed answer is an empty 200 rather than a 404 on purpose. A 404 makes
- * the poll fail, so a test that gained a request would go red saying "the
- * service never completed a poll", which names the stub rather than the bug.
- * Answering it lets the exact path list below be what fails, and say how many
- * requests one poll actually made.
+ * A request no route answers fails the test when it ends, and shows in this list
+ * too, so a test that gained a request is red on the exact path list below, which
+ * says how many requests one poll actually made.
  */
-function fakeGoogle(handlers: Record<string, (url: URL) => Response>): string[] {
-  const paths: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.hostname === "oauth2.googleapis.com") {
-      return Response.json({ access_token: "access", expires_in: 3600 });
-    }
-    paths.push(url.pathname);
-    return (handlers[url.pathname] ?? (() => Response.json({ items: [] })))(url);
-  }) as typeof fetch;
-  return paths;
+function fakeGoogle(t: TestContext, routes: Record<string, Route>): () => string[] {
+  const net = fakeNetwork(routes, t);
+  return () => net.requests.filter((req) => new URL(req.url).hostname !== "oauth2.googleapis.com").map((req) => req.path);
 }
 
 /**
@@ -98,15 +87,17 @@ const PLAYLIST_ITEMS = "/youtube/v3/playlistItems";
 const VIDEOS = "/youtube/v3/videos";
 const BROADCASTS = "/youtube/v3/liveBroadcasts";
 
-const keyPathStubs = (videoItems: unknown[]): Record<string, (url: URL) => Response> => ({
-  [CHANNELS]: () => Response.json({ items: [{ contentDetails: { relatedPlaylists: { uploads: "UUexample" } } }] }),
-  [PLAYLIST_ITEMS]: () => Response.json({ items: [{ contentDetails: { videoId: "v1" } }] }),
-  [VIDEOS]: () => Response.json({ items: videoItems }),
+const API = "GET https://www.googleapis.com";
+const keyPathStubs = (videoItems: unknown[]): Record<string, Route> => ({
+  [`${API}${CHANNELS}?forHandle&part`]: { items: [{ contentDetails: { relatedPlaylists: { uploads: "UUexample" } } }] },
+  [`${API}${PLAYLIST_ITEMS}?maxResults&part&playlistId`]: { items: [{ contentDetails: { videoId: "v1" } }] },
+  [`${API}${VIDEOS}?id&part`]: { items: videoItems },
 });
 
 describe("the API-key path", () => {
-  test("publishes the viewer count that was already in the response", async () => {
+  test("publishes the viewer count that was already in the response", async (t) => {
     const paths = fakeGoogle(
+      t,
       keyPathStubs([
         {
           id: "v1",
@@ -123,16 +114,17 @@ describe("the API-key path", () => {
     // EXACT AND ORDERED. The count is the claim: a viewer count that cost a
     // second videos.list would not be free, and this is what says so.
     assert.deepEqual(
-      paths,
+      paths(),
       [CHANNELS, PLAYLIST_ITEMS, VIDEOS],
-      `one poll made ${paths.length} requests: ${paths.join(", ")}`,
+      `one poll made ${paths().length} requests: ${paths().join(", ")}`,
     );
   });
 
-  test("publishes the scheduled start of a broadcast that has not begun", async () => {
+  test("publishes the scheduled start of a broadcast that has not begun", async (t) => {
     // THE ALARM. Nothing is live and something was due — the state the app could
     // not describe at all, and the one worth raising before anyone notices.
     const paths = fakeGoogle(
+      t,
       keyPathStubs([
         {
           id: "v1",
@@ -147,16 +139,17 @@ describe("the API-key path", () => {
     assert.equal(snap.live, false, "an upcoming broadcast is not a live one");
     assert.equal(snap.scheduledStartAt, "2026-09-06T14:00:00.000Z");
     assert.deepEqual(
-      paths,
+      paths(),
       [CHANNELS, PLAYLIST_ITEMS, VIDEOS],
-      `one poll made ${paths.length} requests: ${paths.join(", ")}`,
+      `one poll made ${paths().length} requests: ${paths().join(", ")}`,
     );
   });
 
-  test("a hidden viewer count is null, not zero", async () => {
+  test("a hidden viewer count is null, not zero", async (t) => {
     // YouTube omits `concurrentViewers` when the owner has hidden it. Reporting
     // 0 watching over a stream with an audience is worse than reporting nothing.
     fakeGoogle(
+      t,
       keyPathStubs([
         {
           id: "v1",
@@ -171,26 +164,26 @@ describe("the API-key path", () => {
 });
 
 describe("the OAuth path", () => {
-  test("reads the scheduled start off the snippet it already asks for, and adds no request for viewers", async () => {
+  test("reads the scheduled start off the snippet it already asks for, and adds no request for viewers", async (t) => {
     // A liveBroadcast carries no audience figure, and the count lives on the
     // VIDEO of the same id — so a viewer count here is a second call per poll,
     // 180 quota units an hour at the in-demand cadence. The exact path list is
     // what says the second call is not being made.
-    const paths = fakeGoogle({
-      [BROADCASTS]: () =>
-        Response.json({
-          items: [
-            {
-              id: "b1",
-              snippet: {
-                title: "Sunday 9am",
-                actualStartTime: "2026-09-06T14:01:30Z",
-                scheduledStartTime: "2026-09-06T14:00:00Z",
-              },
-              status: { lifeCycleStatus: "live" },
+    const paths = fakeGoogle(t, {
+      "POST https://oauth2.googleapis.com/token": { access_token: "access", expires_in: 3600 },
+      [`${API}${BROADCASTS}?broadcastStatus&maxResults&part`]: {
+        items: [
+          {
+            id: "b1",
+            snippet: {
+              title: "Sunday 9am",
+              actualStartTime: "2026-09-06T14:01:30Z",
+              scheduledStartTime: "2026-09-06T14:00:00Z",
             },
-          ],
-        }),
+            status: { lifeCycleStatus: "live" },
+          },
+        ],
+      },
     });
     await pollOnce(OAUTH);
 
@@ -198,7 +191,7 @@ describe("the OAuth path", () => {
     assert.equal(snap.live, true);
     assert.equal(snap.scheduledStartAt, "2026-09-06T14:00:00.000Z", "the scheduled start is in the snippet already asked for");
     assert.equal(snap.viewers, null, "the OAuth path has no viewer count to report and must not invent one");
-    assert.deepEqual(paths, [BROADCASTS], `one poll made ${paths.length} requests: ${paths.join(", ")}`);
+    assert.deepEqual(paths(), [BROADCASTS], `one poll made ${paths().length} requests: ${paths().join(", ")}`);
   });
 });
 
