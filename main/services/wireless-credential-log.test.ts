@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-wireless-credential-log-", { home: true });
@@ -21,9 +21,9 @@ const { wirelessSecretSlot } = await import("./wireless-credentials.js");
 const { secretsStore } = await import("./secrets.js");
 const { MASK } = await import("./mask.js");
 
-let lines: string[] = [];
+let said: ConsoleRecord;
 beforeEach((t) => {
-  lines = captureConsole(t, "log", "warn");
+  said = recordConsole(t);
 });
 
 const SECRET = "entered-password";
@@ -32,7 +32,7 @@ async function connection(name: string): Promise<string> {
   const list = await wirelessManager.addConnection({ name, providerId: "sennheiser-spectera" });
   const id = list[list.length - 1]!.id;
   await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: SECRET } } });
-  lines.length = 0;
+  said.lines.length = 0;
   return id;
 }
 const stored = async (id: string) => (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
@@ -42,16 +42,16 @@ describe("a Spectera password", () => {
     const id = await connection("Base station clear");
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: "" } } });
     assert.equal(await stored(id), undefined, "precondition: the password was cleared");
-    const said = lines.filter((l) => l.startsWith("[wireless] cleared the stored password on Base station clear"));
-    assert.equal(said.length, 1, `the password was cleared and /log has no line saying so. Saw: ${JSON.stringify(lines)}`);
-    assert.ok(!lines.join("\n").includes(SECRET), "the log carried the password itself");
+    const cleared = said.matching(/^\[wireless\] cleared the stored password on Base station clear/);
+    assert.equal(cleared.length, 1, `the password was cleared and /log has no line saying so. Saw: ${JSON.stringify(said.text())}`);
+    assert.ok(!said.text().join("\n").includes(SECRET), "the log carried the password itself");
   });
 
   test("left as the mask writes no clear line", async () => {
     const id = await connection("Base station keep");
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: MASK } } });
     assert.equal(await stored(id), SECRET);
-    assert.ok(!lines.some((l) => l.includes("cleared")), JSON.stringify(lines));
+    assert.ok(said.matching("cleared").length === 0, JSON.stringify(said.text()));
   });
 
   test("sent as a non-string is ignored out loud, and the stored one kept", async () => {
@@ -59,10 +59,10 @@ describe("a Spectera password", () => {
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: 42 } } });
     assert.equal(await stored(id), SECRET, "a non-string replaced or deleted the stored password");
     assert.ok(
-      lines.some((l) => l.startsWith("[wireless] ignoring a non-string credential on Base station junk") && l.includes("number")),
-      `a junk password value was dropped in silence. Saw: ${JSON.stringify(lines)}`,
+      said.text().some((l) => l.startsWith("[wireless] ignoring a non-string credential on Base station junk") && l.includes("number")),
+      `a junk password value was dropped in silence. Saw: ${JSON.stringify(said.text())}`,
     );
-    assert.ok(!lines.join("\n").includes(SECRET));
+    assert.ok(!said.text().join("\n").includes(SECRET));
   });
 
   test("a clear that fails to save is not reported as done", async () => {
@@ -78,7 +78,7 @@ describe("a Spectera password", () => {
     } finally {
       save.mock.restore();
     }
-    assert.ok(!lines.some((l) => l.includes("cleared")), `the log says the password was cleared, and the save failed. Saw: ${JSON.stringify(lines)}`);
+    assert.ok(said.matching("cleared").length === 0, `the log says the password was cleared, and the save failed. Saw: ${JSON.stringify(said.text())}`);
   });
 
   test("a move that fails to save is not reported as a clear either", async () => {
@@ -94,7 +94,7 @@ describe("a Spectera password", () => {
     } finally {
       save.mock.restore();
     }
-    assert.ok(!lines.some((l) => l.includes("cleared")), `the log says the password was cleared, and the save failed. Saw: ${JSON.stringify(lines)}`);
+    assert.ok(said.matching("cleared").length === 0, `the log says the password was cleared, and the save failed. Saw: ${JSON.stringify(said.text())}`);
   });
 
   test("a failed save leaves the connection as it was, so the next save cannot clear in silence", async () => {

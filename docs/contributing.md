@@ -836,7 +836,7 @@ for one here and in the table above before writing setup.
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
-| What the code wrote to the console | `captureConsole` (`main/services/fixtures/capture-console.ts`) |
+| What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
 
@@ -870,6 +870,29 @@ read fails that should not.
 The history builders each give a whole, valid record of the same service. A test passes
 the fields it is about, and always sets a field it asserts on, even where the builder's
 value happens to match.
+
+`recordConsole` keeps every line at every level, in order, and prints none of them while
+all is well, so a test that only wants the console quiet still shows what was said when it
+fails. An object shows all its fields and an Error its fields, its cause and any errors it
+holds, so a check that no secret was logged sees one there. A second recorder while the
+first is in throws.
+
+- **For one test**, hand it the test's own `t` (a `beforeEach` hook's works too). When that
+  test fails, what it wrote is printed with its name.
+- **For a whole file**, or for tests that run side by side, call it with none at the top,
+  above `installDom`, whose teardown would take it out. When anything in the file fails,
+  the whole record is printed in order, marked where each test started.
+
+Read it at the assertion:
+
+- `text()` is every line, and `text("warn", "error")` the lines at those levels. Prefer
+  `assert.deepEqual(said.text(), [])` for "nothing was logged": it goes red on a line at
+  a level nobody thought of, and shows the line.
+- `matching("[updater]")` is the lines holding a tag or matching a pattern, at any level.
+- `lines` is all of it, each with its `level`, its `text` and the raw `args`. Empty it with
+  `lines.length = 0` to read only what the next call writes.
+
+A React act warning still fails the file while the console is recorded.
 
 `scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
 Its list of the files that still do only shrinks: moving a file to the base deletes its

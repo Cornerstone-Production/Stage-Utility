@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, type TestContext } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { ProdComService } from "./prodcom-service.js";
 
 /** What follows the newline in every hostile value. A forged record is exactly
@@ -65,16 +65,16 @@ const entry = (extra: Record<string, unknown> = {}): Record<string, unknown> => 
 
 /** Run a WebSocket frame through the real handler on a fresh service. */
 function ws(t: TestContext, raw: string): string[] {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   new ProdComService()["handleWsFrame"](raw);
-  return lines;
+  return said.text();
 }
 
 /** Run an SSE event's data through the real handler on a fresh service. */
 function sse(t: TestContext, data: string): string[] {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   new ProdComService()["handleSseEvent"]({ event: null, data });
-  return lines;
+  return said.text();
 }
 
 describe("a ProdCom frame cannot forge a /log line", () => {
