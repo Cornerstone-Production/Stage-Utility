@@ -14,27 +14,27 @@
 // left un-mocked, the same pattern video-object.test.tsx's `settleFake` uses.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { after, beforeEach, mock, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
-/** Every presence POST, with the fake clock's time when fetch received it. */
-const presencePosts: { at: number; body: Record<string, unknown> }[] = [];
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (url === "/api/state") {
-    return { ok: true, status: 200, json: async () => stageState(), text: async () => "" };
-  }
-  if (url === "/api/displays/presence" && init?.method === "POST") {
-    presencePosts.push({ at: Date.now(), body: JSON.parse(String(init.body)) });
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
-  }
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
-
+/** The fake clock's time when each presence POST was received, in step with what net recorded. */
+const presenceAt: number[] = [];
+const net = fakeNetwork({
+  ...idleReads("GET /api/messages"),
+  "GET /api/state": () => stageState(),
+  "POST /api/displays/presence": () => {
+    presenceAt.push(Date.now());
+    return { ok: true };
+  },
+});
+/** Every presence POST, with the fake clock's time when it was received. */
+const presencePosts = () => net.sent("POST /api/displays/presence").map((r, i) => ({ at: presenceAt[i]!, body: r.body as Record<string, unknown> }));
 
 // `performance.now()`, faked by hand the same way poll-transport.test.ts's
 // own `perfNow` is — mock.timers has no "performance" API to enable (Node
@@ -55,15 +55,11 @@ function tick(ms: number): void {
   mock.timers.tick(ms);
 }
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { __resetPlaybackRegistryForTests, registerPlayback, VIDEO_HEARTBEAT_MS } = await import("./video/playback-reports.js");
-
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
 /** Drains the real microtask queue without depending on the fake clock this
  *  file controls — `setImmediate` is a different API than `setTimeout`, left
@@ -92,19 +88,14 @@ function stageState(): Record<string, unknown> {
 }
 
 after(async () => {
-  cleanup();
   await flush();
   teardown();
 });
 beforeEach(() => {
-  cleanup();
   __resetForTests();
   __resetPlaybackRegistryForTests();
-  presencePosts.length = 0;
-});
-afterEach(async () => {
-  cleanup();
-  await flush();
+  presenceAt.length = 0;
+  net.requests.length = 0;
 });
 
 test("nothing playing: the heartbeat's slow (60s) cadence, and no video field", async () => {
@@ -113,27 +104,25 @@ test("nothing playing: the heartbeat's slow (60s) cadence, and no video field", 
   try {
     window.history.replaceState({}, "", "/display-1");
     await act(async () => {
-      render(
-        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-      );
+      render(React.createElement(StageView));
       await flush();
     });
 
-    assert.equal(presencePosts.length, 1, "expected the initial ping on mount");
-    assert.equal("video" in presencePosts[0]!.body, false, "expected no video field with nothing registered");
+    assert.equal(presencePosts().length, 1, "expected the initial ping on mount");
+    assert.equal("video" in presencePosts()[0]!.body, false, "expected no video field with nothing registered");
 
     await act(async () => {
       tick(59_999);
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "the slow cadence must not fire early");
+    assert.equal(presencePosts().length, 1, "the slow cadence must not fire early");
 
     await act(async () => {
       tick(1);
       await flush();
     });
-    assert.equal(presencePosts.length, 2, "expected the second ping at 60s");
-    assert.equal("video" in presencePosts[1]!.body, false);
+    assert.equal(presencePosts().length, 2, "expected the second ping at 60s");
+    assert.equal("video" in presencePosts()[1]!.body, false);
   } finally {
     mock.timers.reset();
   }
@@ -145,12 +134,10 @@ test("something playing: the heartbeat speeds up to VIDEO_HEARTBEAT_MS and carri
   try {
     window.history.replaceState({}, "", "/display-1");
     await act(async () => {
-      render(
-        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-      );
+      render(React.createElement(StageView));
       await flush();
     });
-    assert.equal(presencePosts.length, 1);
+    assert.equal(presencePosts().length, 1);
 
     const report = { feedId: "feed-1", via: "hls" as const, decoded: 30, dropped: 1, stalls: 0, width: 1920, height: 1080 };
     // registerPlayback flips anyPlaying() false -> true, which reschedules the
@@ -163,14 +150,14 @@ test("something playing: the heartbeat speeds up to VIDEO_HEARTBEAT_MS and carri
       tick(VIDEO_HEARTBEAT_MS - 1);
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "must not fire before VIDEO_HEARTBEAT_MS");
+    assert.equal(presencePosts().length, 1, "must not fire before VIDEO_HEARTBEAT_MS");
 
     await act(async () => {
       tick(1);
       await flush();
     });
-    assert.equal(presencePosts.length, 2, "expected the sped-up ping at VIDEO_HEARTBEAT_MS, not 60s later");
-    assert.deepEqual(presencePosts[1]!.body.video, [report]);
+    assert.equal(presencePosts().length, 2, "expected the sped-up ping at VIDEO_HEARTBEAT_MS, not 60s later");
+    assert.deepEqual(presencePosts()[1]!.body.video, [report]);
 
     // Unregistering flips anyPlaying() back to false. A slower cadence must
     // not push out the ping already pending: it still fires VIDEO_HEARTBEAT_MS
@@ -181,26 +168,26 @@ test("something playing: the heartbeat speeds up to VIDEO_HEARTBEAT_MS and carri
       tick(VIDEO_HEARTBEAT_MS - 1);
       await flush();
     });
-    assert.equal(presencePosts.length, 2, "the pending ping must not fire early");
+    assert.equal(presencePosts().length, 2, "the pending ping must not fire early");
 
     await act(async () => {
       tick(1);
       await flush();
     });
-    assert.equal(presencePosts.length, 3, "unregistering must keep the pending ping, not push it out to 60s");
-    assert.equal("video" in presencePosts[2]!.body, false, "expected no video field once unregistered");
+    assert.equal(presencePosts().length, 3, "unregistering must keep the pending ping, not push it out to 60s");
+    assert.equal("video" in presencePosts()[2]!.body, false, "expected no video field once unregistered");
 
     await act(async () => {
       tick(59_999);
       await flush();
     });
-    assert.equal(presencePosts.length, 3, "after that ping, nothing playing is the slow cadence again");
+    assert.equal(presencePosts().length, 3, "after that ping, nothing playing is the slow cadence again");
 
     await act(async () => {
       tick(1);
       await flush();
     });
-    assert.equal(presencePosts.length, 4, "expected the next ping 60s after the last one");
+    assert.equal(presencePosts().length, 4, "expected the next ping 60s after the last one");
   } finally {
     mock.timers.reset();
   }
@@ -212,12 +199,10 @@ test("a picture flapping between playing and not still pings at least every 60s"
   try {
     window.history.replaceState({}, "", "/display-1");
     await act(async () => {
-      render(
-        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-      );
+      render(React.createElement(StageView));
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "expected the initial ping on mount");
+    assert.equal(presencePosts().length, 1, "expected the initial ping on mount");
 
     // A widget that plays for 9 s, then loses its picture for 30 s while its
     // retry backs off, ten times over. Every flip changes the cadence, and
@@ -242,11 +227,11 @@ test("a picture flapping between playing and not still pings at least every 60s"
       await advance(30_000);
     }
 
-    const times = presencePosts.map((p) => p.at);
+    const times = presencePosts().map((p) => p.at);
     const gaps = times.slice(1).map((at, i) => at - times[i]!);
     gaps.push(Date.now() - times[times.length - 1]!);
     const longest = Math.max(...gaps);
-    assert.ok(longest <= 60_000, `expected a ping at least every 60 s; the longest gap was ${longest} ms over ${presencePosts.length} pings`);
+    assert.ok(longest <= 60_000, `expected a ping at least every 60 s; the longest gap was ${longest} ms over ${presencePosts().length} pings`);
   } finally {
     mock.timers.reset();
   }
@@ -259,19 +244,17 @@ test("a playback sampler that never answers delays the heartbeat by at most 2 s,
   try {
     window.history.replaceState({}, "", "/display-1");
     await act(async () => {
-      render(
-        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-      );
+      render(React.createElement(StageView));
       await flush();
     });
-    assert.equal(presencePosts.length, 0, "sanity: the mount ping is waiting on the sampler");
+    assert.equal(presencePosts().length, 0, "sanity: the mount ping is waiting on the sampler");
 
     await act(async () => {
       tick(2_000);
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "the mount ping must go out 2 s later, not wait on the sampler forever");
-    assert.equal("video" in presencePosts[0]!.body, false, "a beat that gave up on the samplers carries no video field");
+    assert.equal(presencePosts().length, 1, "the mount ping must go out 2 s later, not wait on the sampler forever");
+    assert.equal("video" in presencePosts()[0]!.body, false, "a beat that gave up on the samplers carries no video field");
 
     // To the next ping's due time, then past its 2 s wait, as two ticks: a
     // mock tick runs every callback at the tick's END time, so a timer set
@@ -280,14 +263,14 @@ test("a playback sampler that never answers delays the heartbeat by at most 2 s,
       tick(VIDEO_HEARTBEAT_MS - 2_000);
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "sanity: the next ping is waiting on the sampler");
+    assert.equal(presencePosts().length, 1, "sanity: the next ping is waiting on the sampler");
     await act(async () => {
       tick(2_000);
       await flush();
     });
-    assert.equal(presencePosts.length, 2, "the next ping must go out within the interval plus 2 s");
-    assert.equal(presencePosts[1]!.at, VIDEO_HEARTBEAT_MS + 2_000);
-    assert.equal("video" in presencePosts[1]!.body, false);
+    assert.equal(presencePosts().length, 2, "the next ping must go out within the interval plus 2 s");
+    assert.equal(presencePosts()[1]!.at, VIDEO_HEARTBEAT_MS + 2_000);
+    assert.equal("video" in presencePosts()[1]!.body, false);
   } finally {
     unregister();
     mock.timers.reset();
@@ -311,12 +294,10 @@ test("a wall-clock jump forward after mount does not stop a playing flip from br
   try {
     window.history.replaceState({}, "", "/display-1");
     await act(async () => {
-      render(
-        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-      );
+      render(React.createElement(StageView));
       await flush();
     });
-    assert.equal(presencePosts.length, 1, "expected the initial ping on mount");
+    assert.equal(presencePosts().length, 1, "expected the initial ping on mount");
     // Nothing playing yet: the pending ping is the slow 60s one.
 
     // An NTP correction on a Pi with no clock battery: the wall clock steps
@@ -336,14 +317,14 @@ test("a wall-clock jump forward after mount does not stop a playing flip from br
         tick(VIDEO_HEARTBEAT_MS - 1);
         await flush();
       });
-      assert.equal(presencePosts.length, 1, "must not fire before VIDEO_HEARTBEAT_MS");
+      assert.equal(presencePosts().length, 1, "must not fire before VIDEO_HEARTBEAT_MS");
 
       await act(async () => {
         tick(1);
         await flush();
       });
-      assert.equal(presencePosts.length, 2, "expected the sped-up ping at VIDEO_HEARTBEAT_MS after the flip, not the stale 60s wait");
-      assert.deepEqual(presencePosts[1]!.body.video, [report]);
+      assert.equal(presencePosts().length, 2, "expected the sped-up ping at VIDEO_HEARTBEAT_MS after the flip, not the stale 60s wait");
+      assert.deepEqual(presencePosts()[1]!.body.video, [report]);
     } finally {
       unregister();
     }
@@ -363,16 +344,14 @@ test("a preview never heartbeats, playing video or not", async () => {
     }));
     try {
       await act(async () => {
-        render(
-          React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-        );
+        render(React.createElement(StageView));
         await flush();
       });
       await act(async () => {
         tick(10 * 60_000);
         await flush();
       });
-      assert.equal(presencePosts.length, 0, "a preview iframe must never heartbeat, video playing or not");
+      assert.equal(presencePosts().length, 0, "a preview iframe must never heartbeat, video playing or not");
     } finally {
       unregister();
     }

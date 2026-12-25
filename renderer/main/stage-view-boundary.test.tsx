@@ -10,9 +10,12 @@
 // as stage-view-paths.test.tsx drives it.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -20,36 +23,21 @@ const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js"
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 let stateBody: unknown = null;
-const logged: { tag: string; message: string }[] = [];
+const net = fakeNetwork({
+  ...idleReads("GET /api/messages"),
+  "GET /api/state": () => stateBody,
+  "POST /api/displays/presence": { ok: true },
+});
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (url === "/api/log/client" && init?.body) logged.push(JSON.parse(String(init.body)) as { tag: string; message: string });
-  if (url === "/api/state") return { ok: true, status: 200, json: async () => stateBody, text: async () => "" };
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
-
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async () => {
-  cleanup();
   await resetClientCaches();
-  logged.length = 0;
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
+  net.requests.length = 0;
 });
 
 function slot(id: string, label: string, order: number): unknown {
@@ -90,13 +78,7 @@ async function showScreen(state: unknown): Promise<HTMLElement> {
   __resetForTests();
   let container!: HTMLElement;
   await act(async () => {
-    container = render(
-      React.createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        React.createElement(TooltipProvider, null, React.createElement(StageView)),
-      ),
-    ).container;
+    container = render(React.createElement(StageView)).container;
     await settle();
     await settle();
   });
@@ -135,8 +117,8 @@ test("the failure is said on /log once per streak, naming the display and the vi
   await push(stageState(UNDRAWABLE, "Second frame"));
   await push(stageState(UNDRAWABLE, "Third frame"));
   await eventually(() => assert.ok(says(c, "Third frame") || says(c, ERROR_SCREEN)));
-  const lines = () => logged.filter((l) => l.tag === "displays");
-  await eventually(() => assert.equal(lines().length, 1, `expected one [displays] line, got ${JSON.stringify(logged)}`));
+  const lines = () => net.logs.filter((l) => l.tag === "displays");
+  await eventually(() => assert.equal(lines().length, 1, `expected one [displays] line, got ${JSON.stringify(net.logs)}`));
   assert.match(lines()[0].message, /display-1/);
   assert.match(lines()[0].message, /Mic board/);
   assert.match(lines()[0].message, /slots/);
@@ -144,5 +126,5 @@ test("the failure is said on /log once per streak, naming the display and the vi
   await push(stageState(GOOD));
   await eventually(() => assert.ok(says(c, "Worship leader")));
   await push(stageState(UNDRAWABLE));
-  await eventually(() => assert.equal(lines().length, 2, `expected a second line for the second streak, got ${JSON.stringify(logged)}`));
+  await eventually(() => assert.equal(lines().length, 2, `expected a second line for the second streak, got ${JSON.stringify(net.logs)}`));
 });

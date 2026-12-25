@@ -15,7 +15,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, mountInAct } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
@@ -33,23 +36,18 @@ class StubEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  if (url === "/api/state") return { ok: true, status: 200, json: async () => stageState(), text: async () => "" };
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+fakeNetwork({
+  ...idleReads("GET /api/messages"),
+  "GET /api/state": () => stageState(),
+  "POST /api/displays/presence": { ok: true },
+});
 
-
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { __sseFallback } = await import("../lib/api.js");
 const { PREVIEW_MSG } = await import("./preview-messages.js");
-
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
 async function flush(): Promise<void> {
   await act(async () => {
@@ -80,7 +78,6 @@ let reports: { live: boolean; since: number | null }[] = [];
 let reportsShared: boolean[] = [];
 
 beforeEach(() => {
-  cleanup();
   __resetForTests();
   reports = [];
   reportsShared = [];
@@ -93,12 +90,10 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
-  cleanup();
   mock.restoreAll();
   await flush();
 });
 after(async () => {
-  cleanup();
   await flush();
   teardown();
 });
@@ -106,9 +101,7 @@ after(async () => {
 async function renderAt(path: string) {
   window.history.replaceState({}, "", path);
   await act(async () => {
-    await mountInAct(render, 
-      React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(StageView))),
-    );
+    await mountInAct(render, React.createElement(StageView));
     await flush();
   });
 }
