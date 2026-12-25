@@ -9,11 +9,14 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see servicecue-section-reads.test.tsx).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -38,30 +41,56 @@ const TYPES = [
   { id: "33", name: "Kids" },
 ];
 
+const NO_PLAN: ServiceCueRundownDTO = {
+  serviceTypeId: "",
+  planId: null,
+  planTitle: null,
+  planSeriesTitle: null,
+  planDates: null,
+  items: [],
+  noteCategories: [],
+  serviceTimes: [],
+  timeZone: null,
+  isActivePlan: false,
+  isDefaultPlan: true,
+};
+
+/** The public link card's read, for a server with publishing off. */
+const PUBLISH: PublishSettingsDTO = {
+  enabled: false,
+  url: "",
+  token: "",
+  status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 1_800_000_000_000 },
+  deploy: { state: "off", accountId: "", token: "", bundle: null, noBundle: null, runningVersion: "9.9.9", page: null, files: null, waitingFor: null, waitingUntil: null, liveReasons: null, error: null, now: 1_800_000_000_000 },
+  generating: null,
+};
+
 /** A config server. Each save is held until released, then applied to what it holds. */
-function fakeServer(initial: string[], opts: { refuse?: boolean } = {}) {
+function fakeServer(t: TestContext, initial: string[], opts: { refuse?: boolean } = {}) {
   let stored = initial;
-  const posts: string[][] = [];
   const held: (() => void)[] = [];
-  const f = stubFetchWithLog(async (url, init) => {
-    if (init?.method === "POST" && url.includes("/api/servicecue/config")) {
-      const body = JSON.parse(String(init.body)) as { serviceTypeIds: string[] };
-      posts.push(body.serviceTypeIds);
-      await new Promise<void>((r) => held.push(r));
-      if (opts.refuse) return reply(500, { error: "disk full" });
-      stored = body.serviceTypeIds;
-      return ok({ serviceTypeIds: stored });
-    }
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true, views: [] });
-    if (url.includes("/api/service-types")) return ok(TYPES);
-    if (url.includes("/api/servicecue/config")) return ok({ serviceTypeIds: stored });
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/note-categories")) return ok([]);
-    return ok({});
-  });
+  fakeNetwork(
+    {
+      "POST /api/servicecue/config": async (req) => {
+        const body = req.body as { serviceTypeIds: string[] };
+        await new Promise<void>((r) => held.push(r));
+        if (opts.refuse) return reply(500, { error: "disk full" });
+        stored = body.serviceTypeIds;
+        return { serviceTypeIds: stored };
+      },
+      "GET /api/servicecue/config": () => ({ serviceTypeIds: stored }),
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true, views: [] },
+      "GET /api/service-types": TYPES,
+      "GET /api/servicecue/layouts": [],
+      "GET /api/servicecue/publish": PUBLISH,
+      "GET /api/servicecue/roles": [],
+      "GET /api/servicecue/note-categories": [],
+      // A type with no upcoming plan.
+      "GET /api/servicecue/rundown": (req) => ({ ...NO_PLAN, serviceTypeId: req.query.get("serviceTypeId") ?? "" }),
+    },
+    t,
+  );
   return {
-    posts,
     stored: () => stored,
     /** Answer saves, newest first, until none is waiting: the order a slow first save loses. */
     drain: async () => {
@@ -73,7 +102,6 @@ function fakeServer(initial: string[], opts: { refuse?: boolean } = {}) {
         await act(async () => r());
       }
     },
-    restore: f.restore,
   };
 }
 
@@ -92,52 +120,40 @@ async function mount(): Promise<void> {
 const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLElement;
 const ticked = (name: string) => box(name).getAttribute("aria-checked") === "true";
 
-test("a refused tick is rolled back and says so", async () => {
-  const server = fakeServer(["11"], { refuse: true });
-  try {
-    await mount();
-    await eventually(() => assert.equal(ticked("Weekend"), true));
-    fireEvent.click(box("Youth"));
-    await settle();
-    assert.equal(ticked("Youth"), true, "a tick draws at once");
-    await server.drain();
-    await eventually(() => assert.equal(ticked("Youth"), false, "the box stayed ticked after the server refused"));
-    assert.equal(ticked("Weekend"), true);
-    assert.match(alerts(), /Couldn't save which service types the landing page shows/);
-  } finally {
-    server.restore();
-  }
+test("a refused tick is rolled back and says so", async (t) => {
+  const server = fakeServer(t, ["11"], { refuse: true });
+  await mount();
+  await eventually(() => assert.equal(ticked("Weekend"), true));
+  fireEvent.click(box("Youth"));
+  await settle();
+  assert.equal(ticked("Youth"), true, "a tick draws at once");
+  await server.drain();
+  await eventually(() => assert.equal(ticked("Youth"), false, "the box stayed ticked after the server refused"));
+  assert.equal(ticked("Weekend"), true);
+  assert.match(alerts(), /Couldn't save which service types the landing page shows/);
 });
 
-test("two quick ticks both land, whichever save answers first", async () => {
-  const server = fakeServer(["11"]);
-  try {
-    await mount();
-    await eventually(() => assert.equal(ticked("Weekend"), true));
-    fireEvent.click(box("Youth"));
-    fireEvent.click(box("Kids"));
-    await settle();
-    await server.drain();
-    await eventually(() => assert.deepEqual(server.stored(), ["11", "22", "33"], "a tick was lost on the server"));
-    assert.deepEqual(["Weekend", "Youth", "Kids"].map(ticked), [true, true, true]);
-    assert.equal(alerts(), "");
-  } finally {
-    server.restore();
-  }
+test("two quick ticks both land, whichever save answers first", async (t) => {
+  const server = fakeServer(t, ["11"]);
+  await mount();
+  await eventually(() => assert.equal(ticked("Weekend"), true));
+  fireEvent.click(box("Youth"));
+  fireEvent.click(box("Kids"));
+  await settle();
+  await server.drain();
+  await eventually(() => assert.deepEqual(server.stored(), ["11", "22", "33"], "a tick was lost on the server"));
+  assert.deepEqual(["Weekend", "Youth", "Kids"].map(ticked), [true, true, true]);
+  assert.equal(alerts(), "");
 });
 
-test("a saved id Planning Center no longer lists survives a tick of another type", async () => {
-  const server = fakeServer(["99", "11"]);
-  try {
-    await mount();
-    await eventually(() => assert.equal(ticked("Weekend"), true));
-    fireEvent.click(box("Youth"));
-    await server.drain();
-    await eventually(() => assert.deepEqual(server.stored(), ["99", "11", "22"], "the unlisted id was dropped"));
-    fireEvent.click(box("Youth"));
-    await server.drain();
-    await eventually(() => assert.deepEqual(server.stored(), ["99", "11"]));
-  } finally {
-    server.restore();
-  }
+test("a saved id Planning Center no longer lists survives a tick of another type", async (t) => {
+  const server = fakeServer(t, ["99", "11"]);
+  await mount();
+  await eventually(() => assert.equal(ticked("Weekend"), true));
+  fireEvent.click(box("Youth"));
+  await server.drain();
+  await eventually(() => assert.deepEqual(server.stored(), ["99", "11", "22"], "the unlisted id was dropped"));
+  fireEvent.click(box("Youth"));
+  await server.drain();
+  await eventually(() => assert.deepEqual(server.stored(), ["99", "11"]));
 });
