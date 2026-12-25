@@ -33,11 +33,11 @@ type Mutable = { state: Record<string, unknown>; reads: { clear(): void } };
 const ctl = stageController as unknown as Mutable;
 
 const DAY = 86_400_000;
-/** What the stub says PCO has used of its limit, in the three headers. */
+/** How much of its limit Planning Center says is used, in the three headers. */
 let used = 5;
-/** What the stub answers every Planning Center request with: 401 is credentials it refuses. */
+/** What every Planning Center request is answered with: 401 is credentials it refuses. */
 let pcoStatus = 200;
-/** How many days out each plan the stub lists is: the plans are 1001, 1002, ... in this order. */
+/** How many days out each listed plan is: the plans are 1001, 1002, ... in this order. */
 let planDays = [3, 6];
 
 const PCO = "https://api.planningcenteronline.com/services/v2";

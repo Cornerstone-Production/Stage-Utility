@@ -274,7 +274,6 @@ const BASES: Base[] = [
       "main/services/sensource-attendance-cadence.test.ts",
       "main/services/sensource-day-aggregates.test.ts",
       "main/services/sensource-safespace.test.ts",
-      "main/services/servicecue-publisher.test.ts",
       "renderer/app/advanced-tab-routes.test.tsx",
       "renderer/app/bar-editor.test.tsx",
       "renderer/app/console-null-object.test.tsx",
@@ -420,7 +419,9 @@ const BASES: Base[] = [
       "scripts/docs-screenshots/docs-screenshots.test.ts",
       "scripts/verified-tree.test.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
+    },
   },
   {
     name: "the app's providers",

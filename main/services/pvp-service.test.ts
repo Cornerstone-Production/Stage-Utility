@@ -283,7 +283,8 @@ describe("command() proves the write landed", () => {
     });
 
     const pending = svc.command("/clear/workspace", undefined, { what: "x", holds: () => false });
-    while (pvp.posted("/clear/workspace").length === 0) await new Promise((r) => setImmediate(r));
+    // Any write ends the wait: one to the wrong path fails the test instead of hanging it.
+    while (!pvp.net.requests.some((req) => req.method === "POST")) await new Promise((r) => setImmediate(r));
     svc.stop();
     stopped = true;
     await pending;

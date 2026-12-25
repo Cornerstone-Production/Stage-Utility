@@ -215,6 +215,7 @@ describe("GET /photos when the sized copy fails", () => {
       `[photo-cache] PCO did not give a 256px copy of ${WHOLE}; serving it at its own geometry where it can be, retrying in 5 min`,
     ]);
     assert.ok(errors().some((e) => e.includes(`Failed to fetch ${WHOLE}: 404`)), JSON.stringify(errors()));
+    assert.deepEqual(fetched().sort(), [WHOLE, WHOLE_256], "a photo PCO says it does not have was asked for again");
   });
 
   it("writes one line for one failure, however many requests shared it", async () => {
