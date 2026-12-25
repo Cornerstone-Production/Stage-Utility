@@ -26,7 +26,6 @@ const { TooltipProvider } = await import("../../components/ui/index.js");
 
 // The General tab also reads the update status and the host names; neither is what this tests.
 fakeNetwork({
-  "GET /api/update/lock": { active: false, reasons: [] },
   "GET /api/update/status": {
     isGitRepo: false,
     branch: null,

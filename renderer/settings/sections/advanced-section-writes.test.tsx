@@ -4,7 +4,7 @@
 // and the switch just silently did nothing (its `checked` comes from
 // `stageState.kioskDiscovery`, a prop, so it snaps back with no explanation).
 //
-// Driven through the real component with a stubbed fetch and a real
+// Driven through the real component with the network stood in for and a real
 // QueryClientProvider — two of AdvancedSection's always-mounted panels
 // (AutoBackupPanel, ConfigSnapshotPanel) read through react-query. NOTHING
 // BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects
@@ -16,7 +16,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
@@ -40,28 +40,38 @@ const lastToast = () => {
   return all.length ? text(all[all.length - 1]) : "NO TOAST";
 };
 
-/** Every read AdvancedSection's always-mounted panels issue on their own,
- *  answered inertly so only the kiosk-discovery write is under test. */
-/** How many times the switch's own write reached the server. */
-let kioskWrites = 0;
+const STATUS = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  canUpdate: false,
+  selfRecovers: false,
+};
 
-function stubFetch(kioskDiscoveryFails: boolean) {
-  kioskWrites = 0;
-  return stubFetchWithLog((url, init) => {
-    if (url.includes("/api/kiosk-discovery")) {
-      kioskWrites += 1;
-      return kioskDiscoveryFails ? reply(500, { error: "boom" }) : ok({});
-    }
-    if (url.includes("/api/update/status")) return ok(null);
-    if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-    if (url.includes("/api/backup/schedule")) return ok(null);
-    if (url.includes("/api/config/snapshots")) return ok([]);
-    if (url.includes("/api/service-timeline")) return ok([]);
-    if (url.includes("/api/history/milestones")) return ok([]);
-    if (init?.method && init.method !== "GET") return ok({});
-    return ok({});
-  });
-}
+/** Whether the switch's own write fails. The two reads are what the Network tab makes on its own,
+ *  so only the kiosk-discovery write is under test. */
+let kioskDiscoveryFails = false;
+const net = fakeNetwork({
+  "POST /api/kiosk-discovery": () => (kioskDiscoveryFails ? reply(500, { error: "boom" }) : { kioskDiscovery: true }),
+  "GET /api/update/status": STATUS,
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
+});
+/** How many times the switch's own write reached the server. */
+const kioskWrites = () => net.sent("POST /api/kiosk-discovery").length;
 
 // gcTime: 0 and retry: false, or this QueryClient's default 5-minute garbage
 // collection keeps a real setTimeout alive well past this test — `node --test`
@@ -89,32 +99,25 @@ function mount() {
 }
 
 test("a failed kiosk-discovery toggle toasts, rather than doing nothing silently", async () => {
-  const f = stubFetch(true);
-  try {
-    mount();
-    await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
-    await settle();
-    await eventually(() => assert.match(lastToast(), /Could not change this setting/i));
-  } finally {
-    f.restore();
-  }
+  kioskDiscoveryFails = true;
+  mount();
+  await settle();
+  fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
+  await settle();
+  await eventually(() => assert.match(lastToast(), /Could not change this setting/i));
 });
 
 test("control: a successful toggle does not toast", async () => {
-  const f = stubFetch(false);
-  try {
-    mount();
-    await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
-    await settle();
-    // "No toast" is only worth reading once the write has gone out and been answered.
-    await eventually(() => assert.ok(kioskWrites > 0, "the switch sent no write"));
-    await settle();
-    assert.equal(lastToast(), "NO TOAST");
-  } finally {
-    f.restore();
-  }
+  kioskDiscoveryFails = false;
+  const before = kioskWrites();
+  mount();
+  await settle();
+  fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
+  await settle();
+  // "No toast" is only worth reading once the write has gone out and been answered.
+  await eventually(() => assert.ok(kioskWrites() > before, "the switch sent no write"));
+  await settle();
+  assert.equal(lastToast(), "NO TOAST");
 });
 
 // The Public address box is a draft committed on blur. It used to be seeded once
@@ -122,7 +125,6 @@ test("control: a successful toggle does not toast", async () => {
 // server's normalized form left it showing stale text, and the next blur sent
 // that text back over the newer address.
 test("the public address follows the stored address, and a blur without typing writes nothing", async () => {
-  const f = stubFetch(false);
   const sent: (string | null)[] = [];
   const handlers = { handleSetPublicUrl: (url: string | null) => void sent.push(url) } as unknown as SectionHandlers;
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
@@ -142,16 +144,12 @@ test("the public address follows the stored address, and a blur without typing w
       ),
     );
   const box = () => screen.getByRole("textbox", { name: "Public address (DNS)" }) as HTMLInputElement;
-  try {
-    const ui = render(page("http://first.example"));
-    await settle();
-    ui.rerender(page("http://second.example"));
-    await settle();
-    assert.equal(box().value, "http://second.example", `the stored address changed and the box still shows ${box().value}`);
-    fireEvent.focus(box());
-    fireEvent.blur(box());
-    assert.deepEqual(sent, [], `a blur with nothing typed sent ${JSON.stringify(sent)}`);
-  } finally {
-    f.restore();
-  }
+  const ui = render(page("http://first.example"));
+  await settle();
+  ui.rerender(page("http://second.example"));
+  await settle();
+  assert.equal(box().value, "http://second.example", `the stored address changed and the box still shows ${box().value}`);
+  fireEvent.focus(box());
+  fireEvent.blur(box());
+  assert.deepEqual(sent, [], `a blur with nothing typed sent ${JSON.stringify(sent)}`);
 });
