@@ -138,7 +138,7 @@ const net: FakeNetwork = fakeNetwork({
   "GET /api/history/milestones": [],
   "GET /api/service-timeline": () => server.timelines(),
   "GET /api/service-timeline/:key": (req) => server.record(decodeURIComponent(req.path.split("/").at(-1)!)),
-  "GET /api/attendance/history": () => server.attendanceList().map((record) => {
+  "GET /api/attendance/history?summary": () => server.attendanceList().map((record) => {
     if (record.endedAt === null) return record;
     const { samples: _samples, ...summary } = record;
     return summary;
@@ -148,9 +148,9 @@ const net: FakeNetwork = fakeNetwork({
   "GET /api/spl/history/current": () => spl(),
   "GET /api/spl/history/:key": (req) => req.path.endsWith(encodeURIComponent(KEY)) ? spl() : null,
   "GET /api/spl/summary": [],
-  "GET /api/spl/history/:key/series": () => reply(404, { error: "no raw SPL rows for this service" }),
+  "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
   [SESSIONS]: () => server.sessions(),
-  "GET /api/baptism/lane": () => server.lane(),
+  "GET /api/baptism/lane?serviceKey": () => server.lane(),
   "POST /api/history/item-times": (req) => saveTimes(req.body),
   [MERGE]: { ok: true, merged: ["timeline", "attendance"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [], readersNotTold: [] },
 });

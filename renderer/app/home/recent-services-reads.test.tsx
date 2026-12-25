@@ -49,7 +49,7 @@ function read(name: Read, body: unknown) {
 
 const net = fakeNetwork({
   "GET /api/service-timeline": () => held ? held.then(() => []) : read("timeline", []),
-  "GET /api/attendance/history": () => read("attendance", attendance),
+  "GET /api/attendance/history?summary": () => read("attendance", attendance),
   "GET /api/spl/summary": () => read("spl", []),
 });
 

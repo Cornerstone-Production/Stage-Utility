@@ -33,7 +33,7 @@ import { ALL_DESTINATIONS, NESTED_ROUTES } from "./destinations.js";
 const DEST = readFileSync(new URL("./destinations.tsx", import.meta.url), "utf8");
 
 const historyReads = {
-  "GET /api/attendance/history": [],
+  "GET /api/attendance/history?summary": [],
   "GET /api/spl/summary": [],
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
@@ -261,7 +261,7 @@ describe("the shared /history link", () => {
         ...historyReads,
         "GET /api/service-timeline": [rec],
         "GET /api/baptism/sessions": [session],
-        "GET /api/baptism/lane": { spans: [] },
+        "GET /api/baptism/lane?serviceKey": { spans: [] },
         "GET /api/service-timeline/:key": rec,
         "GET /api/attendance/history/:key": null,
       }, t);

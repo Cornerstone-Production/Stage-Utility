@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { attendanceRecord, splRecord } from "../fixtures/history-records.js";
 import { tearing } from "../fixtures/tear-writes.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -14,24 +15,9 @@ const { ARCHIVE_KIND, buildArchive, importArchive, inspectArchive } = await impo
 const { splHistoryStore } = await import("../spl-history-store.js");
 const { parseRows: parseRowsForTest } = await import("../csv.js");
 
-function record(serviceKey: string, serviceDate: string, planTitle = "Plan") {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
-    planTitle,
-    seriesTitle: null,
-    serviceDate,
-    serviceTimeId: "t9",
-    serviceTimeStartsAt: null,
-    meterId: null,
-    metricKey: null,
-    startedAt: `${serviceDate}T09:00:00.000Z`,
-    endedAt: `${serviceDate}T10:15:00.000Z`,
-    items: [],
-  } as never;
-}
+/** A service of `serviceDate` with no sound levels taken: its raw rows are what most of these are about. */
+const record = (serviceKey: string, serviceDate: string, planTitle = "Plan") =>
+  splRecord({ serviceKey, serviceDate, planTitle, startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:15:00.000Z`, items: [] });
 
 async function writeRaw(dir: string, body: string): Promise<string> {
   const full = path.join(dataDir, "archive", dir);
@@ -100,9 +86,9 @@ test("a service whose local copy has since changed is reported as differing", as
 test("field order alone never counts as a difference", async () => {
   // Same data, keys emitted in a different order — a record round-tripped through
   // another tool would otherwise read as changed and prompt a pointless decision.
-  const forward = record("st1:pOrder:t1", "2026-09-20") as unknown as Record<string, unknown>;
+  const forward = record("st1:pOrder:t1", "2026-09-20");
   const reversed = Object.fromEntries(Object.entries(forward).reverse());
-  await splHistoryStore.upsert(forward as never);
+  await splHistoryStore.upsert(forward);
   const zip = await buildArchive();
   await splHistoryStore.upsert(reversed as never);
 
@@ -253,13 +239,13 @@ test("a service with no raw files still imports its derived record", async () =>
 test("merge fills the gap without touching what this box already recorded", async () => {
   // A box that recorded only the second half; the archive has the first half.
   const full = {
-    ...(record("st1:pMerge:t1", "2026-10-04") as unknown as Record<string, unknown>),
+    ...record("st1:pMerge:t1", "2026-10-04"),
     items: [
       { itemId: "i1", title: "Welcome", sequence: 0, metrics: {}, maxSpl: 80, sampleCount: 1, startedAt: "2026-10-04T09:00:00.000Z", endedAt: "2026-10-04T09:05:00.000Z" },
       { itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 95, sampleCount: 1, startedAt: "2026-10-04T09:05:00.000Z", endedAt: "2026-10-04T09:10:00.000Z" },
     ],
   };
-  await splHistoryStore.upsert(full as never);
+  await splHistoryStore.upsert(full);
   const dir = await writeRaw("2026-10-04_st1-pMerge-t1", "at,db\n09:00,80\n09:05,95\n");
   const zip = await buildArchive();
 
@@ -267,7 +253,7 @@ test("merge fills the gap without touching what this box already recorded", asyn
   await splHistoryStore.upsert({
     ...full,
     items: [{ itemId: "i2", title: "Song", sequence: 1, metrics: {}, maxSpl: 91, sampleCount: 1, startedAt: "2026-10-04T09:05:00.000Z", endedAt: "2026-10-04T09:10:00.000Z" }],
-  } as never);
+  });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n09:05,91\n");
 
   const res = await importArchive(zip, { mode: "merge" });
@@ -312,9 +298,11 @@ test("merging another box's attendance puts both recordings in one frame", async
   const raw = (m: number) => 500 + 2 * m;
   const box = (from: number, to: number, skewSec: number) => {
     const minutes = Array.from({ length: to - from + 1 }, (_, i) => from + i);
-    return {
-      ...(record(key, "2026-10-18") as unknown as Record<string, unknown>),
-      items: undefined,
+    return attendanceRecord({
+      serviceKey: key,
+      serviceDate: "2026-10-18",
+      startedAt: "2026-10-18T09:00:00.000Z",
+      endedAt: "2026-10-18T10:15:00.000Z",
       attendanceBaseline: raw(from),
       totalAttendance: raw(to),
       samples: minutes.map((m) => ({
@@ -327,11 +315,11 @@ test("merging another box's attendance puts both recordings in one frame", async
       minOccupancy: 300,
       lastAttendance: raw(to) - raw(from),
       lastOccupancy: 300,
-    };
+    });
   };
-  await attendanceStore.upsert(box(10, 30, 7) as never); // box B's recording, exported
+  await attendanceStore.upsert(box(10, 30, 7)); // box B's recording, exported
   const zip = await buildArchive();
-  await attendanceStore.upsert(box(0, 25, 0) as never); // what this box, A, holds
+  await attendanceStore.upsert(box(0, 25, 0)); // what this box, A, holds
 
   const res = await importArchive(zip, { mode: "merge" });
 
@@ -348,17 +336,13 @@ test("merging another box's attendance puts both recordings in one frame", async
 test("an attendance merge it could not align, or that left samples out, says so on [archive] lines", async () => {
   const { attendanceStore } = await import("../attendance-store.js");
   const key = "st1:pAttWarn:t1";
-  const base = {
-    ...(record(key, "2026-10-19") as unknown as Record<string, unknown>),
-    items: undefined,
-    totalAttendance: 0, peakAttendance: 0, peakOccupancy: 300, minOccupancy: 300, lastAttendance: 0, lastOccupancy: 300,
-  };
+  const base = attendanceRecord({ serviceKey: key, serviceDate: "2026-10-19", startedAt: "2026-10-19T09:00:00.000Z", endedAt: "2026-10-19T10:15:00.000Z" });
   const sample = (min: number) => ({ t: `2026-10-19T09:${String(min).padStart(2, "0")}:07.000Z`, attendance: min, occupancy: 300 });
   // The archive's copy: a baseline that is not a number, and one sample that
   // is not a reading.
   await attendanceStore.upsert({ ...base, attendanceBaseline: "520", samples: [sample(1), { t: "2026-10-19T09:02:07.000Z", occupancy: 300 }] } as never);
   const zip = await buildArchive();
-  await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] } as never);
+  await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] });
 
   let res: Awaited<ReturnType<typeof importArchive>> | undefined;
   const warned = await captureConsoleDuringAsync(["warn"], async () => {
@@ -375,15 +359,11 @@ test("an attendance merge it could not align, or that left samples out, says so 
 test("an import that converts this box's attendance to raw counts says so", async () => {
   const { attendanceStore } = await import("../attendance-store.js");
   const key = "st1:pAttRaw:t1";
-  const base = {
-    ...(record(key, "2026-10-21") as unknown as Record<string, unknown>),
-    items: undefined,
-    totalAttendance: 0, peakAttendance: 0, peakOccupancy: 300, minOccupancy: 300, lastAttendance: 0, lastOccupancy: 300,
-  };
+  const base = attendanceRecord({ serviceKey: key, serviceDate: "2026-10-21", startedAt: "2026-10-21T09:00:00.000Z", endedAt: "2026-10-21T10:15:00.000Z" });
   const sample = (min: number, attendance: number) => ({ t: `2026-10-21T09:${String(min).padStart(2, "0")}:07.000Z`, attendance, occupancy: 300 });
-  await attendanceStore.upsert({ ...base, attendanceBaseline: null, samples: [sample(1, 501), sample(2, 502)] } as never);
+  await attendanceStore.upsert({ ...base, attendanceBaseline: null, samples: [sample(1, 501), sample(2, 502)] });
   const zip = await buildArchive();
-  await attendanceStore.upsert({ ...base, attendanceBaseline: 510, samples: [sample(10, 0), sample(11, 4)] } as never);
+  await attendanceStore.upsert({ ...base, attendanceBaseline: 510, samples: [sample(10, 0), sample(11, 4)] });
 
   const logged = await captureConsoleDuringAsync(["log"], async () => {
     await importArchive(zip, { mode: "merge" });
@@ -399,9 +379,8 @@ test("an import over a record whose baseline disagrees with the other box's is j
   // wrote; its samples and total still say the service began at raw 500.
   const { attendanceStore } = await import("../attendance-store.js");
   const key = "st1:pAttOld:t1";
-  const box = (from: number, to: number, skewSec: number, baseline: number) => ({
-    ...(record(key, "2026-10-20") as unknown as Record<string, unknown>),
-    items: undefined,
+  const box = (from: number, to: number, skewSec: number, baseline: number) => attendanceRecord({
+    serviceKey: key, serviceDate: "2026-10-20", startedAt: "2026-10-20T09:00:00.000Z", endedAt: "2026-10-20T10:15:00.000Z",
     attendanceBaseline: baseline,
     totalAttendance: 500 + 2 * to,
     samples: Array.from({ length: to - from + 1 }, (_, i) => ({
@@ -411,9 +390,9 @@ test("an import over a record whose baseline disagrees with the other box's is j
     })),
     peakAttendance: 2 * (to - from), peakOccupancy: 300, minOccupancy: 300, lastAttendance: 2 * (to - from), lastOccupancy: 300,
   });
-  await attendanceStore.upsert(box(5, 15, 7, 510) as never); // the archive's honest copy
+  await attendanceStore.upsert(box(5, 15, 7, 510)); // the archive's honest copy
   const zip = await buildArchive();
-  await attendanceStore.upsert(box(0, 10, 0, 0) as never); // this box, baseline rewritten to 0
+  await attendanceStore.upsert(box(0, 10, 0, 0)); // this box, baseline rewritten to 0
 
   const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { mode: "merge" }));
   const after = (await attendanceStore.get(key))!;
@@ -467,7 +446,7 @@ test("a merge whose write tears leaves this box's own CSV whole", async () => {
   const dir = await writeRaw("2026-10-05_st1-pTorn-t1", "at,db\n09:00,80\n");
   const zip = await buildArchive();
   // This box's copy has since moved on, so the service differs and merges.
-  await splHistoryStore.upsert({ ...(record("st1:pTorn:t1", "2026-10-05") as object), meterId: "m2" } as never);
+  await splHistoryStore.upsert({ ...record("st1:pTorn:t1", "2026-10-05"), meterId: "m2" });
   const mine = "at,db\n09:05,91\n";
   await fs.writeFile(path.join(dir, "spl.csv"), mine);
 
@@ -495,7 +474,7 @@ test("merge leaves a CSV this box cannot read as it is, and reports it", { skip:
   const dir = await writeRaw("2026-10-11_st1-pUnread-t1", "at,db\n09:00,80\n");
   const zip = await buildArchive();
   // This box's copy has since moved on, so the service differs and merges.
-  await splHistoryStore.upsert({ ...(record("st1:pUnread:t1", "2026-10-11") as object), meterId: "m2" } as never);
+  await splHistoryStore.upsert({ ...record("st1:pUnread:t1", "2026-10-11"), meterId: "m2" });
   const mine = "at,db\n09:00,80\n09:05,91\n";
   const file = path.join(dir, "spl.csv");
   await fs.writeFile(file, mine);
@@ -566,7 +545,7 @@ test("a merge whose raw CSV has other columns than this box's is refused, with n
   const dir = await writeRaw("2026-10-06_st1-pCols-t1", "at,LAeq\n2026-10-06T09:00:00.000Z,80\n");
   const zip = await buildArchive();
   // This box's copy has since moved on, with a meter reporting another metric.
-  await splHistoryStore.upsert({ ...(record(key, "2026-10-06") as object), meterId: "m2" } as never);
+  await splHistoryStore.upsert({ ...record(key, "2026-10-06"), meterId: "m2" });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,Peak\n2026-10-06T09:05:00.000Z,101\n");
   const before = await snapshot(dataDir);
 
@@ -582,7 +561,7 @@ test("a merge whose raw CSV has this box's columns still merges", async () => {
   await splHistoryStore.upsert(record(key, "2026-10-07"));
   const dir = await writeRaw("2026-10-07_st1-pColsSame-t1", "at,db\n2026-10-07T09:00:00.000Z,80\n");
   const zip = await buildArchive();
-  await splHistoryStore.upsert({ ...(record(key, "2026-10-07") as object), meterId: "m2" } as never);
+  await splHistoryStore.upsert({ ...record(key, "2026-10-07"), meterId: "m2" });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-10-07T09:05:00.000Z,91\n");
   const res = await importArchive(zip, { mode: "merge" });
   assert.ok(res.merged.includes(key));
@@ -599,7 +578,7 @@ test("a merge keeps an archive's row stamped in the same millisecond as a differ
   const zip = await buildArchive();
   // This box's copy kept the 09:01 row's stamp with another reading, as a
   // redundant pair's two boxes would have.
-  await splHistoryStore.upsert({ ...(record(key, "2026-10-08") as object), meterId: "m2" } as never);
+  await splHistoryStore.upsert({ ...record(key, "2026-10-08"), meterId: "m2" });
   await fs.writeFile(path.join(dir, "spl.csv"), "at,db\n2026-10-08T09:00:00.000Z,80\n2026-10-08T09:01:00.000Z,99\n");
   const res = await importArchive(zip, { mode: "merge" });
   assert.ok(res.merged.includes(key));

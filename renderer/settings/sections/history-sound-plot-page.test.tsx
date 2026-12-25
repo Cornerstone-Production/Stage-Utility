@@ -90,13 +90,13 @@ function splSummary() {
 }
 
 let timelineRecords: unknown[];
-const SERIES = "GET /api/spl/history/:key/series";
+const SERIES = "GET /api/spl/history/:key/series?bucketSec&metric";
 const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/milestones": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline": () => timelineRecords,
-  "GET /api/attendance/history": () => {
+  "GET /api/attendance/history?summary": () => {
     const { samples: _samples, ...summary } = attendance();
     return [summary];
   },

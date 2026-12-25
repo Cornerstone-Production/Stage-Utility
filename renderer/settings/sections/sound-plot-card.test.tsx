@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -54,38 +55,23 @@ function recordOf(metrics: string[]): ServiceSplHistory {
   } as unknown as ServiceSplHistory;
 }
 
-/** A fetch answering the series route with a raw line, and remembering which
- *  metric each request named. */
-function seriesFetch() {
-  const metrics: string[] = [];
-  const f = (async (input: string) => {
-    const url = String(input);
-    if (!url.includes("/series")) return { ok: true, status: 200, json: async () => ({ metrics: [] }) };
-    const metric = new URL(url, "http://x").searchParams.get("metric") ?? "";
-    metrics.push(metric);
-    const body = {
-      metric,
-      metrics: ALL,
-      bucketSec: 5,
-      buckets: Array.from({ length: 6 }, (_, i) => ({ t: T0 + i * MIN, max: 80 + i, avg: 76 + i })),
-    };
-    return { ok: true, status: 200, json: async () => body };
-  }) as unknown as typeof fetch;
-  return { f, metrics };
-}
+/** The series route answers a raw line for whatever metric was asked. */
+const net = fakeNetwork({
+  "GET /api/spl/history/:key/series?bucketSec&metric": (req) => ({
+    metric: req.query.get("metric") ?? "",
+    metrics: ALL,
+    bucketSec: 5,
+    buckets: Array.from({ length: 6 }, (_, i) => ({ t: T0 + i * MIN, max: 80 + i, avg: 76 + i })),
+  }),
+});
+/** The metric each series read named, in order, for this test. */
+const metrics = () => net.sent("GET /api/spl/history/:key/series?bucketSec&metric").map((r) => r.query.get("metric") ?? "");
 
-let net: ReturnType<typeof seriesFetch>;
-let realFetch: typeof fetch;
 beforeEach(() => {
   localStorage.clear();
-  realFetch = globalThis.fetch;
-  net = seriesFetch();
-  globalThis.fetch = net.f;
+  net.requests.length = 0;
 });
-afterEach(() => {
-  cleanup();
-  globalThis.fetch = realFetch;
-});
+afterEach(cleanup);
 after(async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
   teardown();
@@ -114,7 +100,7 @@ const storedPlot = (): unknown => JSON.parse(localStorage.getItem("spl:plotMetri
 describe("what is plotted", () => {
   test("a fresh browser plots the Trends metric", async () => {
     await mount(recordOf(ALL));
-    assert.deepEqual(net.metrics, ["SPL A Slow"]);
+    assert.deepEqual(metrics(), ["SPL A Slow"]);
     assert.ok(stripLabels().includes("SPL A Slow peak"), stripLabels().join(" | "));
     assert.equal(group("plot").getByRole("radio", { name: /SPL A Slow/ }).getAttribute("aria-checked"), "true");
     assert.ok(!document.querySelector("[data-plot-fallback]"));
@@ -126,7 +112,7 @@ describe("what is plotted", () => {
     await mount(recordOf(ALL));
     fireEvent.click(group("plot").getByRole("radio", { name: /LCeq/ }));
     await settle();
-    await eventually(() => assert.deepEqual(net.metrics, ["SPL A Slow", "LCeq"]));
+    await eventually(() => assert.deepEqual(metrics(), ["SPL A Slow", "LCeq"]));
     assert.ok(stripLabels().includes("LCeq peak"), stripLabels().join(" | "));
     assert.deepEqual(storedPlot(), ["LCeq"]);
   });
@@ -142,11 +128,11 @@ describe("what is plotted", () => {
 
   test("unticking a Table column neither re-reads the series nor changes what is plotted", async () => {
     await mount(recordOf(ALL));
-    const before = net.metrics.length;
+    const before = metrics().length;
     const col = group("metrics").getByText("SPL A Slow").closest("label")!;
     fireEvent.click(within(col as HTMLElement).getByRole("checkbox"));
     await settle();
-    assert.equal(net.metrics.length, before, "a column click re-read the series");
+    assert.equal(metrics().length, before, "a column click re-read the series");
     assert.ok(stripLabels().includes("SPL A Slow peak"));
     assert.equal(storedPlot(), null, "a column click wrote a plot choice");
     // And the other way: the plotted metric can be one the table does not show.
@@ -168,13 +154,13 @@ describe("what is plotted", () => {
   test("Use the Trends metric resets, and the line names what Trends plots", async () => {
     localStorage.setItem("spl:plotMetric", JSON.stringify(["FS Peak"]));
     await mount(recordOf(ALL));
-    assert.deepEqual(net.metrics, ["FS Peak"]);
+    assert.deepEqual(metrics(), ["FS Peak"]);
     popover();
     const line = document.querySelector("[data-plot-override]");
     assert.ok(line && /Trends plots SPL A Slow for everyone/.test(line.textContent ?? ""), line?.textContent ?? "no line");
     fireEvent.click(screen.getByText("Use the Trends metric"));
     await settle();
-    await eventually(() => assert.deepEqual(net.metrics, ["FS Peak", "SPL A Slow"]));
+    await eventually(() => assert.deepEqual(metrics(), ["FS Peak", "SPL A Slow"]));
     assert.deepEqual(storedPlot(), []);
     assert.ok(!document.querySelector("[data-plot-override]"));
   });
@@ -182,7 +168,7 @@ describe("what is plotted", () => {
   test("an older service that lacks the choice plots Trends and says so in one line", async () => {
     localStorage.setItem("spl:plotMetric", JSON.stringify(["FS Peak"]));
     await mount(recordOf(ALL.filter((m) => m !== "FS Peak")));
-    assert.deepEqual(net.metrics, ["SPL A Slow"]);
+    assert.deepEqual(metrics(), ["SPL A Slow"]);
     const line = document.querySelector("[data-plot-fallback]");
     assert.equal(line?.textContent, "FS Peak wasn’t recorded for this service, so it shows SPL A Slow.");
     // The Plot group offers only what this record carries.
@@ -223,7 +209,7 @@ describe("a browser that will not store the choice", () => {
     };
     fireEvent.click(group("plot").getByRole("radio", { name: /LCeq/ }));
     await settle();
-    await eventually(() => assert.deepEqual(net.metrics, ["SPL A Slow", "LCeq"]));
+    await eventually(() => assert.deepEqual(metrics(), ["SPL A Slow", "LCeq"]));
     assert.ok(stripLabels().includes("LCeq peak"), stripLabels().join(" | "));
     assert.equal(group("plot").getByRole("radio", { name: /LCeq/ }).getAttribute("aria-checked"), "true");
     assert.deepEqual(

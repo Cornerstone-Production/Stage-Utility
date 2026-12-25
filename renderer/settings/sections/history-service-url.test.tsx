@@ -69,7 +69,7 @@ fakeNetwork({
     if (server.heldList) await server.heldList;
     return [timeline()];
   },
-  "GET /api/attendance/history": [],
+  "GET /api/attendance/history?summary": [],
   [`GET /api/service-timeline/${encodeURIComponent(KEY)}`]: timeline(),
   "GET /api/service-timeline/:key": () => {
     if (server.recordFails) throw new TypeError("fetch failed");

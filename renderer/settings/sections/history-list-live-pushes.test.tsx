@@ -117,7 +117,7 @@ fakeNetwork({
   "GET /api/spl/summary": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline": [timeline()],
-  "GET /api/attendance/history": [attendance()],
+  "GET /api/attendance/history?summary": [attendance()],
   // The row reads before the sound record has been saved.
   [`GET /api/spl/history/${encodeURIComponent(KEY)}`]: null,
 });

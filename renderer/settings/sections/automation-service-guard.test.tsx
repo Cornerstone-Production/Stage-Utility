@@ -17,6 +17,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -52,29 +54,26 @@ const REGISTRY = {
 };
 
 let RULES: Rule[] = [];
-/** The body of the last PATCH the switch sent, or null if none yet. */
-let lastPatch: unknown = null;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (init?.method === "PATCH" && url.includes("/api/automation/rules/")) {
-    lastPatch = JSON.parse(String(init.body));
-    const id = url.split("/").pop();
-    RULES = RULES.map((r) => (r.id === id ? { ...r, ...(lastPatch as Partial<Rule>) } : r));
-    return { ok: true, status: 200, json: async () => RULES[0], text: async () => "{}" };
-  }
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/rule-1": (req) => {
+    RULES = RULES.map((r) => (r.id === "rule-1" ? { ...r, ...(req.body as Partial<Rule>) } : r));
+    return { ...RULES.find((r) => r.id === "rule-1"), issues: [] };
+  },
+});
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -131,7 +130,7 @@ const guardSwitch = (): HTMLElement | null =>
 
 beforeEach(() => {
   RULES = [cue()];
-  lastPatch = null;
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -230,7 +229,7 @@ describe("the allowed-during-a-service switch", () => {
       fireEvent.click(saveButtons[0]!);
     });
     await settle();
-    const patch = lastPatch as { conditions?: StubCondition[] };
+    const patch = net.sent("PATCH /api/automation/rules/rule-1").at(-1)?.body as { conditions?: StubCondition[] };
     assert.ok(patch.conditions, "no conditions in the saved patch");
     assert.deepEqual(patch.conditions, [{ id: "service.type-is", params: { serviceTypeId: "sunday" } }]);
   });
@@ -255,7 +254,7 @@ describe("the allowed-during-a-service switch", () => {
       fireEvent.click(saveButtons[0]!);
     });
     await settle();
-    const patch = lastPatch as { conditions?: StubCondition[] };
+    const patch = net.sent("PATCH /api/automation/rules/rule-1").at(-1)?.body as { conditions?: StubCondition[] };
     assert.deepEqual(patch.conditions, [
       { id: "service.type-is", params: { serviceTypeId: "sunday" } },
       { id: GUARD_ID, params: {} },
@@ -280,7 +279,7 @@ describe("the allowed-during-a-service switch", () => {
       fireEvent.click(saveButtons[0]!);
     });
     await settle();
-    const patch = lastPatch as { conditions?: StubCondition[] };
+    const patch = net.sent("PATCH /api/automation/rules/rule-1").at(-1)?.body as { conditions?: StubCondition[] };
     assert.deepEqual(patch.conditions, []);
   });
 });

@@ -57,7 +57,7 @@ function homeRouter() {
 test("Home's Open History lands on the History in the shell, not the chromeless page", async (t) => {
   fakeNetwork({
     "GET /api/service-timeline": [],
-    "GET /api/attendance/history": WEEKEND_ATTENDANCE.map(({ samples: _samples, ...summary }) => summary),
+    "GET /api/attendance/history?summary": WEEKEND_ATTENDANCE.map(({ samples: _samples, ...summary }) => summary),
   }, t);
   const router = homeRouter();
   render(React.createElement(RouterProvider, { router }));

@@ -166,7 +166,7 @@ function attendance() {
 let hasSeries = false;
 
 fakeNetwork({
-  "GET /api/spl/history/:key/series": (req) => {
+  "GET /api/spl/history/:key/series?bucketSec&metric": (req) => {
     if (!hasSeries) return reply(404, { error: "no raw SPL rows for this service" });
     return {
       serviceKey: decodeURIComponent(req.path.split("/").at(-2)!),

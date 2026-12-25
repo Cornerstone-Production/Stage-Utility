@@ -96,7 +96,7 @@ const net = fakeNetwork({
   "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
   "GET /api/history/milestones": [],
   "GET /api/service-timeline": () => [timeline(current)],
-  "GET /api/attendance/history": [],
+  "GET /api/attendance/history?summary": [],
   "GET /api/spl/summary": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline/:key": () => timeline(current),

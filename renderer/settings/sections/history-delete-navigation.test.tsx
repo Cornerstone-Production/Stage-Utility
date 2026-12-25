@@ -67,7 +67,7 @@ const DELETE_RECORD = "DELETE /api/service-timeline/:key";
 let deletion: { answer: Answer; gate: Promise<void> };
 const net = fakeNetwork({
   "GET /api/service-timeline": [...RECORDS.values()],
-  "GET /api/attendance/history": [],
+  "GET /api/attendance/history?summary": [],
   "GET /api/spl/summary": [],
   "GET /api/baptism/sessions": [],
   "GET /api/state": DEFAULT_STAGE_STATE,

@@ -5,9 +5,17 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
-import { ok } from "../../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
+
+const SPANS = [
+  { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:04:00.000Z" },
+  { kind: "baptism", person: 1, startedAt: "2026-09-20T15:04:00.000Z", endedAt: "2026-09-20T15:05:00.000Z" },
+  { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:24:00.000Z" },
+  { kind: "baptism", person: 1, startedAt: "2026-09-20T15:24:00.000Z", endedAt: "2026-09-20T15:25:00.000Z" },
+];
+fakeNetwork({ "GET /api/baptism/lane?serviceKey": () => ({ spans: SPANS }) });
 
 // jsdom's getBoundingClientRect is all zeros and onMove bails on a zero-width box.
 const SVG_W = 640;
@@ -40,33 +48,19 @@ function session(id: string, startedAt: string, finishedAt: string): BaptismSess
   };
 }
 
-const SPANS = [
-  { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:04:00.000Z" },
-  { kind: "baptism", person: 1, startedAt: "2026-09-20T15:04:00.000Z", endedAt: "2026-09-20T15:05:00.000Z" },
-  { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:24:00.000Z" },
-  { kind: "baptism", person: 1, startedAt: "2026-09-20T15:24:00.000Z", endedAt: "2026-09-20T15:25:00.000Z" },
-];
-
 async function mount() {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) =>
-    String(input).includes("/api/baptism/lane") ? ok({ spans: SPANS }) : ok({})) as unknown as typeof fetch;
-  try {
-    render(
-      React.createElement(HistorySessionChart, {
-        serviceKey: KEY,
-        sessions: [
-          session("b1", "2026-09-20T15:00:00.000Z", "2026-09-20T15:05:00.000Z"),
-          session("b2", "2026-09-20T15:20:00.000Z", "2026-09-20T15:25:00.000Z"),
-        ],
-        items: [],
-      }),
-    );
-    await settle();
-    await settle();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  render(
+    React.createElement(HistorySessionChart, {
+      serviceKey: KEY,
+      sessions: [
+        session("b1", "2026-09-20T15:00:00.000Z", "2026-09-20T15:05:00.000Z"),
+        session("b2", "2026-09-20T15:20:00.000Z", "2026-09-20T15:25:00.000Z"),
+      ],
+      items: [],
+    }),
+  );
+  await settle();
+  await settle();
 }
 
 /** Segment ids whose rect carries the hover stroke. */

@@ -243,7 +243,7 @@ describe("a sound record left open that no recorder is writing", () => {
     const lastClosedSpl = { ...staleSpl("gathering:plan-10:time-1"), endedAt: new Date().toISOString() };
     fakeNetwork({
       "GET /api/spl/history/current": lastClosedSpl,
-      "GET /api/spl/history/:key/series": () => reply(404, { error: "no raw SPL rows for this service" }),
+      "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
     }, context);
     await act(async () => {
       container = render(<SplDetailOnPage detail={staleSpl()} timeline={null} />).container;

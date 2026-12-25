@@ -89,7 +89,7 @@ fakeNetwork({
   "GET /api/spl/summary": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline": () => server.list,
-  "GET /api/attendance/history": () => server.attList,
+  "GET /api/attendance/history?summary": () => server.attList,
   "GET /api/service-timeline/:key": (req) => findRecord(server.list, req.path),
   "GET /api/attendance/history/current": null,
   "GET /api/attendance/history/:key": async (req) => {

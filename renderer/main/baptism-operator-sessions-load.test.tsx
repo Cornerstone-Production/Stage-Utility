@@ -17,12 +17,12 @@
 // all, or hard-coding it, would leave the button disabled either way).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, type TestContext, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct } from "../test-dom.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { ok } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { routerAt } from "../test-fixtures/router.js";
 
 const teardown = installRenderDom();
@@ -40,26 +40,29 @@ afterEach(() => cleanup());
 
 const IDLE_NO_KEY: BaptismState = baptismState({ serviceKey: null });
 
-function stubFetch(sessionsOk: boolean) {
-  return (async (input: string) => {
-    const url = String(input);
-    if (url.endsWith("/api/baptism")) return ok(IDLE_NO_KEY);
-    if (url.endsWith("/api/baptism/sessions")) {
-      if (sessionsOk) return ok([]);
-      return { ok: false, status: 500, json: async () => ({ error: "boom" }), text: async () => '{"error":"boom"}' };
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
-}
+/** What the page reads besides the baptism and its sessions, and none of it is under
+ *  test: the stage state (the triggers panel's auto-start setting, left unset), the plan's
+ *  rundown (none, as a server with no plan answers) and the timeline being recorded (none). */
+const ALSO_READ = {
+  "GET /api/state": {},
+  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
+  "GET /api/service-timeline/current": null,
+};
 
-async function mount(sessionsOk: boolean) {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = stubFetch(sessionsOk);
+async function mount(t: TestContext, sessionsOk: boolean) {
+  fakeNetwork(
+    {
+      ...ALSO_READ,
+      "GET /api/baptism": IDLE_NO_KEY,
+      "GET /api/baptism/sessions": () => (sessionsOk ? [] : reply(500, { error: "boom" })),
+    },
+    t,
+  );
   const view = render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
   await settle();
   await settle();
   await settle();
-  return { view, restore: () => { globalThis.fetch = realFetch; } };
+  return view;
 }
 
 function rebuildButton(root: ParentNode): HTMLButtonElement {
@@ -68,35 +71,27 @@ function rebuildButton(root: ParentNode): HTMLButtonElement {
   return btn;
 }
 
-test("a genuinely empty history (sessions load OK, nothing recorded) gets its own reason", async () => {
-  const { view, restore } = await mount(true);
-  try {
-    // The reason is read once the sessions have loaded, which is a fetch behind
-    // the first paint.
-    await eventually(async () => {
-      const btn = rebuildButton(view.container);
-      assert.equal(btn.disabled, true);
-      const shown = await tooltipTextOf(btn);
-      assert.match(shown, /Nothing has been recorded/, `expected the empty-history reason, got: ${shown}`);
-    });
-  } finally {
-    restore();
-  }
+test("a genuinely empty history (sessions load OK, nothing recorded) gets its own reason", async (t) => {
+  const view = await mount(t, true);
+  // The reason is read once the sessions have loaded, which is a fetch behind
+  // the first paint.
+  await eventually(async () => {
+    const btn = rebuildButton(view.container);
+    assert.equal(btn.disabled, true);
+    const shown = await tooltipTextOf(btn);
+    assert.match(shown, /Nothing has been recorded/, `expected the empty-history reason, got: ${shown}`);
+  });
 });
 
-test("a failed sessions load reaches the header as sessionsLoadFailed, with its OWN reason — not the empty-history one", async () => {
-  const { view, restore } = await mount(false);
-  try {
-    await eventually(async () => {
-      const btn = rebuildButton(view.container);
-      assert.equal(btn.disabled, true, "a failed load must still disable the action");
-      const shown = await tooltipTextOf(btn);
-      assert.match(shown, /could not be loaded/, `expected the load-failure's own reason, got: ${shown}`);
-      assert.notEqual(shown, "Nothing has been recorded yet — there is no service to rebuild", "a load failure must not read as a genuinely empty history");
-    });
-  } finally {
-    restore();
-  }
+test("a failed sessions load reaches the header as sessionsLoadFailed, with its OWN reason — not the empty-history one", async (t) => {
+  const view = await mount(t, false);
+  await eventually(async () => {
+    const btn = rebuildButton(view.container);
+    assert.equal(btn.disabled, true, "a failed load must still disable the action");
+    const shown = await tooltipTextOf(btn);
+    assert.match(shown, /could not be loaded/, `expected the load-failure's own reason, got: ${shown}`);
+    assert.notEqual(shown, "Nothing has been recorded yet — there is no service to rebuild", "a load failure must not read as a genuinely empty history");
+  });
 });
 
 // baptism-operator.tsx wires onRebuilt={reloadSessions} into BOTH the header
@@ -106,41 +101,28 @@ test("a failed sessions load reaches the header as sessionsLoadFailed, with its 
 // sessions refetch produces, both for the props (a rebuild the page itself
 // started) and for the server's own "baptism:rebuilt" push (a rebuild
 // started from History instead, which never touches either prop at all).
-test("a rebuild reloads this page's own sessions, whether started here or pushed from elsewhere", async () => {
-  let sessionCalls = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.endsWith("/api/baptism")) return ok(IDLE_NO_KEY);
-    if (url.endsWith("/api/baptism/sessions")) {
-      sessionCalls += 1;
-      return ok([]);
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
-  try {
-    await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
-    await settle();
-    await eventually(() => assert.ok(sessionCalls >= 1, "sanity: mounting fetches sessions at least once"));
-    await settle();
-    const mountCalls = sessionCalls;
+test("a rebuild reloads this page's own sessions, whether started here or pushed from elsewhere", async (t) => {
+  const net = fakeNetwork({ ...ALSO_READ, "GET /api/baptism": IDLE_NO_KEY, "GET /api/baptism/sessions": [] }, t);
+  const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
+  await mountInAct(render, React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  await settle();
+  await eventually(() => assert.ok(sessionCalls() >= 1, "sanity: mounting fetches sessions at least once"));
+  await settle();
+  const mountCalls = sessionCalls();
 
-    // A rebuild the server broadcasts as having actually restored something
-    // — the shape a rebuild started from History (never touching this
-    // page's own onRebuilt props) produces.
-    act(() => { FakeEventSource.last!.push("baptism:rebuilt", { serviceKey: "st1:plan-1:9am", ids: ["bap-1"] }); });
-    await act(async () => {
-      await settle();
-    });
-    await eventually(() =>
-      assert.ok(
-        sessionCalls > mountCalls,
-        `expected a baptism:rebuilt push to refetch this page's own sessions; calls stayed at ${sessionCalls}`,
-      ),
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // A rebuild the server broadcasts as having actually restored something
+  // — the shape a rebuild started from History (never touching this
+  // page's own onRebuilt props) produces.
+  act(() => { FakeEventSource.last!.push("baptism:rebuilt", { serviceKey: "st1:plan-1:9am", ids: ["bap-1"] }); });
+  await act(async () => {
+    await settle();
+  });
+  await eventually(() =>
+    assert.ok(
+      sessionCalls() > mountCalls,
+      `expected a baptism:rebuilt push to refetch this page's own sessions; calls stayed at ${sessionCalls()}`,
+    ),
+  );
 });
 
 // The other half of the same gap: baptism-operator.tsx wires
@@ -149,7 +131,7 @@ test("a rebuild reloads this page's own sessions, whether started here or pushed
 // constructs BaptismHeader directly and can only prove ITS OWN callback
 // fires, never that the composed page's real prop is what's actually
 // plugged in there.
-test("confirming the header's own Rebuild reloads this page's own sessions", async () => {
+test("confirming the header's own Rebuild reloads this page's own sessions", async (t) => {
   const PAST_SESSION = {
     id: "bap-past-1",
     startedAt: "2026-09-13T15:00:00.000Z",
@@ -160,57 +142,49 @@ test("confirming the header's own Rebuild reloads this page's own sessions", asy
     planId: "plan-1",
     serviceKey: "svc-header-rebuild",
   };
-  let sessionCalls = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.endsWith("/api/baptism")) return ok(IDLE_NO_KEY);
-    if (url.endsWith("/api/baptism/sessions")) {
-      sessionCalls += 1;
-      return ok([PAST_SESSION]);
-    }
-    if (url.includes("/api/history/live")) return ok({ live: false });
-    if (url.includes("/api/baptism/rebuild")) {
-      return ok({ rows: 3, sessions: 1, updated: 0, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: ["bap-past-1"] });
-    }
-    return ok({});
-  }) as unknown as typeof fetch;
-  try {
-    const router = routerAt("/baptism", "/history/manage");
-    const view = render(
-      React.createElement(RouterContextProvider, {
-        router,
-        children: React.createElement(TooltipProvider, null, React.createElement(BaptismOperator), React.createElement(ConfirmHost)),
-      }),
-    );
-    // The button has a target once the past session has loaded.
-    const btn = await eventually(() => {
-      const found = rebuildButton(view.container);
-      assert.equal(found.disabled, false, "a real past session gives the header's own Rebuild a real target");
-      return found;
-    });
-    await settle();
-    const mountCalls = sessionCalls;
+  const net = fakeNetwork(
+    {
+      ...ALSO_READ,
+      "GET /api/baptism": IDLE_NO_KEY,
+      "GET /api/baptism/sessions": [PAST_SESSION],
+      "GET /api/history/live?serviceKey": { live: false },
+      "POST /api/baptism/rebuild": { rows: 3, sessions: 1, updated: 0, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0, restoredIds: ["bap-past-1"] },
+    },
+    t,
+  );
+  const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
+  const router = routerAt("/baptism", "/history/manage");
+  const view = render(
+    React.createElement(RouterContextProvider, {
+      router,
+      children: React.createElement(TooltipProvider, null, React.createElement(BaptismOperator), React.createElement(ConfirmHost)),
+    }),
+  );
+  // The button has a target once the past session has loaded.
+  const btn = await eventually(() => {
+    const found = rebuildButton(view.container);
+    assert.equal(found.disabled, false, "a real past session gives the header's own Rebuild a real target");
+    return found;
+  });
+  await settle();
+  const mountCalls = sessionCalls();
 
-    fireEvent.click(btn);
-    await settle();
-    const confirmBtn = await eventually(() => {
-      const found = [...document.body.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Rebuild");
-      assert.ok(found, "expected the shared confirm dialog to open");
-      return found;
-    });
-    fireEvent.click(confirmBtn);
-    await settle();
+  fireEvent.click(btn);
+  await settle();
+  const confirmBtn = await eventually(() => {
+    const found = [...document.body.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Rebuild");
+    assert.ok(found, "expected the shared confirm dialog to open");
+    return found;
+  });
+  fireEvent.click(confirmBtn);
+  await settle();
 
-    await eventually(() =>
-      assert.ok(
-        sessionCalls > mountCalls,
-        `expected confirming the header's own Rebuild to reload this page's sessions; calls stayed at ${sessionCalls}`,
-      ),
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  await eventually(() =>
+    assert.ok(
+      sessionCalls() > mountCalls,
+      `expected confirming the header's own Rebuild to reload this page's sessions; calls stayed at ${sessionCalls()}`,
+    ),
+  );
 });
 
 // The only reload triggers used to be mount, baptism:rebuilt, and this page's
@@ -220,7 +194,7 @@ test("confirming the header's own Rebuild reloads this page's own sessions", asy
 // baptism.finish automation actions finalize on the last person with no
 // button press on this page at all, and a second tab or the display's
 // operator panel can finish it too.
-test("a Finish pushed from elsewhere (Companion, a second tab, the display) reloads this page's own sessions", async () => {
+test("a Finish pushed from elsewhere (Companion, a second tab, the display) reloads this page's own sessions", async (t) => {
   const LIVE: BaptismState = baptismState({
     phase: "baptism", personNumber: 1,
     segmentStartedAt: "2026-09-27T15:10:00.000Z", sessionStartedAt: "2026-09-27T15:00:00.000Z",
@@ -234,41 +208,37 @@ test("a Finish pushed from elsewhere (Companion, a second tab, the display) relo
     finishedAt: "2026-09-27T15:11:00.000Z",
     people: [{ testimonyMs: 60_000, baptizeMs: 60_000 }],
   };
-  let sessionCalls = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.endsWith("/api/baptism")) return ok(LIVE);
-    if (url.endsWith("/api/baptism/sessions")) {
-      sessionCalls += 1;
-      return ok([]);
-    }
-    if (url.includes("/api/history/live")) return ok({ live: true });
-    if (url.includes("/api/baptism/lane")) return ok({ spans: [] });
-    return ok({});
-  }) as unknown as typeof fetch;
-  try {
-    const view = render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  const net = fakeNetwork(
+    {
+      ...ALSO_READ,
+      // The chart under the live timer reads the plan timeline of its own service: none yet.
+      "GET /api/service-timeline/svc-1": null,
+      "GET /api/baptism": LIVE,
+      "GET /api/baptism/sessions": [],
+      "GET /api/history/live?serviceKey": { live: true },
+      "GET /api/baptism/lane?serviceKey": { spans: [] },
+    },
+    t,
+  );
+  const sessionCalls = () => net.sent("GET /api/baptism/sessions").length;
+  const view = render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  await settle();
+  await eventually(() => assert.ok(sessionCalls() >= 1, "sanity: mounting fetches sessions at least once"));
+  await eventually(() => assert.ok(!(view.container.textContent ?? "").includes("Loading…"), "the page never left Loading…"));
+  await settle();
+  const mountCalls = sessionCalls();
+  // The server finalizes (a Companion key bound to baptism.advance on the
+  // last person, say) and broadcasts the finished state. Nothing on THIS
+  // page pressed Finish.
+  act(() => { FakeEventSource.last!.push("baptism:state", FINISHED); });
+  await act(async () => {
     await settle();
-    await eventually(() => assert.ok(sessionCalls >= 1, "sanity: mounting fetches sessions at least once"));
-    await eventually(() => assert.ok(!(view.container.textContent ?? "").includes("Loading…"), "the page never left Loading…"));
-    await settle();
-    const mountCalls = sessionCalls;
-    // The server finalizes (a Companion key bound to baptism.advance on the
-    // last person, say) and broadcasts the finished state. Nothing on THIS
-    // page pressed Finish.
-    act(() => { FakeEventSource.last!.push("baptism:state", FINISHED); });
-    await act(async () => {
-      await settle();
-    });
-    await eventually(() => assert.match(view.container.textContent ?? "", /Finished/, "sanity: the pushed finished state reached the page"));
-    await eventually(() =>
-      assert.ok(
-        sessionCalls > mountCalls,
-        `a finish pushed from elsewhere never refetched sessions (calls stayed at ${sessionCalls}); Past sessions and Trends stay stale`,
-      ),
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  });
+  await eventually(() => assert.match(view.container.textContent ?? "", /Finished/, "sanity: the pushed finished state reached the page"));
+  await eventually(() =>
+    assert.ok(
+      sessionCalls() > mountCalls,
+      `a finish pushed from elsewhere never refetched sessions (calls stayed at ${sessionCalls()}); Past sessions and Trends stay stale`,
+    ),
+  );
 });

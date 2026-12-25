@@ -132,14 +132,14 @@ const net = fakeNetwork({
   "GET /api/history/milestones": [],
   "GET /api/baptism/sessions": () => read("baptisms", []),
   "GET /api/service-timeline": [A.timeline, B.timeline],
-  "GET /api/attendance/history": [A.attendance, B.attendance].map((record) => {
+  "GET /api/attendance/history?summary": [A.attendance, B.attendance].map((record) => {
     if (record.endedAt === null) return record;
     const { samples: _samples, ...summary } = record;
     return summary;
   }),
   "GET /api/spl/summary": [],
   "GET /api/spl/history/current": null,
-  "GET /api/spl/history/:key/series": () => reply(404, { error: "no raw SPL rows for this service" }),
+  "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, { error: "no raw SPL rows for this service" }),
   "GET /api/service-timeline/:key": (req) => {
     const { key, timeline } = requestedService(req);
     return setup.recordFor ? setup.recordFor(key) : read("record", timeline);

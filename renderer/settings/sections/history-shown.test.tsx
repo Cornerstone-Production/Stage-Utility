@@ -90,7 +90,7 @@ fakeNetwork({
   "GET /api/spl/summary": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline": () => readList("timeline"),
-  "GET /api/attendance/history": () => readList("attendance"),
+  "GET /api/attendance/history?summary": () => readList("attendance"),
   "GET /api/spl/history/:key": null,
 });
 
