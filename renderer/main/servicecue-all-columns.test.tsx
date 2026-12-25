@@ -10,11 +10,12 @@
 // resolveServiceCueSpec) and against the resolver itself.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -60,17 +61,24 @@ const ITEM = {
 };
 const RUNDOWN_WITH_NOTES = { ...RUNDOWN, items: [ITEM], noteCategories: ["Audio", "Lighting", "Stage Manager"] };
 
-function stubFetch(roles: () => unknown = () => ok([{ id: "r1", name: "Sound", members: ["Audio"] }])) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"] }]);
-    // Sound holds Audio; Lighting and Stage Manager are in no role.
-    if (url.includes("/api/servicecue/roles")) return roles();
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN_WITH_NOTES);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
+const ROLES_READ = [{ id: "r1", name: "Sound", members: ["Audio"] }];
+
+function stubFetch(t: TestContext, roles: () => unknown = () => ROLES_READ) {
+  return fakeNetwork(
+    {
+      "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+      "GET /api/servicecue/layouts": [{ id: "svl1", name: "Audio", slug: "audio", order: 0, columnRoles: ["r1"] }],
+      // Sound holds Audio; Lighting and Stage Manager are in no role.
+      "GET /api/servicecue/roles": roles,
+      "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN_WITH_NOTES,
+      "GET /api/pco/live": null,
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+      // The plan switcher's list and the live SPL recording, which the page also reads: nothing upcoming, nothing recording.
+      "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
 }
 
 async function mount(layoutParam: string): Promise<void> {
@@ -86,62 +94,44 @@ async function mount(layoutParam: string): Promise<void> {
   await settle();
 }
 
-
-
 const { resolveServiceCueSpec, buildServiceCueColumns } = await import("./servicecue-columns.js");
 
 const headers = () => [...document.querySelectorAll("th, [role=columnheader]")].map((n) => n.textContent ?? "");
 
-test("under All columns a category in no role gets a column, after the roles", async () => {
-  const f = stubFetch();
-  try {
-    await mount("all-columns");
-    const h = headers();
-    assert.deepEqual(h.filter((x) => ["Sound", "Lighting", "Stage Manager"].includes(x)), ["Sound", "Lighting", "Stage Manager"], h.join("|"));
-    assert.match(document.body.textContent ?? "", /Warm wash/);
-    assert.match(document.body.textContent ?? "", /Walk on/);
-  } finally {
-    f.restore();
-  }
+test("under All columns a category in no role gets a column, after the roles", async (t) => {
+  stubFetch(t);
+  await mount("all-columns");
+  const h = headers();
+  assert.deepEqual(h.filter((x) => ["Sound", "Lighting", "Stage Manager"].includes(x)), ["Sound", "Lighting", "Stage Manager"], h.join("|"));
+  assert.match(document.body.textContent ?? "", /Warm wash/);
+  assert.match(document.body.textContent ?? "", /Walk on/);
 });
 
-test("until the roles have been read, no column is invented from the categories", async () => {
+test("until the roles have been read, no column is invented from the categories", async (t) => {
   let answer: () => void = () => {};
-  const f = stubFetch(() => new Promise((resolve) => { answer = () => resolve(ok([{ id: "r1", name: "Sound", members: ["Audio"] }])); }));
-  try {
-    await mount("all-columns");
-    // Every category is "in no role" while the roles are unknown; drawing them raw would
-    // flash a table of Lighting and Audio columns and then regroup Audio under Sound.
-    assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Mics up/);
-    await act(async () => answer());
-    await settle();
-    assert.deepEqual(headers().filter((x) => ["Sound", "Audio", "Lighting"].includes(x)), ["Sound", "Lighting"]);
-  } finally {
-    f.restore();
-  }
+  stubFetch(t, () => new Promise((resolve) => { answer = () => resolve(ROLES_READ); }));
+  await mount("all-columns");
+  // Every category is "in no role" while the roles are unknown; drawing them raw would
+  // flash a table of Lighting and Audio columns and then regroup Audio under Sound.
+  assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Mics up/);
+  await act(async () => answer());
+  await settle();
+  assert.deepEqual(headers().filter((x) => ["Sound", "Audio", "Lighting"].includes(x)), ["Sound", "Lighting"]);
 });
 
-test("when the roles cannot be read, the note columns are not guessed at, and the page says so", async () => {
-  const f = stubFetch(() => { throw new TypeError("fetch failed"); });
-  try {
-    await mount("all-columns");
-    assert.match(document.body.textContent ?? "", /Couldn't load the category roles, so no note columns are shown/);
-    assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Mics up/);
-  } finally {
-    f.restore();
-  }
+test("when the roles cannot be read, the note columns are not guessed at, and the page says so", async (t) => {
+  stubFetch(t, () => { throw new TypeError("fetch failed"); });
+  await mount("all-columns");
+  assert.match(document.body.textContent ?? "", /Couldn't load the category roles, so no note columns are shown/);
+  assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Mics up/);
 });
 
-test("a named layout still shows only its own roles", async () => {
-  const f = stubFetch();
-  try {
-    await mount("audio");
-    assert.equal(document.title.endsWith("Audio"), true, document.title);
-    assert.match(document.body.textContent ?? "", /Mics up/);
-    assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Walk on/);
-  } finally {
-    f.restore();
-  }
+test("a named layout still shows only its own roles", async (t) => {
+  stubFetch(t);
+  await mount("audio");
+  assert.equal(document.title.endsWith("Audio"), true, document.title);
+  assert.match(document.body.textContent ?? "", /Mics up/);
+  assert.doesNotMatch(document.body.textContent ?? "", /Warm wash|Walk on/);
 });
 
 const ROLES = [

@@ -19,7 +19,8 @@ import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -55,18 +56,19 @@ const RUNDOWN: ServiceCueRundownDTO = {
   isDefaultPlan: true,
 };
 
-function stubFetch() {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }]);
-    if (url.includes("/api/servicecue/roles")) return ok([{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/config")) return ok({ serviceTypeIds: ["st1"] });
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true });
-    return ok({});
-  });
-}
+fakeNetwork({
+  "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+  "GET /api/servicecue/layouts": [{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }],
+  "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: ["Audio"] }],
+  "GET /api/servicecue/config": { serviceTypeIds: ["st1"] },
+  "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+  "GET /api/servicecue/rundown?planId&serviceTypeId": RUNDOWN,
+  "GET /api/pco/live": null,
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true },
+  // The plan switcher's list and the live SPL recording, which the page also reads: nothing upcoming, nothing recording.
+  "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+  "GET /api/spl/history/current": null,
+});
 
 /**
  * A page load at `href`: a new router over the app's own pages, a new document.
@@ -111,84 +113,59 @@ async function pressBackFrom(rundownHref: string) {
 }
 
 test("opened from the operator's launcher in the shell, back returns to it, with the shell's chrome", async () => {
-  const f = stubFetch();
-  try {
-    await loadPage("/servicecue/manage");
-    const open = await hrefOf("Open Weekend");
-    assert.equal(open, "/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage", "the launcher names itself as the page you came from");
+  await loadPage("/servicecue/manage");
+  const open = await hrefOf("Open Weekend");
+  assert.equal(open, "/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage", "the launcher names itself as the page you came from");
 
-    const { back, landed } = await pressBackFrom(open);
-    assert.equal(back, "/servicecue/manage");
-    assert.equal(landed.state.location.pathname, "/servicecue/manage");
-    assert.equal(isSharedChromelessPath(landed.state.location.pathname), false, "the page it lands on has the shell's chrome");
-    await hrefOf("Open Weekend");
-  } finally {
-    f.restore();
-  }
+  const { back, landed } = await pressBackFrom(open);
+  assert.equal(back, "/servicecue/manage");
+  assert.equal(landed.state.location.pathname, "/servicecue/manage");
+  assert.equal(isSharedChromelessPath(landed.state.location.pathname), false, "the page it lands on has the shell's chrome");
+  await hrefOf("Open Weekend");
 });
 
 test("opened from the volunteer launcher, back returns to the volunteer launcher", async () => {
-  const f = stubFetch();
-  try {
-    await loadPage("/servicecue");
-    const open = await hrefOf("Open Weekend");
+  await loadPage("/servicecue");
+  const open = await hrefOf("Open Weekend");
 
-    const { back, landed } = await pressBackFrom(open);
-    assert.equal(back, "/servicecue");
-    assert.equal(landed.state.location.pathname, "/servicecue");
-    assert.equal(isSharedChromelessPath(landed.state.location.pathname), true);
-  } finally {
-    f.restore();
-  }
+  const { back, landed } = await pressBackFrom(open);
+  assert.equal(back, "/servicecue");
+  assert.equal(landed.state.location.pathname, "/servicecue");
+  assert.equal(isSharedChromelessPath(landed.state.location.pathname), true);
 });
 
 test("opened directly, with no origin in the address, back goes to the volunteer launcher", async () => {
-  const f = stubFetch();
-  try {
-    const { back, landed } = await pressBackFrom("/servicecue/weekend/audio");
-    assert.equal(back, "/servicecue");
-    assert.equal(landed.state.location.pathname, "/servicecue");
-  } finally {
-    f.restore();
-  }
+  const { back, landed } = await pressBackFrom("/servicecue/weekend/audio");
+  assert.equal(back, "/servicecue");
+  assert.equal(landed.state.location.pathname, "/servicecue");
 });
 
 test("a reload of the rundown, and a change of layout or text size on it, all keep the origin", async () => {
-  const f = stubFetch();
-  try {
-    const rundown = "/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage&plan=p1";
-    // A reload is a page load at the same address.
-    await loadPage(rundown);
-    assert.equal(await hrefOf("All services"), "/servicecue/manage");
+  const rundown = "/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage&plan=p1";
+  // A reload is a page load at the same address.
+  await loadPage(rundown);
+  assert.equal(await hrefOf("All services"), "/servicecue/manage");
 
-    // The page's own navigation: pick another layout, which keeps the query.
-    const router = await loadPage(rundown);
-    const select = await eventually(() => screen.getByRole("combobox", { name: "Layout" }) as HTMLSelectElement);
-    await act(async () => { fireEvent.change(select, { target: { value: "__all__" } }); });
-    await eventually(() => assert.equal(router.state.location.pathname, "/servicecue/weekend/all-columns"));
-    assert.equal(await hrefOf("All services"), "/servicecue/manage", "changing layout did not drop the origin");
+  // The page's own navigation: pick another layout, which keeps the query.
+  const router = await loadPage(rundown);
+  const select = await eventually(() => screen.getByRole("combobox", { name: "Layout" }) as HTMLSelectElement);
+  await act(async () => { fireEvent.change(select, { target: { value: "__all__" } }); });
+  await eventually(() => assert.equal(router.state.location.pathname, "/servicecue/weekend/all-columns"));
+  assert.equal(await hrefOf("All services"), "/servicecue/manage", "changing layout did not drop the origin");
 
-    // And the text size, which rewrites the address in place.
-    const sized = await loadPage("/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage&text=100");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Larger text" })); });
-    await eventually(() => assert.notEqual(sized.state.location.search.text, 100, "the size changed"));
-    assert.equal(sized.state.location.search.from, "/servicecue/manage", "changing the text size did not drop the origin");
-    // The size it was changed to goes back with it: the page the arrow returns to opens at it.
-    assert.equal(await hrefOf("All services"), `/servicecue/manage?text=${sized.state.location.search.text}`);
-  } finally {
-    f.restore();
-  }
+  // And the text size, which rewrites the address in place.
+  const sized = await loadPage("/servicecue/weekend/audio?from=%2Fservicecue%2Fmanage&text=100");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Larger text" })); });
+  await eventually(() => assert.notEqual(sized.state.location.search.text, 100, "the size changed"));
+  assert.equal(sized.state.location.search.from, "/servicecue/manage", "changing the text size did not drop the origin");
+  // The size it was changed to goes back with it: the page the arrow returns to opens at it.
+  assert.equal(await hrefOf("All services"), `/servicecue/manage?text=${sized.state.location.search.text}`);
 });
 
 test("an origin that is not one of the launchers is ignored, not followed", async () => {
-  const f = stubFetch();
-  try {
-    for (const from of ["//evil.example", "https://evil.example", "/\\evil.example", "javascript:alert(1)", "/a b", "/x?y=1", "servicecue", "", "/settings/advanced", "/servicecue/manage/"]) {
-      await loadPage(`/servicecue/weekend/audio?from=${encodeURIComponent(from)}`);
-      assert.equal(await hrefOf("All services"), "/servicecue", `from=${from} fell back`);
-    }
-  } finally {
-    f.restore();
+  for (const from of ["//evil.example", "https://evil.example", "/\\evil.example", "javascript:alert(1)", "/a b", "/x?y=1", "servicecue", "", "/settings/advanced", "/servicecue/manage/"]) {
+    await loadPage(`/servicecue/weekend/audio?from=${encodeURIComponent(from)}`);
+    assert.equal(await hrefOf("All services"), "/servicecue", `from=${from} fell back`);
   }
 });
 
@@ -196,37 +173,27 @@ test("an origin that is not one of the launchers is ignored, not followed", asyn
 // size it was set to is ?text=. Both links between the pages are anchors (document loads),
 // so a param the link does not carry is gone on the next page.
 test("the launcher's link to a rundown carries ?transport= and ?text=", async () => {
-  const f = stubFetch();
-  try {
-    await loadPage("/servicecue?transport=poll&text=120");
-    assert.equal(
-      await hrefOf("Open Weekend"),
-      "/servicecue/weekend/audio?from=%2Fservicecue&transport=poll&text=120",
-    );
-    // Nothing is invented for a launcher opened without them.
-    await loadPage("/servicecue");
-    assert.equal(await hrefOf("Open Weekend"), "/servicecue/weekend/audio?from=%2Fservicecue");
-  } finally {
-    f.restore();
-  }
+  await loadPage("/servicecue?transport=poll&text=120");
+  assert.equal(
+    await hrefOf("Open Weekend"),
+    "/servicecue/weekend/audio?from=%2Fservicecue&transport=poll&text=120",
+  );
+  // Nothing is invented for a launcher opened without them.
+  await loadPage("/servicecue");
+  assert.equal(await hrefOf("Open Weekend"), "/servicecue/weekend/audio?from=%2Fservicecue");
 });
 
 test("the rundown's back arrow carries ?transport= and ?text=, through to the launcher's own link", async () => {
-  const f = stubFetch();
-  try {
-    await loadPage("/servicecue?transport=poll&text=120");
-    const open = await hrefOf("Open Weekend");
-    await loadPage(open);
-    const back = await hrefOf("All services");
-    assert.equal(back, "/servicecue?transport=poll&text=120");
-    // And so on round again: the second trip out still has them.
-    const again = await loadPage(back);
-    assert.equal(again.state.location.pathname, "/servicecue");
-    assert.equal(await hrefOf("Open Weekend"), open);
-    // Only those two cross: a stray param on the rundown does not follow the arrow.
-    await loadPage("/servicecue/weekend/audio?plan=p1&transport=poll&evil=1");
-    assert.equal(await hrefOf("All services"), "/servicecue?transport=poll");
-  } finally {
-    f.restore();
-  }
+  await loadPage("/servicecue?transport=poll&text=120");
+  const open = await hrefOf("Open Weekend");
+  await loadPage(open);
+  const back = await hrefOf("All services");
+  assert.equal(back, "/servicecue?transport=poll&text=120");
+  // And so on round again: the second trip out still has them.
+  const again = await loadPage(back);
+  assert.equal(again.state.location.pathname, "/servicecue");
+  assert.equal(await hrefOf("Open Weekend"), open);
+  // Only those two cross: a stray param on the rundown does not follow the arrow.
+  await loadPage("/servicecue/weekend/audio?plan=p1&transport=poll&evil=1");
+  assert.equal(await hrefOf("All services"), "/servicecue?transport=poll");
 });
