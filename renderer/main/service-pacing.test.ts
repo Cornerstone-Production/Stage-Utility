@@ -4,21 +4,24 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { timelineItem, timelineRecord } from "../../main/services/fixtures/history-records.js";
 import { servicePacing } from "./service-pacing.js";
 
+/** A run as an older install kept it, before runs were marked pre-service: the widget reads the mark, so it stays absent. */
 function item(overrides: Partial<ServiceTimelineItem> & Pick<ServiceTimelineItem, "itemId" | "startedAt">): ServiceTimelineItem {
-  return {
+  const { preService: _preService, ...run } = timelineItem({
     title: overrides.itemId,
     sequence: 0,
     plannedLengthSec: null,
     endedAt: null,
     actualDurationSec: null,
     ...overrides,
-  };
+  });
+  return run;
 }
 
 function tl(items: ServiceTimelineItem[], pacingResetAt: string | null = null): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: "st:plan:11am",
     serviceTypeId: "st",
     planId: "plan",
@@ -31,7 +34,7 @@ function tl(items: ServiceTimelineItem[], pacingResetAt: string | null = null): 
     endedAt: null,
     pacingResetAt,
     items,
-  };
+  });
 }
 
 describe("servicePacing", () => {

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
+import { attendanceRecord, splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { captureConsole } from "../fixtures/capture-console.js";
 
@@ -28,19 +29,27 @@ const DATE = "2026-11-01";
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const timedOut = Symbol("timed out");
 
+/** A record as an older install kept it, without the opening item added since. */
+function older<T extends { openingItemId?: unknown }>(record: T) {
+  const { openingItemId: _opening, ...rest } = record;
+  return rest;
+}
+
 function spl(serviceKey: string, planTitle: string) {
-  return { serviceKey, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
+  return older(splRecord({
+    serviceKey, serviceTypeId: "st1", serviceTypeName: "Sunday", planId: "p1", planTitle, seriesTitle: null,
     serviceDate: DATE, serviceTimeId: "t1", serviceTimeStartsAt: null, meterId: null, metricKey: null,
-    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items: [] } as never;
+    startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z`, items: [],
+  })) as never;
 }
 function att(serviceKey: string, startMin: number) {
   const t = (m: number) => new Date(Date.parse(`${DATE}T14:00:00.000Z`) + m * 60_000).toISOString();
-  return {
+  return older(attendanceRecord({
     serviceKey, serviceTypeId: "st1", serviceTypeName: null, planId: "p1", planTitle: "Sunday", seriesTitle: null,
     serviceDate: DATE, serviceTimeId: serviceKey, serviceTimeStartsAt: t(0), startedAt: t(startMin), serviceStartedAt: t(startMin),
     endedAt: t(startMin + 2), samples: [0, 1].map((i) => ({ t: t(startMin + i), attendance: 10 * i, occupancy: 10 * i })),
     attendanceBaseline: 0, totalAttendance: 10, peakAttendance: 10, peakOccupancy: 10, minOccupancy: 0, lastAttendance: 10, lastOccupancy: 10,
-  } as never;
+  })) as never;
 }
 
 test("a History edit, or a second import, sent while an import runs is refused at once and never applied", async (t) => {
