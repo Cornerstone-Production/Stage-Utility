@@ -20,6 +20,7 @@ import { LAYOUT_OBJECTS } from "../main/layout-objects.js";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -193,6 +194,20 @@ let pcoConfigured = false;
 let attachments: unknown[] = [];
 
 fakeNetwork({
+  ...idleReads(
+    "GET /api/integrations",
+    "GET /api/integrations/wireless/channels",
+    "GET /api/integrations/wireless/chargers",
+    "GET /api/messages",
+    "GET /api/obs/status",
+    "GET /api/osc/targets",
+    "GET /api/pco/plan-items",
+    "GET /api/people/count",
+    "GET /api/prodcom/transcript",
+    "GET /api/pvp/status",
+    "GET /api/reaper/status",
+    "GET /api/spl/metrics",
+  ),
   "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, pcoConfigured }),
   "GET /api/propresenter/instances": INSTANCES,
   "GET /api/rosstalk/targets": { targets: [], simulate: true },
@@ -202,21 +217,9 @@ fakeNetwork({
   "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
   "GET /api/boards": [],
   "GET /api/companion/buttons": { ok: true, buttons: [], pages: [], cachedAt: 0 },
-  "GET /api/integrations": { descriptors: [], states: [] },
-  "GET /api/integrations/wireless/channels": [],
-  "GET /api/integrations/wireless/chargers": [],
-  "GET /api/messages": { rev: 0, serverNow: Date.now(), groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
-  "GET /api/obs/status": { connected: false, recording: false, recordPaused: false, streaming: false, virtualCam: false, recordAnchorMs: null, recordSampledAt: null },
-  "GET /api/osc/targets": [],
-  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
-  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
   "GET /api/prodcom/channels": [],
-  "GET /api/prodcom/transcript": [],
-  "GET /api/pvp/status": { connected: false, layers: [], sampledAt: null, imageDurationSec: null },
-  "GET /api/reaper/status": { connected: false, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
   "GET /api/rosstalk/commands": [],
   "GET /api/scores/favourites": { favourites: [] },
-  "GET /api/spl/metrics": { connected: false, apiVersion: null, meters: {}, rev: 0 },
   "GET /api/video/state": {
     rev: 0,
     relay: { state: "off" },

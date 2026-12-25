@@ -29,6 +29,7 @@ import type { LayoutObject, LayoutObjectConfig } from "@main/types/views.js";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -87,16 +88,18 @@ const ROWS: { type: string; config?: object; uses: Source[] }[] = [
 
 /** What an idle server answers for each source in SOURCES, and for the state every page reads. */
 const net = fakeNetwork({
+  ...idleReads(
+    "GET /api/integrations",
+    "GET /api/integrations/wireless/channels",
+    "GET /api/integrations/wireless/chargers",
+    "GET /api/osc/targets",
+    "GET /api/pco/plan-items",
+    "GET /api/people/count",
+    "GET /api/propresenter/instances",
+    "GET /api/pvp/status",
+    "GET /api/spl/metrics",
+  ),
   "GET /api/state": DEFAULT_STAGE_STATE,
-  "GET /api/integrations/wireless/chargers": [],
-  "GET /api/spl/metrics": { connected: false, apiVersion: null, meters: {}, rev: 0 },
-  "GET /api/integrations/wireless/channels": [],
-  "GET /api/pvp/status": { connected: false, layers: [], sampledAt: null, imageDurationSec: null },
-  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
-  "GET /api/osc/targets": [],
-  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
-  "GET /api/propresenter/instances": { list: [], status: {}, conn: {} },
-  "GET /api/integrations": { descriptors: [], states: [] },
 });
 
 beforeEach(() => {

@@ -21,11 +21,10 @@ import { after, afterEach, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
-import { SCORES_OFFLINE } from "@main/types/scores";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { alerts } from "../test-fixtures/fetch-log.js";
-import { baptismState } from "../test-fixtures/baptism-state.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
+import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -67,37 +66,6 @@ const VIEW: View = {
   },
 } as unknown as View;
 
-/** What a server with nothing set up answers to the live reads the layout editor opens for every integration. */
-const IDLE = {
-  "GET /api/attendance/history/current": null,
-  "GET /api/baptism": baptismState(),
-  "GET /api/displays/presence": { connected: [], rev: 0, lastSeen: [] },
-  "GET /api/integrations": { descriptors: [], states: [] },
-  "GET /api/integrations/wireless/statuses": [],
-  "GET /api/messages": { rev: 0, serverNow: Date.now(), groups: [], quickMessages: [], quickReplies: [], messages: [], alerts: [] },
-  "GET /api/obs/status": { connected: false, recording: false, recordPaused: false, streaming: false, virtualCam: false, recordAnchorMs: null, recordSampledAt: null },
-  "GET /api/osc/feedback": { values: {} },
-  "GET /api/pco/live": null,
-  "GET /api/pco/plan-items": { planId: null, items: [], noteCategories: [] },
-  "GET /api/people/count": { connected: false, updatedAt: null, total: { attendance: null, occupancy: null }, zones: [], rev: 0 },
-  "GET /api/prodcom/transcript": [],
-  "GET /api/propresenter/instances": { list: [], status: {}, conn: {} },
-  "GET /api/propresenter/status": {
-    connected: false, currentItem: null, nextItem: null, slideIndex: null, slideCount: null, slidesRemaining: null,
-    currentSlideText: null, nextSlideText: null, currentNotes: null, nextNotes: null, currentSection: null, nextSection: null,
-    nextArrangementSection: null, nextGroupText: null, playOrderGroups: [], playOrderGroupIndex: null,
-    currentServiceItem: null, nextServiceItem: null, timers: [], slidePreviewKey: null,
-  },
-  "GET /api/pvp/status": { connected: false, layers: [], sampledAt: null, imageDurationSec: null },
-  "GET /api/reaper/status": { connected: false, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
-  "GET /api/resi/status": { connected: false, live: false, startedAt: null, detail: null },
-  "GET /api/scores/status": SCORES_OFFLINE,
-  "GET /api/service-timeline/current": null,
-  "GET /api/spl/metrics": { connected: false, apiVersion: null, meters: {}, rev: 0 },
-  "GET /api/state": DEFAULT_STAGE_STATE,
-  "GET /api/youtube/status": { connected: false, live: false, startedAt: null, detail: null, viewers: null, scheduledStartAt: null },
-};
-
 type Answer = "fail" | LayoutGroup[];
 
 // useCueLive's manifest read needs switches/buttons arrays to iterate over —
@@ -107,7 +75,8 @@ const CUE_MANIFEST = { version: 1, switches: [], buttons: [] };
 function stubFetch(t: TestContext, onLayoutGroups: (method: string) => Answer) {
   return fakeNetwork(
     {
-      ...IDLE,
+      ...layoutEditorReads(),
+      "GET /api/state": DEFAULT_STAGE_STATE,
       "GET /api/layout-groups": () => answerFor("GET"),
       "POST /api/layout-groups": () => answerFor("POST", 201),
       "GET /api/cues/manifest?all": CUE_MANIFEST,
@@ -199,7 +168,8 @@ let groupsAfterFailedDelete: LayoutGroup[] = [{ id: "g1", name: "Lower third", o
 test("a failed delete leaves the group in the list, toasts, and reaches the log", async (t) => {
   const f = fakeNetwork(
     {
-      ...IDLE,
+      ...layoutEditorReads(),
+      "GET /api/state": DEFAULT_STAGE_STATE,
       "GET /api/layout-groups": groupsAfterFailedDelete,
       "DELETE /api/layout-groups/:id": () => {
         throw new TypeError("fetch failed");
