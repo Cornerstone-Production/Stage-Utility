@@ -371,15 +371,18 @@ describe("the Plan file inspector's Fit box to file", () => {
       },
       t,
     );
-    await mount(attachment());
-    // The active plan id the request must carry is on the stage state; pressing
-    // Fit before it has landed asks for no plan at all.
-    await eventually(() => assert.ok(stateRead, "the stage state was never read"));
-    await settle();
-    await click();
-    // The notice follows the request's answer; the mocks must outlive it.
-    await eventually(() => assert.ok(errors.length > 0, "the failed request raised no notice"));
-    mock.restoreAll();
+    try {
+      await mount(attachment());
+      // The active plan id the request must carry is on the stage state; pressing
+      // Fit before it has landed asks for no plan at all.
+      await eventually(() => assert.ok(stateRead, "the stage state was never read"));
+      await settle();
+      await click();
+      // The notice follows the request's answer; the mocks must outlive it.
+      await eventually(() => assert.ok(errors.length > 0, "the failed request raised no notice"));
+    } finally {
+      mock.restoreAll();
+    }
     const fits = net.sent("GET /api/pco/attachment?match&plan");
     return { asked: fits.map((r) => r.url), caches: fits.map((r) => r.init?.cache), errors };
   }
@@ -444,21 +447,24 @@ describe("the Plan file inspector's Fit box to file", () => {
           onGeom: (g: { h?: number }) => { if (g.h !== undefined) heights.push(g.h); },
         }),
       );
-    const { rerender } = render(view(0.5));
-    await settle();
-    fireEvent.click(screen.getByRole("button", { name: /Fit box to file/ }));
-    await settle();
-    // The operator narrows the box while the file is still loading.
-    rerender(view(0.25));
-    await settle();
-    release();
-    await eventually(() => assert.equal(heights.length, 1, "Fit box to file never sized the box"));
-    const fromNewWidth = (0.25 * 1920) / 2 / 1080;
-    assert.ok(Math.abs(heights[0] - fromNewWidth) < 1e-9, `height came from the old width: ${heights[0]}, want ${fromNewWidth}`);
-    g.Image = realImage;
-    URL.createObjectURL = realCreate;
-    URL.revokeObjectURL = realRevoke;
-    proto.getContext = realCtx;
-    proto.toDataURL = realData;
+    try {
+      const { rerender } = render(view(0.5));
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: /Fit box to file/ }));
+      await settle();
+      // The operator narrows the box while the file is still loading.
+      rerender(view(0.25));
+      await settle();
+      release();
+      await eventually(() => assert.equal(heights.length, 1, "Fit box to file never sized the box"));
+      const fromNewWidth = (0.25 * 1920) / 2 / 1080;
+      assert.ok(Math.abs(heights[0] - fromNewWidth) < 1e-9, `height came from the old width: ${heights[0]}, want ${fromNewWidth}`);
+    } finally {
+      g.Image = realImage;
+      URL.createObjectURL = realCreate;
+      URL.revokeObjectURL = realRevoke;
+      proto.getContext = realCtx;
+      proto.toDataURL = realData;
+    }
   });
 });
