@@ -4,6 +4,7 @@ import { invoke } from "../lib/api";
 import { confirm, toast } from "../components/ui";
 import { ChevronLeftIcon, ChevronRightIcon, Loader2Icon, RotateCcwIcon } from "lucide-react";
 import { logFailure } from "../lib/report-failure";
+import { useLatestRef } from "../lib/use-latest-ref";
 
 /**
  * Step PCO Live back or on. The one place that makes the call, so the console
@@ -52,6 +53,7 @@ export function LiveControls({
   const [resetting, setResetting] = useState(false);
   const busy = step.busy ?? (resetting ? "reset-pacing" : null);
   const off = !interactive || !!busy;
+  const stillInteractive = useLatestRef(interactive);
   const go = (dir: "previous" | "next") => {
     if (!off) void step.go(dir);
   };
@@ -63,6 +65,8 @@ export function LiveControls({
       message: "Items before now stop counting toward the pacing readout. The recording itself is untouched.",
       confirmLabel: "Reset pacing",
     }))) return;
+    // The screen can be sent to another view while the question is up.
+    if (!stillInteractive.current) return;
     setResetting(true);
     try {
       await invoke("serviceTimeline:resetPacing");
