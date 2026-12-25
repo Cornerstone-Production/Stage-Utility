@@ -18,7 +18,10 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import type { StagePlotsView } from "@main/types/stageplots";
 import type { PatchFile } from "@main/types/patch";
 
-import { installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { installRenderDom, settle, mountInAct, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -31,14 +34,22 @@ let TIMEZONE: string | null = null;
 let HOST_TIMEZONE = "UTC";
 /** What GET /api/stageplots/patch answers; null is a 503, the patch unreadable. */
 let PATCH: PatchFile | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const path = String(url).split("?")[0];
-  if (path === "/api/stageplots/patch" && PATCH === null) return { ok: false, status: 503, statusText: "Service Unavailable", json: async () => ({ error: "patch.json could not be read (EIO)" }), text: async () => "" };
-  const body = path === "/api/stageplots" ? DOC : path === "/api/stageplots/patch" ? PATCH : path === "/api/state" ? { timezone: TIMEZONE, hostTimezone: HOST_TIMEZONE } : null;
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+/** When set, GET /api/stageplots answers this document, after `HELD` if that is set. */
+let SERVED: StagePlotsView | null = null;
+let HELD: Promise<void> | null = null;
+/** When true, GET /api/stageplots fails. */
+let DOC_FAILS = false;
+fakeNetwork({
+  "GET /api/stageplots": async () => {
+    if (DOC_FAILS) return reply(500, { error: "boom" });
+    if (HELD) await HELD;
+    return SERVED ?? DOC;
+  },
+  "GET /api/stageplots/patch": () => (PATCH === null ? reply(503, { error: "patch.json could not be read (EIO)" }) : PATCH),
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, timezone: TIMEZONE, hostTimezone: HOST_TIMEZONE }),
+});
 
-const { render, cleanup, screen, fireEvent, within } = await import("@testing-library/react");
+const { render, cleanup, screen, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { StagePlotsManagePage, StagePlotsManageVenueRoute, StagePlotsPage, StagePlotsVenueRoute, LAST_VENUE_KEY } = await import("./stageplots-view.js");
@@ -46,7 +57,6 @@ const { PrintSheet, printedDate, printLayout, legendLines } = await import("./st
 const { isOperatorPath } = await import("@main/services/routes/operator-paths");
 const { DESTINATIONS } = await import("../app/destinations.js");
 const { DEFAULT_SIDEBAR } = await import("@main/services/sidebar-arrangement");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 
 const background = {
@@ -83,9 +93,7 @@ function doc(): StagePlotsView {
 /** The page as the app shows it (`manage`, with Edit), or as the crew's chromeless /stageplots. */
 async function mount({ manage = true }: { manage?: boolean } = {}) {
   await act(async () => {
-    // The page reads the upcoming plans through react-query, as in the app.
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    render(React.createElement(QueryClientProvider, { client }, React.createElement(manage ? StagePlotsManagePage : StagePlotsPage)));
+    render(React.createElement(manage ? StagePlotsManagePage : StagePlotsPage));
   });
   await settle();
   await settle();
@@ -99,16 +107,15 @@ beforeEach(() => {
   PATCH = { updatedAt: "", sheets: [] };
   TIMEZONE = null;
   HOST_TIMEZONE = "UTC";
+  SERVED = null;
+  HELD = null;
+  DOC_FAILS = false;
   localStorage.clear();
   window.history.replaceState(null, "", "/stageplots");
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-  await resetClientCaches();
-  // The print sheet reads the app's time zone from the shared stage state.
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+// The print sheet reads the app's time zone from the shared stage state.
+afterEach(() => resetClientCaches());
+after(teardown);
 
 /** The page under a real router with the two routes the app has, so the address it writes can be read back. */
 async function mountAt(url: string) {
@@ -119,8 +126,7 @@ async function mountAt(url: string) {
   const manageVenue = createRoute({ getParentRoute: () => root, path: "/stageplots/manage/$venueId", component: StagePlotsManageVenueRoute });
   const router = createRouter({ routeTree: root.addChildren([list, venue, manage, manageVenue]), history: createMemoryHistory({ initialEntries: [url] }) });
   await act(async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    render(React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router } as never)));
+    render(React.createElement(RouterProvider, { router } as never));
   });
   for (let i = 0; i < 4; i++) await settle();
   return router;
@@ -136,13 +142,8 @@ async function mountWithBar(url: string) {
   const edit = createRoute({ getParentRoute: () => root, path: "/stageplots/edit", component: () => React.createElement("p", null, "the editor") });
   const router = createRouter({ routeTree: root.addChildren([manage, manageVenue, edit]), history: createMemoryHistory({ initialEntries: [url] }) });
   await act(async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     render(
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(PageActionsProvider, null, React.createElement("header", { "aria-label": "App bar" }, React.createElement(PageActionsSlot)), React.createElement(RouterProvider, { router } as never)),
-      ),
+      React.createElement(PageActionsProvider, null, React.createElement("header", { "aria-label": "App bar" }, React.createElement(PageActionsSlot)), React.createElement(RouterProvider, { router } as never)),
     );
   });
   for (let i = 0; i < 4; i++) await settle();
@@ -333,30 +334,20 @@ describe("/stageplots", () => {
   test("a read that lands after a broadcast does not put the older document back", async () => {
     // The read is held until after a change has been broadcast; the read's
     // answer was built before that change, so the change must stand.
-    const real = globalThis.fetch;
     let release!: () => void;
-    const held = new Promise<void>((r) => (release = r));
-    const older = doc();
-    (globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-      if (String(url).split("?")[0] !== "/api/stageplots") return real(url as string);
-      await held;
-      return { ok: true, status: 200, statusText: "OK", json: async () => older, text: async () => JSON.stringify(older) };
-    };
-    try {
-      await mount();
-      const newer = doc();
-      newer.venues[2].name = "Room Two Renamed";
-      await act(async () => {
-        FakeEventSource.last!.push("stageplots:updated", newer);
-      });
-      await settle();
-      await act(async () => release());
-      await settle();
-      await settle();
-      assert.deepEqual(venueNames(), ["Room One", "Room Two Renamed", "Hall Away"]);
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = real;
-    }
+    HELD = new Promise<void>((r) => (release = r));
+    SERVED = doc();
+    await mount();
+    const newer = doc();
+    newer.venues[2].name = "Room Two Renamed";
+    await act(async () => {
+      FakeEventSource.last!.push("stageplots:updated", newer);
+    });
+    await settle();
+    await act(async () => release());
+    await settle();
+    await settle();
+    assert.deepEqual(venueNames(), ["Room One", "Room Two Renamed", "Hall Away"]);
   });
 
   test("the last venue opened is remembered, and Back forgets it", async () => {
@@ -451,15 +442,10 @@ describe("/stageplots", () => {
   });
 
   test("a failed read says so instead of showing no venues", async () => {
-    const real = globalThis.fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: false, status: 500, statusText: "Server Error", json: async () => ({ error: "boom" }), text: async () => "boom" });
-    try {
-      await mount();
-      assert.equal(screen.getByRole("alert").textContent, "Couldn't load the stage plots.");
-      assert.equal(screen.queryByText("No venues yet"), null);
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = real;
-    }
+    DOC_FAILS = true;
+    await mount();
+    assert.equal(screen.getByRole("alert").textContent, "Couldn't load the stage plots.");
+    assert.equal(screen.queryByText("No venues yet"), null);
   });
 
   test("/stageplots/manage is the rail's Stage plots, in the Content group; /stageplots is served by the app too", () => {

@@ -23,7 +23,9 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import type { StagePlotsView } from "@main/types/stageplots";
 import type { UpcomingPlansDTO } from "@main/types/pco";
 
-import { installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { installRenderDom, settle, mountInAct, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
@@ -32,37 +34,28 @@ const teardown = installRenderDom();
 let DOC: StagePlotsView;
 let STATE: StageState;
 let UPCOMING: UpcomingPlansDTO;
-/** Every path the page asked for. */
-let asked: string[] = [];
 /** When set, GET /api/state waits for this before it answers. */
 let stateGate: Promise<void> | null = null;
 /** When set, GET /api/plans/upcoming waits for this before it answers. */
 let listGate: Promise<void> | null = null;
 /** When true, GET /api/plans/upcoming fails (the read itself, not `unavailable`). */
 let listFails = false;
-/** Every [stageplots] line the page posted to /api/log/client. */
-let logged: string[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const path = String(url).split("?")[0];
-  asked.push(path);
-  if (path === "/api/log/client") {
-    const b = JSON.parse(String(init?.body)) as { tag: string; message: string };
-    if (b.tag === "stageplots") logged.push(b.message);
-    return { ok: true, status: 200, statusText: "OK", json: async () => ({}), text: async () => "{}" };
-  }
-  if (path === "/api/state" && stateGate) await stateGate;
-  if (path === "/api/plans/upcoming") {
+const net = fakeNetwork({
+  "GET /api/stageplots": () => DOC,
+  "GET /api/stageplots/patch": { updatedAt: "", sheets: [] },
+  "GET /api/state": async () => {
+    if (stateGate) await stateGate;
+    return STATE;
+  },
+  "GET /api/plans/upcoming?days": async () => {
     if (listGate) await listGate;
-    if (listFails) return { ok: false, status: 502, statusText: "Bad Gateway", json: async () => ({ error: "bad gateway" }), text: async () => '{"error":"bad gateway"}' };
-  }
-  const body = path === "/api/stageplots" ? DOC : path === "/api/state" ? STATE : path === "/api/plans/upcoming" ? UPCOMING : null;
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+    return listFails ? reply(502, { error: "bad gateway" }) : UPCOMING;
+  },
+});
 
-const { render, cleanup, screen, fireEvent, within } = await import("@testing-library/react");
+const { client, render, screen, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { StagePlotsPage, LAST_VENUE_KEY } = await import("./stageplots-view.js");
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
@@ -102,19 +95,16 @@ const upcomingPlan = (planId: string, sortDate: string) => ({
   isCurrent: false,
 });
 
-let client: InstanceType<typeof QueryClient>;
-
 async function mount(venueId: string | null = "v-main") {
   if (venueId) localStorage.setItem(LAST_VENUE_KEY, venueId);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInAct(render, React.createElement(QueryClientProvider, { client }, React.createElement(StagePlotsPage)));
+  await mountInAct(render, React.createElement(StagePlotsPage));
   for (let i = 0; i < 4; i++) await settle();
 }
 
 /** Ask for the upcoming plans again, as the page's one-minute timer does. */
 async function readAgain() {
   await act(async () => {
-    await client.refetchQueries();
+    await client().refetchQueries();
   });
   await settle();
   await settle();
@@ -145,19 +135,14 @@ beforeEach(() => {
     timezone: "America/Chicago",
   };
   UPCOMING = { plans: [upcomingPlan("plan-9", "2026-11-15T15:00:00Z"), upcomingPlan("plan-11", "2026-11-15T17:00:00Z")], cacheAgeMs: 0 };
-  asked = [];
   stateGate = null;
   listGate = null;
   listFails = false;
-  logged = [];
+  net.requests.length = 0;
   localStorage.clear();
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-  await resetClientCaches();
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(() => resetClientCaches());
+after(teardown);
 
 describe("/stageplots follows the live or next plan", () => {
   test("with an override for the live plan the badge reads For this plan with its date and that tab is selected", async () => {
@@ -209,7 +194,7 @@ describe("/stageplots follows the live or next plan", () => {
     listFails = true;
     let pending!: Promise<unknown>;
     await act(async () => {
-      pending = client.refetchQueries();
+      pending = client().refetchQueries();
     });
     await settle();
     assert.equal(selectedTab(), "Baptism", "a read in flight blanked the plot");
@@ -238,7 +223,7 @@ describe("/stageplots follows the live or next plan", () => {
     listGate = new Promise((resolve) => (release = resolve));
     let pending!: Promise<unknown>;
     await act(async () => {
-      pending = client.refetchQueries();
+      pending = client().refetchQueries();
     });
     try {
       await settle();
@@ -310,7 +295,7 @@ describe("/stageplots follows the live or next plan", () => {
     UPCOMING = { plans: UPCOMING.plans, cacheAgeMs: 0 };
     await readAgain();
     await readAgain();
-    assert.deepEqual(logged, [], "every tab open on /stageplots would post this line");
+    assert.deepEqual(net.logs.filter((l) => l.tag === "stageplots").map((l) => l.message), [], "every tab open on /stageplots would post this line");
   });
 
   test("the venue list says which plot each venue shows", async () => {
@@ -347,7 +332,7 @@ describe("/stageplots follows the live or next plan", () => {
     assert.equal(selectedTab(), "StandardDefault");
     await pushState({ planId: "plan-11" });
     assert.equal(selectedTab(), "Christmas", "an old pick hid the new plan's plot");
-    assert.equal(asked.filter((p) => p === "/api/stageplots").length, 1, "the page read the plots again to follow the plan");
+    assert.equal(net.sent("GET /api/stageplots").length, 1, "the page read the plots again to follow the plan");
   });
 
   test("PCO unreachable shows the notice and the default", async () => {
@@ -390,7 +375,7 @@ describe("/stageplots follows the live or next plan", () => {
     assert.equal(notice(), null);
     assert.equal(badge(), "Default");
     assert.equal(selectedTab(), "StandardDefault");
-    assert.ok(!asked.includes("/api/plans/upcoming"), "the plan list was read with Planning Center not connected");
+    assert.ok(!net.requests.some((r) => r.path === "/api/plans/upcoming"), "the plan list was read with Planning Center not connected");
   });
 
   test("print's header line follows the same resolution", async () => {
