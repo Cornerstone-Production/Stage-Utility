@@ -22,6 +22,9 @@ import { after, afterEach, describe, test } from "node:test";
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+
 const teardown = installDom(undefined, { intersectionObserver: true });
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -107,23 +110,17 @@ function splRecording(): ServiceSplHistory {
   } as unknown as ServiceSplHistory;
 }
 
-/** The fetch stub. The month's per-key SPL read answers null — nothing has
- *  been persisted for this key by the time the row's own effect asked, which
- *  is exactly the race the incident hit. */
-function installFetch(): void {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const url = String(input);
-    const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-    if (url === "/api/service-timeline") return ok([timeline()]);
-    if (url === "/api/attendance/history?summary=1") return ok([attendance()]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url.startsWith("/api/baptism/lane")) return ok({ spans: [] });
-    if (url === `/api/service-timeline/${encodeURIComponent(KEY)}`) return ok(timeline());
-    if (url === `/api/spl/history/${encodeURIComponent(KEY)}`) return ok(null);
-    return ok(null);
-  };
-}
+fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline": [timeline()],
+  "GET /api/attendance/history": [attendance()],
+  // The row reads before the sound record has been saved.
+  [`GET /api/spl/history/${encodeURIComponent(KEY)}`]: null,
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -173,7 +170,6 @@ function figuresOf(row: Element): Record<string, { value: string; caption: strin
 
 describe("a live push updates a row already on screen", () => {
   test("spl:history for a record the month fetch missed fills in the row's peak, without a reload", async () => {
-    installFetch();
     const view = await renderList();
     const row = view.container.querySelector(`[data-history-row="${KEY}"]`)!;
     assert.ok(row, "the row never rendered");
@@ -197,7 +193,6 @@ describe("a live push updates a row already on screen", () => {
   });
 
   test("service-timeline:history with endedAt set drops the recording pill from an already-listed row", async () => {
-    installFetch();
     const view = await renderList();
     const row = view.container.querySelector(`[data-history-row="${KEY}"]`) as HTMLElement;
     assert.equal(

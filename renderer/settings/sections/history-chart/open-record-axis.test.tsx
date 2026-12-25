@@ -24,6 +24,8 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { installDom } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+
 const teardown = installDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -144,7 +146,12 @@ describe("a chart that really is live across 109 days", () => {
 });
 
 describe("a record left open that no recorder is writing", () => {
-  test("ends its axis at its last sample when the recorder is writing another record", async () => {
+  test("ends its axis at its last sample when the recorder is writing another record", async (context) => {
+    fakeNetwork({
+      "GET /api/attendance/history/current": () => {
+        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
+      },
+    }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
@@ -158,27 +165,24 @@ describe("a record left open that no recorder is writing", () => {
   // The case of every weekday: the recorder holds the record it last closed, and
   // the hello burst sends that. A closed record on the channel is also what a
   // History edit sends, so only the recorder's own read can say nothing is open.
-  test("ends its axis at its last sample when the recorder last closed another record", async () => {
+  test("ends its axis at its last sample when the recorder last closed another record", async (context) => {
     const lastClosed = { ...staleRecord("gathering:plan-10:time-1"), endedAt: new Date().toISOString() };
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: string) =>
-      String(input).includes("/api/attendance/history/current")
-        ? { ok: true, status: 200, json: async () => lastClosed, text: async () => JSON.stringify(lastClosed) }
-        : { ok: false, status: 404, json: async () => ({}), text: async () => "" }) as unknown as typeof fetch;
-    try {
-      await act(async () => {
-        container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
-      });
-      await recorderSays(lastClosed);
-      await settle();
-      assert.ok(Math.max(...ticks()) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...ticks())).toISOString()}, after the last sample`);
-      assert.equal(liveEdge(), 0, "drawn as live");
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+    fakeNetwork({ "GET /api/attendance/history/current": lastClosed }, context);
+    await act(async () => {
+      container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
+    });
+    await recorderSays(lastClosed);
+    await settle();
+    assert.ok(Math.max(...ticks()) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...ticks())).toISOString()}, after the last sample`);
+    assert.equal(liveEdge(), 0, "drawn as live");
   });
 
-  test("ends its axis at its last sample when the recorder is writing nothing", async () => {
+  test("ends its axis at its last sample when the recorder is writing nothing", async (context) => {
+    fakeNetwork({
+      "GET /api/attendance/history/current": () => {
+        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
+      },
+    }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
@@ -187,7 +191,12 @@ describe("a record left open that no recorder is writing", () => {
     assert.equal(liveEdge(), 0);
   });
 
-  test("still runs to now while the recorder names it as the record it is writing", async () => {
+  test("still runs to now while the recorder names it as the record it is writing", async (context) => {
+    fakeNetwork({
+      "GET /api/attendance/history/current": () => {
+        throw new TypeError("Failed to parse URL from /api/attendance/history/current");
+      },
+    }, context);
     await act(async () => {
       container = render(<AttendanceDetail detail={staleRecord()} timeline={null} />).container;
     });
@@ -229,33 +238,26 @@ function staleSpl(serviceKey = KEY) {
 }
 
 describe("a sound record left open that no recorder is writing", () => {
-  test("ends its axis at its last item when the recorder last closed another record", async () => {
-    const realFetch = globalThis.fetch;
-    // No sample series for it: the per-item step, which needs no other read.
+  test("ends its axis at its last item when the recorder last closed another record", async (context) => {
+    // No raw samples for this service, so the chart uses the per-item step.
     const lastClosedSpl = { ...staleSpl("gathering:plan-10:time-1"), endedAt: new Date().toISOString() };
-    globalThis.fetch = (async (input: string) =>
-      String(input).includes("/series")
-        ? { ok: false, status: 404, json: async () => ({}), text: async () => "" }
-        : String(input).includes("/api/spl/history/current")
-          ? { ok: true, status: 200, json: async () => lastClosedSpl, text: async () => JSON.stringify(lastClosedSpl) }
-          : { ok: true, status: 200, json: async () => ({ metrics: ["LAeq"] }) }) as unknown as typeof fetch;
-    try {
-      await act(async () => {
-        container = render(<SplDetailOnPage detail={staleSpl()} timeline={null} />).container;
-      });
-      // The recorder's last record, closed: the hello burst all week.
-      await act(async () => {
-        FakeEventSource.last?.push("spl:history", lastClosedSpl);
-        await Promise.resolve();
-      });
-      await settle();
-      const t = ticks();
-      assert.ok(t.length > 0, "no axis");
-      assert.ok(Math.max(...t) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...t)).toISOString()}, after the last item`);
-      assert.equal(liveEdge(), 0, "drawn as live");
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+    fakeNetwork({
+      "GET /api/spl/history/current": lastClosedSpl,
+      "GET /api/spl/history/:key/series": () => reply(404, { error: "no raw SPL rows for this service" }),
+    }, context);
+    await act(async () => {
+      container = render(<SplDetailOnPage detail={staleSpl()} timeline={null} />).container;
+    });
+    // The recorder's last record, closed: the hello burst all week.
+    await act(async () => {
+      FakeEventSource.last?.push("spl:history", lastClosedSpl);
+      await Promise.resolve();
+    });
+    await settle();
+    const t = ticks();
+    assert.ok(t.length > 0, "no axis");
+    assert.ok(Math.max(...t) <= LAST_SAMPLE, `a tick at ${new Date(Math.max(...t)).toISOString()}, after the last item`);
+    assert.equal(liveEdge(), 0, "drawn as live");
   });
 });
 
