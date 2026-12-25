@@ -5,9 +5,8 @@
 // test files, which say what each is about; the hooks that stop every publisher and close every
 // receiver are installed by the file that calls `installPublisherHooks()`.
 
-import { afterEach, beforeEach, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, mock } from "node:test";
 
-import { captureConsole } from "./capture-console.js";
 import { FakeReceiver } from "./publish-receiver.js";
 import { fixtureSource, type FixtureSource } from "./publish-source.js";
 import type { DeployHook } from "../servicecue-deployer.js";
@@ -113,6 +112,3 @@ export function passTime(ms: number): void {
 }
 
 export { sleep } from "./within.js";
-
-/** Every log line a test's code wrote, from the three methods the publisher uses. */
-export const logs = (t: TestContext) => captureConsole(t, "log", "warn", "error");

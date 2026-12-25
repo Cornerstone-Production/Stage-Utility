@@ -860,10 +860,18 @@ A mistake inside a route's function reads as a dead network, so look there first
 read fails that should not.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
-the test passes. When a test fails, what it wrote is printed with its name, so a test
-that only wants the console quiet still shows what was said. Hand it the test's own `t`
-(a `beforeEach` hook's works too), or call it with none at the top of the file for all of
-its tests; a second one while the first is in throws. Read it at the assertion:
+all is well, so a test that only wants the console quiet still shows what was said when it
+fails. An object shows all its fields and an Error its fields, its cause and any errors it
+holds, so a check that no secret was logged sees one there. A second recorder while the
+first is in throws.
+
+- **For one test**, hand it the test's own `t` (a `beforeEach` hook's works too). When that
+  test fails, what it wrote is printed with its name as the file ends.
+- **For a whole file**, or for tests that run side by side, call it with none at the top,
+  above `installDom`, whose teardown would take it out. When anything in the file fails,
+  the whole record is printed in order, marked where each test started.
+
+Read it at the assertion:
 
 - `text()` is every line, and `text("warn", "error")` the lines at those levels. Prefer
   `assert.deepEqual(said.text(), [])` for "nothing was logged": it goes red on a line at

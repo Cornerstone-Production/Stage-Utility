@@ -11,6 +11,7 @@ import path from "node:path";
 import * as runner from "node:test";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
 import { recordConsole, type WatchingMethod } from "./console-record.js";
 
@@ -34,9 +35,9 @@ ${body}`,
   );
   // Without this the inner runner reports to the outer one instead of printing.
   const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
-  const out = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { encoding: "utf8", env });
+  const out = spawnSync(process.execPath, ["--test", "--test-timeout=600", "--test-reporter=tap", file], { encoding: "utf8", env });
   const output = out.stdout + out.stderr;
-  const said = [...output.matchAll(/^# recordConsole: what (.*) wrote to the console:\n((?:# {3}.*\n)*)/gm)].map((m) => `${m[1]}\n${m[2]!.replaceAll(/^# {3}/gm, "")}`);
+  const said = [...output.matchAll(/^# recordConsole: what (.*) wrote to the console:\n((?:# (?: {2}.*|".*" starts)\n)*)/gm)].map((m) => `${m[1]}\n${m[2]!.replaceAll(/^# (?: {2})?/gm, "")}`);
   return { failed: out.status !== 0, output, said };
 }
 
@@ -56,6 +57,27 @@ describe("what it records", () => {
     );
     assert.equal(said.lines[0]!.args[1], config);
     assert.equal(said.lines[3]!.args[1], failure);
+  });
+
+  it("cuts nothing an array or a string holds, and shows what an Error carries, wherever it is", (t) => {
+    const said = recordConsole(t);
+    console.log(Array.from({ length: 101 }, (_, i) => (i === 100 ? "hunter2" : i)));
+    console.log({ s: `${"x".repeat(12_000)}hunter2` });
+    const odd = Object.assign(new Error("odd list"), { words: ["hunter2"] });
+    assert.ok(said.text().every((l) => l.includes("hunter2")));
+    said.lines.length = 0;
+    const loop = new Error("loop");
+    loop.cause = { again: loop };
+    for (const e of [odd, new Error("a", { cause: odd }), new AggregateError([odd], "many"), { at: [new RangeError("plain"), odd] }, loop, new TypeError("plain")]) console.error(e);
+    assert.deepEqual(said.text(), [
+      "Error: odd list { words: [ 'hunter2' ] }",
+      "Error: a { cause: Error: odd list { words: [ 'hunter2' ] } }",
+      "AggregateError: many { errors: [ Error: odd list { words: [ 'hunter2' ] } ] }",
+      "{ at: [ RangeError: plain, Error: odd list { words: [ 'hunter2' ] } ] }",
+      "Error: loop { cause: { again: [Circular] } }",
+      "TypeError: plain",
+    ]);
+    assert.ok(!(inspect.custom in Error.prototype), "the way it prints an Error was left in");
   });
 
   it("reads back whole, by level, by tag and by pattern, until it is emptied", (t) => {
@@ -89,19 +111,28 @@ describe("what it records", () => {
   it("tells a method that only watches the console, and does not print through it", async (t) => {
     const heard: unknown[][] = [];
     const outer = console.error;
-    const watching: WatchingMethod = () => assert.fail("the line was printed");
+    let printed = 0;
+    const watching: WatchingMethod = () => void printed++;
     watching.hears = (...args) => void heard.push(args);
     console.error = watching;
     try {
-      await t.test("inner", (inner) => {
+      let kept = console.error;
+      await t.test("first", (inner) => {
         recordConsole(inner);
         console.error("a", 1);
         console.warn("not its level");
+        kept = console.error;
+      });
+      // As a DOM taken down after the test it was put in during does.
+      console.error = kept;
+      await t.test("second, over the first's dead method", (inner) => {
+        recordConsole(inner);
+        console.error("b");
       });
     } finally {
       console.error = outer;
     }
-    assert.deepEqual(heard, [["a", 1]]);
+    assert.deepEqual([heard, printed], [[["a", 1], ["b"]], 0]);
   });
 });
 
@@ -124,37 +155,44 @@ describe("when a test fails", () => {
     assert.deepEqual(said.sort(), ['"by a later after", which failed,\nlog two\n', '"by a subtest", which failed,\nlog three\n', '"by afterEach", which failed,\nlog one\n', '"by the clock", which failed,\nlog four\n']);
   });
 
-  it("with one recorder for the file, prints that test's lines, its hooks' and its subtests' included", () => {
+  it("though its own hook never ran: process.exit, or another hook that threw first", () => {
     const { said } = runFile(`
-      recordConsole();
-      beforeEach((t) => console.log("before " + t.name));
-      test("passes", () => console.log("quiet"));
-      test("fails", () => { console.warn("loud"); throw new Error("no"); });
-      test("outer", async (t) => { await t.test("inner", () => console.log("inside")); console.log("outside"); throw new Error("no"); });
-      test("last", () => console.log("quiet too"));`);
-    assert.deepEqual(said, ['"fails", which failed,\nlog before fails\nwarn loud\n', '"outer", which failed,\nlog before outer\nlog before inner\nlog inside\nlog outside\n']);
+      describe("a", () => { afterEach(() => { throw new Error("no"); }); test("by afterEach", (t) => { recordConsole(t); console.log("one"); }); });
+      test("exits", (t) => { recordConsole(t); console.log("two"); process.exit(1); });`);
+    assert.deepEqual(said, ['"by afterEach", which failed,\nlog one\n', '"exits", which failed,\nlog two\n']);
   });
 
-  it("with one recorder for the file, prints what a later hook wrote as it failed the test", () => {
-    const { said } = runFile(`
-      recordConsole();
-      afterEach((t) => { if (t.name === "first") { console.error("in the hook"); throw new Error("no"); } });
-      test("first", () => console.log("one"));
-      test("second", () => console.log("two"));`);
-    assert.deepEqual(said, ['"first", which failed,\nlog one\nerror in the hook\n']);
+  // One recorder for the file: all of it, in order, whoever failed and whoever wrote.
+  const whole = (lines: string) => [`this file, where something failed,\n${lines}`];
+  const late = "await new Promise((r) => setTimeout(r, 60));";
+  for (const [what, body, lines] of [
+    ["a test, with its hooks' lines and its subtests'", `beforeEach((t) => console.log("before " + t.name)); test("passes", () => console.log("quiet")); test("outer", async (t) => { await t.test("inner", () => console.log("inside")); console.warn("outside"); throw new Error("no"); });`, '"passes" starts\nlog before passes\nlog quiet\n"outer" starts\nlog before outer\n"inner" starts\nlog before inner\nlog inside\nwarn outside\n'],
+    ["a describe's afterEach, a later test passing", `describe("d", () => { afterEach(() => { console.error("why"); throw new Error("no"); }); test("x", () => console.log("one")); }); test("y", () => {});`, '"x" starts\nlog one\nerror why\n"y" starts\n'],
+    ["a describe's before, a later test passing", `describe("d", () => { before(() => { console.error("why"); throw new Error("no"); }); test("x", () => {}); }); test("y", () => {});`, 'error why\n"y" starts\n'],
+    ["a describe's after, a later test passing", `describe("d", () => { after(() => { console.error("why"); throw new Error("no"); }); test("x", () => {}); }); test("y", () => {});`, '"x" starts\nerror why\n"y" starts\n'],
+    ["process.exit", `test("x", () => { console.log("one"); process.exit(1); });`, '"x" starts\nlog one\n'],
+    ["one of three tests side by side", `describe("d", { concurrency: true }, () => { for (const n of ["a", "b", "c"]) test(n, async () => { console.log(n); ${late} console.log(n + n); if (n === "b") throw new Error("no"); }); });`, '"a" starts\n"b" starts\n"c" starts\nlog a\nlog b\nlog c\nlog aa\nlog bb\nlog cc\n'],
+    ["loading, after a test ran", `test("x", () => console.log("one")); ${late} throw new Error("no");`, '"x" starts\nlog one\n'],
+    ["a time out, a line written after it", `test("x", { timeout: 20 }, async () => { ${late} console.log("late"); }); test("y", async () => { ${late}${late} });`, '"x" starts\n"y" starts\nlog late\n'],
+    ["the file's teardown", `test("x", () => console.log("one")); after(() => { console.warn("on the way out"); throw new Error("no"); });`, '"x" starts\nlog one\nwarn on the way out\n'],
+    ["loading", `console.log("loading"); throw new Error("no");`, "log loading\n"],
+    ["loading, later", `console.log("loading"); await Promise.reject(new Error("no"));`, "log loading\n"],
+  ] as const) {
+    it(`with one recorder for the file, prints the whole record: failed by ${what}`, () => {
+      const { failed, output, said } = runFile(`recordConsole(); ${body}`);
+      assert.ok(failed, output);
+      assert.deepEqual(said, whole(lines), output);
+    });
+  }
+
+  it("with one recorder for the file, prints what follows an error nothing caught as the rest of the record", () => {
+    const { said } = runFile(`recordConsole(); test("x", () => { console.log("one"); setTimeout(() => { throw new Error("no"); }, 5); }); test("y", async () => { ${late} console.log("two"); });`);
+    assert.deepEqual(said, [...whole('"x" starts\nlog one\n"y" starts\n'), ...whole("log two\n")]);
   });
 
-  it("prints what was written outside every test when the file itself fails", () => {
-    const teardown = runFile(`
-      recordConsole();
-      test("passes", () => console.log("quiet"));
-      after(() => { console.warn("on the way out"); throw new Error("no"); });`);
-    assert.ok(teardown.failed);
-    assert.deepEqual(teardown.said, ["the file, which failed,\nwarn on the way out\n"]);
-    for (const thrown of ['throw new Error("no");', 'await Promise.reject(new Error("no"));']) {
-      const load = runFile(`recordConsole(); console.log("loading"); ${thrown}`);
-      assert.deepEqual(load.said, ["the file, which failed,\nlog loading\n"], thrown);
-    }
+  it("with one recorder for the file, prints nothing when it passes, or when nothing was written", () => {
+    assert.deepEqual(runFile(`recordConsole(); test("x", () => console.error("one")); after(() => console.log("two"));`).said, []);
+    assert.deepEqual(runFile(`recordConsole(); test("x", () => { throw new Error("no"); });`).said, []);
   });
 });
 
@@ -224,6 +262,11 @@ describe("a wrong use throws", () => {
   it("a file's recorder inside a test", { skip: !("getTestContext" in runner) && "this Node cannot say it is inside a test" }, () => {
     assert.throws(() => recordConsole(), /with no context inside a test/);
     assert.deepEqual(now(), real, "the refused call left itself in");
+  });
+
+  it("a whole file's recorder below something that watches the console, whose teardown would take it out", () => {
+    const { output } = runFile(`console.error = Object.assign(() => {}, { hears: () => {} }); recordConsole();`);
+    assert.match(output, /recordConsole for a whole file goes above installDom/);
   });
 
   it("the context of a describe or of the file, which no one test ends", () => {

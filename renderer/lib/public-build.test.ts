@@ -17,11 +17,11 @@ const PAGE = "aaaaaaaaaaaa";
 const NEXT = "bbbbbbbbbbbb";
 const AFTER_THAT = "cccccccccccc";
 
+const said = recordConsole();
 const teardown = installDom(`<!doctype html><html><head><meta name="servicecue-build" content="${PAGE}" /></head><body></body></html>`);
 after(teardown);
 
 const g = globalThis as unknown as Record<string, unknown>;
-const said = recordConsole();
 
 const build = await import("./public-build.js");
 

@@ -734,7 +734,6 @@ const BASES: Base[] = [
       "main/services/servicecue-layouts-migration-retry.test.ts",
       "main/services/servicecue-live-follows-plan.test.ts",
       "main/services/servicecue-migration.test.ts",
-      "main/services/servicecue-publisher-failures.test.ts",
       "main/services/servicecue-publisher-pco.test.ts",
       "main/services/servicecue-restore-lines.test.ts",
       "main/services/servicecue-seed-log.test.ts",

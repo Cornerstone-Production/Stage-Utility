@@ -11,8 +11,10 @@
 // Ask about the level at the assertion. "Nothing was logged" is
 // `deepEqual(said.text(), [])`, whose message shows the line there was.
 //
-// A LINE NOBODY ASKED ABOUT IS NOT LOST. While a test passes the console is quiet. When
-// it fails, for any reason, what it wrote is printed to stderr with its name.
+// A LINE NOBODY ASKED ABOUT IS NOT LOST. While all is well the console is quiet. When a
+// test fails, what it wrote is printed to stderr as the file ends. Under a recorder for
+// the whole file nothing guesses whose line is whose: the whole record is printed, in
+// order, with a mark where each test started.
 //
 // No DOM and no Testing Library here: main, renderer and scripts tests all import this.
 
@@ -40,56 +42,70 @@ export interface ConsoleRecord {
   matching(pattern: string | RegExp): string[];
 }
 
-/** One console argument as text, losslessly: strings as they are, an Error as
- *  "Name: message", anything else through util.inspect so an object's fields
- *  show. String() and Array#join print "[object Object]" for an object, which
- *  is how a credential-leak guard fails to see `console.warn("x", { password })`. */
+/** The errors being written out, outermost first: one may hold itself. */
+const open: Error[] = [];
+
+/** "Name: message", then what else it carries: its own fields, its cause, an
+ *  AggregateError's errors. Not its stack. */
+function errorText(err: Error): string {
+  if (open.includes(err)) return "[Circular]";
+  const { name: _, message: _m, stack: _s, ...own } = Object.getOwnPropertyDescriptors(err);
+  if (Reflect.ownKeys(own).length === 0) return String(err);
+  for (const key of Reflect.ownKeys(own)) (own as Record<PropertyKey, PropertyDescriptor>)[key]!.enumerable = true;
+  open.push(err);
+  try {
+    return `${String(err)} ${shown(Object.defineProperties({}, own))}`;
+  } finally {
+    open.pop();
+  }
+}
+
+/** A value with nothing cut: every depth, every item, every character. */
+const shown = (value: unknown): string => inspect(value, { depth: null, breakLength: Infinity, maxArrayLength: null, maxStringLength: null });
+
+/** One console argument as text, losslessly: strings as they are, an Error as errorText
+ *  has it, wherever it is, and anything else through util.inspect so an object's fields
+ *  show. String() and Array#join print "[object Object]" for an object, which is how a
+ *  credential-leak guard fails to see `console.warn("x", { password })`. */
 export function formatConsoleArg(arg: unknown): string {
   if (typeof arg === "string") return arg;
-  if (arg instanceof Error) return String(arg);
-  return inspect(arg, { depth: null, breakLength: Infinity });
+  // inspect asks the value how to print it, and has no other way to be told about errors.
+  Object.defineProperty(Error.prototype, inspect.custom, { value: function (this: Error) { return errorText(this); }, configurable: true });
+  try {
+    return shown(arg);
+  } finally {
+    delete (Error.prototype as { [inspect.custom]?: unknown })[inspect.custom];
+  }
 }
 
 /** A console method put in to watch what is written, not to print it, says so by
  *  carrying `hears`: the recorder tells it every line, though nothing is printed.
- *  installDom's (renderer/test-dom.ts) fails a file for a React act warning. */
+ *  installDom's (renderer/test-dom.ts) fails a file for a React act warning. The
+ *  recorder's own carry one too, for the method below: something put on top of one may
+ *  put it back after its test has ended, for the next recorder to find. */
 export type WatchingMethod = ((...args: unknown[]) => void) & { hears?: (...args: unknown[]) => void };
 
 /** Node gives a test's context its verdict; its typings leave it out. */
 type Judged = TestContext & { readonly passed: boolean };
 
-/** A test that has ended and what it wrote, until the file does: a hook that runs after
- *  the recorder's own can still fail it. */
-const ended: { t: Judged; wrote: ConsoleLine[] }[] = [];
-const printed = new Set<ConsoleLine>();
+/** Each recorder's say as the file ends, given its exit code. Not in a hook: one that
+ *  throws, or process.exit, keeps every later hook from running. */
+const atExit: ((code: number) => void)[] = [];
+process.once("exit", (code) => atExit.forEach((say) => say(code)));
 let installed = false;
 
-function print(whose: string, wrote: ConsoleLine[]): void {
-  const lines = wrote.filter((l) => !printed.has(l));
-  if (lines.length === 0) return;
-  for (const l of lines) printed.add(l);
-  // A line's own line breaks are indented, so that none of it reads as another line.
-  const shown = lines.map((l) => `  ${l.level} ${l.text.replaceAll("\n", "\n    ")}\n`);
-  process.stderr.write(`recordConsole: what ${whose} wrote to the console:\n${shown.join("")}`);
-}
-
-function printIfFailed({ t, wrote }: (typeof ended)[number]): void {
-  if (!t.passed) print(`"${t.name}", which failed,`, wrote);
-}
-
-function end(t: Judged, wrote: ConsoleLine[]): void {
-  if (ended.length === 0) process.once("exit", () => ended.forEach(printIfFailed));
-  ended.push({ t, wrote });
-  printIfFailed({ t, wrote });
+function print(whose: string, wrote: string[]): void {
+  if (wrote.some((l) => l.startsWith(" "))) process.stderr.write(`recordConsole: what ${whose} wrote to the console:\n${wrote.splice(0).join("")}`);
 }
 
 /**
- * Record everything written to the console, and print none of it unless a test fails.
+ * Record everything written to the console, and print none of it unless something fails.
  *
  * With `t`, a test's context or a beforeEach hook's, it lasts until that test ends.
- * Without, it stands for the whole file: call it once, at the top, above any import whose
- * loading writes. One at a time: a second, in the same test or the same file, throws. A
- * test that needs only what one call wrote empties `lines` before the call.
+ * Without, it stands for the whole file, and for tests that run side by side: call it
+ * once, at the top, above any import whose loading writes and above installDom, whose
+ * teardown would take it out. One at a time: a second, in the same test or the same file,
+ * throws. A test that needs only what one call wrote empties `lines` before the call.
  */
 export function recordConsole(t?: TestContext | SuiteContext): ConsoleRecord {
   if (installed) throw new Error("recordConsole is already installed: one for a file, or one for a test, not both. Read the one there is, and empty its lines to start again");
@@ -97,24 +113,25 @@ export function recordConsole(t?: TestContext | SuiteContext): ConsoleRecord {
   if (t && (!("after" in t) || t.name === "<root>")) throw new Error(`recordConsole was handed the context of a file or a describe ("${t.name}"), which no one test ends: hand it a test's or a beforeEach hook's, or call it with none at the top of the file`);
   // Not in every Node 24, where this mistake shows as the next recorder's "already installed".
   if (!t && runner.getTestContext?.()) throw new Error("recordConsole was called with no context inside a test, a hook or a describe: hand it `t`, or call it at the top of the file");
+  const before = Object.fromEntries(LEVELS.map((level) => [level, console[level]])) as Record<Level, WatchingMethod>;
+  if (!t && before.error.hears) throw new Error("recordConsole for a whole file goes above installDom, whose teardown would take it out");
 
   const lines: ConsoleLine[] = [];
-  /** The same lines, for the printout: a test empties its own. */
-  const wrote: ConsoleLine[] = [];
-  /** What the last test of a whole file wrote, still open for the hooks after ours. */
-  let tail: ConsoleLine[] = [];
+  /** The same lines as they print: a test empties its own. */
+  const wrote: string[] = [];
   let over = false;
-  const before = Object.fromEntries(LEVELS.map((level) => [level, console[level]])) as Record<Level, WatchingMethod>;
   for (const level of LEVELS) {
-    console[level] = (...args: unknown[]) => {
+    const hears = (...args: unknown[]): void => before[level].hears?.(...args);
+    const record = (...args: unknown[]): void => {
       // Kept by code that read the method while it was in: the test it was for has ended.
       if (over) return before[level].apply(console, args);
       const line = { level, text: args.map(formatConsoleArg).join(" "), args };
       lines.push(line);
-      wrote.push(line);
-      tail.push(line);
-      before[level].hears?.(...args);
+      // A line's own line breaks are indented, so that none of it reads as another line.
+      wrote.push(`  ${level} ${line.text.replaceAll("\n", "\n    ")}\n`);
+      hears(...args);
     };
+    console[level] = Object.assign(record, { hears });
   }
   installed = true;
   const restore = (): void => {
@@ -125,34 +142,20 @@ export function recordConsole(t?: TestContext | SuiteContext): ConsoleRecord {
 
   if (t) {
     const test = t as Judged;
-    test.after(() => {
-      restore();
-      end(test, wrote);
-    });
+    atExit.push(() => void (test.passed || print(`"${test.name}", which failed,`, wrote)));
+    test.after(restore);
   } else {
-    // A test's own lines run from the end of the test before it, so what a hook wrote for
-    // it is with them, and an outer test's hold its subtests'.
-    const from = new WeakMap<object, number>();
-    let last = 0;
     let file: Judged | undefined;
     runner.before((c) => void (file = c as Judged));
-    runner.beforeEach((c) => {
-      from.set(c, last);
-      tail = [];
-    });
-    runner.afterEach((c) => {
-      tail = wrote.slice(from.get(c));
-      end(c as Judged, tail);
-      last = wrote.length;
-    });
-    const printFile = (): void => print("the file, which failed,", wrote.slice(last));
-    // A file that throws while loading ends with no exit event.
-    process.once("uncaughtExceptionMonitor", printFile);
-    // On exit, not in after(): the file's own teardown still stops services, which write.
-    process.once("exit", () => {
+    runner.beforeEach((c) => void wrote.push(`"${c.name}" starts\n`));
+    const printAll = (): void => print("this file, where something failed,", wrote);
+    // A file that throws while loading ends with no exit event. An error nothing caught
+    // later on prints the record so far, and the exit prints the rest.
+    process.on("uncaughtExceptionMonitor", printAll);
+    atExit.push((code) => {
       restore();
-      // The exit code is still 0 here when a teardown failed; the file's context says so.
-      if (file && !file.passed) printFile();
+      // The code is still 0 when only a teardown failed; the file's context says so.
+      if (code !== 0 || file?.passed === false) printAll();
     });
   }
 
