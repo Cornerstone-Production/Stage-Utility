@@ -2,10 +2,11 @@
 //
 // Such a test answers some routes, fails one, and asserts two things: what the
 // operator sees, and that the failure reached /log. Which routes exist and how
-// each one answers is the test's own business — the route table test-dom.ts
-// declines to share, for reasons that still hold — so the caller passes it in
-// as a function. What every one of them also needs, identically, is every
-// logToServer line captured and the real fetch put back afterwards. That is this.
+// each one answers is the test's own business, so the caller passes it in as a
+// function. What every one of them also needs, identically, is every logToServer
+// line captured and the real fetch put back afterwards. That is this. It does not
+// notice a request the function never thought of: a new test uses fakeNetwork
+// (main/services/fixtures/fake-network.ts), which fails on one and has the same `logs`.
 //
 //   const f = stubFetchWithLog((url) => {
 //     if (url.endsWith("/api/patch")) throw new TypeError("fetch failed");

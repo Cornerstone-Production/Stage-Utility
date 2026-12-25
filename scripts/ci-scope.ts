@@ -78,6 +78,8 @@ export const WORKER_TESTS = [
   "scripts/servicecue-deploy-script.test.ts",
   "scripts/servicecue-public-build.test.ts",
   "scripts/servicecue-worker-imports.test.ts",
+  // Reads every test file, the Worker's own among them.
+  "scripts/shared-test-bases.test.ts",
   "scripts/tooling-imports.test.ts",
   "scripts/tooling-invocations.test.ts",
 ];
