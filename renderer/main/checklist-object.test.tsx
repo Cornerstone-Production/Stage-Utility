@@ -34,7 +34,7 @@ fakeNetwork({
   "POST /api/notes": () => DEFAULT_STAGE_STATE,
 });
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { act, render, screen, cleanup, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { ChecklistObject, checklistRows } = await import("./notes-objects.js");
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
@@ -107,25 +107,25 @@ describe("which list the object shows", () => {
   });
 });
 
-/** Render with items arriving by prop — the same rows path the plan source uses. The
- *  object reads the stage state as it mounts, so it is drawn in act. */
-function renderWith(items: { id: string; text: string; done: boolean }[] | undefined, editable = true) {
-  return mountInAct(
-    render,
-    React.createElement(ChecklistObject, {
-      objectId: "obj-1",
-      config: { title: "Pre-service" },
-      editable,
-      all: items ? { "obj-1": { items } } : undefined,
-      ts: {},
-    }),
-  );
+/** The object with items arriving by prop — the same rows path the plan source uses. */
+function checklist(items: { id: string; text: string; done: boolean }[] | undefined, editable = true) {
+  return React.createElement(ChecklistObject, {
+    objectId: "obj-1",
+    config: { title: "Pre-service" },
+    editable,
+    all: items ? { "obj-1": { items } } : undefined,
+    ts: {},
+  });
 }
+/** It reads the stage state as it mounts, so it is drawn in act, and that read has answered. */
+const renderWith = (...args: Parameters<typeof checklist>) => mountInAct(render, checklist(...args));
 
 describe("the rows reach the screen", () => {
   test("renders its title", async () => {
-    await renderWith(undefined);
+    // Plain render: the title is there on the first paint, before the stage state has answered.
+    render(checklist(undefined));
     assert.ok(screen.getByText("Pre-service"), "the title never reached the DOM");
+    await act(settle);
   });
 
   test("draws a row per item, with a real checkbox", async () => {

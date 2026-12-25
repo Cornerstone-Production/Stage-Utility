@@ -64,18 +64,24 @@ const PLAN_FILE_OF_PLAN = `${PLAN_FILE}&plan`;
 
 /** A network that answers each plan-file request from `answer(n)`, n counting the
  *  requests for the file (1-based), as the real route does: a 404 and a 502 in
- *  plain words, the file with its ETag. `calls` are the requests for the file and
+ *  plain words, the file with its ETag. An answer that is a promise is a file whose
+ *  headers are in and whose bytes land when it settles, even after the request was
+ *  aborted: what the widget does with a late file is under test. `calls` are the requests for the file and
  *  `logs` the lines the widget put on /log, as `tag: message`. */
-function scriptFetch(t: TestContext, answer: (n: number) => Answer | "hang" | Promise<Answer>, { withPlan = false } = {}) {
+function scriptFetch(t: TestContext, answer: (n: number) => Answer | "hang" | Promise<void>, { withPlan = false } = {}) {
   const route = withPlan ? PLAN_FILE_OF_PLAN : PLAN_FILE;
+  const fileHeaders = () => ({ "content-type": "image/png", ...(etag ? { etag } : {}) });
   const net = fakeNetwork(
     {
-      [route]: async () => {
-        const a = await answer(net.sent(route).length);
+      [route]: () => {
+        const a = answer(net.sent(route).length);
+        if (a instanceof Promise) {
+          return Object.assign(new Response(null, { headers: fileHeaders() }), { arrayBuffer: () => a.then(() => new Uint8Array([1, 2, 3]).buffer) });
+        }
         // A server that accepts the connection and never answers: settles only when aborted.
         if (a === "hang") return new Promise<never>(() => {});
         if (a === "boom") throw new TypeError("boom");
-        if (a === "file") return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png", ...(etag ? { etag } : {}) } });
+        if (a === "file") return new Response(new Uint8Array([1, 2, 3]), { headers: fileHeaders() });
         return a === "404" ? reply(404, "No matching attachment on the current plan") : reply(502, "Could not download attachment from Planning Center");
       },
     },
@@ -256,7 +262,7 @@ describe("a load nobody is waiting for", () => {
 
   test("is not rasterized when it lands after the abort", async (t) => {
     let release!: () => void;
-    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
+    const held = new Promise<void>((resolve) => { release = resolve; });
     scriptFetch(t, (n) => (n === 1 ? held : "404"), { withPlan: true });
     const view = draw("plan-a");
     await flush();
@@ -368,7 +374,7 @@ describe("a plan attachment that is drawn", () => {
 
   test("a file that changed is drawn over the old one, which stays up until then", async (t) => {
     let release!: () => void;
-    const f = scriptFetch(t, (n) => (n === 2 ? new Promise<Answer>((r) => { release = () => r("file"); }) : "file"));
+    const f = scriptFetch(t, (n) => (n === 2 ? new Promise<void>((resolve) => { release = resolve; }) : "file"));
 
     const view = draw();
     await flush();
@@ -459,7 +465,7 @@ describe("a plan change", () => {
     // Plan A's request is held. The plan changes to B (no file). Then A's file
     // arrives: it belongs to the old plan and must not be drawn over B's notice.
     let release!: () => void;
-    const held = new Promise<Answer>((resolve) => { release = () => resolve("file"); });
+    const held = new Promise<void>((resolve) => { release = resolve; });
     const f = scriptFetch(t, (n) => (n === 1 ? held : "404"), { withPlan: true });
 
     const view = draw("plan-a");
