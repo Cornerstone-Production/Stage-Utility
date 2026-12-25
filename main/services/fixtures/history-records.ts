@@ -26,7 +26,9 @@ const occurrence = (): ServiceOccurrence => ({
   endedAt: "2026-10-04T15:00:00.000Z",
 });
 
-/** One item of a timeline: a five-minute song that opened the service and ran to plan. */
+/** One item of a timeline: a five-minute song that opened the service and ran to plan.
+ *  `preService` is set, so the scheduled start is never asked: a test about whether an
+ *  item counts passes `preService: undefined`. */
 export function timelineItem(over: Partial<ServiceTimelineItem> = {}): ServiceTimelineItem {
   return {
     itemId: "i1",

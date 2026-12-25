@@ -80,7 +80,9 @@ const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "service
 const RECORD_BUILDERS = ["attendanceRecord", "splRecord", "timelineRecord"];
 
 /** Does the file write out a history record: an object literal naming every field that
- *  says which service it is? One handed to a builder as its overrides is not one. */
+ *  says which service it is? One handed to a builder as its overrides is not one. It does
+ *  not see one put together from two literals, one with a field left out, or a baptism
+ *  session, which has no such set of fields to know it by. */
 function writesRecord(file: string, text: string): boolean {
   return (
     scanSource(

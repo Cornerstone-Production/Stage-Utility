@@ -71,6 +71,7 @@ describe("each record agrees with itself", () => {
   it("holds the figures its own samples and stamps give", () => {
     const { samples, ...rest } = attendanceRecord();
     assert.deepEqual({ ...rest, ...attendanceStats(samples) }, rest);
+    assert.equal(rest.totalAttendance, rest.attendanceBaseline! + samples.at(-1)!.attendance);
     assert.equal(timelineItem().actualDurationSec, runLengthSec(timelineItem().startedAt, timelineItem().endedAt));
     assert.equal(baptismSession().id, baptismSessionId(baptismSession().startedAt));
   });

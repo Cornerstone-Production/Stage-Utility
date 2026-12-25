@@ -29,11 +29,14 @@ const iso = (sec: number) => new Date(T + sec * 1000).toISOString();
 const SRC = "mc-src";
 const TGT = "mc-tgt";
 
+// `preService` is left unset, as on a record older than the field: whether a run counts
+// is then worked out from the scheduled start, which two of these are about.
 const run = (itemId: string, sequence: number, fromSec: number, toSec: number) =>
-  timelineItem({ itemId, title: itemId, sequence, startedAt: iso(fromSec), endedAt: iso(toSec), actualDurationSec: toSec - fromSec });
+  timelineItem({ itemId, title: itemId, sequence, startedAt: iso(fromSec), endedAt: iso(toSec), actualDurationSec: toSec - fromSec, preService: undefined });
 
 const timeline = (key: string, items: ServiceTimelineItem[], edits?: ServiceItemTimeEdit[]) =>
-  timelineRecord({ serviceKey: key, startedAt: iso(0), endedAt: iso(3600), items, ...(edits ? { itemTimeEdits: edits } : {}) });
+  // The date is the one T is on: a log line leaves the day out of a time on that day.
+  timelineRecord({ serviceKey: key, serviceDate: "2026-10-04", startedAt: iso(0), endedAt: iso(3600), items, ...(edits ? { itemTimeEdits: edits } : {}) });
 
 /** A time as a log line shows it: the app zone's clock. */
 const clock = (sec: number) => clockOf(T + sec * 1000);
