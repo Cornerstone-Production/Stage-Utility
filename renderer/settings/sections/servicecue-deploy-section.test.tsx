@@ -1,6 +1,6 @@
 // servicecue-deploy-section.test.tsx — "Keep the page up to date", inside the Public link card.
 //
-// Driven through the real card with the network stood in for, a server that keeps the server's own state: a write
+// Driven through the real card with the network stood in for, a server that keeps its own state: a write
 // changes what the next read answers, as the routes do. The words are the approved mockup's for the
 // states it draws, and the rest are asserted as written because the card's wording is the spec.
 //
@@ -719,6 +719,7 @@ describe("the API token", () => {
     type(tokField(), TOKEN);
     await leave(tokField());
     await eventually(() => assert.ok(sectionText().includes("Cloudflare did not accept that account ID.")));
+    assert.equal((document.body.textContent ?? "").includes(TOKEN), false, "the refusal shows the token that was typed");
     assert.deepEqual(shown(tokField()), STORED);
     assert.equal(acctField().value, ACCOUNT);
     await leave(tokField());

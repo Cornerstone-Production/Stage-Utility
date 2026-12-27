@@ -48,6 +48,7 @@ after(() => {
 });
 beforeEach(() => {
   source = dead;
+  net.requests.length = 0;
 });
 
 type Partial_ = Record<string, unknown>;
