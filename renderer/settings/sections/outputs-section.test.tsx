@@ -42,6 +42,7 @@ type SectionHandlers = import("../types.js").SectionHandlers;
 after(teardown);
 afterEach(() => {
   groupsReadFails = false;
+  net.requests.length = 0;
   __resetReplayCacheForTests();
 });
 
