@@ -7,16 +7,22 @@
 
 import { strict as assert } from "node:assert";
 import type { ReactElement } from "react";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle } from "../../test-dom.js";
-import { captureClientLog } from "../../test-log-capture.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
+// React and the error screen both write to the console as they catch a crash; the record keeps it
+// quiet, and prints it if a test fails.
+recordConsole();
+const net = fakeNetwork({});
 const teardown = installDom();
 
 const { render, cleanup } = await import("@testing-library/react");
 const { ErrorBoundary, ErrorBoundaryView } = await import("./error-boundary-view.js");
 
+beforeEach(() => void (net.requests.length = 0));
 afterEach(() => cleanup());
 after(() => teardown());
 
@@ -38,17 +44,9 @@ function Exploder({ secret }: { secret: string }): ReactElement {
 
 describe("a crash reaches /log", () => {
   test("a render crash logs its message and component names, never its props", async () => {
-    const log = captureClientLog();
-    const realError = console.error;
-    console.error = () => {}; // React reports the caught crash itself
-    try {
-      render(<ErrorBoundary tag="video"><Exploder secret="OPERATOR-DATA-IN-PROPS" /></ErrorBoundary>);
-      await eventually(() => assert.equal(log.lines.length, 1, `lines: ${JSON.stringify(log.lines)}`));
-    } finally {
-      console.error = realError;
-      log.restore();
-    }
-    const [line] = log.lines;
+    render(<ErrorBoundary tag="video"><Exploder secret="OPERATOR-DATA-IN-PROPS" /></ErrorBoundary>);
+    await eventually(() => assert.equal(net.logs.length, 1, `lines: ${JSON.stringify(net.logs)}`));
+    const [line] = net.logs;
     assert.equal(line.tag, "video");
     assert.match(line.message, /could not draw 22 rows/);
     assert.match(line.message, /Exploder/, "the component stack is missing");
@@ -57,31 +55,21 @@ describe("a crash reaches /log", () => {
   });
 
   test("a route's error screen logs what the route threw", async () => {
-    const log = captureClientLog();
-    try {
-      render(<ErrorBoundaryView error="plan 77003344 not found" reset={() => {}} />);
-      await eventually(() => assert.equal(log.lines.length, 1));
-    } finally {
-      log.restore();
-    }
-    assert.equal(log.lines[0].tag, "ui");
-    assert.match(log.lines[0].message, /plan 77003344 not found/);
+    render(<ErrorBoundaryView error="plan 77003344 not found" reset={() => {}} />);
+    await eventually(() => assert.equal(net.logs.length, 1));
+    assert.equal(net.logs[0].tag, "ui");
+    assert.match(net.logs[0].message, /plan 77003344 not found/);
   });
 
   test("on the public ServiceCue page a crash stops at the console", async () => {
     // The route error screen is in the public bundle; the page there has no log to write to.
     document.documentElement.setAttribute("data-servicecue-public", "");
-    const log = captureClientLog();
-    const realWarn = console.warn;
-    console.warn = () => {};
     try {
       render(<ErrorBoundaryView error="boom" reset={() => {}} />);
       await settle();
     } finally {
-      console.warn = realWarn;
-      log.restore();
       document.documentElement.removeAttribute("data-servicecue-public");
     }
-    assert.deepEqual(log.lines, [], "a crash on the public page was sent to a host with no log");
+    assert.deepEqual(net.logs, [], "a crash on the public page was sent to a host with no log");
   });
 });

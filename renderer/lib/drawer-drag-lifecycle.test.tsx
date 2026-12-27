@@ -15,8 +15,9 @@ import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
-import { captureClientLog } from "../test-log-capture.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
+const net = fakeNetwork({});
 const teardown = installDom();
 
 // The paint is rAF-coalesced, and jsdom's rAF runs on a ~16ms timer that does
@@ -92,6 +93,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeEach(() => {
   document.body.innerHTML = "";
+  net.requests.length = 0;
 });
 
 describe("a gesture belongs to one pointer and one element", () => {
@@ -263,19 +265,14 @@ describe("a refused pointer capture", () => {
     el.setPointerCapture = () => {
       throw new Error("NotFoundError: no active pointer 1");
     };
-    const log = captureClientLog();
-    try {
-      const { h } = mountHook();
-      act(() => { h().drawerRef(el); });
-      act(() => { h().onPointerDown(pe("pointerdown", 200)); });
-      act(() => { h().onPointerMove(pe("pointermove", 190)); }); // engage: capture is taken here
-      act(() => { h().onPointerMove(pe("pointermove", 120)); });
-      assert.ok(el.style.transform.includes("-70px"), "the drag stopped tracking without capture");
-      await eventually(() => assert.equal(log.lines.length, 1, JSON.stringify(log.lines)));
-    } finally {
-      log.restore();
-    }
-    assert.equal(log.lines[0].tag, "drawer-drag");
-    assert.match(log.lines[0].message, /pointer capture refused for pointer 1.*NotFoundError/);
+    const { h } = mountHook();
+    act(() => { h().drawerRef(el); });
+    act(() => { h().onPointerDown(pe("pointerdown", 200)); });
+    act(() => { h().onPointerMove(pe("pointermove", 190)); }); // engage: capture is taken here
+    act(() => { h().onPointerMove(pe("pointermove", 120)); });
+    assert.ok(el.style.transform.includes("-70px"), "the drag stopped tracking without capture");
+    await eventually(() => assert.equal(net.logs.length, 1, JSON.stringify(net.logs)));
+    assert.equal(net.logs[0].tag, "drawer-drag");
+    assert.match(net.logs[0].message, /pointer capture refused for pointer 1.*NotFoundError/);
   });
 });

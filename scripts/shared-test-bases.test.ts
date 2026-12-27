@@ -252,7 +252,6 @@ const BASES: Base[] = [
     byHandIn: (file, text) => replacesGlobal("fetch", file, text),
     byHand: [
       "renderer/test-fixtures/integrations-harness.tsx",
-      "renderer/test-log-capture.ts",
     ],
     exceptions: {
       "main/services/fixtures/fake-network.ts": "the base itself",
@@ -758,7 +757,6 @@ const BASES: Base[] = [
       "publish/servicecue/src/handle.test.ts",
       "publish/servicecue/src/stageplots.test.ts",
       "renderer/app/screens/kept-screens.test.tsx",
-      "renderer/components/ui/error-boundary-view.test.tsx",
       "renderer/editor/messages-groups-picker.test.tsx",
       "renderer/lib/server-clock-line.test.ts",
       "renderer/main/message-composer-object.test.tsx",

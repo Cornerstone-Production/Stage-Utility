@@ -6,7 +6,6 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../../test-dom.js";
-import { captureClientLog } from "../../../test-log-capture.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -16,7 +15,7 @@ const teardown = installDom();
 const snooze = (key: string) => ({ key, severity: "warn" as const, at: 0, expiresAt: null });
 let hold: Promise<void> | null = null;
 let answer: { rev: number; snoozes: ReturnType<typeof snooze>[] } = { rev: 4, snoozes: [snooze("a:1")] };
-fakeNetwork({
+const net = fakeNetwork({
   "GET /api/home/snoozes": async () => {
     const body = answer;
     if (hold) await hold;
@@ -33,6 +32,7 @@ after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
   __resetReplayCacheForTests();
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -89,13 +89,8 @@ test("a push that lands while refresh() is out beats the read it overtook", asyn
 
 test("a re-read that fails after the snooze saved is named on /log, and does not fail the snooze", async () => {
   const { thenRefresh } = await import("./use-home-snoozes.js");
-  const log = captureClientLog();
-  try {
-    await thenRefresh(Promise.resolve(), () => Promise.reject(new Error("wifi blip")));
-    await eventually(() => assert.equal(log.lines.length, 1, JSON.stringify(log.lines)));
-  } finally {
-    log.restore();
-  }
-  assert.equal(log.lines[0].tag, "home");
-  assert.match(log.lines[0].message, /saved, but re-reading the snoozes failed.*wifi blip/);
+  await thenRefresh(Promise.resolve(), () => Promise.reject(new Error("wifi blip")));
+  await eventually(() => assert.equal(net.logs.length, 1, JSON.stringify(net.logs)));
+  assert.equal(net.logs[0].tag, "home");
+  assert.match(net.logs[0].message, /saved, but re-reading the snoozes failed.*wifi blip/);
 });
