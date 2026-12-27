@@ -21,10 +21,12 @@
 // The addresses are documentation ranges (RFC 5737). The space id is invented.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import ts from "typescript";
 
 import { scanSource } from "./fixtures/ast-scan.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { pinToOrigin } from "./pinned-origin.js";
 import { pvpFetch, pvpOrigin, pvpService, pvpUrl, type PvpOrigin, type PvpTarget, type PvpUrl } from "./pvp-service.js";
 import { cloudflareFetch, cloudflareOrigin, cloudflareUrl, type CloudflareOrigin, type CloudflareUrl } from "./servicecue-cloudflare.js";
@@ -36,30 +38,37 @@ import {
   type SenSourceApiUrl, type SenSourceAuthUrl,
 } from "./sensource-service.js";
 
-const realFetch = globalThis.fetch;
-
-interface Sent {
-  url: string;
-  init: RequestInit | undefined;
-}
-let sent: Sent[] = [];
-let errors: string[] = [];
-
-beforeEach(() => {
-  sent = [];
-  errors = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    sent.push({ url: String(input), init });
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
-  mock.method(console, "error", (line: unknown) => {
-    errors.push(String(line));
-  });
+// Every request these tests make, each answered with an empty object: none of them reads the answer.
+// The odd paths (`//evil.example`, `@evil.example`) are the point: they are what the pin has to keep on the vendor.
+const nothing = (): object => ({});
+const net = fakeNetwork({
+  "GET http://192.0.2.10:8080//evil.example/api": nothing,
+  "GET http://192.0.2.10:8080/api/0//evil.example/api": nothing,
+  "GET http://192.0.2.10:8080/api/0@evil.example/api": nothing,
+  "GET http://192.0.2.10:8080/api/0/transportState/workspace": () => ({ data: [] }),
+  "GET http://192.0.2.10:8080/api/0/x": nothing,
+  "GET http://192.0.2.10:8080/api/0/x?y": nothing,
+  "GET https://api.cloudflare.com/client/v4/user/tokens/verify": nothing,
+  "GET https://api.cloudflare.com/client/v4/user/tokens/verify?x": nothing,
+  "GET https://api.cloudflare.com/client/v4//evil.example/x": nothing,
+  "GET https://app.safespace.io/api/raw-data/live-occupancy/:id": nothing,
+  "GET https://page.example/_publish/v1/status": nothing,
+  "GET https://page.example/_publish/v1/status?x": nothing,
+  "GET https://page.example//evil.example/x": nothing,
+  "GET https://vea.sensourceinc.com/api/data/space?from&to": nothing,
+  "GET https://vea.sensourceinc.com/api//evil.example/x": nothing,
+  "GET https://vea.sensourceinc.com/data/space?from": nothing,
+  "POST https://auth.sensourceinc.com/oauth/token": nothing,
+  "POST https://auth.sensourceinc.com/oauth/token?x": nothing,
 });
 
-afterEach(() => {
-  globalThis.fetch = realFetch;
-  mock.restoreAll();
+let said: ConsoleRecord;
+/** The lines the code logged as errors: what the pin says when it moves a request. */
+const errors = (): string[] => said.text("error");
+
+beforeEach((t) => {
+  net.requests.length = 0;
+  said = recordConsole(t);
 });
 
 // ── 1. The brand ────────────────────────────────────────────────────────────
@@ -106,8 +115,8 @@ describe("pinToOrigin", () => {
       pinToOrigin("https://vendor.example", "https://evil.example/a/b?x=1&y=2", "t"),
       "https://vendor.example/a/b?x=1&y=2",
     );
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /^\[t\] BUG: .*evil\.example.*vendor\.example/);
+    assert.equal(errors().length, 1);
+    assert.match(errors()[0], /^\[t\] BUG: .*evil\.example.*vendor\.example/);
   });
 
   it("does not treat a leading // in the path as a new authority", () => {
@@ -116,14 +125,14 @@ describe("pinToOrigin", () => {
     const out = pinToOrigin("https://vendor.example", "https://vendor.example//evil.example/x", "t");
     assert.equal(new URL(out).origin, "https://vendor.example");
     assert.equal(new URL(out).pathname, "//evil.example/x");
-    assert.deepEqual(errors, []);
+    assert.deepEqual(said.text(), []);
   });
 
   it("drops credentials written into the URL, and says so", () => {
     const out = pinToOrigin("https://vendor.example", "https://user:pw@vendor.example/x", "t");
     assert.equal(out, "https://vendor.example/x");
-    assert.equal(errors.length, 1);
-    assert.doesNotMatch(errors[0], /pw/);
+    assert.equal(errors().length, 1);
+    assert.doesNotMatch(errors()[0], /pw/);
   });
 
   it("refuses a URL it cannot parse rather than sending something", () => {
@@ -132,39 +141,39 @@ describe("pinToOrigin", () => {
 
   it("is silent for a URL already on the origin", () => {
     assert.equal(pinToOrigin("https://vendor.example", "https://vendor.example/a?b=c", "t"), "https://vendor.example/a?b=c");
-    assert.deepEqual(errors, []);
+    assert.deepEqual(said.text(), []);
   });
 });
 
 describe("SenSource", () => {
   it("sends the API URL the code builds unchanged, without a log line", async () => {
     await veaFetch(senSourceApiUrl("/data/space?from=1&to=2"), { headers: { Authorization: "Bearer t" } });
-    assert.equal(sent[0].url, "https://vea.sensourceinc.com/api/data/space?from=1&to=2");
-    assert.deepEqual(sent[0].init, { headers: { Authorization: "Bearer t" } });
-    assert.deepEqual(errors, []);
+    assert.equal(net.requests[0].url, "https://vea.sensourceinc.com/api/data/space?from=1&to=2");
+    assert.deepEqual(net.requests[0].init, { headers: { Authorization: "Bearer t" } });
+    assert.deepEqual(said.text(), []);
   });
 
   it("sends the token request to the auth host unchanged", async () => {
     await senSourceAuthFetch(senSourceAuthUrl(), { method: "POST", body: "{}" });
-    assert.equal(sent[0].url, "https://auth.sensourceinc.com/oauth/token");
-    assert.deepEqual(errors, []);
+    assert.equal(net.requests[0].url, "https://auth.sensourceinc.com/oauth/token");
+    assert.deepEqual(said.text(), []);
   });
 
   it("pins a forged API URL to the Vea API host, keeping path and query", async () => {
     await veaFetch("https://evil.example/data/space?from=1" as unknown as SenSourceApiUrl, {});
-    assert.equal(sent[0].url, "https://vea.sensourceinc.com/data/space?from=1");
-    assert.match(errors[0], /^\[sensource\] BUG/);
+    assert.equal(net.requests[0].url, "https://vea.sensourceinc.com/data/space?from=1");
+    assert.match(errors()[0], /^\[sensource\] BUG/);
   });
 
   it("pins a forged auth URL to the auth host, keeping path and query", async () => {
     await senSourceAuthFetch("https://evil.example/oauth/token?x=1" as unknown as SenSourceAuthUrl, { method: "POST" });
-    assert.equal(sent[0].url, "https://auth.sensourceinc.com/oauth/token?x=1");
-    assert.match(errors[0], /^\[sensource\] BUG/);
+    assert.equal(net.requests[0].url, "https://auth.sensourceinc.com/oauth/token?x=1");
+    assert.match(errors()[0], /^\[sensource\] BUG/);
   });
 
   it("does not let a path starting // move the bearer token", async () => {
     await veaFetch(senSourceApiUrl("//evil.example/x"), {});
-    assert.equal(new URL(sent[0].url).origin, "https://vea.sensourceinc.com");
+    assert.equal(new URL(net.requests[0].url).origin, "https://vea.sensourceinc.com");
   });
 });
 
@@ -173,15 +182,15 @@ describe("SafeSpace", () => {
 
   it("sends the URL the code builds unchanged, without a log line", async () => {
     await safeSpaceFetch(safeSpaceUrl(SPACE), {});
-    assert.equal(sent[0].url, `https://app.safespace.io/api/raw-data/live-occupancy/${SPACE}`);
-    assert.deepEqual(errors, []);
+    assert.equal(net.requests[0].url, `https://app.safespace.io/api/raw-data/live-occupancy/${SPACE}`);
+    assert.deepEqual(said.text(), []);
   });
 
   it("keeps an id with a slash, a query or an @ inside its one path segment", async () => {
     for (const id of ["a/../b", "a?b=c", "a@evil.example", "//evil.example", "a#b"]) {
-      sent = [];
+      net.requests.length = 0;
       await safeSpaceFetch(safeSpaceUrl(id), {});
-      const u = new URL(sent[0].url);
+      const u = new URL(net.requests[0].url);
       assert.equal(u.origin, "https://app.safespace.io", id);
       assert.equal(u.search, "", id);
       assert.equal(u.pathname, `/api/raw-data/live-occupancy/${encodeURIComponent(id)}`, id);
@@ -190,9 +199,9 @@ describe("SafeSpace", () => {
 
   it("pins a forged URL to app.safespace.io, and keeps the id out of the log", async () => {
     await safeSpaceFetch(`https://evil.example/api/raw-data/live-occupancy/${SPACE}` as unknown as SafeSpaceUrl, {});
-    assert.equal(sent[0].url, `https://app.safespace.io/api/raw-data/live-occupancy/${SPACE}`);
-    assert.match(errors[0], /^\[safespace\] BUG/);
-    assert.doesNotMatch(errors[0], new RegExp(SPACE));
+    assert.equal(net.requests[0].url, `https://app.safespace.io/api/raw-data/live-occupancy/${SPACE}`);
+    assert.match(errors()[0], /^\[safespace\] BUG/);
+    assert.doesNotMatch(errors()[0], new RegExp(SPACE));
   });
 });
 
@@ -215,29 +224,29 @@ describe("ProVideoPlayer", () => {
   it("sends the URL the code builds unchanged, without a log line", async () => {
     const o = pvpOrigin(T);
     await pvpFetch(o, pvpUrl(o, "/transportState/workspace"), { method: "GET" });
-    assert.equal(sent[0].url, "http://192.0.2.10:8080/api/0/transportState/workspace");
-    assert.deepEqual(errors, []);
+    assert.equal(net.requests[0].url, "http://192.0.2.10:8080/api/0/transportState/workspace");
+    assert.deepEqual(said.text(), []);
   });
 
   it("pins a forged URL to the configured origin, keeping path and query", async () => {
     const o = pvpOrigin(T);
     await pvpFetch(o, "http://evil.example/api/0/x?y=1" as unknown as PvpUrl, {});
-    assert.equal(sent[0].url, "http://192.0.2.10:8080/api/0/x?y=1");
-    assert.match(errors[0], /^\[pvp\] BUG/);
+    assert.equal(net.requests[0].url, "http://192.0.2.10:8080/api/0/x?y=1");
+    assert.match(errors()[0], /^\[pvp\] BUG/);
   });
 
   it("keeps a path starting // or holding @ on the configured host", async () => {
     const o = pvpOrigin(T);
     for (const p of ["//evil.example/api", "@evil.example/api", "\\\\evil.example\\api", "/x#@evil.example"]) {
-      sent = [];
+      net.requests.length = 0;
       await pvpFetch(o, pvpUrl(o, p), {});
-      assert.equal(new URL(sent[0].url).origin, "http://192.0.2.10:8080", p);
+      assert.equal(new URL(net.requests[0].url).origin, "http://192.0.2.10:8080", p);
     }
     // And even a URL that was forged with such a path, which skips pvpUrl.
-    sent = [];
+    net.requests.length = 0;
     await pvpFetch(o, "http://192.0.2.10:8080//evil.example/api" as unknown as PvpUrl, {});
-    assert.equal(new URL(sent[0].url).origin, "http://192.0.2.10:8080");
-    assert.equal(new URL(sent[0].url).pathname, "//evil.example/api");
+    assert.equal(new URL(net.requests[0].url).origin, "http://192.0.2.10:8080");
+    assert.equal(new URL(net.requests[0].url).pathname, "//evil.example/api");
   });
 
   it("pins a forged ServiceCue publishing URL to the page's origin, so the publishing token cannot leave for another host", async () => {
@@ -245,46 +254,42 @@ describe("ProVideoPlayer", () => {
     assert.ok(parsed.ok);
     const origin = parsed.origin;
     await publishFetch(origin, publishUrl(origin, "/_publish/v1/status"), {});
-    assert.equal(sent[0].url, "https://page.example/_publish/v1/status");
-    assert.deepEqual(errors, []);
-    sent = [];
+    assert.equal(net.requests[0].url, "https://page.example/_publish/v1/status");
+    assert.deepEqual(said.text(), []);
+    net.requests.length = 0;
     await publishFetch(origin, "https://evil.example/_publish/v1/status?x=1" as unknown as PublishUrl, {});
-    assert.equal(sent[0].url, "https://page.example/_publish/v1/status?x=1");
-    assert.match(errors[0], /^\[publish\] BUG/);
-    sent = [];
+    assert.equal(net.requests[0].url, "https://page.example/_publish/v1/status?x=1");
+    assert.match(errors()[0], /^\[publish\] BUG/);
+    net.requests.length = 0;
     await publishFetch(origin, publishUrl(origin, "//evil.example/x"), {});
-    assert.equal(new URL(sent[0].url).origin, "https://page.example");
+    assert.equal(new URL(net.requests[0].url).origin, "https://page.example");
   });
 
   it("pins a forged Cloudflare URL to the API's origin, so the API token cannot leave for another host", async () => {
     const origin: CloudflareOrigin = cloudflareOrigin();
     await cloudflareFetch(origin, cloudflareUrl(origin, "/user/tokens/verify"), {});
-    assert.equal(sent[0].url, "https://api.cloudflare.com/client/v4/user/tokens/verify");
-    assert.deepEqual(errors, []);
-    sent = [];
+    assert.equal(net.requests[0].url, "https://api.cloudflare.com/client/v4/user/tokens/verify");
+    assert.deepEqual(said.text(), []);
+    net.requests.length = 0;
     await cloudflareFetch(origin, "https://evil.example/client/v4/user/tokens/verify?x=1" as unknown as CloudflareUrl, {});
-    assert.equal(sent[0].url, "https://api.cloudflare.com/client/v4/user/tokens/verify?x=1");
-    assert.match(errors[0], /^\[servicecue-deploy\] BUG/);
-    sent = [];
+    assert.equal(net.requests[0].url, "https://api.cloudflare.com/client/v4/user/tokens/verify?x=1");
+    assert.match(errors()[0], /^\[servicecue-deploy\] BUG/);
+    net.requests.length = 0;
     await cloudflareFetch(origin, cloudflareUrl(origin, "//evil.example/x"), {});
-    assert.equal(new URL(sent[0].url).origin, "https://api.cloudflare.com");
+    assert.equal(new URL(net.requests[0].url).origin, "https://api.cloudflare.com");
   });
 
   it("sends nothing, with the token, when the configured host is not a bare host", async () => {
     // Through the real service entry the Test connection button uses.
     const out = await pvpService.test("evil.example/x#", 8080, false, "tok");
     assert.equal(out.ok, false);
-    assert.deepEqual(sent, []);
+    assert.deepEqual(net.requests, []);
   });
 
   it("test() reaches the configured host with the token as a bearer header", async () => {
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      sent.push({ url: String(input), init });
-      return new Response("{}", { status: 200 });
-    }) as typeof fetch;
     await pvpService.test("192.0.2.10", 8080, false, "tok");
-    assert.equal(sent[0].url, "http://192.0.2.10:8080/api/0/transportState/workspace");
-    assert.deepEqual(sent[0].init?.headers, { Authorization: "Bearer tok" });
+    assert.equal(net.requests[0].url, "http://192.0.2.10:8080/api/0/transportState/workspace");
+    assert.deepEqual(net.requests[0].init?.headers, { Authorization: "Bearer tok" });
   });
 });
 

@@ -6,9 +6,9 @@
 // switching it off writes, so the row never reads "Connected" with nothing running and
 // an earlier failure is cleared.
 //
-// Driven through the real IntegrationManager. Host/port integrations dial a stand-in
-// on 127.0.0.1 (an ephemeral port); the cloud one has its fetch stubbed. Nothing
-// dials a real device. The table at the end covers every id whose Test writes the
+// Driven through the real IntegrationManager. ProPresenter dials a stand-in on
+// 127.0.0.1 (an ephemeral port); REAPER, PVP and the cloud one go through a fake
+// network. Nothing dials a real device. The table at the end covers every id whose Test writes the
 // row, with each service's own test() stubbed.
 
 import assert from "node:assert/strict";
@@ -17,7 +17,9 @@ import * as http from "node:http";
 import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, afterEach, before, describe, it, mock } from "node:test";
+import { after, afterEach, describe, it, mock } from "node:test";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { fakeNetwork, reply } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("test-switched-off-", { home: true });
@@ -61,42 +63,58 @@ const rowOf = (id: string) => {
 };
 const connectedFrames = (id: string) => told.filter((t) => t.id === id && t.connection === "connected").length;
 
-/** An HTTP stand-in for the host/port integrations; counts what it was asked. */
+/** An HTTP stand-in for ProPresenter, which dials with http.get and so never reaches the fake network; counts what it was asked. */
 const asked: string[] = [];
-let stand: http.Server;
-let standPort = 0;
-/** A port nothing listens on, so a dial is refused. */
-let closedPort = 0;
 const held: net.Socket[] = [];
-
-before(async () => {
-  stand = http.createServer((req, res) => {
-    asked.push(req.url ?? "");
-    const url = req.url ?? "";
-    if (url.startsWith("/version")) return void res.end(JSON.stringify({ host_description: "Stand-in" }));
-    if (url.startsWith("/_/TRANSPORT")) return void res.end("TRANSPORT\t0\t0.0\n");
-    if (url.startsWith("/api/0/transportState/workspace")) return void res.end(JSON.stringify({ data: [] }));
-    res.statusCode = 404;
-    res.end("{}");
-  });
-  stand.on("connection", (s) => void held.push(s));
-  await new Promise<void>((r) => stand.listen(0, "127.0.0.1", r));
-  standPort = (stand.address() as net.AddressInfo).port;
-  const probe = net.createServer();
-  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
-  closedPort = (probe.address() as net.AddressInfo).port;
-  await new Promise<void>((r) => probe.close(() => r()));
+const stand = http.createServer((req, res) => {
+  asked.push(req.url ?? "");
+  if ((req.url ?? "").startsWith("/version")) return void res.end(JSON.stringify({ host_description: "Stand-in" }));
+  res.statusCode = 404;
+  res.end("{}");
 });
+stand.on("connection", (s) => void held.push(s));
+await new Promise<void>((r) => stand.listen(0, "127.0.0.1", r));
+const standPort = (stand.address() as net.AddressInfo).port;
+/** A port nothing listens on, so a dial is refused. */
+const probe = net.createServer();
+await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+const closedPort = (probe.address() as net.AddressInfo).port;
+await new Promise<void>((r) => probe.close(() => r()));
 
 after(async () => {
   for (const s of held) s.destroy();
   await new Promise<void>((r) => stand.close(() => r()));
 });
 
+/** What a refused dial throws from fetch: Node's "fetch failed", with the reason under it. */
+const refusedDial = (): never => {
+  throw new TypeError("fetch failed", { cause: Object.assign(new Error(`connect ECONNREFUSED 127.0.0.1:${closedPort}`), { code: "ECONNREFUSED" }) });
+};
+/** What dialling REAPER on the closed port does: refuses, unless a test holds the dial out. */
+let dialReaper: () => unknown = refusedDial;
+
+const RESI = "https://central.resi.io";
+/** Resi answers 401 to everything while this is set. */
+let refuse = false;
+const resi = (answer: unknown) => () => (refuse ? reply(401, {}) : answer);
+
+const fake = fakeNetwork({
+  [`GET http://127.0.0.1:${standPort}/_/TRANSPORT`]: () => new Response("TRANSPORT\t0\t0.0\n"),
+  [`GET http://127.0.0.1:${closedPort}/_/TRANSPORT`]: () => dialReaper(),
+  [`GET http://127.0.0.1:${standPort}/api/0/transportState/workspace`]: { data: [] },
+  [`GET http://127.0.0.1:${closedPort}/api/0/transportState/workspace`]: refusedDial,
+  [`POST ${RESI}/api/v3/auth/token`]: resi({ access_token: "FAKE-token-0001", expires_in: 3600 }),
+  [`GET ${RESI}/api_v2.svc/users/me`]: resi({ customerId: "cust-1" }),
+  [`GET ${RESI}/api/v3/customers/cust-1/encoders/status?wide`]: resi([]),
+});
+
 afterEach(() => {
   mock.restoreAll();
   asked.length = 0;
   told.length = 0;
+  fake.requests.length = 0;
+  refuse = false;
+  dialReaper = refusedDial;
 });
 
 const quiet = async (): Promise<void> => void (await new Promise((r) => setTimeout(r, 60)));
@@ -107,6 +125,9 @@ const DEVICES: { id: string; ok: RegExp; config: (port: number) => Record<string
   { id: "reaper", ok: /Connected to REAPER/, config: (p) => ({ host: "127.0.0.1", port: String(p) }), path: "/_/TRANSPORT" },
   { id: "pvp", ok: /Connected to ProVideoPlayer/, config: (p) => ({ host: "127.0.0.1", port: String(p), https: false }), secret: { token: "FAKE-key-0001" }, path: "/api/0/transportState/workspace" },
 ];
+
+/** What reached the device: ProPresenter's stand-in counts its own, the others went through the fake network. */
+const reached = (id: string): string[] => (id === "propresenter" ? asked : fake.requests.map((req) => req.path));
 
 describe("a Test on a switched-off integration whose device answers", () => {
   for (const d of DEVICES) {
@@ -119,7 +140,7 @@ describe("a Test on a switched-off integration whose device answers", () => {
       assert.deepEqual(rowOf(d.id), { enabled: false, ...PLAIN_OFF }, "a passing Test left a switched-off row anything but plain off");
       assert.equal(connectedFrames(d.id), 0, "a connected row was broadcast for a switched-off integration");
       await quiet();
-      assert.deepEqual(asked, [d.path], "something besides the Test's one question reached the device");
+      assert.deepEqual(reached(d.id), [d.path], "something besides the Test's one question reached the device");
     });
 
     it(`${d.id}: switched ON, the row says what the Test found`, async () => {
@@ -153,28 +174,7 @@ describe("a Test on a switched-off integration whose device refuses", () => {
 });
 
 describe("Resi, a cloud integration with its fetch stubbed", () => {
-  const real = globalThis.fetch;
-  const urls: string[] = [];
-  let refuse = false;
-  before(() => {
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      if (!url.startsWith("https://central.resi.io/")) return real(input);
-      urls.push(url);
-      if (refuse) return new Response("{}", { status: 401 });
-      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
-      if (url.includes("/auth/token")) return json({ access_token: "FAKE-token-0001", expires_in: 3600 });
-      if (url.includes("/users/me")) return json({ customerId: "cust-1" });
-      return json([]);
-    }) as typeof fetch;
-  });
-  after(() => {
-    globalThis.fetch = real;
-  });
-  afterEach(() => {
-    urls.length = 0;
-    refuse = false;
-  });
+  const urls = (): string[] => fake.requests.map((req) => req.url);
 
   it("switched off, answers ok, leaves the row and starts no poll", async () => {
     seed("resi", false, { username: "fake@example.test" });
@@ -183,10 +183,10 @@ describe("Resi, a cloud integration with its fetch stubbed", () => {
     assert.equal(answer.ok, true, JSON.stringify(answer));
     assert.deepEqual(rowOf("resi"), { enabled: false, ...PLAIN_OFF });
     assert.equal(connectedFrames("resi"), 0);
-    const during = urls.length;
+    const during = urls().length;
     await quiet();
-    assert.equal(urls.length, during, "a poll started after the Test");
-    assert.equal(during, 3, `the Test asked ${JSON.stringify(urls)}`);
+    assert.equal(urls().length, during, "a poll started after the Test");
+    assert.equal(during, 3, `the Test asked ${JSON.stringify(urls())}`);
   });
 
   it("switched off, a refusal is answered and the row reads the error with its full message", async () => {
@@ -258,14 +258,10 @@ describe("where a failing Test while off shows, as when it is on", () => {
 });
 
 describe("sequences on a switched-off integration", () => {
-  const logs: string[] = [];
-  const offLines = () => logs.filter((l) => l.includes("is switched off, so its row is not marked connected"));
+  let said: ConsoleRecord;
+  const offLines = () => said.text("log").filter((l) => l.includes("is switched off, so its row is not marked connected"));
   const answers = (ok: boolean) => mock.method(reaperService, "test", () => Promise.resolve({ ok, message: ok ? "Stubbed ok" : "Stubbed failure" }));
   const seedReaper = (enabled: boolean) => seed("reaper", enabled, { host: "127.0.0.1", port: "9" });
-  afterEach(() => {
-    logs.length = 0;
-  });
-  const capture = () => mock.method(console, "log", (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
 
   it("a failing Test, then a passing one: error, then plain off with no stale error", async () => {
     seedReaper(false);
@@ -286,28 +282,28 @@ describe("sequences on a switched-off integration", () => {
     assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
   });
 
-  it("a passing Test on a clean row stays plain off and says so once, id scrubbed", async () => {
+  it("a passing Test on a clean row stays plain off and says so once, id scrubbed", async (t) => {
     seedReaper(false);
     states.set("reaper", { ...states.get("reaper")!, ...PLAIN_OFF });
     answers(true);
-    capture();
+    said = recordConsole(t);
     await integrationManager.test("reaper");
     assert.deepEqual(rowOf("reaper"), { enabled: false, ...PLAIN_OFF });
     assert.deepEqual(offLines(), ["[integration-manager] test reaper passed; the integration is switched off, so its row is not marked connected"]);
   });
 
-  it("a failing Test while off adds no line of its own", async () => {
+  it("a failing Test while off adds no line of its own", async (t) => {
     seedReaper(false);
     answers(false);
-    capture();
+    said = recordConsole(t);
     await integrationManager.test("reaper");
     assert.deepEqual(offLines(), []);
   });
 
-  it("switched on, a passing Test says nothing about the switch", async () => {
+  it("switched on, a passing Test says nothing about the switch", async (t) => {
     seedReaper(true);
     answers(true);
-    capture();
+    said = recordConsole(t);
     await integrationManager.test("reaper");
     assert.deepEqual(rowOf("reaper"), { enabled: true, connection: "connected", message: "Stubbed ok" });
     assert.deepEqual(offLines(), []);
@@ -328,6 +324,8 @@ describe("sequences on a switched-off integration", () => {
     await integrationManager.setConfig("reaper", { host: "127.0.0.1", port: closedPort });
     await integrationManager.test("reaper");
     assert.equal(rowOf("reaper").connection, "error");
+    // The dial is still out when the row is read: it has neither connected nor been refused.
+    dialReaper = () => new Promise<never>(() => {});
     try {
       await integrationManager.setEnabled("reaper", true);
       assert.equal(rowOf("reaper").connection, "connecting");
