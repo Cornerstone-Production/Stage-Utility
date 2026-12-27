@@ -15,26 +15,23 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { installRenderDom, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { StageView } = await import("./stage-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { displayTextSizeKey, readStoredSize } = await import("./servicecue-text-size.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => localStorage.clear());
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(() => resetClientCaches());
 
 const STATE = {
   serviceTypeId: "st1",
@@ -78,38 +75,32 @@ const RUNDOWN = {
   isDefaultPlan: true,
 };
 
+/** What the server answers /api/state with, for the test running. */
+let served: unknown = null;
+const net = fakeNetwork({
+  ...idleReads("GET /api/messages"),
+  "GET /api/state": () => served,
+  // The server answers a change to a display with the whole state.
+  "PATCH /api/outputs/:id": () => served,
+  "POST /api/displays/presence": { ok: true },
+  "GET /api/servicecue/layouts": [],
+  "GET /api/servicecue/roles": [],
+  "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+  "GET /api/spl/history/current": null,
+  "GET /api/pco/live": null,
+});
+
 /** StageView at the current address, the server answering with `state` — and every
  *  PATCH it sends recorded as [path, body]. Returns the zoom the rundown drew. */
 async function driveStageView(state: unknown): Promise<{ zoom: string; patches: [string, unknown][] }> {
-  const patches: [string, unknown][] = [];
-  const f = stubFetchWithLog((url, init) => {
-    if (init?.method === "PATCH") {
-      patches.push([url, JSON.parse(String(init.body))]);
-      return ok({});
-    }
-    if (url.includes("/api/state")) return ok(state);
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    return ok({});
-  });
-  try {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    render(
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(TooltipProvider, null, React.createElement(StageView)),
-      ),
-    );
-    for (let i = 0; i < 5; i++) await settle();
-    const table = document.querySelector("table");
-    assert.ok(table, "the script display never drew its rundown");
-    return { zoom: (table!.parentElement as HTMLElement).style.zoom, patches };
-  } finally {
-    f.restore();
-  }
+  served = state;
+  net.requests.length = 0;
+  render(React.createElement(StageView));
+  for (let i = 0; i < 5; i++) await settle();
+  const table = document.querySelector("table");
+  assert.ok(table, "the script display never drew its rundown");
+  const patches = net.sent("PATCH /api/outputs/:id").map((r): [string, unknown] => [r.url, r.body]);
+  return { zoom: (table!.parentElement as HTMLElement).style.zoom, patches };
 }
 
 /** STATE with display-1's resolved descriptor carrying `textSize`. */

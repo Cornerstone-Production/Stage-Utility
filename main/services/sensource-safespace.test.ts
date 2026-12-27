@@ -1,7 +1,7 @@
 // SafeSpace layered onto the Vea payload, driven through the real poll.
 //
 // The unit of test here is the assembled service, not the parser: every case
-// runs connect() and readSafeSpace() against a stubbed global fetch and reads the
+// runs connect() and readSafeSpace() against the shared fake network and reads the
 // DTOs the service actually published. safespace-client.test.ts covers the
 // parsing and the quota on their own; what these cases are for is which NUMBER
 // reaches a display, which SOURCE it says it came from, and what an operator
@@ -33,16 +33,17 @@ const { setSubscriberCheck } = await import("./broadcaster.js");
 const { integrationManager } = await import("./integration-manager.js");
 setAppTimeZone("America/Chicago");
 const { sensourceService } = await import("./sensource-service.js");
-import { captureLeveledConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import {
   createClock,
   recordEmits,
   resetService as sharedResetService,
-  stubFetch as sharedStubFetch,
+  ROUTE,
+  sensourceNetwork,
   stubSchedulers,
   TRAFFIC_ONE_ZONE,
-  type StubOptions,
 } from "./fixtures/sensource-stub.js";
+import type { FakeRequest } from "./fixtures/fake-network.js";
 import type { PeopleCountDTO } from "../types/live.js";
 import type { SenSourceConfig } from "./sensource-service.js";
 
@@ -109,26 +110,22 @@ const CFG: SenSourceConfig = {
 /** What Vea publishes as the occupancy when SafeSpace is not in play. */
 const VEA_OCCUPANCY = 1510;
 
-const requests: string[] = [];
 const emitted: PeopleCountDTO[] = [];
-let logs: string[] = [];
+let logged: ConsoleRecord;
 /** What the integration row was told — the text the Integrations grid renders
  *  through ConnectionBadge, which is where an operator meets this. */
 let reports: { state: string; message: string | null }[] = [];
 
-const realFetch = globalThis.fetch;
 const clock = createClock();
 
-const isSafeSpace = (url: string): boolean => new URL(url).hostname === "app.safespace.io";
-const safeSpaceRequests = (): string[] => requests.filter(isSafeSpace);
-/** Every SafeSpace line the service wrote. */
-const fellBack = (): string[] => logs.filter((l) => l.includes("SafeSpace live occupancy unavailable"));
-const cameBack = (): string[] => logs.filter((l) => l.includes("SafeSpace live occupancy is answering again"));
+/** Vea and SafeSpace on the shared network. Healthy is one zone and a token that never
+ *  changes: this file's cases are about SafeSpace. */
+const { net, answers } = sensourceNetwork({ traffic: () => TRAFFIC_ONE_ZONE, token: () => "t1" });
 
-function stubFetch(opts: StubOptions = {}): void {
-  // One zone, and a token that never changes: this file's cases are about SafeSpace.
-  sharedStubFetch({ requests }, { traffic: () => TRAFFIC_ONE_ZONE, token: () => "t1", ...opts });
-}
+const safeSpaceRequests = (): FakeRequest[] => net.sent(ROUTE.safeSpace);
+/** Every SafeSpace line the service wrote. */
+const fellBack = (): string[] => logged.matching("SafeSpace live occupancy unavailable");
+const cameBack = (): string[] => logged.matching("SafeSpace live occupancy is answering again");
 
 /**
  * Reset by driving the REAL configure(), not by listing fields.
@@ -145,9 +142,9 @@ function resetService(cfg: SenSourceConfig = CFG): void {
   // Cleared BEFORE configure(), not after. configure() itself writes a line when
   // SafeSpace is switched on with no id, and clearing afterwards erased the one
   // thing the guard for that state has to read.
-  requests.length = 0;
+  net.requests.length = 0;
   emitted.length = 0;
-  logs.length = 0;
+  logged.lines.length = 0;
   reports = [];
   sharedResetService(svc, cfg);
 }
@@ -158,24 +155,24 @@ const published = (): PeopleCountDTO => emitted.at(-1)!;
 
 describe("SafeSpace live occupancy on the SenSource payload", () => {
   beforeEach((t) => {
+    logged = recordConsole(t);
     clock.install(t);
     stubSchedulers(svc);
     sensourceService.setConnectionListener((state, message) => reports.push({ state, message }));
     resetService();
     recordEmits(svc, emitted);
-    logs = captureLeveledConsole(t);
+    answers();
   });
 
   afterEach(() => {
     // Back to the "assume watched" default the transport-less process starts in.
     setSubscriberCheck(() => true);
-    globalThis.fetch = realFetch;
     svc.running = false;
     svc.cfg = null;
   });
 
   it("publishes SafeSpace's occupancy and Vea's everything else", async () => {
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
 
     await readSafeSpace();
     await poll();
@@ -192,7 +189,6 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
   it("does nothing at all until a space id is filled in, and that is not an error", async () => {
     resetService({ ...CFG, safeSpaceId: null, safeSpaceEnabled: false });
-    stubFetch();
 
     await readSafeSpace();
     await poll();
@@ -205,7 +201,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     assert.equal(published().total.occupancy, VEA_OCCUPANCY, "the occupancy was not Vea's");
     assert.equal(published().total.occupancySource, "vea");
     assert.deepEqual(
-      logs.filter((l) => l.includes("SafeSpace")),
+      logged.matching("SafeSpace"),
       [],
       "a blank space id was reported as a problem",
     );
@@ -223,14 +219,13 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
     it("says so on the log, naming where to fix it", async () => {
       resetService(ORPHANED);
-      const said = logs.filter((l) => l.includes("SafeSpace is switched on but no space ID"));
+      const said = logged.matching("SafeSpace is switched on but no space ID");
       assert.equal(said.length, 1, `expected one line about the missing id, got ${said.length}`);
       assert.match(said[0]!, /Settings → Integrations → SenSource Vea/, "the line does not say how to fix it");
     });
 
     it("says so on the integration row, which is what the grid renders", async () => {
       resetService(ORPHANED);
-      stubFetch();
       await poll();
       const connected = reports.filter((r) => r.state === "connected");
       assert.equal(connected.length, 1, "the row was never told the poll succeeded");
@@ -243,7 +238,6 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
     it("says so on Test connection, without failing it", async () => {
       resetService(ORPHANED);
-      stubFetch();
       const result = await sensourceService.test({ ...ORPHANED });
       assert.equal(result.ok, true, "a missing SafeSpace id failed the whole Vea connection test");
       assert.match(result.message ?? "", /SafeSpace is on but has no space ID/, result.message);
@@ -251,7 +245,6 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
     it("still publishes Vea's occupancy, and asks SafeSpace for nothing", async () => {
       resetService(ORPHANED);
-      stubFetch();
       await readSafeSpace();
       await poll();
       assert.equal(safeSpaceRequests().length, 0, "a box with no id still called SafeSpace");
@@ -262,16 +255,15 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     it("switched OFF is silent — the ordinary case must not grow a warning", async () => {
       // Sixteen sites that never had SafeSpace must not read a line about it.
       resetService({ ...CFG, safeSpaceId: null, safeSpaceEnabled: false });
-      stubFetch();
       await poll();
-      assert.deepEqual(logs.filter((l) => l.includes("SafeSpace")), []);
+      assert.deepEqual(logged.matching("SafeSpace"), []);
       const connected = reports.filter((r) => r.state === "connected");
       assert.doesNotMatch(connected.at(-1)?.message ?? "", /SafeSpace/);
     });
 
     it("with an id present, nothing extra is said either", async () => {
       resetService();
-      stubFetch({ safeSpace: () => "417" });
+      answers({ safeSpace: () => "417" });
       await readSafeSpace();
       await poll();
       const connected = reports.filter((r) => r.state === "connected");
@@ -295,7 +287,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     it("says safespace while SafeSpace answers, and stops saying it when it does not", async () => {
       resetService();
       let alive = true;
-      stubFetch({ safeSpace: () => (alive ? "417" : null) });
+      answers({ safeSpace: () => (alive ? "417" : null) });
 
       await readSafeSpace();
       await poll();
@@ -324,7 +316,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // GUARD. One SafeSpace sample in six comes back with no body. `Number("")`
     // is 0, and a confident 0 fires every occupancy threshold in the app.
     let body: string = "417";
-    stubFetch({ safeSpace: () => body });
+    answers({ safeSpace: () => body });
 
     await readSafeSpace(); // a good reading to hold
     body = "";
@@ -344,7 +336,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // The empty is NORMAL — one in six — so it must not be a log line of its own.
     // Logging it would be 6 lines an hour at the default interval for nothing.
     let n = 0;
-    stubFetch({ safeSpace: () => (n++ % 2 === 0 ? "417" : "") });
+    answers({ safeSpace: () => (n++ % 2 === 0 ? "417" : "") });
 
     for (let i = 0; i < 8; i++) {
       await readSafeSpace();
@@ -361,7 +353,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
   });
 
   it("falls back to Vea rather than going blank when SafeSpace fails", async () => {
-    stubFetch({ safeSpaceStatus: () => 503, safeSpace: () => "" });
+    answers({ safeSpaceStatus: () => 503, safeSpace: () => "" });
 
     await readSafeSpace();
     await poll();
@@ -376,7 +368,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
   it("logs a SafeSpace outage ONCE, not once per read", async () => {
     // GUARD. At the 10s default a per-read line is 360 an hour, on top of the Vea
     // flood this branch exists to remove. Twelve reads over two minutes.
-    stubFetch({ safeSpaceStatus: () => 503, safeSpace: () => "" });
+    answers({ safeSpaceStatus: () => 503, safeSpace: () => "" });
 
     for (let i = 0; i < 12; i++) {
       await readSafeSpace();
@@ -403,7 +395,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // lines and the assertion could not tell. Past the hold window each failure
     // genuinely reaches the log, which is what the run has to absorb.
     let ok = false;
-    stubFetch({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
+    answers({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
 
     for (let i = 0; i < 12; i++) {
       ok = i % 2 === 1;
@@ -420,7 +412,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
   it("says so once when SafeSpace comes back for good", async () => {
     let ok = false;
-    stubFetch({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
+    answers({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
 
     await readSafeSpace();
     assert.equal(fellBack().length, 1, "the outage was not reported");
@@ -445,14 +437,14 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // GUARD. The id is the entire credential — no key, no token, no account
     // check — and /log is LAN-visible. The failure path below quotes the URL
     // inside the error message, which is exactly how it escapes.
-    stubFetch({ safeSpace: () => null });
+    answers({ safeSpace: () => null });
 
     await readSafeSpace();
     clock.ms += 10_000;
     await poll();
 
     assert.ok(fellBack().length >= 1, "the transport failure was not reported at all, so nothing was checked");
-    const leaked = logs.filter((l) => l.includes(SPACE_ID));
+    const leaked = logged.matching(SPACE_ID);
     assert.deepEqual(leaked, [], `the space id reached ${leaked.length} log line(s):\n${leaked.join("\n")}`);
     assert.match(fellBack()[0], /<space id>/, "the id was dropped rather than shown as redacted");
   });
@@ -460,7 +452,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
   it("keeps the fresher number when Vea's day aggregates are failing", async () => {
     // The two halves fail independently: a rejected day request must not cost the
     // SafeSpace reading, which knows nothing about it.
-    stubFetch({ safeSpace: () => "417", dayStatus: () => 401 });
+    answers({ safeSpace: () => "417", dayStatus: () => 401 });
 
     await readSafeSpace();
     await poll();
@@ -473,7 +465,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // The whole value of the reading is that it is fresher. Holding it until the
     // next Vea poll — up to an hour at a configured interval — throws that away.
     let body = "417";
-    stubFetch({ safeSpace: () => body });
+    answers({ safeSpace: () => body });
 
     await poll(); // a Vea poll first, so there is a snapshot to layer onto
     const afterPoll = emitted.length;
@@ -492,7 +484,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // readSafeSpace() directly, which would pass just as well if nothing in the
     // poller's lifecycle ever called it. start() is the only thing that does —
     // configure() reaches it through restart().
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     svc.running = false;
     svc.start();
     await new Promise((r) => setTimeout(r, 60));
@@ -502,15 +494,15 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
       "start() never read SafeSpace, so nothing in the lifecycle would",
     );
     assert.ok(
-      logs.some((l) => l.includes("reading SafeSpace live occupancy every 10s")),
-      `start() did not say it was reading SafeSpace:\n${logs.join("\n")}`,
+      logged.matching("reading SafeSpace live occupancy every 10s").length > 0,
+      `start() did not say it was reading SafeSpace:\n${logged.text().join("\n")}`,
     );
 
     // ...and switched OFF it is silent and sends nothing. (Switched ON with no
     // id is a different state and is deliberately NOT silent — see its own
     // describe block above.)
     resetService({ ...CFG, safeSpaceId: null, safeSpaceEnabled: false });
-    stubFetch();
+    answers();
     svc.running = false;
     svc.start();
     await new Promise((r) => setTimeout(r, 60));
@@ -520,7 +512,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
       0,
       `start() read SafeSpace ${safeSpaceRequests().length} time(s) with no space ID`,
     );
-    assert.deepEqual(logs.filter((l) => l.includes("SafeSpace")), [], "a blank ID was announced");
+    assert.deepEqual(logged.matching("SafeSpace"), [], "a blank ID was announced");
   });
 
   it("settles the SafeSpace outage on the SafeSpace interval, not the Vea one", async () => {
@@ -531,7 +523,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // unsaid for four hours of correct ten-second readings.
     resetService({ ...CFG, pollSeconds: 3600, safeSpacePollSeconds: 10 });
     let ok = false;
-    stubFetch({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
+    answers({ safeSpaceStatus: () => (ok ? 200 : 503), safeSpace: () => (ok ? "417" : "") });
 
     await readSafeSpace();
     assert.equal(fellBack().length, 1, "the outage was not reported");
@@ -557,7 +549,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // Vea poll is the log and the data disagreeing — and the Vea interval can be
     // an hour.
     let body: string | null = "417";
-    stubFetch({ safeSpace: () => body, safeSpaceStatus: () => (body === "" ? 503 : 200) });
+    answers({ safeSpace: () => body, safeSpaceStatus: () => (body === "" ? 503 : 200) });
 
     await poll(); // Vea says 1510
     await readSafeSpace(); // SafeSpace says 417
@@ -586,7 +578,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // where they will expect it checked. A green "Authenticated" for a wrong ID,
     // with a /log line as the only hint, is a control that renders and does
     // nothing.
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     const good = await sensourceService.test({ ...CFG });
     assert.equal(good.ok, true, good.message);
     assert.match(good.message ?? "", /SafeSpace reading 417/, "Test said nothing about SafeSpace");
@@ -595,14 +587,14 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // Past MIN_EXCHANGE_GAP_MS, because the 30s mint floor holds for the button
     // too and a second press inside it fails on the token, not on SafeSpace.
     clock.ms += 31_000;
-    stubFetch({ safeSpaceStatus: () => 404, safeSpace: () => "" });
+    answers({ safeSpaceStatus: () => 404, safeSpace: () => "" });
     const bad = await sensourceService.test({ ...CFG });
     assert.equal(bad.ok, true, "a wrong space ID failed the whole Vea connection test");
     assert.match(bad.message ?? "", /SafeSpace did not answer \(HTTP 404\)/, bad.message);
 
     // ...and with SafeSpace switched OFF Test says nothing about it at all.
     clock.ms += 31_000;
-    stubFetch();
+    answers();
     // Counted from HERE: the two presses above legitimately read SafeSpace.
     const before = safeSpaceRequests().length;
     const none = await sensourceService.test({ ...CFG, safeSpaceId: null, safeSpaceEnabled: false });
@@ -627,7 +619,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     //
     // Test now reads through its own session and never defers the reading, so
     // this pins the re-arm for any tick that lands while a Test is out.
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     await poll(); // a connected snapshot, so a republish has something to republish
     const armed: number[] = [];
     svc.safeSpaceTicker.arm = (ms: number) => armed.push(ms);
@@ -658,7 +650,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // config under test, a Test with no space id answered "switched off" for a
     // poller whose saved config has one, and the re-arm was refused. Test no
     // longer touches `this.cfg`; this holds it to that.
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     await poll();
     // The REAL arm, because the gate under test lives inside it — a spy would
     // replace the very check this case exists to prove.
@@ -688,7 +680,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // arriving consumer is about to look at up to a minute stale.
     resetService({ ...CFG, pollSeconds: 3600 });
     setSubscriberCheck(() => false);
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     let armed: number[] = [];
     svc.safeSpaceTicker.arm = (ms: number) => armed.push(ms);
 
@@ -731,7 +723,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
 
     resetService({ ...CFG, safeSpacePollSeconds: max });
     let body = "417";
-    stubFetch({ safeSpace: () => body, safeSpaceStatus: () => (body === "" ? 503 : 200) });
+    answers({ safeSpace: () => body, safeSpaceStatus: () => (body === "" ? 503 : 200) });
     await poll();
     await readSafeSpace();
     assert.equal(published().total.occupancySource, "safespace", "the first reading never took");
@@ -754,7 +746,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
     // held" — work against a rate-limited endpoint to learn nothing.
     const remainings = ["4", "2", "0", "0"];
     let i = 0;
-    stubFetch({
+    answers({
       safeSpace: () => "417",
       safeSpaceHeaders: () => ({
         "X-RateLimit-Limit": "40",
@@ -783,7 +775,7 @@ describe("SafeSpace live occupancy on the SenSource payload", () => {
   });
 
   it("publishes nothing from a reading whose configuration was replaced", async () => {
-    stubFetch({ safeSpace: () => "417" });
+    answers({ safeSpace: () => "417" });
     await poll();
     const before = emitted.length;
 

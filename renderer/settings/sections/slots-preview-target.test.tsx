@@ -25,7 +25,9 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -53,9 +55,6 @@ const STATE = {
   slotsByLayoutObject: {},
 } as unknown as StageState;
 
-/** Every resolve-slots body the stub was handed, verbatim. */
-let resolveBodies: string[] = [];
-
 /**
  * The answer for the next resolve, and — when `hold` is on — a hand on the tap.
  *
@@ -64,46 +63,20 @@ let resolveBodies: string[] = [];
  */
 let hold = false;
 let pending: (() => void)[] = [];
-let nextAnswer: (body: string) => SlotsPreviewDTO = () => ({ slots: [], roster: "live" });
+let nextAnswer: () => SlotsPreviewDTO = () => ({ slots: [], roster: "live" });
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (url.includes("/api/events/subscribe")) {
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }
-  let body: unknown = {};
-  if (url.includes("/api/plans/upcoming")) {
-    body = { plans: PLANS, cacheAgeMs: 0 };
-  } else if (url.includes("/api/views/resolve-slots")) {
-    const sent = typeof init?.body === "string" ? init.body : "";
-    resolveBodies.push(sent);
-    body = nextAnswer(sent);
-    if (hold) {
-      await new Promise<void>((r) => pending.push(r));
-    }
-  } else if (url.includes("/slot-targets")) {
-    const q = new URL(url, "http://localhost:8788").searchParams;
-    const row = PLANS.find((p) => p.planId === q.get("planId"));
-    body = {
-      scope: "view",
-      key: "v1",
-      serviceTypeId: q.get("serviceTypeId"),
-      serviceTypeName: "Sunday",
-      planId: q.get("planId"),
-      planDates: row?.dates ?? null,
-      planSortDate: row?.sortDate ?? null,
-      defaultSlots: [],
-      overrideSlots: null,
-    };
-  } else if (url.includes("/api/state")) {
-    body = STATE;
-  }
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/plans/upcoming?days": { plans: PLANS, cacheAgeMs: 0 },
+  "POST /api/views/resolve-slots": async () => {
+    const answer = nextAnswer();
+    if (hold) await new Promise<void>((r) => pending.push(r));
+    return answer;
+  },
+  "GET /api/state": STATE,
+});
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { act, fireEvent, screen, render } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PlanSwitcher } = await import("./plan-switcher.js");
 const { SlotsPreviewNote, previewNote, positionsFilled } = await import("./slots-preview-target.js");
 const { useBoardPreview } = await import("../../app/mic-slots/use-board-preview.js");
@@ -157,13 +130,8 @@ function Probe(): React.ReactElement {
   );
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
-    React.createElement(QueryClientProvider, { client }, React.createElement(Probe, null)),
-  );
+  return render(React.createElement(Probe, null));
 }
 
 const roster = () => screen.getByTestId("roster").textContent ?? "";
@@ -183,31 +151,25 @@ const pick = async (value: string) => {
   await settle();
 };
 
+/** Every resolve-slots request the page sent. */
+const resolves = () => net.sent("POST /api/views/resolve-slots");
+
 /** The target JSON each recorded resolve request carried, "" for none. */
-const targets = () =>
-  resolveBodies.map((b) => {
-    const parsed = JSON.parse(b) as { target?: unknown };
-    return parsed.target ? JSON.stringify(parsed.target) : "";
-  });
+const targets = () => resolves().map((r) => ((r.body as { target?: unknown }).target ? JSON.stringify((r.body as { target: unknown }).target) : ""));
 
 beforeEach(async () => {
-  cleanup();
   await resetClientCaches();
   __setEditingTargetForTests(null);
-  resolveBodies = [];
+  net.requests.length = 0;
   pending = [];
   hold = false;
   planSide = true;
   nextAnswer = () => ({ slots: [], roster: "live" });
 });
-afterEach(async () => {
+afterEach(() => {
   hold = false;
   for (const r of pending) r();
   pending = [];
-  cleanup();
-  await settle();
-  client?.clear();
-  client = null;
 });
 after(async () => {
   __setEditingTargetForTests(null);
@@ -219,7 +181,7 @@ describe("which target the preview asks for", () => {
   test("on the live plan it asks for the live plan", async () => {
     mount();
     await settle();
-    assert.equal(resolveBodies.length >= 1, true, "the page always resolves; a clean board on the live plan still needs its people");
+    assert.equal(resolves().length >= 1, true, "the page always resolves; a clean board on the live plan still needs its people");
     assert.deepEqual(targets().slice(0, 1), [JSON.stringify({ serviceTypeId: SUN, planId: LIVE_PLAN })]);
   });
 
@@ -230,7 +192,7 @@ describe("which target the preview asks for", () => {
     });
     mount();
     await settle();
-    resolveBodies = [];
+    net.requests.length = 0;
 
     await pick(encodeTarget({ serviceTypeId: SUN, planId: NEXT_PLAN }));
 
@@ -257,7 +219,7 @@ describe("stepping twice faster than one round trip", () => {
   test("the first target's answer is discarded, not painted over the second's", async () => {
     mount();
     await settle();
-    resolveBodies = [];
+    net.requests.length = 0;
 
     // The first step's request is held open, so its answer can be released
     // AFTER the second step has already been answered.
@@ -358,9 +320,9 @@ describe("a target with no service type", () => {
   test("asks with no target rather than a made-up one", async () => {
     mount();
     await settle();
-    resolveBodies = [];
+    net.requests.length = 0;
     await pick("");
-    assert.equal(resolveBodies.length >= 1, true);
-    assert.deepEqual(targets(), resolveBodies.map(() => ""), "with no target — the server answers for the live plan");
+    assert.equal(resolves().length >= 1, true);
+    assert.deepEqual(targets(), resolves().map(() => ""), "with no target — the server answers for the live plan");
   });
 });
