@@ -33,7 +33,7 @@ A view also declares what it is **for**, alongside its kind:
 | | Display | Console |
 |---|---|---|
 | Where it renders | a screen at its own URL | the app, or a screen at its own URL as a control surface |
-| Controls | never fire | live |
+| Controls | do nothing, except on a Dashboard or Stage view (below) | live |
 | Editing (notes, checklists) | read-only | live |
 | Drill-down | no | in the app only |
 | Audience | anyone walking past | the operator |
@@ -43,6 +43,10 @@ surface, whose buttons work for anyone at it, exactly when the view it shows is 
 console, and a read-only wall display when it shows any other view or none. Either
 kind of view can be shown on any screen; the server refuses nothing here, and the
 Screens page asks before a screen goes live.
+
+The exception is the built-in **Dashboard** and **Stage** views: their Previous,
+Next and Reset pacing buttons work on a screen showing the view itself, for anyone
+at it. Embedded in a wall layout, and in a preview, they do nothing.
 
 Changing the surface of a view that screens are showing changes those screens, so
 the plain `PATCH /api/views/:id` refuses it, naming the screens, and

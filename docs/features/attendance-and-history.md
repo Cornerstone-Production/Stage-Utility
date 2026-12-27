@@ -45,6 +45,11 @@ week creates nothing.
 | **SPL** | max and Leq per plan item, per metric |
 | **Timeline** | when each item actually started and ended, against the plan |
 
+An item's start in the timeline is the live-start time Planning Center sends, kept as
+Planning Center spells it. One that cannot be read as a time is not stored: the item
+is stamped with the moment it went live here instead, so its length can be measured,
+and `[service-timeline]` says so once per record. The recording carries on.
+
 Baptism sessions are stamped with the service that was open when they started, so
 they land on the right occurrence.
 
