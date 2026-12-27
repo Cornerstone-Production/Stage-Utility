@@ -26,12 +26,13 @@
 // lists (they need a Companion export) and Home's Presses sheet.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-command-wording-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -53,10 +54,8 @@ installRealRoutesFetch(
   callRoute,
 );
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 const { ButtonInspector } = await import("../../editor/button-inspector.js");
 const { manifest } = await import("../../test-fixtures/button-server.js");
@@ -90,17 +89,8 @@ function assertNoCue(where: string): void {
   assert.deepEqual(found, [], `"cue" is on screen in ${where}`);
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-const client_ = () => (client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-
 async function mountTab(tab: "commands" | "access") {
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client: client_() },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+  const view = render(React.createElement(AutomationSection, { tab }));
   await settle();
   await settle();
   await settle();
@@ -121,12 +111,7 @@ const button = (text: string): HTMLButtonElement | null =>
 before(async () => {
   await automationEngine.init();
 });
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async () => {
   for (const r of automationEngine.listRules()) await automationEngine.removeRule(r.id);
   ctl.state = { ...ctl.state, views: [] };
@@ -139,11 +124,6 @@ beforeEach(async () => {
     cooldownSec: 2,
     oncePerService: false,
   });
-});
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
 });
 
 describe("no cue on screen", () => {
@@ -204,7 +184,6 @@ describe("no cue on screen", () => {
   });
 
   test("the Button inspector's A command pane", async () => {
-    const qc = client_();
     const Harness = () =>
       React.createElement(ButtonInspector as never, {
         c: { type: "cue-button", cue: "stage_reset", showDevice: true },
@@ -215,7 +194,7 @@ describe("no cue on screen", () => {
         draftObjects: [],
         onConfig: () => {},
       });
-    render(React.createElement(QueryClientProvider as never, { client: qc }, React.createElement(Harness)));
+    render(React.createElement(Harness));
     await settle();
     const seg = [...document.querySelectorAll('[aria-label="Presses"] button')].find((b) => b.textContent === "A command");
     await press(seg, "A command");

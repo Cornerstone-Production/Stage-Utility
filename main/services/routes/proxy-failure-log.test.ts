@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { recordConsole, type ConsoleRecord } from "../fixtures/console-record.js";
+import { fakeNetwork } from "../fixtures/fake-network.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const DATA = tempDataDir("proxy-failure-log-");
@@ -19,14 +21,10 @@ const { stageController } = await import("../stage-controller.js");
 const { propresenterManager } = await import("../propresenter-service.js");
 const { __settlePhotoFetchesForTests } = await import("../photo-cache.js");
 
-let warnings: string[];
+let said: ConsoleRecord;
 
-beforeEach(() => {
-  warnings = [];
-  mock.method(console, "warn", (...args: unknown[]) => {
-    warnings.push(args.map(String).join(" "));
-  });
-  mock.method(console, "error", () => {});
+beforeEach((t) => {
+  said = recordConsole(t);
 });
 
 afterEach(async () => {
@@ -34,7 +32,8 @@ afterEach(async () => {
   mock.restoreAll();
 });
 
-const proxyLines = () => warnings.filter((w) => w.startsWith("[proxy] "));
+const warnings = () => said.text("warn");
+const proxyLines = () => warnings().filter((w) => w.startsWith("[proxy] "));
 
 describe("a failed proxy request is logged and keeps its status", () => {
   it("plan attachment: 500, with the cause", async () => {
@@ -46,10 +45,10 @@ describe("a failed proxy request is logged and keeps its status", () => {
     assert.deepEqual(proxyLines(), ["[proxy] a plan attachment failed: PCO said no\\nforged line"]);
   });
 
-  it("person photo: 500, with the cause", async () => {
+  it("person photo: 500, with the cause", async (t) => {
     // A photo the cache holds, whose file then cannot be read: a directory sits where it was.
     const AVATAR = "https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.2.png";
-    mock.method(globalThis, "fetch", async () => new Response("bytes", { status: 200, headers: { "content-type": "image/png" } }));
+    fakeNetwork({ "GET https://avatars.planningcenteronline.com/uploads/person/100000001-1600000000/avatar.2.png": () => new Response("bytes", { status: 200, headers: { "content-type": "image/png" } }) }, t);
     const first = await callRoute(proxyRoutes, `/photos?u=${encodeURIComponent(AVATAR)}`);
     assert.equal(first.status, 200);
     const dir = path.join(DATA, "cache", "photos");
@@ -60,7 +59,7 @@ describe("a failed proxy request is logged and keeps its status", () => {
     // The cache believes it holds the file until it is asked to read it.
     const r = await callRoute(proxyRoutes, `/photos?u=${encodeURIComponent(AVATAR)}`);
     assert.equal(r.status, 500);
-    assert.equal(proxyLines().length, 1, `expected one [proxy] line, got ${JSON.stringify(warnings)}`);
+    assert.equal(proxyLines().length, 1, `expected one [proxy] line, got ${JSON.stringify(warnings())}`);
     assert.match(proxyLines()[0]!, /^\[proxy\] a person photo failed: /);
   });
 
@@ -68,7 +67,7 @@ describe("a failed proxy request is logged and keeps its status", () => {
     mock.method(propresenterManager, "getThumbnailTarget", () => ({ host: "127.0.0.1", port: 1, uuid: "u", index: 0, key: "k" }));
     const r = await callRoute(proxyRoutes, "/api/propresenter/thumbnail?i=x");
     assert.equal(r.status, 502);
-    assert.equal(proxyLines().length, 1, `expected one [proxy] line, got ${JSON.stringify(warnings)}`);
+    assert.equal(proxyLines().length, 1, `expected one [proxy] line, got ${JSON.stringify(warnings())}`);
     assert.match(proxyLines()[0]!, /^\[proxy\] a ProPresenter slide thumbnail failed: /);
   });
 });

@@ -26,40 +26,32 @@
 // opens. All of that was driven in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network.js";
 import type { LayoutObjectConfig } from "@main/types/views.js";
 import { eventually, installRenderDom } from "../test-dom.js";
-import { reply } from "../test-fixtures/fetch-log.js";
-import { OWNER, PRESS_17_2_0, owned, manifest, serve as serveButtons } from "../test-fixtures/button-server.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { OWNER, PRESS_17_2_0, actionPaneReads, buttonServer, manifest, owned } from "../test-fixtures/button-server.js";
 
 // A render dom: the commands' option sources read the page's stage state, which opens the stream.
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, cleanup, client, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ButtonInspector, NEW_MANUAL_COMMAND_HREF } = await import("./button-inspector.js");
 const { timing } = await import("./action-pane.js");
 type ButtonConfig = import("./button-inspector.js").ButtonConfig;
 
-after(() => {
-  cleanup();
-  teardown();
-});
-afterEach(() => cleanup());
+after(teardown);
 beforeEach(() => {
   timing.fieldWriteMs = 0;
 });
 
-const restores: (() => void)[] = [];
-afterEach(() => {
-  while (restores.length) restores.pop()!();
-});
-/** serve() from the fixture, put back after the test. */
-function serve(opts: Parameters<typeof serveButtons>[0] = {}) {
-  const s = serveButtons(opts);
-  restores.push(s.restore);
+/** The fixture server, answering this test's requests. */
+function serve(t: TestContext, opts: Parameters<typeof buttonServer>[0] = {}) {
+  const s = buttonServer(opts);
+  fakeNetwork({ ...actionPaneReads(), ...s.routes }, t);
   return s;
 }
 
@@ -67,7 +59,6 @@ function serve(opts: Parameters<typeof serveButtons>[0] = {}) {
 function mount(initial: ButtonConfig, owner = OWNER, opts: { throwOnce?: boolean; draft?: unknown[] } = {}) {
   let threw = !opts.throwOnce;
   const cues = manifest();
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const configs: LayoutObjectConfig[] = [];
   function Harness() {
     const [c, setC] = React.useState<ButtonConfig>(initial);
@@ -97,7 +88,7 @@ function mount(initial: ButtonConfig, owner = OWNER, opts: { throwOnce?: boolean
       },
     });
   }
-  const utils = render(React.createElement(QueryClientProvider as never, { client: qc }, React.createElement(Harness)));
+  const utils = render(React.createElement(Harness));
   return { ...utils, configs };
 }
 
@@ -126,8 +117,8 @@ const gridReady = async (root: HTMLElement) => eventually(() => assert.ok(root.q
 const settleAct = async () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 describe("the Presses control", () => {
-  test("offers Companion, App action and A command, and starts on Companion", async () => {
-    serve();
+  test("offers Companion, App action and A command, and starts on Companion", async (t) => {
+    serve(t);
     const { container } = mount(UNSET);
     const labels = [...container.querySelectorAll('[aria-label="Presses"] button')].map((b) => b.textContent);
     assert.deepEqual(labels, ["Companion", "App action", "A command"]);
@@ -135,22 +126,25 @@ describe("the Presses control", () => {
     await gridReady(container);
   });
 
-  test("shows the choice a bound Button already has, from its own rule", async () => {
-    serve({ rules: [owned("btn_shutter", PRESS_17_2_0)] });
+  test("shows the choice a bound Button already has, from its own rule", async (t) => {
+    // Each Button is its own page load: its own rules, and nothing kept from the one before.
+    const s = serve(t, { rules: [owned("btn_shutter", PRESS_17_2_0)] });
     const a = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await eventually(() => assert.equal(seg(a.container, "Companion").getAttribute("aria-pressed"), "true"));
     cleanup();
-    serve({ rules: [owned("btn_refresh", { id: "display.refresh", params: {} })] });
+    client().clear();
+    s.rules.splice(0, s.rules.length, owned("btn_refresh", { id: "display.refresh", params: {} }));
     const b = mount({ type: "cue-button", cue: "btn_refresh", showDevice: true });
     await eventually(() => assert.equal(seg(b.container, "App action").getAttribute("aria-pressed"), "true"));
     cleanup();
-    serve();
+    client().clear();
+    s.rules.splice(0, s.rules.length);
     const c = mount({ type: "cue-button", cue: "stage_reset", showDevice: true });
     await eventually(() => assert.equal(seg(c.container, "A command").getAttribute("aria-pressed"), "true"));
   });
 
-  test("switching the choice writes nothing", async () => {
-    const s = serve();
+  test("switching the choice writes nothing", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     fireEvent.click(seg(container, "App action"));
     fireEvent.click(seg(container, "A command"));
@@ -161,8 +155,8 @@ describe("the Presses control", () => {
 });
 
 describe("Companion", () => {
-  test("picking a key writes the Button's own command and binds the Button to it", async () => {
-    const s = serve();
+  test("picking a key writes the Button's own command and binds the Button to it", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount({ type: "cue-button", cue: "", label: "Shutter", showDevice: true });
     await gridReady(container);
     fireEvent.click(keyAt(container, 2, 0)!);
@@ -194,8 +188,8 @@ describe("Companion", () => {
     assert.deepEqual(configs[0], { type: "cue-button", cue: "btn_shutter", label: "Shutter", showDevice: true });
   });
 
-  test("with no label the command is named from the picked button", async () => {
-    const s = serve();
+  test("with no label the command is named from the picked button", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     await gridReady(container);
     fireEvent.click(keyAt(container, 0, 0)!);
@@ -208,8 +202,8 @@ describe("Companion", () => {
     assert.equal((s.posts[0]!.trigger as { params: { says: string } }).params.says, "Projectors ON");
   });
 
-  test("picking again on the same Button rewrites its rule in place: one rule, the same name", async () => {
-    const s = serve();
+  test("picking again on the same Button rewrites its rule in place: one rule, the same name", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount({ type: "cue-button", cue: "", showDevice: true });
     await gridReady(container);
     fireEvent.click(keyAt(container, 2, 0)!);
@@ -239,8 +233,8 @@ describe("Companion", () => {
     assert.equal(configs.some((c) => (c as { cue?: string }).cue !== undefined && (c as { cue: string }).cue !== cue), false, "the Button keeps the same command name");
   });
 
-  test("a reference key is picked as the button it points at, and a page control cannot be picked", async () => {
-    const s = serve();
+  test("a reference key is picked as the button it points at, and a page control cannot be picked", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     await gridReady(container);
     assert.equal(keyAt(container, 0, 7), null, "a page control is blank, not a button");
@@ -261,8 +255,8 @@ describe("Companion", () => {
     return dialog()!;
   };
 
-  test("Open large shows the page in a dialog, and picking there picks on the Button and closes it", async () => {
-    const s = serve();
+  test("Open large shows the page in a dialog, and picking there picks on the Button and closes it", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     const d = await openLarge(container);
     assert.equal(d.getAttribute("data-page-grid") === null && d.querySelector('[data-page-grid="17"]') !== null, true, "the dialog is not on the panel's page");
@@ -273,8 +267,8 @@ describe("Companion", () => {
     await eventually(() => assert.equal(dialog(), null, "picking did not close the dialog"));
   });
 
-  test("the large picker pages with its own arrows, and what it picks is on that page", async () => {
-    const s = serve();
+  test("the large picker pages with its own arrows, and what it picks is on that page", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     const d = await openLarge(container);
     fireEvent.click(d.querySelector<HTMLElement>('[aria-label="Next page"]')!);
@@ -285,8 +279,8 @@ describe("Companion", () => {
     assert.equal(p.page, 20);
   });
 
-  test("closing the large picker without picking writes nothing", async () => {
-    const s = serve();
+  test("closing the large picker without picking writes nothing", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     const d = await openLarge(container);
     fireEvent.click(d.querySelector<HTMLElement>('[aria-label="Close"]')!);
@@ -294,8 +288,8 @@ describe("Companion", () => {
     assert.deepEqual([configs, s.posts], [[], []]);
   });
 
-  test("the picked button's page, row and column are shown, and there are no typed coordinates", async () => {
-    serve({ rules: [owned("btn_shutter", PRESS_17_2_0)] });
+  test("the picked button's page, row and column are shown, and there are no typed coordinates", async (t) => {
+    serve(t, { rules: [owned("btn_shutter", PRESS_17_2_0)] });
     const { container } = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await eventually(() => assert.ok(container.querySelector("[data-key-readout]")?.textContent?.includes("p17 r2 c0")));
     assert.equal(container.querySelectorAll('input[type="number"], [aria-label="Row"], [aria-label="Column"]').length, 0);
@@ -303,8 +297,8 @@ describe("Companion", () => {
     assert.equal(keyAt(container, 2, 0)!.getAttribute("aria-pressed"), "true");
   });
 
-  test("the page dropdown leaves empty pages out, filters by number or name, and the arrows step through the listed pages", async () => {
-    serve();
+  test("the page dropdown leaves empty pages out, filters by number or name, and the arrows step through the listed pages", async (t) => {
+    serve(t);
     const { container } = mount(UNSET);
     await gridReady(container);
     fireEvent.click(container.querySelector('[aria-label="Companion page"]')!);
@@ -325,8 +319,8 @@ describe("Companion", () => {
     await eventually(() => assert.ok(container.querySelector('[data-page-grid="20"]')));
   });
 
-  test("a label search reaches every page, and picking a result picks that button", async () => {
-    const s = serve();
+  test("a label search reaches every page, and picking a result picks that button", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     await gridReady(container);
     fireEvent.change(container.querySelector('[aria-label="Find a Companion button"]')!, { target: { value: "foyer" } });
@@ -338,15 +332,15 @@ describe("Companion", () => {
     assert.deepEqual([p.page, p.row, p.col], [61, 0, 0]);
   });
 
-  test("Companion unreachable says so, and draws no empty page", async () => {
-    serve({ companionDown: true });
+  test("Companion unreachable says so, and draws no empty page", async (t) => {
+    serve(t, { companionDown: true });
     const { container } = mount(UNSET);
     await eventually(() => assert.ok(container.textContent?.includes("Companion refused the connection")));
     assert.equal(container.querySelector("[data-page-grid]"), null);
   });
 
-  test("a refused write leaves the Button as it was and says why", async () => {
-    const s = serve({ refuse: true });
+  test("a refused write leaves the Button as it was and says why", async (t) => {
+    const s = serve(t, { refuse: true });
     const { container, configs } = mount(UNSET);
     await gridReady(container);
     fireEvent.click(keyAt(container, 2, 0)!);
@@ -357,8 +351,8 @@ describe("Companion", () => {
 });
 
 describe("App action", () => {
-  test("lists the actions under the rule editor's headings, without Press a Companion button", async () => {
-    serve();
+  test("lists the actions under the rule editor's headings, without Press a Companion button", async (t) => {
+    serve(t);
     const { container } = mount(UNSET);
     fireEvent.click(seg(container, "App action"));
     await eventually(() => assert.ok(container.querySelector('[aria-label="App actions"] [role="option"]')));
@@ -367,8 +361,8 @@ describe("App action", () => {
     assert.ok(container.querySelector('[aria-label="App actions"] [role="group"]'), "grouped under headings");
   });
 
-  test("picking an action with nothing to fill in writes the command at once", async () => {
-    const s = serve();
+  test("picking an action with nothing to fill in writes the command at once", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount({ type: "cue-button", cue: "", label: "Refresh", showDevice: true });
     fireEvent.click(seg(container, "App action"));
     await eventually(() => assert.ok(container.querySelector('[role="option"]')));
@@ -379,8 +373,8 @@ describe("App action", () => {
     assert.equal((configs[0] as { cue: string }).cue, "btn_refresh");
   });
 
-  test("a blank required field is marked and writes nothing until it is filled in", async () => {
-    const s = serve();
+  test("a blank required field is marked and writes nothing until it is filled in", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount(UNSET);
     fireEvent.click(seg(container, "App action"));
     await eventually(() => assert.ok(container.querySelector('[role="option"]')));
@@ -399,8 +393,8 @@ describe("App action", () => {
 });
 
 describe("A command", () => {
-  test("lists Your commands then Built in, without another Button's own command", async () => {
-    serve({ rules: [owned("btn_other", { id: "display.refresh", params: {} }, { id: "other-1", ownedBy: { viewId: "booth", objectId: "someone-else" } })] });
+  test("lists Your commands then Built in, without another Button's own command", async (t) => {
+    serve(t, { rules: [owned("btn_other", { id: "display.refresh", params: {} }, { id: "other-1", ownedBy: { viewId: "booth", objectId: "someone-else" } })] });
     const { container } = mount({ type: "cue-button", cue: "stage_reset", showDevice: true });
     await eventually(() => assert.ok(container.querySelectorAll("optgroup").length > 0));
     const groups = () => [...container.querySelectorAll("optgroup")];
@@ -415,8 +409,8 @@ describe("A command", () => {
     );
   });
 
-  test("picking a command binds it, writes no rule, and keeps the label", async () => {
-    const s = serve();
+  test("picking a command binds it, writes no rule, and keeps the label", async (t) => {
+    const s = serve(t);
     const { container, configs } = mount({ type: "cue-button", cue: "", label: "Lights", showDevice: true });
     fireEvent.click(seg(container, "A command"));
     fireEvent.change(container.querySelector("select")!, { target: { value: "stage_reset" } });
@@ -425,8 +419,8 @@ describe("A command", () => {
     assert.deepEqual([s.posts, s.patches], [[], []]);
   });
 
-  test("shows Used on from the usage read, and adds this screen when the Button is not saved yet", async () => {
-    serve({
+  test("shows Used on from the usage read, and adds this screen when the Button is not saved yet", async (t) => {
+    serve(t, {
       usage: {
         stage_reset: [
           { viewId: "home", viewName: "Home", objectId: "h1", label: "", home: true },
@@ -441,8 +435,8 @@ describe("A command", () => {
     assert.deepEqual(chips, ["Home", "FOH iPad", "Booth console"], "one chip per screen, this one included");
   });
 
-  test("offers + New manual command… as a link to /automation?new=manual, in a new tab", async () => {
-    serve();
+  test("offers + New manual command… as a link to /automation?new=manual, in a new tab", async (t) => {
+    serve(t);
     const { container } = mount(UNSET);
     fireEvent.click(seg(container, "A command"));
     const link = [...container.querySelectorAll("a")].find((a) => a.textContent === "+ New manual command…");
@@ -454,14 +448,14 @@ describe("A command", () => {
 });
 
 describe("what it saved as", () => {
-  test("a Button with nothing chosen says so", async () => {
-    serve();
+  test("a Button with nothing chosen says so", async (t) => {
+    serve(t);
     const { container } = mount(UNSET);
     assert.ok(container.textContent?.includes("Nothing chosen yet"));
   });
 
-  test("an owned command names itself, and List it with the other commands clears only the owner", async () => {
-    const s = serve({ rules: [owned("btn_shutter", PRESS_17_2_0)] });
+  test("an owned command names itself, and List it with the other commands clears only the owner", async (t) => {
+    const s = serve(t, { rules: [owned("btn_shutter", PRESS_17_2_0)] });
     const { container, configs } = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await eventually(() => assert.ok(container.textContent?.includes("Saved as this Button’s own command")));
     assert.ok(container.textContent?.includes("btn_shutter"));
@@ -476,8 +470,8 @@ describe("what it saved as", () => {
     assert.equal(container.textContent?.includes("Saved as this Button"), false);
   });
 
-  test("a refused List it says why and leaves the switch where it was", async () => {
-    serve({ rules: [owned("btn_shutter", PRESS_17_2_0)], refuse: true });
+  test("a refused List it says why and leaves the switch where it was", async (t) => {
+    serve(t, { rules: [owned("btn_shutter", PRESS_17_2_0)], refuse: true });
     const { container } = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await eventually(() => assert.ok(container.querySelector('[aria-label="List it with the other commands"]')));
     fireEvent.click(container.querySelector('[aria-label="List it with the other commands"]')!);
@@ -487,8 +481,8 @@ describe("what it saved as", () => {
 });
 
 describe("Label and Show device", () => {
-  test("Label writes to the Button, and its placeholder is the name of what it presses", async () => {
-    serve();
+  test("Label writes to the Button, and its placeholder is the name of what it presses", async (t) => {
+    serve(t);
     const { container, configs } = mount({ type: "cue-button", cue: "stage_reset", showDevice: true });
     const label = container.querySelector<HTMLInputElement>('input[aria-label="Label"]')!;
     assert.equal(label.placeholder, "Stage reset");
@@ -496,22 +490,23 @@ describe("Label and Show device", () => {
     assert.equal((configs.at(-1) as { label?: string }).label, "Reset");
   });
 
-  test("Show device is there for a pair, and not for a command with no room to show", async () => {
-    serve();
+  test("Show device is there for a pair, and not for a command with no room to show", async (t) => {
+    serve(t);
     const pair = mount({ type: "cue-button", cue: "projectors", showDevice: true });
     assert.ok(pair.container.querySelector('[role="switch"][aria-label="Show device"]'), "a pair has a reading to show");
     fireEvent.click(pair.container.querySelector('[aria-label="Show device"]')!);
     assert.equal((pair.configs.at(-1) as { showDevice?: boolean }).showDevice, false);
     cleanup();
+    client().clear();
     const lone = mount({ type: "cue-button", cue: "stage_reset", showDevice: true });
     assert.equal(lone.container.querySelector('[aria-label="Show device"]'), null, "stage_reset has no room: the switch would change nothing");
   });
 });
 
 describe("writes that overlap", () => {
-  test("two picks in a row are written one after the other: one command, rewritten", async () => {
+  test("two picks in a row are written one after the other: one command, rewritten", async (t) => {
     const { hold, release } = gate();
-    const s = serve({ hold });
+    const s = serve(t, { hold });
     const { container } = mount(UNSET);
     fireEvent.click(seg(container, "App action"));
     await eventually(() => option(container, "Refresh displays"));
@@ -523,9 +518,9 @@ describe("writes that overlap", () => {
     assert.equal(s.posts.length, 1, "one command, not one per pick");
   });
 
-  test("the page grid is locked while a pick is being written", async () => {
+  test("the page grid is locked while a pick is being written", async (t) => {
     const { hold, release } = gate();
-    const s = serve({ hold });
+    const s = serve(t, { hold });
     const { container } = mount(UNSET);
     await gridReady(container);
     fireEvent.click(keyAt(container, 2, 0)!);
@@ -538,9 +533,9 @@ describe("writes that overlap", () => {
     assert.deepEqual([s.posts.length, s.patches.length], [1, 0], "the click on the locked key did nothing");
   });
 
-  test("a typed field still waiting out its delay is written when the panel goes", async () => {
+  test("a typed field still waiting out its delay is written when the panel goes", async (t) => {
     timing.fieldWriteMs = 60_000;
-    const s = serve();
+    const s = serve(t);
     const { container, unmount } = mount(UNSET);
     fireEvent.click(seg(container, "App action"));
     await eventually(() => option(container, "Write a log message"));
@@ -554,9 +549,9 @@ describe("writes that overlap", () => {
     assert.deepEqual(s.posts[0]!.action, { id: "log.message", params: { message: "Hello" } });
   });
 
-  test("List it with the other commands writes a field that is still waiting first, and mints nothing", async () => {
+  test("List it with the other commands writes a field that is still waiting first, and mints nothing", async (t) => {
     timing.fieldWriteMs = 60_000;
-    const s = serve({ rules: [owned("btn_log", { id: "log.message", params: { message: "a" } })] });
+    const s = serve(t, { rules: [owned("btn_log", { id: "log.message", params: { message: "a" } })] });
     const { container } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
     await eventually(() => assert.ok(container.querySelector('[aria-label="Message"]')));
     fireEvent.change(container.querySelector('[aria-label="Message"]')!, { target: { value: "ab" } });
@@ -569,10 +564,10 @@ describe("writes that overlap", () => {
     assert.equal(s.posts.length, 0, "no second command is made for the late write");
   });
 
-  test("a command picked after switching away during a typed field's delay is not overwritten when that write lands", async () => {
+  test("a command picked after switching away during a typed field's delay is not overwritten when that write lands", async (t) => {
     timing.fieldWriteMs = 60_000;
     const { hold, release } = gate();
-    const s = serve({ rules: [owned("btn_log", { id: "log.message", params: { message: "a" } })], hold });
+    const s = serve(t, { rules: [owned("btn_log", { id: "log.message", params: { message: "a" } })], hold });
     const { container, configs } = mount({ type: "cue-button", cue: "btn_log", showDevice: true });
     await eventually(() => assert.ok(container.querySelector('[aria-label="Message"]')));
     fireEvent.change(container.querySelector('[aria-label="Message"]')!, { target: { value: "ab" } });
@@ -587,8 +582,8 @@ describe("writes that overlap", () => {
     assert.equal((configs.at(-1) as { cue: string }).cue, "stage_reset", "the later pick wins");
   });
 
-  test("a write that throws is shown, and the next one still runs", async () => {
-    const s = serve();
+  test("a write that throws is shown, and the next one still runs", async (t) => {
+    const s = serve(t);
     const { container } = mount(UNSET, OWNER, { throwOnce: true });
     fireEvent.click(seg(container, "App action"));
     await eventually(() => option(container, "Refresh displays"));
@@ -600,9 +595,9 @@ describe("writes that overlap", () => {
 });
 
 describe("a Button that copies of it also press", () => {
-  test("a re-pick leaves the shared command to the copy and gives this Button a new one", async () => {
+  test("a re-pick leaves the shared command to the copy and gives this Button a new one", async (t) => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
-    const s = serve({
+    const s = serve(t, {
       rules: [shared],
       usage: {
         btn_shutter: [
@@ -628,9 +623,9 @@ describe("a Button that copies of it also press", () => {
 });
 
 describe("a shared command, when the new one cannot be made", () => {
-  test("is not handed to the copy before this Button has its own: a refused addRule leaves both as they were", async () => {
+  test("is not handed to the copy before this Button has its own: a refused addRule leaves both as they were", async (t) => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
-    const s = serve({
+    const s = serve(t, {
       rules: [shared],
       refuse: true,
       usage: {
@@ -652,9 +647,9 @@ describe("a shared command, when the new one cannot be made", () => {
 });
 
 describe("a handover that fails after this Button's own command is made", () => {
-  test("binds the Button to its new command and says the copy was not given the old one", async () => {
+  test("binds the Button to its new command and says the copy was not given the old one", async (t) => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
-    serve({
+    const s = buttonServer({
       rules: [shared],
       usage: {
         btn_shutter: [
@@ -662,16 +657,21 @@ describe("a handover that fails after this Button's own command is made", () => 
           { viewId: "foh", viewName: "FOH iPad", objectId: "copy", label: "", home: false },
         ],
       },
-      // The handover is the server's step now: it answers made, with the warning it carries.
-      extra: (url, init) =>
-        init?.method === "POST" && url.endsWith("/api/automation/owned-press")
-          ? reply(201, {
-              cue: "btn_shutter_2",
-              rule: { ...owned("btn_shutter_2", PRESS_17_2_0), id: "made-1", issues: [] },
-              warning: "This Button has its own command now, but the Button that shared the old one could not be given it: disk full",
-            })
-          : undefined,
     });
+    fakeNetwork(
+      {
+        ...actionPaneReads(),
+        ...s.routes,
+        // The handover is the server's step now: it answers made, with the warning it carries.
+        "POST /api/automation/owned-press": () =>
+          reply(201, {
+            cue: "btn_shutter_2",
+            rule: { ...owned("btn_shutter_2", PRESS_17_2_0), id: "made-1", issues: [] },
+            warning: "This Button has its own command now, but the Button that shared the old one could not be given it: disk full",
+          }),
+      },
+      t,
+    );
     const { container, configs } = mount({ type: "cue-button", cue: "btn_shutter", showDevice: true });
     await gridReady(container);
     await eventually(() => assert.equal(keyAt(container, 2, 0)!.getAttribute("aria-pressed"), "true"));
@@ -683,10 +683,10 @@ describe("a handover that fails after this Button's own command is made", () => 
 });
 
 describe("a copy made in the editor and not saved yet", () => {
-  test("is a sharer too: the saved views do not know it, the draft does", async () => {
+  test("is a sharer too: the saved views do not know it, the draft does", async (t) => {
     const shared = owned("btn_shutter", PRESS_17_2_0);
     // usage is empty: the copy was duplicated in the editor and the layout was not saved.
-    const s = serve({ rules: [shared], usage: {} });
+    const s = serve(t, { rules: [shared], usage: {} });
     const asButton = (id: string) => ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 1, config: { type: "cue-button", cue: "btn_shutter" }, style: {} });
     const draft = [
       asButton("o1"),
@@ -706,16 +706,16 @@ describe("a copy made in the editor and not saved yet", () => {
 });
 
 describe("the page list", () => {
-  test("with no page that has anything on it, the pane says so instead of reading for ever", async () => {
-    serve({ noPages: true });
+  test("with no page that has anything on it, the pane says so instead of reading for ever", async (t) => {
+    serve(t, { noPages: true });
     const { container } = mount(UNSET);
     await eventually(() => assert.ok(container.textContent?.includes("Companion has no page with buttons on it")));
     assert.equal(container.textContent?.includes("Reading Companion"), false);
   });
 
-  test("a pick on a page that is no longer listed still steps to the nearest listed page either way", async () => {
+  test("a pick on a page that is no longer listed still steps to the nearest listed page either way", async (t) => {
     const onEmpty = { id: "page-50", params: { page: 50, row: 0, col: 0, pageId: "id50", label: "Foyer ON", actionIds: "x", status: "in-place", lastSeenAt: "x", movedFrom: "" } };
-    serve({ rules: [owned("btn_old", { id: "companion.press", params: onEmpty.params })] });
+    serve(t, { rules: [owned("btn_old", { id: "companion.press", params: onEmpty.params })] });
     const { container } = mount({ type: "cue-button", cue: "btn_old", showDevice: true });
     await eventually(() => assert.ok(container.querySelector('[data-page-grid="50"]')));
     const prev = container.querySelector('[aria-label="Previous page"]') as HTMLButtonElement;

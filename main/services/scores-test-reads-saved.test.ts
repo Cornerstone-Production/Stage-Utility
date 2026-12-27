@@ -4,24 +4,19 @@
 // teams followed yet" and asked ESPN nothing, and with the poller holding a team the
 // operator had since removed it said ok about a feed nothing was polling.
 //
-// Through the real IntegrationManager, with fetch stubbed so nothing reaches ESPN.
+// Through the real IntegrationManager, against a fake ESPN.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, describe, it } from "node:test";
+import { after, afterEach, describe, it } from "node:test";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("scores-test-saved-", { home: true });
 
-const asked: string[] = [];
-const realFetch = globalThis.fetch;
-before(() => {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    asked.push(String(input));
-    return new Response(JSON.stringify({ events: [] }), { status: 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-});
+const SCOREBOARD = "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates";
+const net = fakeNetwork({ [SCOREBOARD]: () => ({ events: [] }) });
+const asked = (): string[] => net.sent(SCOREBOARD).map((req) => req.url);
 after(() => {
-  globalThis.fetch = realFetch;
   scoresService.stop();
 });
 
@@ -37,7 +32,7 @@ const seed = (enabled: boolean) =>
 
 afterEach(() => {
   scoresService.stop();
-  asked.length = 0;
+  net.requests.length = 0;
 });
 
 describe("Scores: Test reads the saved teams", () => {
@@ -48,8 +43,8 @@ describe("Scores: Test reads the saved teams", () => {
     const answer = await integrationManager.test("scores");
     assert.equal(answer.ok, true, JSON.stringify(answer));
     assert.match(answer.message ?? "", /Reached ESPN/);
-    assert.equal(asked.length, 1, `Test asked ${JSON.stringify(asked)}`);
-    assert.match(asked[0]!, /baseball\/mlb\/scoreboard/);
+    assert.equal(asked().length, 1, `Test asked ${JSON.stringify(asked())}`);
+    assert.match(asked()[0]!, /baseball\/mlb\/scoreboard/);
   });
 
   it("the list emptied while the poller still holds a team: Test says there is nothing to follow", async () => {
@@ -67,7 +62,7 @@ describe("Scores: Test reads the saved teams", () => {
     seed(true);
     const answer = await integrationManager.test("scores");
     assert.equal(answer.ok, true, JSON.stringify(answer));
-    assert.equal(asked.length, 1);
-    assert.match(asked[0]!, /baseball\/mlb\/scoreboard/, "the first saved team's league");
+    assert.equal(asked().length, 1);
+    assert.match(asked()[0]!, /baseball\/mlb\/scoreboard/, "the first saved team's league");
   });
 });

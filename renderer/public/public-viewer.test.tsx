@@ -18,10 +18,16 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../test-dom.js";
-import { alerts, ok, reply } from "../test-fixtures/fetch-log.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { alerts } from "../test-fixtures/fetch-log.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 import { TICK_MARGIN_MS } from "../lib/use-now.js";
+
+// What the page says on the console is kept, and shown when a case fails.
+recordConsole();
 
 // The shell follows the system's light or dark through matchMedia, which jsdom lacks.
 const teardown = installRenderDom({ matchMedia: true });
@@ -33,14 +39,10 @@ g.WebSocket = FakeSocket;
 // A monotonic clock the test spends: the page's own corrected clock runs off it.
 let perfNow = 50_000;
 g.performance = { now: () => perfNow };
-console.warn = () => {};
-console.log = () => {};
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
+const { client, render, screen, cleanup, act } = await appProviders();
 const React = await import("react");
 const { createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { createPublicRouter } = await import("./public-router.js");
 const { StaleNotice } = await import("./stale-notice.js");
 const live = await import("../lib/public-live.js");
@@ -49,7 +51,7 @@ const { serverClock } = await import("../lib/server-clock.js");
 const { formatClock } = await import("../lib/clock-format.js");
 const { ASSET_PATH_PREFIX, HEARTBEAT_PATH, PUBLIC_STALE_AFTER_MS, docKeyForRequest } = await import("@main/types/servicecue-publish");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 // ── the Worker, as far as the page can tell ───────────────────────────────────
 
@@ -81,7 +83,6 @@ const ROLES = [
   { id: "role-band", name: "Band", members: ["Band"] },
 ];
 
-const requests: { method: string; path: string; search: string }[] = [];
 /** What the Worker holds as the church's state and landing-page config; a case changes them. */
 let stateDoc: unknown = STATE;
 let configDoc: unknown = { serviceTypeIds: ["1001"] };
@@ -89,7 +90,7 @@ let configDoc: unknown = { serviceTypeIds: ["1001"] };
 let heartbeatAnswer: () => unknown = () => ok({ at: EDGE - 5_000, now: EDGE });
 /** The rundown the Worker holds; a case changes it. */
 let rundown: unknown = RUNDOWN;
-const countOf = (path: string) => requests.filter((r) => r.path === path).length;
+const countOf = (path: string) => net.requests.filter((r) => r.path === path).length;
 /** The docs the Worker holds no copy of, which it answers 404 as it does a doc never sent. */
 let unpublished = new Set<string>();
 /** The paths the Worker fails on: a 500, which is a failure and not a doc not sent. */
@@ -110,38 +111,26 @@ const liveFrame = (itemId: string, startedAgoMs: number, serverNow = EDGE) => ({
   serviceTimeStartsAt: null,
 });
 
-g.fetch = async (input: unknown, init?: RequestInit) => {
-  const u = new URL(String(input), "https://servicecue.example.workers.dev");
-  requests.push({ method: init?.method ?? "GET", path: u.pathname, search: u.search });
-  if (broken.has(u.pathname)) return reply(500, { error: "Something went wrong" });
-  if (unpublished.has(u.pathname)) {
-    return reply(404, { error: u.pathname === "/api/servicecue/rundown" ? "That plan is not published" : "That is not published" });
-  }
-  switch (u.pathname) {
-    case "/api/state":
-      return ok(stateDoc);
-    case "/api/service-types":
-      return ok([{ id: "1001", name: "Weekend" }]);
-    case "/api/servicecue/layouts":
-      return ok(LAYOUTS);
-    case "/api/servicecue/roles":
-      return ok(ROLES);
-    case "/api/servicecue/config":
-      return ok(configDoc);
-    case "/api/servicecue/rundown":
-      return ok(rundown);
-    case "/api/plans/upcoming":
-      return ok({ cacheAgeMs: 0, plans: [{ serviceTypeId: "1001", serviceTypeName: "Weekend", planId: "5001", title: "Common Ground", sortDate: new Date(EDGE).toISOString(), dates: "Today", isCurrent: true }] });
-    case "/api/pco/live":
-      return ok(null);
-    case "/api/spl/history/current":
-      return ok(null);
-    case HEARTBEAT_PATH:
-      return heartbeatAnswer();
-    default:
-      return reply(404, { error: "That is not published" });
-  }
+/** What the Worker answers at `path`: a 500 where it is broken, a 404 where the church sent no copy, else `body`. */
+const doc = (path: string, body: () => unknown) => () => {
+  if (broken.has(path)) return reply(500, { error: "Something went wrong" });
+  if (unpublished.has(path)) return reply(404, { error: path === "/api/servicecue/rundown" ? "That plan is not published" : "That is not published" });
+  return body();
 };
+
+const net = fakeNetwork({
+  "GET /api/state": doc("/api/state", () => stateDoc),
+  "GET /api/service-types": doc("/api/service-types", () => [{ id: "1001", name: "Weekend" }]),
+  "GET /api/servicecue/layouts": doc("/api/servicecue/layouts", () => LAYOUTS),
+  "GET /api/servicecue/roles": doc("/api/servicecue/roles", () => ROLES),
+  "GET /api/servicecue/config": doc("/api/servicecue/config", () => configDoc),
+  "GET /api/servicecue/rundown?serviceTypeId": doc("/api/servicecue/rundown", () => rundown),
+  "GET /api/servicecue/rundown?planId&serviceTypeId": doc("/api/servicecue/rundown", () => rundown),
+  "GET /api/plans/upcoming?days": doc("/api/plans/upcoming", () => ({ cacheAgeMs: 0, plans: [{ serviceTypeId: "1001", serviceTypeName: "Weekend", planId: "5001", title: "Common Ground", sortDate: new Date(EDGE).toISOString(), dates: "Today", isCurrent: true }] })),
+  "GET /api/pco/live": doc("/api/pco/live", () => null),
+  "GET /api/spl/history/current": doc("/api/spl/history/current", () => null),
+  [`GET ${HEARTBEAT_PATH}`]: doc(HEARTBEAT_PATH, () => heartbeatAnswer()),
+});
 
 /**
  * Mount the viewer at `href`, as a fresh page load, and open its socket.
@@ -153,14 +142,8 @@ async function load(href: string, { socket = true }: { socket?: boolean } = {}) 
   cleanup();
   await forgetThePage();
   const router = createPublicRouter(createMemoryHistory({ initialEntries: [href] }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-    ),
-  );
+  client().clear();
+  render(React.createElement(RouterProvider, { router }));
   await settle();
   if (socket) {
     await eventually(() => assert.ok(FakeSocket.instances.length > 0, "the page never opened its socket"));
@@ -226,7 +209,7 @@ afterEach(async () => {
   cleanup();
   mock.timers.reset();
   await forgetThePage();
-  requests.length = 0;
+  net.requests.length = 0;
   document.documentElement.setAttribute("data-servicecue-public", "");
 });
 
@@ -367,6 +350,7 @@ describe("what the page asks of the Worker", () => {
     await say({ channel: "pco:live", data: liveFrame("s1", 1000) });
     await settle();
 
+    const requests = net.requests.map((r) => ({ method: r.method, path: r.path, search: new URL(r.url, "https://servicecue.example.workers.dev").search }));
     const seen = [...new Set(requests.map((r) => `${r.method} ${r.path}${r.search}`))];
     assert.ok(seen.length >= 8, `the flows did not exercise the page: ${seen.join(", ")}`);
     const unanswered = requests.filter((r) => {
@@ -392,7 +376,7 @@ describe("what the page asks of the Worker", () => {
     try {
       await load("/servicecue/weekend/audio?transport=poll");
       await eventually(() => assert.ok(screen.getByText("Hold Fast")));
-      assert.deepEqual(requests.filter((r) => r.path.startsWith("/api/events")), []);
+      assert.deepEqual(net.requests.filter((r) => r.path.startsWith("/api/events")), []);
     } finally {
       (g.location as { search: string }).search = "";
     }

@@ -13,7 +13,9 @@ import { after, afterEach, test } from "node:test";
 
 import type { LayoutObject } from "@main/types/views";
 import type { DeviceStatus } from "@main/types/devices";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { idleReads } from "../../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
@@ -22,7 +24,6 @@ const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../../test-fixtures/router.js");
 const { makeRenderCtx } = await import("../../../main/test-render-ctx.js");
 const { ExpandableTile, pressIsControls } = await import("./expandable-tile.js");
-const { ok, stubFetchWithLog } = await import("../../../test-fixtures/fetch-log.js");
 
 const PLAN = {
   planId: "p1",
@@ -133,9 +134,8 @@ test("a control inside the card keeps its own press and does not open the panel"
   assert.ok(panel() === null, "and the card did not also expand");
 });
 
-test("a card that holds controls expands only from the corner", async () => {
-  const f = stubFetchWithLog(() => ok({ items: [], noteCategories: [], planId: null }));
-  after(() => f.restore());
+test("a card that holds controls expands only from the corner", async (t) => {
+  fakeNetwork(idleReads("GET /api/pco/plan-items", "GET /api/service-timeline/current"), t);
   mount({ type: "timer", source: "service", nextItem: true });
   fireEvent.click(screen.getByTestId("body"));
   await settle();
@@ -146,40 +146,32 @@ test("a card that holds controls expands only from the corner", async () => {
   assert.ok(panel() !== null);
 });
 
-test("the rundown panel marks the current item and sets planned against actual", async () => {
-  const f = stubFetchWithLog((url) =>
-    url.includes("/api/pco/plan-items") ? ok(PLAN) : url.includes("/api/service-timeline") ? ok(TIMELINE) : ok({}),
-  );
-  try {
-    mount({ type: "timer", source: "service", nextItem: true }, { currentItemId: "i2" });
-    fireEvent.click(screen.getByRole("button", { name: "Expand Service order" }));
-    await settle();
-    await eventually(() => assert.ok(panel()?.querySelectorAll("[data-row]").length === 3));
-    const rows = [...(panel() as HTMLElement).querySelectorAll("[data-row]")];
-    assert.match(rows[0]?.textContent ?? "", /Welcome.*6:40 \/ 6:00/, "actual over planned for an item that has run");
-    assert.equal(rows[1]?.getAttribute("aria-current"), "true", "the live item is marked");
-    assert.match(rows[1]?.textContent ?? "", /Hold Fast.*now/);
-    assert.equal(rows[0]?.getAttribute("aria-current"), null);
-    assert.match(rows[2]?.textContent ?? "", /Message.*32:00/, "planned only, for one still to come");
-    assert.ok((panel() as HTMLElement).textContent?.includes("Service"), "section headers are kept");
-  } finally {
-    f.restore();
-  }
+test("the rundown panel marks the current item and sets planned against actual", async (t) => {
+  fakeNetwork({ "GET /api/pco/plan-items": PLAN, "GET /api/service-timeline/current": TIMELINE }, t);
+  mount({ type: "timer", source: "service", nextItem: true }, { currentItemId: "i2" });
+  fireEvent.click(screen.getByRole("button", { name: "Expand Service order" }));
+  await settle();
+  await eventually(() => assert.ok(panel()?.querySelectorAll("[data-row]").length === 3));
+  const rows = [...(panel() as HTMLElement).querySelectorAll("[data-row]")];
+  assert.match(rows[0]?.textContent ?? "", /Welcome.*6:40 \/ 6:00/, "actual over planned for an item that has run");
+  assert.equal(rows[1]?.getAttribute("aria-current"), "true", "the live item is marked");
+  assert.match(rows[1]?.textContent ?? "", /Hold Fast.*now/);
+  assert.equal(rows[0]?.getAttribute("aria-current"), null);
+  assert.match(rows[2]?.textContent ?? "", /Message.*32:00/, "planned only, for one still to come");
+  assert.ok((panel() as HTMLElement).textContent?.includes("Service"), "section headers are kept");
 });
 
-test("a rundown that cannot be read says so, not that there is no plan", async () => {
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/pco/plan-items")) throw new TypeError("fetch failed");
-    return ok({});
-  });
-  try {
-    mount({ type: "timer", source: "service", nextItem: true });
-    fireEvent.click(screen.getByRole("button", { name: "Expand Service order" }));
-    await settle();
-    await eventually(() => assert.match(panel()?.textContent ?? "", /Couldn't load the plan/));
-  } finally {
-    f.restore();
-  }
+test("a rundown that cannot be read says so, not that there is no plan", async (t) => {
+  fakeNetwork({
+    ...idleReads("GET /api/service-timeline/current"),
+    "GET /api/pco/plan-items": () => {
+      throw new TypeError("fetch failed");
+    },
+  }, t);
+  mount({ type: "timer", source: "service", nextItem: true });
+  fireEvent.click(screen.getByRole("button", { name: "Expand Service order" }));
+  await settle();
+  await eventually(() => assert.match(panel()?.textContent ?? "", /Couldn't load the plan/));
 });
 
 test("a card with no expanded body is drawn as it always was", () => {

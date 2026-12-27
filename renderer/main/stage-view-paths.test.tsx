@@ -19,9 +19,12 @@
 // runner is not configured for.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 import { KIND_DRAWS_TOP_BAR, everyViewKind, viewCanBeControlSurface, type ViewKind } from "@main/types/views";
 
 const teardown = installRenderDom();
@@ -35,22 +38,22 @@ let stateMode: StateMode = "ok";
 // Left real, those requests outlive the test, settle after installDom's teardown
 // has removed `window`, and surface as an uncaughtException that fails the FILE
 // while every test in it passes.
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  if (String(input) === "/api/state") {
+fakeNetwork({
+  ...idleReads("GET /api/messages", "GET /api/pco/live", "GET /api/pco/plan-items", "GET /api/prodcom/transcript", "GET /api/propresenter/status", "GET /api/spl/metrics"),
+  "GET /api/spl/history/current": null,
+  "POST /api/displays/presence": { ok: true },
+  // A calendar view hydrates its own month on mount, and CalendarMonth reads
+  // `grid.days` unguarded: an answer without them put the calendar kind on the
+  // error boundary rather than on screen, and any assertion about what a calendar
+  // display draws passed by rendering "Display error".
+  "GET /api/pco/calendar?viewId": () => CALENDAR_GRID,
+  "GET /api/state": () => {
     if (stateMode === "reject") throw new Error("no route to host");
     // A request that never settles is what `isLoading` actually means.
     if (stateMode === "pending") return new Promise(() => {});
-    return { ok: true, status: 200, json: async () => stateBody, text: async () => "" };
-  }
-  // A calendar view hydrates its own month on mount, and CalendarMonth reads
-  // `grid.days` unguarded — so the blanket `{}` below put the calendar kind on
-  // the error boundary rather than on screen, and any assertion about what a
-  // calendar display draws passed by rendering "Display error".
-  if (String(input).startsWith("/api/pco/calendar")) {
-    return { ok: true, status: 200, json: async () => CALENDAR_GRID, text: async () => "" };
-  }
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+    return stateBody;
+  },
+});
 
 /**
  * Six weeks of empty squares — the smallest thing CalendarMonth can draw.
@@ -73,28 +76,19 @@ const CALENDAR_GRID = {
 };
 
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, cleanup, act } = await appProviders();
 const React = (await import("react")).default;
 const { StageView } = await import("./stage-view.js");
 const { __resetForTests } = await import("./use-stage-state.js");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-// The two providers the kiosk entry (renderer/main/index.tsx) wraps the view in.
-// Without them the top bar's Tooltip throws and EVERY screen with a top bar
-// renders the error boundary instead — which would make this file assert that
-// four different screens all say "Display error".
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-after(async () => { cleanup(); await settle(); teardown(); });
+after(teardown);
 // `useStageState` caches the StageState at MODULE level and deliberately keeps
 // it after the last consumer unmounts, so without this drop a case would
 // inherit the previous one's state and pass or fail on test ORDER — the first
 // case here leaves a request pending, which is how every later screen came to
 // render the loading spinner. api.ts would hand that same pending read to the
 // next case's first read of /api/state, too; its reset forgets reads in flight.
-beforeEach(async () => { cleanup(); await resetClientCaches(); });
-afterEach(async () => { cleanup(); await settle(); });
+beforeEach(() => resetClientCaches());
 
 // ---- fixtures ---------------------------------------------------------------
 
@@ -153,13 +147,7 @@ async function showScreen(
   __resetForTests();
   let container!: HTMLElement;
   await act(async () => {
-    container = render(
-      React.createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        React.createElement(TooltipProvider, null, React.createElement(StageView)),
-      ),
-    ).container;
+    container = render(React.createElement(StageView)).container;
     await settle();
   });
   // The state is a read behind the first paint; every answer but "still in

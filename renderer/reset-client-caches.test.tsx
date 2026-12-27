@@ -11,11 +11,13 @@ import { act } from "react";
 
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "./test-dom.js";
 import { FakeEventSource } from "./test-fixtures/fake-event-source.js";
+import { DEFAULT_STAGE_STATE } from "./main/test-render-ctx.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-// The stage state's hydrate read: any answer will do, a broadcast is what the cases push.
-globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" })) as unknown as typeof fetch;
+// The stage state's hydrate read: any state will do, a broadcast is what the cases push.
+fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = await import("react");

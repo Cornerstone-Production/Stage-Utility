@@ -1,14 +1,28 @@
-// sensource-stub.ts — the Vea / SafeSpace stand-in and the reset the three
-// SenSource poll suites (attendance cadence, day aggregates, SafeSpace) share.
+// sensource-stub.ts — the Vea / SafeSpace stand-in and the reset the SenSource
+// poll suites share.
 //
-// Each suite drives the REAL poll against a stubbed global fetch and reads what
-// it requested and emitted. The fixture owns the parts that must not drift
-// between them: the canned bodies, the fetch stub, the clock, and a reset that
-// goes through the service's own configure().
+// A suite drives the REAL poll against the shared fake network (fake-network.ts)
+// and reads what it requested from that network's record, and what it emitted.
+//
+//   const { net, answers } = sensourceNetwork();
+//   …
+//   answers({ trafficStatus: () => 503 });          // how Vea answers from now on
+//   assert.equal(net.sent(ROUTE.traffic).length, 1);
+//
+// The routes are the absolute ones production asks for, host included, and there is
+// no catch-all: a request the poll makes that is not declared here fails the test
+// that made it. `answers()` with nothing puts the healthy answers back; a suite does
+// that before each test. A request keeps the answers that were in force when it was
+// SENT, however long it is held or delayed: a test that changes the answers while one
+// is out is asking what that one saw, not what the next will.
+//
+// The fixture also owns the canned bodies, the clock, and a reset that goes through
+// the service's own configure().
 
 import type { SuiteContext, TestContext } from "node:test";
 import type { PeopleCountDTO } from "../../types/live.js";
 import type { SenSourceConfig } from "../sensource-service.js";
+import { fakeNetwork, type FakeNetwork, type FakeRequest } from "./fake-network.js";
 
 /** What the wall clock reads at the start of every case: a Sunday morning. */
 export const START_MS = Date.UTC(2026, 8, 6, 15, 0, 0);
@@ -48,14 +62,9 @@ export const TRAFFIC_TWO_ZONES = {
   ],
 };
 
-export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers });
 }
-
-/** The token endpoint, matched on the exact host — not a substring, which CodeQL
- *  rightly flags: "auth.sensourceinc.com" can appear inside any URL. */
-export const isAuthHost = (url: string): boolean => new URL(url).hostname === "auth.sensourceinc.com";
-export const isSafeSpaceHost = (url: string): boolean => new URL(url).hostname === "app.safespace.io";
 
 export interface StubOptions {
   /** The /data/traffic body. Default: two zones. */
@@ -91,66 +100,78 @@ export interface StubOptions {
   safeSpaceHeaders?: () => Record<string, string>;
 }
 
-/** What the stub records. The arrays are the suite's own, cleared with
- *  `length = 0` so a reference held across cases stays live. */
-export interface StubRecord {
-  /** Every request URL, in order. */
-  requests: string[];
-  /** The Authorization header each /data/traffic request carried, in order. */
-  trafficAuth?: string[];
-}
+const VEA = "https://vea.sensourceinc.com/api";
+const TRAFFIC_PARAMS = "?dateGroupings&entityType&excludeClosedHours&metrics&relativeDate";
+const OCCUPANCY_PARAMS = "?dateGroupings&entityType&metrics&relativeDate";
 
-/** Stand in for the whole Vea API (and SafeSpace). Assigns globalThis.fetch; the
- *  suite puts the real one back in its afterEach, because a case re-stubs. */
-export function stubFetch(record: StubRecord, opts: StubOptions = {}): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    record.requests.push(url);
-    if (record.trafficAuth && url.includes("/data/traffic")) {
-      record.trafficAuth.push(new Headers(init?.headers ?? {}).get("authorization") ?? "");
-    }
-    if (isSafeSpaceHost(url)) {
+/** The requests the poll makes, as keys of the fake network: read them with `net.sent(ROUTE.x)`.
+ *  `occupancy` carries both the day aggregates and the live minute series; they are told
+ *  apart by the `dateGroupings` they ask for. */
+export const ROUTE = {
+  exchange: "POST https://auth.sensourceinc.com/oauth/token",
+  location: `GET ${VEA}/location`,
+  space: `GET ${VEA}/space`,
+  sensor: `GET ${VEA}/sensor`,
+  zone: `GET ${VEA}/zone`,
+  site: `GET ${VEA}/site`,
+  traffic: `GET ${VEA}/data/traffic${TRAFFIC_PARAMS}`,
+  occupancy: `GET ${VEA}/data/occupancy${OCCUPANCY_PARAMS}`,
+  safeSpace: "GET https://app.safespace.io/api/raw-data/live-occupancy/:spaceId",
+} as const;
+
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Stand in for the whole Vea API and SafeSpace on the fake network, once for a file.
+ * Call it at the top, like fakeNetwork. `healthy` is what the suite's answers are when a
+ * test sets none (a different traffic body, a fixed token); `answers(opts)` says how Vea
+ * and SafeSpace answer from then on, on top of it, and `answers()` puts them back.
+ */
+export function sensourceNetwork(healthy: StubOptions = {}): { net: FakeNetwork; answers: (opts?: StubOptions) => void } {
+  let current: StubOptions = healthy;
+  /** An answer to a Vea data request: refused for every request while `dataStatus` says so. */
+  const vea =
+    (ok: (o: StubOptions, req: FakeRequest) => unknown, delayedWhenRefused = false) =>
+    (req: FakeRequest): unknown => {
+      const o = current;
+      const status = o.dataStatus?.() ?? 200;
+      if (status === 200) return ok(o, req);
+      const refused = (): Response => new Response(o.rejectBody?.() ?? "token is invalid or expired", { status });
+      return delayedWhenRefused && o.trafficDelayMs ? wait(o.trafficDelayMs).then(refused) : refused();
+    };
+  const listing = (status: number | undefined, refusal: () => string, body: unknown): Response =>
+    status === undefined || status === 200 ? json(body) : new Response(refusal(), { status });
+
+  const net: FakeNetwork = fakeNetwork({
+    [ROUTE.exchange]: () => {
+      const o = current;
+      const token = o.token?.(net.requests.length) ?? `t${net.requests.length}`;
+      return o.exchange?.() ?? json({ access_token: token, expires_in: 3600 });
+    },
+    [ROUTE.location]: vea(() => json({ results: [] })),
+    [ROUTE.space]: vea((o) => listing(o.spaceStatus?.(), () => "space listing rejected", o.noSpaces ? { results: [] } : SPACES)),
+    [ROUTE.sensor]: vea((o) => listing(o.sensorStatus?.(), () => "sensor listing rejected", { results: [] })),
+    [ROUTE.zone]: vea(() => json({ results: [] })),
+    [ROUTE.site]: vea(() => json({ results: [] })),
+    [ROUTE.traffic]: vea((o) => {
+      const answer = (): Response => listing(o.trafficStatus?.(), () => "traffic rejected", o.traffic?.() ?? TRAFFIC_TWO_ZONES);
+      return o.trafficDelayMs ? wait(o.trafficDelayMs).then(answer) : answer();
+    }, true),
+    [ROUTE.occupancy]: vea((o, req) =>
+      req.query.get("dateGroupings") === "minute" ? json(MINUTE) : listing(o.dayStatus?.(), () => o.rejectBody?.() ?? "day aggregates rejected", DAY),
+    ),
+    [ROUTE.safeSpace]: (req) => {
+      const o = current;
       // `??` would fold the null case into the default, and null IS the case here.
-      const chosen = opts.safeSpace?.();
+      const chosen = o.safeSpace?.();
       const body = chosen === undefined ? "1234" : chosen;
-      // A transport failure quotes the URL, which carries the space id — the
-      // exact way the credential escapes into an error message.
-      if (body === null) throw new TypeError(`fetch failed: ${url}`);
-      return new Response(body, { status: opts.safeSpaceStatus?.() ?? 200, headers: opts.safeSpaceHeaders?.() ?? {} });
-    }
-    if (isAuthHost(url)) {
-      const token = opts.token?.(record.requests.length) ?? `t${record.requests.length}`;
-      return opts.exchange?.() ?? json({ access_token: token, expires_in: 3600 });
-    }
-    const dataStatus = opts.dataStatus?.() ?? 200;
-    if (dataStatus !== 200) {
-      if (opts.trafficDelayMs && url.includes("/data/traffic")) {
-        await new Promise((r) => setTimeout(r, opts.trafficDelayMs));
-      }
-      return new Response(opts.rejectBody?.() ?? "token is invalid or expired", { status: dataStatus });
-    }
-    if (url.includes("/space")) {
-      const st = opts.spaceStatus?.() ?? 200;
-      if (st !== 200) return new Response("space listing rejected", { status: st });
-      return json(opts.noSpaces ? { results: [] } : SPACES);
-    }
-    if (url.includes("/sensor")) {
-      const st = opts.sensorStatus?.() ?? 200;
-      return st === 200 ? json({ results: [] }) : new Response("sensor listing rejected", { status: st });
-    }
-    if (url.includes("/zone") || url.includes("/site")) return json({ results: [] });
-    if (url.includes("/data/traffic")) {
-      if (opts.trafficDelayMs) await new Promise((r) => setTimeout(r, opts.trafficDelayMs));
-      const status = opts.trafficStatus?.() ?? 200;
-      return status === 200 ? json(opts.traffic?.() ?? TRAFFIC_TWO_ZONES) : new Response("traffic rejected", { status });
-    }
-    if (url.includes("/data/occupancy")) {
-      if (url.includes("dateGroupings=minute")) return json(MINUTE);
-      const status = opts.dayStatus?.() ?? 200;
-      return status === 200 ? json(DAY) : new Response(opts.rejectBody?.() ?? "day aggregates rejected", { status });
-    }
-    return json({ results: [] });
-  }) as typeof fetch;
+      // A transport failure quotes the URL, which carries the space id: the exact
+      // way the credential escapes into an error message.
+      if (body === null) throw new TypeError(`fetch failed: ${req.url}`);
+      return new Response(body, { status: o.safeSpaceStatus?.() ?? 200, headers: o.safeSpaceHeaders?.() ?? {} });
+    },
+  });
+  return { net, answers: (opts = {}) => void (current = { ...healthy, ...opts }) };
 }
 
 /** The private surface the fixture touches on the service. Reaching in is
