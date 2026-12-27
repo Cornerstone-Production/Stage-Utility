@@ -51,14 +51,14 @@ setAppTimeZone("America/Chicago");
 const { integrationManager } = await import("./integration-manager.js");
 const { sensourceService } = await import("./sensource-service.js");
 import { OutageLog } from "./repeat-log.js";
-import { captureLeveledConsole } from "./fixtures/capture-console.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import {
   createClock,
   recordEmits,
   resetService as sharedResetService,
-  stubFetch as sharedStubFetch,
+  ROUTE,
+  sensourceNetwork,
   stubSchedulers,
-  type StubOptions,
 } from "./fixtures/sensource-stub.js";
 import type { PeopleCountDTO } from "../types/live.js";
 import type { SenSourceConfig } from "./sensource-service.js";
@@ -144,11 +144,11 @@ const CFG: SenSourceConfig = {
   safeSpacePollSeconds: 10,
 };
 
-const requests: string[] = [];
 const emitted: PeopleCountDTO[] = [];
-let logs: string[] = [];
+let logged: ConsoleRecord;
 
-const realFetch = globalThis.fetch;
+/** Vea and SafeSpace on the shared network, healthy unless a case says otherwise. */
+const { net, answers } = sensourceNetwork({ traffic: () => ({ results: trafficRows }) });
 /** pollOnce() itself — the poll ticker's body — so the cases that stub it can
  *  put the real one back: it lives on the prototype, and assigning over it on
  *  the instance would otherwise shadow it for every later test in this file,
@@ -156,19 +156,15 @@ const realFetch = globalThis.fetch;
 const realPollOnce = svc.pollOnce;
 const clock = createClock();
 
-const trafficRequests = (): string[] => requests.filter((u) => u.includes("/data/traffic"));
-
-function stubFetch(opts: StubOptions = {}): void {
-  sharedStubFetch({ requests }, { traffic: () => ({ results: trafficRows }), ...opts });
-}
+const trafficRequests = (): string[] => net.sent(ROUTE.traffic).map((r) => r.url);
 
 /** Reset by driving the REAL configure(), not by listing fields — see the
  *  identical note in sensource-safespace.test.ts on why a hand-written reset
  *  drifts. `restart` is stubbed at module scope above, so this starts no poll. */
 function resetService(cfg: SenSourceConfig = CFG): void {
-  requests.length = 0;
+  net.requests.length = 0;
   emitted.length = 0;
-  logs.length = 0;
+  logged.lines.length = 0;
   trafficRows = [
     { zoneId: "z1", name: "Lobby", sumins: 1600, sumouts: 90 },
     { zoneId: "z2", name: "Cafe", sumins: 420, sumouts: 20 },
@@ -182,21 +178,19 @@ const published = (): PeopleCountDTO => emitted.at(-1)!;
 
 describe("the attendance interval, split onto its own cadence", () => {
   beforeEach((t) => {
+    logged = recordConsole(t);
     clock.install(t);
     stubSchedulers(svc);
     resetService();
-    // The healthy default. A case that needs a failure calls stubFetch(...)
-    // again with its own options — every fetch in this file is stubbed from
-    // the first line of a test onward, on purpose: an unstubbed poll here does
-    // not fail loudly, it silently reaches for the real Vea host.
-    stubFetch();
+    // The healthy default. A case that needs a failure calls answers(...)
+    // again with its own options. A request the shared network has no route
+    // for fails the test, so a poll cannot quietly reach for the real Vea host.
+    answers();
     recordEmits(svc, emitted);
-    logs = captureLeveledConsole(t);
   });
 
   afterEach(() => {
     setSubscriberCheck(() => true);
-    globalThis.fetch = realFetch;
     svc.pollOnce = realPollOnce;
     svc.running = false;
     svc.cfg = null;
@@ -269,7 +263,7 @@ describe("the attendance interval, split onto its own cadence", () => {
 
       assert.deepEqual(armed, [], "a blank attendance interval started a second timer of its own");
       assert.deepEqual(
-        logs.filter((l) => l.includes("reading attendance every")),
+        logged.matching("reading attendance every"),
         [],
         "a blank attendance interval announced a fast read",
       );
@@ -290,8 +284,8 @@ describe("the attendance interval, split onto its own cadence", () => {
 
       assert.deepEqual(armed, [10_000], "the attendance interval was armed below the floor");
       assert.ok(
-        logs.some((l) => l.includes("reading attendance every 10s")),
-        `the announced interval was not the floored one:\n${logs.join("\n")}`,
+        logged.matching("reading attendance every 10s").length > 0,
+        `the announced interval was not the floored one:\n${logged.text().join("\n")}`,
       );
     });
   });
@@ -344,7 +338,7 @@ describe("the attendance interval, split onto its own cadence", () => {
       svc.start();
       assert.deepEqual(armed, [], "start() armed a second timer for an interval no faster than the poll");
       assert.deepEqual(
-        logs.filter((l) => l.includes("reading attendance every")),
+        logged.matching("reading attendance every"),
         [],
         "start() announced a fast read it never actually arms",
       );
@@ -381,8 +375,8 @@ describe("the attendance interval, split onto its own cadence", () => {
       svc.start();
       assert.deepEqual(armed, [10_000], "start() did not arm the fast read at its own interval");
       assert.ok(
-        logs.some((l) => l.includes("reading attendance every 10s")),
-        `start() did not say it was reading attendance:\n${logs.join("\n")}`,
+        logged.matching("reading attendance every 10s").length > 0,
+        `start() did not say it was reading attendance:\n${logged.text().join("\n")}`,
       );
     });
   });
@@ -556,32 +550,32 @@ describe("the attendance interval, split onto its own cadence", () => {
 
   describe("a failing fast read", () => {
     it("is reported, not swallowed", async () => {
-      stubFetch({ trafficStatus: () => 503 });
+      answers({ trafficStatus: () => 503 });
       await readAttendance();
       assert.ok(
-        logs.some((l) => l.includes("the fast attendance read failed")),
-        `a failing read wrote nothing to the log:\n${logs.join("\n")}`,
+        logged.matching("the fast attendance read failed").length > 0,
+        `a failing read wrote nothing to the log:\n${logged.text().join("\n")}`,
       );
     });
 
     it("logs an outage ONCE, not once per tick", async () => {
       // GUARD. At a 10s default a per-tick line is 360 an hour — the exact
       // shape the rest of this file's outage logs were rewritten to stop.
-      stubFetch({ trafficStatus: () => 503 });
+      answers({ trafficStatus: () => 503 });
       for (let i = 0; i < 6; i++) {
         await readAttendance();
         clock.ms += 10_000;
       }
-      const failLines = logs.filter((l) => l.includes("the fast attendance read failed"));
-      assert.equal(failLines.length, 1, `six failing reads wrote ${failLines.length} lines:\n${logs.join("\n")}`);
+      const failLines = logged.matching("the fast attendance read failed");
+      assert.equal(failLines.length, 1, `six failing reads wrote ${failLines.length} lines:\n${logged.text().join("\n")}`);
     });
 
     it("does not take the main cycle down with it", async () => {
-      stubFetch({ trafficStatus: () => 503 });
+      answers({ trafficStatus: () => 503 });
       await readAttendance();
       assert.equal(published(), undefined, "a failing fast read published something anyway");
 
-      stubFetch();
+      answers();
       await poll();
       assert.equal(published().total.attendance, SPACE_ATTENDANCE, "the main poll never recovered");
       assert.equal(published().connected, true, "the main poll never recovered");

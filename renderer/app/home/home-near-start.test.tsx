@@ -14,7 +14,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 import { NoStream } from "../../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
@@ -66,38 +67,29 @@ function draw(type: string, pcoLive: PcoLiveDTO) {
   return render(React.createElement(ObjectContent as never, { o, ctx: makeRenderCtx({ home: true, pcoLive, pcoLiveKnown: true, now: NOW }) }));
 }
 
-test("ten minutes past an undriven start, Needs attention is in the live mood, as the grid is", async () => {
-  const urls: string[] = [];
-  const f = stubFetchWithLog((url) => {
-    urls.push(url);
-    return ok(url.includes("/api/pco/plan-items") ? { items: [] } : {});
-  });
-  try {
-    draw("home-attention", countdown(-10));
-    await eventually(() => assert.ok(urls.some((u) => u.includes("/api/pco/plan-items")), "the card read no plan, so it took the idle mood"));
-  } finally {
-    f.restore();
-  }
+test("ten minutes past an undriven start, Needs attention is in the live mood, as the grid is", async (t) => {
+  // The card reads what it judges as it mounts; none of it is what this test is about.
+  const net = fakeNetwork(
+    {
+      ...idleReads("GET /api/displays/presence", "GET /api/integrations", "GET /api/integrations/wireless/statuses", "GET /api/obs/status", "GET /api/pco/plan-items", "GET /api/reaper/status"),
+      "GET /api/home/snoozes": { rev: 0, snoozes: [] },
+    },
+    t,
+  );
+  draw("home-attention", countdown(-10));
+  await eventually(() => assert.ok(net.sent("GET /api/pco/plan-items").length > 0, "the card read no plan, so it took the idle mood"));
 });
 
-test("a Next service card on a running item says nothing about when it starts", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    const { container } = draw("home-next-service", RUNNING);
-    await settle();
-    assert.doesNotMatch(container.textContent ?? "", /in \d+:\d\d/, "the live item's remaining time was drawn as the next service's start");
-  } finally {
-    f.restore();
-  }
+test("a Next service card on a running item says nothing about when it starts", async (t) => {
+  fakeNetwork({}, t);
+  const { container } = draw("home-next-service", RUNNING);
+  await settle();
+  assert.doesNotMatch(container.textContent ?? "", /in \d+:\d\d/, "the live item's remaining time was drawn as the next service's start");
 });
 
-test("a Next service card counting down says when", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    const { container } = draw("home-next-service", countdown(90));
-    await settle();
-    assert.match(container.textContent ?? "", /in 1:30:00/);
-  } finally {
-    f.restore();
-  }
+test("a Next service card counting down says when", async (t) => {
+  fakeNetwork({}, t);
+  const { container } = draw("home-next-service", countdown(90));
+  await settle();
+  assert.match(container.textContent ?? "", /in 1:30:00/);
 });

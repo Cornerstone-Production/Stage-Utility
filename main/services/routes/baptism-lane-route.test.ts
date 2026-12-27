@@ -14,6 +14,7 @@ import * as path from "node:path";
 
 import type { BaptismSpan } from "../archive/baptism-lane.js";
 import { sleep } from "../baptism-save-harness.js";
+import { fakeNetwork } from "../fixtures/fake-network.js";
 import { timelineRecord, older } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -169,7 +170,7 @@ describe("GET /api/baptism/lane", () => {
 });
 
 describe("invoke('baptism:lane') reaches this route", () => {
-  it("builds the path the route serves, end to end through the real handler", async () => {
+  it("builds the path the route serves, end to end through the real handler", async (t) => {
     // route-coverage.test.ts accepts any path under /api/baptism, so a client
     // asking for /api/baptism/lanes would pass it. This runs the renderer's own
     // invoke() against the real route instead of a stubbed answer.
@@ -188,17 +189,17 @@ describe("invoke('baptism:lane') reaches this route", () => {
     recorder.current = null;
 
     const { invoke } = await import("../../../renderer/lib/api.js");
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const out = await callRoute(historyRoutes, String(input));
-      if (!out.responded) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
-      return new Response(out.body, { status: out.status ?? 200 });
-    }) as typeof fetch;
-    try {
-      const got = await invoke<{ spans: BaptismSpan[] }>("baptism:lane", { serviceKey: key });
-      assert.deepEqual(shape(got.spans), ["testimony 1", "testimony 2"]);
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+    // The renderer's fetch goes to the real route; a path the route does not serve has no route here.
+    fakeNetwork(
+      {
+        "GET /api/baptism/lane?serviceKey": async (req) => {
+          const out = await callRoute(historyRoutes, req.url);
+          return new Response(out.body, { status: out.status ?? 200 });
+        },
+      },
+      t,
+    );
+    const got = await invoke<{ spans: BaptismSpan[] }>("baptism:lane", { serviceKey: key });
+    assert.deepEqual(shape(got.spans), ["testimony 1", "testimony 2"]);
   });
 });

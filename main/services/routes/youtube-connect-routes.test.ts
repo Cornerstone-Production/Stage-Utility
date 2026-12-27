@@ -4,9 +4,10 @@
 // job is dispatch and the 409 precondition, not the state machine itself.
 
 import assert from "node:assert/strict";
-import { afterEach, before, describe, test } from "node:test";
+import { afterEach, before, describe, test, type TestContext } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
+import { fakeNetwork, reply as replyWith } from "../fixtures/fake-network.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
 import { until } from "../fixtures/within.js";
 
 tempDataDir("youtube-connect-routes-");
@@ -42,27 +43,21 @@ async function seed(config: Record<string, unknown>): Promise<void> {
 let saved: { refreshToken: string; channelTitle: string }[] = [];
 let cleared = 0;
 let connected = false;
-/** Every outbound request the state machine made through the fake, in order —
- *  what proves the route dispatched with the SAVED credentials rather than
- *  anything a request body carried. */
-let outbound: { url: string; body: string }[] = [];
 
-function installFakes(deviceCodeBody: unknown = {
+const DEVICE_CODE = "POST https://oauth2.googleapis.com/device/code";
+const TOKEN = "POST https://oauth2.googleapis.com/token";
+const DEVICE_CODE_ANSWER = {
   device_code: "super-secret-device-code",
   user_code: "ABCD-EFGH",
   verification_url: "https://www.google.com/device",
   expires_in: 1800,
   interval: 5,
-}): void {
-  youtubeConnectDeps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    const body = init?.body == null ? "" : String(init.body);
-    outbound.push({ url: url.pathname, body });
-    return new Response(JSON.stringify(deviceCodeBody), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  }) as typeof fetch;
+};
+
+/** Google as far as starting an attempt goes: the one request it makes is for a device code. What it sent is read from the network: it proves the route dispatched with the SAVED credentials rather than anything a request body carried. */
+const googleIssuingACode = (t: TestContext) => fakeNetwork({ [DEVICE_CODE]: () => DEVICE_CODE_ANSWER }, t);
+
+function installFakes(): void {
   youtubeConnectDeps.schedule = () => () => {};
   youtubeConnectDeps.saveConnection = async (refreshToken, channelTitle) => {
     saved.push({ refreshToken, channelTitle });
@@ -86,7 +81,6 @@ afterEach(() => {
   saved = [];
   cleared = 0;
   connected = false;
-  outbound = [];
 });
 
 describe("POST /api/integrations/youtube/connect", () => {
@@ -103,8 +97,9 @@ describe("POST /api/integrations/youtube/connect", () => {
     assert.equal(res.status, 409);
   });
 
-  test("starts an attempt using the SAVED client id and secret, and answers the pending shape", async () => {
+  test("starts an attempt using the SAVED client id and secret, and answers the pending shape", async (t) => {
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret" });
+    const net = googleIssuingACode(t);
     installFakes();
     const res = await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
     assert.equal(res.status, 200);
@@ -118,31 +113,29 @@ describe("POST /api/integrations/youtube/connect", () => {
     // (what Save persisted), never off the request. This is what proves it —
     // asserting only the response shape above would pass even if the route
     // forwarded a client id a caller supplied.
-    assert.equal(outbound.length, 1);
-    assert.ok(
-      outbound[0].body.includes("client_id=saved-client-id"),
-      `expected the saved client id on the wire, got: ${outbound[0].body}`,
-    );
+    assert.equal(net.requests.length, 1);
+    const sent = String(net.sent(DEVICE_CODE)[0]?.init?.body);
+    assert.ok(sent.includes("client_id=saved-client-id"), `expected the saved client id on the wire, got: ${sent}`);
   });
 
-  test("a client id in the request body is ignored — the SAVED one is what reaches Google", async () => {
+  test("a client id in the request body is ignored — the SAVED one is what reaches Google", async (t) => {
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret" });
+    const net = googleIssuingACode(t);
     installFakes();
     await callRoute(integrationRoutes, "/api/integrations/youtube/connect", {
       method: "POST",
       body: { clientId: "browser-supplied-client-id", clientSecret: "browser-supplied-secret" },
     });
 
-    assert.equal(outbound.length, 1);
-    assert.ok(
-      outbound[0].body.includes("client_id=saved-client-id"),
-      `a browser-supplied client id must never reach Google: ${outbound[0].body}`,
-    );
-    assert.ok(!outbound[0].body.includes("browser-supplied-client-id"));
+    assert.equal(net.requests.length, 1);
+    const sent = String(net.sent(DEVICE_CODE)[0]?.init?.body);
+    assert.ok(sent.includes("client_id=saved-client-id"), `a browser-supplied client id must never reach Google: ${sent}`);
+    assert.ok(!sent.includes("browser-supplied-client-id"));
   });
 
-  test("the device code never appears in any response body", async () => {
+  test("the device code never appears in any response body", async (t) => {
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret" });
+    googleIssuingACode(t);
     installFakes();
     const res = await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
     assert.ok(!res.body.includes("super-secret-device-code"), `the device code leaked into the response: ${res.body}`);
@@ -160,8 +153,9 @@ describe("GET /api/integrations/youtube/connect", () => {
     assert.deepEqual(res.json, { status: "idle" });
   });
 
-  test("pending after a start, connected after a finished flow", async () => {
+  test("pending after a start, connected after a finished flow", async (t) => {
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret" });
+    googleIssuingACode(t);
     installFakes();
     await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
     const pending = await callRoute(integrationRoutes, "/api/integrations/youtube/connect");
@@ -185,31 +179,27 @@ describe("a device flow whose first check fails", () => {
     // in /log. Through the real saver: the bug is in how it and the flow
     // compose. (The connect row reads the card's live error itself; see
     // youtube-connect-row.test.tsx.)
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
+    // Two callers share Google's token URL: the device flow's poll, answered with a token, and
+    // the integration's own check, which refreshes it and is refused. The grant tells them apart.
+    fakeNetwork(
+      {
+        [DEVICE_CODE]: () => DEVICE_CODE_ANSWER,
+        [TOKEN]: (req) =>
+          new URLSearchParams(String(req.init?.body)).get("grant_type") === "refresh_token"
+            ? replyWith(400, { error: "invalid_grant", error_description: "Token has been expired or revoked." })
+            : { access_token: "at", refresh_token: "rt" },
+        "GET https://www.googleapis.com/youtube/v3/channels?mine&part": () => ({ items: [{ snippet: { title: "A Church" } }] }),
+      },
+      t,
+    );
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret", refreshToken: "" });
     let poll: (() => void) | null = null;
     youtubeConnectDeps.schedule = (fn) => {
       poll = fn;
       return () => {};
     };
-    youtubeConnectDeps.fetch = (async (input: string | URL | Request) => {
-      const url = String(input instanceof Request ? input.url : input);
-      const body = url.includes("/device/code")
-        ? { device_code: "dc", user_code: "ABCD-EFGH", verification_url: "https://www.google.com/device", expires_in: 1800, interval: 5 }
-        : url.includes("/token")
-          ? { access_token: "at", refresh_token: "rt" }
-          : { items: [{ snippet: { title: "A Church" } }] };
-      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
-    }) as typeof fetch;
-    // What the integration's own check reaches: Google refusing the new token.
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." }), {
-        status: 400,
-        headers: { "content-type": "application/json" },
-      })) as typeof fetch;
     t.after(async () => {
-      globalThis.fetch = realFetch;
       youtubeService.stop();
       await seed({ mode: "key", apiKey: "", channel: "", refreshToken: "" });
     });
@@ -227,15 +217,16 @@ describe("a device flow whose first check fails", () => {
     const row = integrationManager.getStates().find((x) => x.id === "youtube");
     assert.equal(row?.connection, "error", "the card does not carry the failed check");
     assert.ok(
-      warnings.some((w) => w.includes("[youtube] connect:") && w.includes("first check failed")),
-      `/log said nothing about the failed check:\n${warnings.join("\n")}`,
+      said.text("warn").some((w) => w.includes("[youtube] connect:") && w.includes("first check failed")),
+      `/log said nothing about the failed check:\n${said.text("warn").join("\n")}`,
     );
   });
 });
 
 describe("DELETE /api/integrations/youtube/connect", () => {
-  test("with no body, cancels a pending attempt and returns to idle", async () => {
+  test("with no body, cancels a pending attempt and returns to idle", async (t) => {
     await seed({ mode: "oauth", clientId: "saved-client-id", clientSecret: "saved-client-secret" });
+    googleIssuingACode(t);
     installFakes();
     await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "POST" });
     const res = await callRoute(integrationRoutes, "/api/integrations/youtube/connect", { method: "DELETE" });
