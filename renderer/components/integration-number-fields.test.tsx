@@ -26,33 +26,28 @@
 // main/services/integration-descriptor-fixture.test.ts, so it cannot drift.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, integrationCard, until, actUntil, settleFor, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, integrationCard, until, actUntil, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import("../test-fixtures/integration-descriptors.js");
 const { IntegrationsPanel } = await import("./integrations-panel.js");
 const { initialConfig, isSecretField, numberFieldValue } = await import("./integration-number-fields.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 /** One number field, and what the form seeds it with on a fresh install. */
 interface Seeded {
@@ -235,15 +230,15 @@ describe("which number fields say blank is a setting", () => {
 
 // ── The round trip, through the real dialog ──────────────────────────────────
 //
-// Not the helpers: the DIALOG, mounted, with `fetch` pointed at the in-memory
+// Not the helpers: the DIALOG, mounted, with the network answered by the in-memory
 // server from integrations-harness. Everything above proves what a function
 // returns. This proves what the POST body actually carries — which is the
 // failure that costs something, because an invented number is only expensive
 // once it is on disk.
 //
 // The two integrations here are both left DISABLED and no credential is
-// entered, and nothing in this file reaches a network: the harness replaces
-// `fetch` and `EventSource` outright.
+// entered, and nothing in this file reaches a network: `fetch` is the shared fake
+// network and the harness replaces `EventSource` outright.
 
 const UNSET: { id: string; key: string; dirtyKey: string; dirtyValue: string }[] = [
   // `dirtyKey` is a field OTHER than the one under test — the point is a save
@@ -263,8 +258,18 @@ function dialogNow(): HTMLElement {
   return d;
 }
 
-async function openCard(id: string, config: Record<string, unknown> = {}): Promise<void> {
-  server = installFakeServer(Object.keys(config).length ? { [id]: { config } } : {});
+let net: FakeNetwork;
+async function openCard(t: TestContext, id: string, config: Record<string, unknown> = {}): Promise<void> {
+  const server = integrationsServer(Object.keys(config).length ? { [id]: { config } } : {});
+  net = fakeNetwork(
+    {
+      ...server.routes,
+      "GET /api/state": DEFAULT_STAGE_STATE,
+      ...idleReads("GET /api/update/status"),
+      ...(id === "ross-tsl" ? idleReads("GET /api/people/count") : {}),
+    },
+    t,
+  );
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
   fireEvent.click(await integrationCard(c.container, id));
@@ -302,11 +307,12 @@ async function save(id: string): Promise<Record<string, unknown>> {
   const button = saveButton();
   assert.ok(button, "the dialog has no Save button");
   assert.equal(button.disabled, false, "Save is disabled — the form never registered the edit");
-  const before = server.posts.length;
+  const configPosts = () => net.sent("POST /api/integrations/:id/config").filter((p) => p.path === `/api/integrations/${id}/config`);
+  const before = configPosts().length;
   fireEvent.click(button);
   await until(
-    () => server.posts.some((p, i) => i >= before && p.path === `/api/integrations/${id}/config`),
-    () => `no config POST for ${id}; saw ${server.posts.map((p) => p.path).join(", ") || "nothing"}`,
+    () => configPosts().length > before,
+    () => `no config POST for ${id}; saw ${net.requests.filter((r) => r.method !== "GET").map((r) => r.path).join(", ") || "nothing"}`,
   );
   // BOTH, and the label is the half that matters. `disabled` alone is true for
   // the whole of a save in flight as well (`disabled={!schemaDirty || isSaving}`),
@@ -318,23 +324,23 @@ async function save(id: string): Promise<Record<string, unknown>> {
     () => saveButton()?.disabled === true && saveButton()?.textContent?.trim() === "Save",
     () => `${id} never finished saving — Save reads "${saveButton()?.textContent?.trim()}"`,
   );
-  const post = server.posts.filter((p) => p.path === `/api/integrations/${id}/config`).at(-1)!;
+  const post = configPosts().at(-1)!;
   return (post.body as { config: Record<string, unknown> }).config;
 }
 
 describe("an unset number field, opened and saved", () => {
   for (const { id, key, dirtyKey, dirtyValue } of UNSET) {
-    test(`${id}: ${key} opens EMPTY, not 0`, async () => {
-      await openCard(id);
+    test(`${id}: ${key} opens EMPTY, not 0`, async (t) => {
+      await openCard(t, id);
       assert.equal(box(key).value, "", `${id}.${key} rendered a number nobody set`);
       cleanup();
     });
 
-    test(`${id}: saving for another reason invents no ${key}`, async () => {
+    test(`${id}: saving for another reason invents no ${key}`, async (t) => {
       // The one that costs money. SenSource took 3,527 vendor-side failures in
       // five days; a poll interval invented by a click in and a click out is a
       // request rate nobody chose, against exactly that API.
-      await openCard(id);
+      await openCard(t, id);
       fireEvent.change(box(dirtyKey), { target: { value: dirtyValue } });
       const config = await save(id);
       assert.equal(
@@ -346,8 +352,8 @@ describe("an unset number field, opened and saved", () => {
       cleanup();
     });
 
-    test(`${id}: a click in and a click out of ${key} invents no number`, async () => {
-      await openCard(id);
+    test(`${id}: a click in and a click out of ${key} invents no number`, async (t) => {
+      await openCard(t, id);
       fireEvent.focus(box(key));
       fireEvent.blur(box(key));
       assert.equal(box(key).value, "", `${id}.${key} filled itself in on a focus and a blur`);
@@ -355,8 +361,8 @@ describe("an unset number field, opened and saved", () => {
       cleanup();
     });
 
-    test(`${id}: a typed ${key} is saved, and clearing it takes it back out`, async () => {
-      await openCard(id);
+    test(`${id}: a typed ${key} is saved, and clearing it takes it back out`, async (t) => {
+      await openCard(t, id);
       fireEvent.change(box(key), { target: { value: "900" } });
       const saved = await save(id);
       assert.equal(saved[key], 900, `${id}.${key} did not store a typed value`);
@@ -434,8 +440,8 @@ describe("a stored number outside the field's bounds", () => {
   });
 
   for (const { id, key, stored, why } of OUT_OF_BOUNDS) {
-    test(`${id}: ${key} stored ${stored} (${why}) survives a click in and a click out`, async () => {
-      await openCard(id, { [key]: stored });
+    test(`${id}: ${key} stored ${stored} (${why}) survives a click in and a click out`, async (t) => {
+      await openCard(t, id, { [key]: stored });
       assert.equal(box(key).value, String(stored), `${id}.${key} did not open showing its stored value`);
       fireEvent.focus(box(key));
       fireEvent.blur(box(key));

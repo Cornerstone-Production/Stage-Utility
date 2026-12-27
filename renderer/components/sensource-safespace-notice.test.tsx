@@ -35,25 +35,25 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState, settle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, blankState, settle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { SenSourceScopePicker } = await import("./sensource-scope-picker.js");
 
 // The picker reads invoke() for the location/zone lists. `configured: false`
-// with no saved scope means it does not auto-load, but the fake server is still
-// needed for the EventSource jsdom does not have.
-const server = installFakeServer();
+// with no saved scope means it does not auto-load, so the only request is the
+// turn-off save. The EventSource jsdom does not have is put in here.
+installQuietEventSource();
+const server = integrationsServer();
+const net = fakeNetwork({ "POST /api/integrations/:id/config": server.routes["POST /api/integrations/:id/config"]! });
 
-after(() => {
-  server.restore();
-  teardown();
-});
+after(() => teardown());
 afterEach(() => cleanup());
 
 /** Mount the SenSource panel over one config. */
@@ -95,17 +95,18 @@ describe("the SenSource panel's SafeSpace notice", () => {
     const button = container.querySelector<HTMLButtonElement>("[data-testid='safespace-turn-off']");
     assert.ok(button, "the notice offers no control at all");
 
-    const before = server.posts.length;
+    const before = net.requests.length;
     await act(async () => {
       fireEvent.click(button);
       await settle();
     });
 
-    const posted = server.posts.slice(before);
+    const posted = net.requests.slice(before).filter((r) => r.method !== "GET");
     assert.deepEqual(
-      posted,
+      posted.map((r) => ({ method: r.method, path: r.path, body: r.body })),
       [
         {
+          method: "POST",
           path: "/api/integrations/sensource/config",
           // `id` goes in the URL: renderer/lib/api.ts maps the channel to
           // POST /api/integrations/:id/config and sends only `config`.
