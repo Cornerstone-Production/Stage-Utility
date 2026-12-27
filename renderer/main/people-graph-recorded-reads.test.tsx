@@ -32,20 +32,17 @@ const { makeRenderCtx } = await import("./test-render-ctx.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const KEY = "st-1:plan-1:t1";
-/** As an older install kept it: no start of service, so the graph dims no arrivals before it. */
-const RECORD = without(
-  attendanceRecord({
-    serviceKey: KEY,
-    startedAt: "2026-09-20T15:00:00.000Z",
-    endedAt: "2026-09-20T16:15:00.000Z",
-    samples: [
-      { t: "2026-09-20T15:05:00.000Z", attendance: 10, occupancy: 120 },
-      { t: "2026-09-20T15:20:00.000Z", attendance: 90, occupancy: 400 },
-      { t: "2026-09-20T15:40:00.000Z", attendance: 150, occupancy: 520 },
-    ],
-  }),
-  "serviceStartedAt",
-);
+const RECORD = attendanceRecord({
+  serviceKey: KEY,
+  startedAt: "2026-09-20T15:00:00.000Z",
+  serviceStartedAt: "2026-09-20T15:20:00.000Z",
+  endedAt: "2026-09-20T16:15:00.000Z",
+  samples: [
+    { t: "2026-09-20T15:05:00.000Z", attendance: 10, occupancy: 120 },
+    { t: "2026-09-20T15:20:00.000Z", attendance: 90, occupancy: 400 },
+    { t: "2026-09-20T15:40:00.000Z", attendance: 150, occupancy: 520 },
+  ],
+});
 
 type Read = "list" | "curve" | "markers";
 
@@ -133,4 +130,21 @@ test("control: a service with no samples says 'no recorded data', with no alert"
   assert.equal(!!screen.queryByText(/no recorded data/i), true);
   assert.equal(alerts(), "");
   assert.deepEqual(net.logs, []);
+});
+
+/** The shaded parts of the plot: what came before the service, and after it. */
+const shaded = () => document.querySelectorAll("svg rect").length;
+
+test("the recorded curve shades the arrivals before the service started", async (t) => {
+  stubFetch(t, null);
+  await mount(KEY);
+  assert.equal(document.querySelectorAll("svg polyline").length, 1, "the curve drew");
+  assert.equal(shaded(), 1);
+});
+
+test("a record an older install kept, with no start of service, draws its curve and shades nothing", async (t) => {
+  stubFetch(t, null, without(RECORD, "serviceStartedAt"));
+  await mount(KEY);
+  assert.equal(document.querySelectorAll("svg polyline").length, 1, "the curve drew");
+  assert.equal(shaded(), 0);
 });
