@@ -249,7 +249,6 @@ const BASES: Base[] = [
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
       "renderer/main/video/use-video-session.test.ts",
       "renderer/settings/sections/stageplots-edit.test.tsx",
-      "scripts/verified-tree.test.ts",
     ],
     exceptions: {
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
@@ -861,7 +860,6 @@ const BASES: Base[] = [
       "scripts/uninstall.test.ts",
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
-      "scripts/verified-tree.test.ts",
       "scripts/verify-node-checksums.test.ts",
       "scripts/verify-release.test.ts",
     ],
