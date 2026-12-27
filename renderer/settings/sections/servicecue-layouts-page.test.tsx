@@ -20,7 +20,7 @@ import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { publishOff, serviceCueSettingsServer, type ServiceCueSettingsSetup } from "../../test-fixtures/servicecue-server.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import type { ServiceCueLayout } from "../../../main/types/pco.js";
 
 const teardown = installRenderDom();

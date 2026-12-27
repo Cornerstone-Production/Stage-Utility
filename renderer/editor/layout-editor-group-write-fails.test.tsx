@@ -22,7 +22,7 @@ import { after, afterEach, test, type TestContext } from "node:test";
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 

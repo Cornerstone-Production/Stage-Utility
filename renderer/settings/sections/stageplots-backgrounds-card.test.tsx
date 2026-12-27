@@ -19,7 +19,7 @@ import type { StagePlotsView } from "@main/types/stageplots";
 
 import { eventually, installRenderDom, settle, mountInAct } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();

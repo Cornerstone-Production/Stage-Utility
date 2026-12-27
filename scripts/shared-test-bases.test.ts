@@ -240,11 +240,8 @@ const BASES: Base[] = [
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
     word: "fetch",
-    // stubFetchWithLog is the older helper: a request it never thought of gets whatever
-    // the test's catch-all says.
-    byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
-    byHand: [
-    ],
+    byHandIn: (file, text) => replacesGlobal("fetch", file, text),
+    byHand: [],
     exceptions: {
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
       "renderer/lib/api-channels.test.ts": "calls every channel there is and answers all of their URLs alike: hundreds of paths, none of them the point",

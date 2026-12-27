@@ -20,7 +20,7 @@ import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { attendanceRecord, timelineRecord } from "@main/services/fixtures/history-records";
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 
 const teardown = installRenderDom({ clientHeight: 300 });
 

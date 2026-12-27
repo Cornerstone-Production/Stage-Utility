@@ -26,7 +26,7 @@ import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";

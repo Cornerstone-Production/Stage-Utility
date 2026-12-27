@@ -22,7 +22,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 

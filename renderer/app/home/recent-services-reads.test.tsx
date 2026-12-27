@@ -17,7 +17,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { WEEKEND_ATTENDANCE } from "../../test-fixtures/weekend-attendance.js";
 

@@ -17,7 +17,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, mountInAct } from "../../test-dom.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();

@@ -505,10 +505,12 @@ export interface ReadLedger {
  * The cure is to wait for the reads that were begun, not for a number of turns:
  *
  *   const reads = readLedger();
- *   globalThis.fetch = async (url) => {
- *     reads.begin(url);
- *     return reads.answer(ok(body));
- *   };
+ *   fakeNetwork({
+ *     "GET /api/x": (req) => {
+ *       reads.begin(req.url);
+ *       return reads.answer(ok(body));
+ *     },
+ *   });
  *   ...
  *   await eventually(reads.landed);
  *

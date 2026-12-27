@@ -40,7 +40,7 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import { installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
