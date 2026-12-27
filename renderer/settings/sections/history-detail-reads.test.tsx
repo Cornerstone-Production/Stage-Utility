@@ -67,23 +67,27 @@ function service(key: string, planTitle: string, start: string, end: string) {
       timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 330, counted: true }),
     ],
   });
-  const attendance = attendanceRecord({
-    serviceKey: key,
-    serviceTypeId: "gathering",
-    serviceDate: DAY,
-    serviceTimeStartsAt: iso(start),
-    planTitle,
-    startedAt: iso(start),
-    serviceStartedAt: iso(start),
-    endedAt: iso(end),
-    peakAttendance: 1727,
-    peakOccupancy: 1196,
-    minOccupancy: 933,
-    samples: [
-      { t: iso(start), attendance: 1187, occupancy: 1150 },
-      { t: iso(end), attendance: 1727, occupancy: 1196 },
-    ],
-  });
+  // As an older install kept it: no day total, which the page shows as absent (attendance-history-section.tsx).
+  const attendance = without(
+    attendanceRecord({
+      serviceKey: key,
+      serviceTypeId: "gathering",
+      serviceDate: DAY,
+      serviceTimeStartsAt: iso(start),
+      planTitle,
+      startedAt: iso(start),
+      serviceStartedAt: iso(start),
+      endedAt: iso(end),
+      peakAttendance: 1727,
+      peakOccupancy: 1196,
+      minOccupancy: 933,
+      samples: [
+        { t: iso(start), attendance: 1187, occupancy: 1150 },
+        { t: iso(end), attendance: 1727, occupancy: 1196 },
+      ],
+    }),
+    "totalAttendance",
+  );
   const spl = splRecord({
     serviceKey: key,
     serviceTypeId: "gathering",

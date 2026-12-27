@@ -50,24 +50,28 @@ function timeline(): ServiceTimeline {
   });
 }
 
-function attendance(): ServiceAttendance {
-  return attendanceRecord({
-    serviceKey: KEY,
-    serviceTypeId: "gathering",
-    serviceDate: DAY,
-    serviceTimeStartsAt: iso("20:15:00"),
-    planTitle: "Evening",
-    startedAt: iso("19:45:00"),
-    serviceStartedAt: iso("20:15:00"),
-    endedAt: iso("21:45:00"),
-    peakAttendance: 300,
-    peakOccupancy: 250,
-    minOccupancy: 10,
-    samples: [
-      { t: iso("20:20:00"), attendance: 200, occupancy: 190 },
-      { t: iso("20:40:00"), attendance: 300, occupancy: 250 },
-    ],
-  });
+// As an older install kept it: no start of service, which the chart's window then reads as absent
+// (history-chart/service-window.ts).
+function attendance() {
+  return without(
+    attendanceRecord({
+      serviceKey: KEY,
+      serviceTypeId: "gathering",
+      serviceDate: DAY,
+      serviceTimeStartsAt: iso("20:15:00"),
+      planTitle: "Evening",
+      startedAt: iso("19:45:00"),
+      endedAt: iso("21:45:00"),
+      peakAttendance: 300,
+      peakOccupancy: 250,
+      minOccupancy: 10,
+      samples: [
+        { t: iso("20:20:00"), attendance: 200, occupancy: 190 },
+        { t: iso("20:40:00"), attendance: 300, occupancy: 250 },
+      ],
+    }),
+    "serviceStartedAt",
+  );
 }
 
 /** Both metrics on every item, with peaks far enough apart that a figure on the
