@@ -10,7 +10,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -29,38 +29,35 @@ const { UpdateNotices } = await import("./update-notices.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const NOTICE = { version: "v9.9.0", fromVersion: "9.8.1", notes: [], lines: ["a change"], at: "2020-01-01T00:00:00.000Z" };
-let restore = () => {};
 afterEach(async () => {
   cleanup();
-  restore();
   await settle();
+});
+
+/** What each test has the server answer a dismiss with. */
+let dismissWith: () => Promise<unknown>;
+const net = fakeNetwork({
+  "GET /api/update/notices": { justUpdated: NOTICE },
+  "POST /api/update/notices/dismiss": () => dismissWith(),
 });
 
 /** Mount the dialog with `dismiss` answering each POST to the dismiss route. */
 async function mount(dismiss: () => Promise<unknown>) {
-  const posts: string[] = [];
-  const f = stubFetchWithLog(async (url, init) => {
-    if (url.includes("/api/update/notices/dismiss") && init?.method === "POST") {
-      posts.push(url);
-      return dismiss();
-    }
-    if (url.includes("/api/update/notices")) return ok({ justUpdated: NOTICE });
-    return ok({});
-  });
-  restore = f.restore;
+  dismissWith = dismiss;
+  net.requests.length = 0;
   render(React.createElement(UpdateNotices));
   await eventually(() => assert.ok(screen.queryByText(/Updated to v9\.9\.0/), "the dialog never drew"));
-  return { posts, logs: f.logs };
 }
+const posts = () => net.sent("POST /api/update/notices/dismiss");
 
 describe("a dismiss the server refuses", () => {
   test("says so in the dialog and on /log, and the dialog stays", async () => {
-    const { posts, logs } = await mount(async () => reply(500, { error: "disk full" }));
+    await mount(async () => reply(500, { error: "disk full" }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await eventually(() => assert.ok(screen.queryByRole("alert"), "the dialog said nothing about the failure"));
     assert.match(screen.getByRole("alert").textContent ?? "", /disk full/);
-    assert.equal(posts.length, 1);
-    assert.ok(logs.some((l) => l.tag === "updater" && l.message.includes("disk full")), `nothing on /log: ${JSON.stringify(logs)}`);
+    assert.equal(posts().length, 1);
+    assert.ok(net.logs.some((l) => l.tag === "updater" && l.message.includes("disk full")), `nothing on /log: ${JSON.stringify(net.logs)}`);
     assert.ok(screen.queryByText(/Updated to v9\.9\.0/), "the dialog closed on a dismiss that failed");
     assert.equal((screen.getByRole("button", { name: "Dismiss" }) as HTMLButtonElement).disabled, false, "Dismiss cannot be tried again");
   });
@@ -73,17 +70,17 @@ describe("a dismiss already in flight", () => {
     // posts is all that is asserted here.
     let release = () => {};
     const gate = new Promise<void>((r) => { release = r; });
-    const { posts } = await mount(async () => { await gate; return reply(500, { error: "disk full" }); });
+    await mount(async () => { await gate; return reply(500, { error: "disk full" }); });
     try {
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       await settle();
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
       await settle();
-      assert.equal(posts.length, 1, `Escape posted a second dismiss: ${posts.length} in all`);
+      assert.equal(posts().length, 1, `Escape posted a second dismiss: ${posts().length} in all`);
     } finally {
       release();
     }
     await eventually(() => assert.ok(screen.queryByRole("alert"), "the refusal never showed"));
-    assert.equal(posts.length, 1, `dismissed ${posts.length} times`);
+    assert.equal(posts().length, 1, `dismissed ${posts().length} times`);
   });
 });
