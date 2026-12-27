@@ -12,13 +12,14 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import type { UpdateStatus } from "@main/types/state";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installRenderDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
-import { alerts, ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, type FakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -60,16 +61,12 @@ const STATUS = {
   error: null,
 } as unknown as UpdateStatus;
 
-/** `lockFails` is read at call time, so a test can change it between reads. */
-function stubFetch(state: { lockFails: boolean }) {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/update/lock")) {
-      if (state.lockFails) throw new TypeError("fetch failed");
-      return ok({ active: false, reasons: [] });
-    }
-    return ok({});
-  });
+/** The update lock read, answered by `lock`: the server's answer, or a throw for a read that fails. */
+function stubNetwork(t: TestContext, lock: (req: FakeRequest) => unknown) {
+  return fakeNetwork({ "GET /api/update/lock": lock }, t);
 }
+
+const UNLOCKED = { active: false, reasons: [] };
 
 async function mount(status: UpdateStatus = STATUS): Promise<void> {
   render(
@@ -88,89 +85,71 @@ async function mount(status: UpdateStatus = STATUS): Promise<void> {
 const restartLabel = () =>
   screen.queryByRole("button", { name: /Restart anyway/ }) ? "Restart anyway" : screen.queryByRole("button", { name: /^Restart$/ }) ? "Restart" : "none";
 
-test("an unread lock guards Restart, says why, and reaches the log", async () => {
-  const f = stubFetch({ lockFails: true });
-  try {
-    await mount();
-    assert.match(alerts(), /Couldn't read the update lock/i);
-    assert.equal(restartLabel(), "Restart anyway", "an unread lock is not an unlocked server");
-    fireEvent.click(screen.getByRole("button", { name: /Restart anyway/ }));
-    await settle();
-    assert.equal(!!screen.queryByText(/Couldn't check for a service/), true, "the dialog says it could not tell");
-    assert.ok(
-      f.logs.some((l) => l.tag === "updater" && /could not read the update lock/.test(l.message)),
-      `expected an [updater] line — got ${JSON.stringify(f.logs)}`,
-    );
-  } finally {
-    f.restore();
-  }
+test("an unread lock guards Restart, says why, and reaches the log", async (t) => {
+  const net = stubNetwork(t, () => {
+    throw new TypeError("fetch failed");
+  });
+  await mount();
+  assert.match(alerts(), /Couldn't read the update lock/i);
+  assert.equal(restartLabel(), "Restart anyway", "an unread lock is not an unlocked server");
+  fireEvent.click(screen.getByRole("button", { name: /Restart anyway/ }));
+  await settle();
+  assert.equal(!!screen.queryByText(/Couldn't check for a service/), true, "the dialog says it could not tell");
+  assert.ok(
+    net.logs.some((l) => l.tag === "updater" && /could not read the update lock/.test(l.message)),
+    `expected an [updater] line — got ${JSON.stringify(net.logs)}`,
+  );
 });
 
-test("a later read that works takes the guard away", async () => {
-  const state = { lockFails: true };
-  const f = stubFetch(state);
-  try {
-    await mount();
-    assert.equal(restartLabel(), "Restart anyway");
-    state.lockFails = false;
-    // The panel re-reads the lock whenever a service goes live or idle.
-    await act(async () => FakeEventSource.last?.push("pco:live", null));
-    await settle();
-    await settle();
-    assert.equal(restartLabel(), "Restart");
-    assert.equal(alerts(), "");
-  } finally {
-    f.restore();
-  }
+test("a later read that works takes the guard away", async (t) => {
+  let lockFails = true;
+  stubNetwork(t, () => {
+    if (lockFails) throw new TypeError("fetch failed");
+    return UNLOCKED;
+  });
+  await mount();
+  assert.equal(restartLabel(), "Restart anyway");
+  lockFails = false;
+  // The panel re-reads the lock whenever a service goes live or idle.
+  await act(async () => FakeEventSource.last?.push("pco:live", null));
+  await settle();
+  await settle();
+  assert.equal(restartLabel(), "Restart");
+  assert.equal(alerts(), "");
 });
 
-test("with an update waiting on a restart, an unread lock guards both restart controls", async () => {
-  const f = stubFetch({ lockFails: true });
-  try {
-    // The deferred update's banner carries the second restart control.
-    await mount({ ...STATUS, restartPending: true } as UpdateStatus);
-    assert.equal(screen.queryAllByRole("button", { name: /Restart anyway/ }).length, 2, "Restart and Restart now alike");
-    assert.equal(!!screen.queryByRole("button", { name: /Restart now/ }), false, "the banner's is not offered plain");
-  } finally {
-    f.restore();
-  }
+test("with an update waiting on a restart, an unread lock guards both restart controls", async (t) => {
+  stubNetwork(t, () => {
+    throw new TypeError("fetch failed");
+  });
+  // The deferred update's banner carries the second restart control.
+  await mount({ ...STATUS, restartPending: true } as UpdateStatus);
+  assert.equal(screen.queryAllByRole("button", { name: /Restart anyway/ }).length, 2, "Restart and Restart now alike");
+  assert.equal(!!screen.queryByRole("button", { name: /Restart now/ }), false, "the banner's is not offered plain");
 });
 
-test("an older lock read failing after a newer one worked does not bring the guard back", async () => {
+test("an older lock read failing after a newer one worked does not bring the guard back", async (t) => {
   // The first read is still out when a service going idle prompts a second,
   // which answers first; then the first fails.
   let failFirst: (e: Error) => void = () => {};
-  let reads = 0;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/update/lock")) {
-      reads++;
-      if (reads === 1) return new Promise((_, reject) => { failFirst = reject; });
-      return ok({ active: false, reasons: [] });
-    }
-    return ok({});
+  const net: FakeNetwork = stubNetwork(t, () => {
+    if (net.sent("GET /api/update/lock").length === 1) return new Promise((_, reject) => { failFirst = reject; });
+    return UNLOCKED;
   });
-  try {
-    await mount();
-    await act(async () => FakeEventSource.last?.push("pco:live", null));
-    await settle();
-    await act(async () => failFirst(new TypeError("fetch failed")));
-    await settle();
-    assert.equal(reads, 2);
-    assert.equal(restartLabel(), "Restart", "the newest answer is the lock");
-    assert.equal(alerts(), "");
-  } finally {
-    f.restore();
-  }
+  await mount();
+  await act(async () => FakeEventSource.last?.push("pco:live", null));
+  await settle();
+  await act(async () => failFirst(new TypeError("fetch failed")));
+  await settle();
+  assert.equal(net.sent("GET /api/update/lock").length, 2);
+  assert.equal(restartLabel(), "Restart", "the newest answer is the lock");
+  assert.equal(alerts(), "");
 });
 
-test("control: a lock that reads as inactive leaves Restart plain, with no alert", async () => {
-  const f = stubFetch({ lockFails: false });
-  try {
-    await mount();
-    assert.equal(restartLabel(), "Restart");
-    assert.equal(alerts(), "");
-    assert.deepEqual(f.logs, []);
-  } finally {
-    f.restore();
-  }
+test("control: a lock that reads as inactive leaves Restart plain, with no alert", async (t) => {
+  const net = stubNetwork(t, () => UNLOCKED);
+  await mount();
+  assert.equal(restartLabel(), "Restart");
+  assert.equal(alerts(), "");
+  assert.deepEqual(net.logs, []);
 });

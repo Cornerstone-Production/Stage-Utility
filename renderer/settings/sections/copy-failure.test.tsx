@@ -14,9 +14,10 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 import type { ServiceCueLayout } from "@main/types/pco";
 import type { StagePlotsView, VenueView } from "@main/types/stageplots";
 
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import { eventually, installRenderDom, mountInAct, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -31,15 +32,13 @@ const { routerAt } = await import("../../test-fixtures/router.js");
 
 after(teardown);
 
-let restoreFetch: () => void;
-let logs: { tag: string; message: string }[];
+const net = fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
+
 let errors: string[];
 let nav: { descriptor?: PropertyDescriptor; exec?: PropertyDescriptor };
 
 beforeEach(() => {
-  const f = stubFetchWithLog(() => ok({}));
-  restoreFetch = f.restore;
-  logs = f.logs;
+  net.requests.length = 0;
   errors = [];
   mock.method(toast, "error", (m: string) => void errors.push(m));
   // Plain HTTP with no copy command: the write fails, as it does in a browser that refuses.
@@ -51,7 +50,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   mock.restoreAll();
-  restoreFetch();
   if (nav.descriptor) Object.defineProperty(globalThis.navigator, "clipboard", nav.descriptor);
   if (nav.exec) Object.defineProperty(globalThis.document, "execCommand", nav.exec);
 });
@@ -88,7 +86,7 @@ describe("a Copy that did not land", () => {
       } as never);
     await mount(dnd(card));
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: /^Copy$/ })));
-    await eventually(() => assert.deepEqual(logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
+    await eventually(() => assert.deepEqual(net.logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
     assert.equal(errors.length, 1);
     assert.match(errors[0]!, /Couldn't copy the address/);
     assert.equal(screen.queryByRole("button", { name: /Copied/ }), null);
@@ -98,7 +96,7 @@ describe("a Copy that did not land", () => {
     await mount(React.createElement(VenuesCard, { doc, selected: venue, onSelect: async () => true, save: (async () => ({ ok: true })) as never }));
     await act(async () => void fireEvent.contextMenu(screen.getByText("Main room")));
     await act(async () => void fireEvent.click(await screen.findByText("Copy its address")));
-    await eventually(() => assert.deepEqual(logs, [{ tag: "stageplots", message: "could not copy to the clipboard" }]));
+    await eventually(() => assert.deepEqual(net.logs, [{ tag: "stageplots", message: "could not copy to the clipboard" }]));
     assert.equal(errors.length, 1);
     assert.match(errors[0]!, /Couldn't copy the address/);
     assert.match(screen.getByRole("status").textContent ?? "", /Copy this address by hand/);
