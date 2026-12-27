@@ -19,20 +19,31 @@ import { applyOverride, itemsWithin, readOverrideChange, validateItems } from "@
 import type { UpcomingPlansDTO } from "@main/types/pco";
 import type { PatchFile } from "@main/types/patch";
 
-import { installRenderDom, settle, unmountAndTeardown, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { fakeNetwork, reply, type FakeRequest } from "../../../main/services/fixtures/fake-network.js";
+import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
+
+import { installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 let DOC: StagePlotsView;
-/** Every write the page sent, as "METHOD path", with its body. */
-let sent: { what: string; body: unknown }[] = [];
 /** When set, the next write with this "METHOD path" prefix answers 400 with this error. */
 let refuse: { what: string; error: string } | null = null;
 let ids = 0;
-/** What GET /api/state answers: {} (Planning Center not connected) unless a test sets it. */
-let STATE: unknown = {};
+/** What GET /api/state answers: Planning Center not connected unless a test sets it. */
+let STATE: unknown;
+/** What GET /api/servicecue/publish answers: publishing off, so no page to publish to, unless a test sets it. */
+let PUBLISH: unknown;
+const PUBLISH_OFF: PublishSettingsDTO = {
+  enabled: false,
+  url: "",
+  token: "",
+  status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 1_800_000_000_000 },
+  deploy: { state: "off", accountId: "", token: "", bundle: null, noBundle: null, runningVersion: "9.9.9", page: null, files: null, waitingFor: null, waitingUntil: null, liveReasons: null, error: null, now: 1_800_000_000_000 },
+  generating: null,
+};
 let UPCOMING: UpcomingPlansDTO = { plans: [], cacheAgeMs: 0 };
 /** What GET /api/stageplots/patch answers, or a 503 while PATCH_DOWN. */
 let PATCH: PatchFile;
@@ -49,10 +60,6 @@ let DRAFT_HOLD: Promise<void> | null = null;
 let ITEMS_HOLD: Promise<void> | null = null;
 /** While set, a save, rename or delete of a plot answers this as its `draftNotice`: the drafts file did not take it. */
 let DRAFT_NOTICE: string | null = null;
-/** Draft PUTs sent, landed or not. */
-let draftPutsOut = 0;
-/** GET /api/stageplots/drafts asked, from any page. */
-let draftReads = 0;
 /** While above 0, a GET /api/stageplots/drafts fails as a server that does not answer, and counts down. */
 let DRAFTS_READ_FAILS = 0;
 /** The drafts note the server broadcasts on stageplots:drafts after any change to them. */
@@ -129,156 +136,182 @@ function broadcast() {
   FakeEventSource.last?.push("stageplots:updated", structuredClone(DOC));
 }
 
-/** The fake routes: just enough of each to answer the way the server does. */
-function route(method: string, path: string, query: URLSearchParams, body: unknown): { status: number; json: unknown } {
-  const venue = (id: string) => DOC.venues.find((v) => v.id === id)!;
-  let m: RegExpExecArray | null;
-  if (method === "POST" && path === "/api/stageplots/venues") {
-    const v = { id: `v-new${++ids}`, slug: `new-venue-${ids}`, oldSlugs: [], plotIds: [], defaultPlotId: null, notes: "", ...(body as object) } as unknown as StagePlotsView["venues"][number];
-    DOC.venues.push(v);
-    return { status: 201, json: v };
+interface Result {
+  status: number;
+  json: unknown;
+}
+const venue = (id: string) => DOC.venues.find((v) => v.id === id)!;
+/** The id in /api/stageplots/<kind>/<id>/…. */
+const idIn = (req: FakeRequest) => req.path.split("/")[4]!;
+
+/** A write: refused when a test said so, else made by `change`. One that took is announced on the stream, as the server does. */
+function written(req: FakeRequest, change: () => Result) {
+  let out: Result;
+  if (refuse && `${req.method} ${req.path}`.startsWith(refuse.what)) {
+    out = { status: 400, json: { error: refuse.error } };
+    refuse = null;
+  } else {
+    out = change();
+    if (out.status < 300) broadcast();
+    if (out.status < 300 && DRAFT_NOTICE && /^\/api\/stageplots\/plots\/[^/]+(\/items)?$/.test(req.path)) out = { ...out, json: { ...(out.json as object), draftNotice: DRAFT_NOTICE } };
   }
-  if (method === "PATCH" && (m = /^\/api\/stageplots\/venues\/([^/]+)$/.exec(path))) {
-    Object.assign(venue(m[1]), body);
-    return { status: 200, json: venue(m[1]) };
-  }
-  if (method === "POST" && path === "/api/stageplots/backgrounds/pdf") return { status: 201, json: { originalHash: "aaaaaaaaaaaaaaaa", bytes: 9000 } };
-  if (method === "POST" && path === "/api/stageplots/backgrounds") {
-    const b = bg(`b-new${++ids}`, query.get("name")!, query.get("original") ? { pdfPage: Number(query.get("page")), pdfPages: Number(query.get("pages")) } : {});
-    DOC.backgrounds.push(b);
-    return { status: 201, json: b };
-  }
-  if (method === "PATCH" && (m = /^\/api\/stageplots\/backgrounds\/([^/]+)$/.exec(path))) {
-    const b = DOC.backgrounds.find((x) => x.id === m![1])!;
-    const changes = body as { cleanup?: boolean };
-    if (changes.cleanup !== undefined) Object.assign(b, { cleanup: changes.cleanup, converted: { ...b.converted, bytes: changes.cleanup ? 400 * 1024 : 640 * 1024 } });
-    return { status: 200, json: b };
-  }
-  if (method === "POST" && (m = /^\/api\/stageplots\/plots\/([^/]+)\/duplicate$/.exec(path))) {
-    const source = DOC.plots.find((p) => p.id === m![1])!;
-    const copy = { ...source, id: `p-copy${++ids}`, name: `${source.name} copy` };
-    DOC.plots.push(copy);
-    const v = venue(source.venueId);
-    v.plotIds.splice(v.plotIds.indexOf(source.id) + 1, 0, copy.id);
-    return { status: 201, json: copy };
-  }
-  if (method === "POST" && (m = /^\/api\/stageplots\/venues\/([^/]+)\/default$/.exec(path))) {
-    venue(m[1]).defaultPlotId = (body as { plotId: string }).plotId;
-    return { status: 200, json: venue(m[1]) };
-  }
-  if (method === "PUT" && (m = /^\/api\/stageplots\/plots\/([^/]+)\/draft$/.exec(path))) {
-    const { baseVersion, items } = body as { baseVersion: number; items: PlotDraft["items"] };
-    const draft = { plotId: m[1], baseVersion, items, savedAt: `2026-11-14T14:${String(32 + DRAFTS.length).padStart(2, "0")}:00.000Z` };
-    DRAFTS = [...DRAFTS.filter((d) => d.plotId !== m![1]), draft];
-    // As the server does: the note goes out before the answer.
-    announceDrafts();
-    return { status: 200, json: { plotId: m[1], baseVersion, savedAt: draft.savedAt } };
-  }
-  if (method === "DELETE" && (m = /^\/api\/stageplots\/plots\/([^/]+)\/draft$/.exec(path))) {
-    DRAFTS = DRAFTS.filter((d) => d.plotId !== m![1]);
-    return { status: 200, json: { ok: true } };
-  }
-  if (method === "PUT" && (m = /^\/api\/stageplots\/plots\/([^/]+)\/items$/.exec(path))) {
-    // The server deletes the plot's draft as a save lands.
-    DRAFTS = DRAFTS.filter((d) => d.plotId !== m![1]);
-    // As the server does, in its order: the items are held to the real rules on
-    // the plot's height, then the version decides; never a canned answer.
-    const p = DOC.plots.find((x) => x.id === m![1])!;
-    const b = body as { version: number; items: Plot["items"] };
-    const problem = validateItems(b.items, heightOf(p));
-    if (problem) return { status: 400, json: { error: problem } };
-    if (b.version !== p.version) return { status: 409, json: { error: "changed elsewhere", version: p.version } };
-    if (JSON.stringify(b.items) === JSON.stringify(p.items)) return { status: 200, json: { plot: p } };
-    Object.assign(p, { items: b.items, version: p.version + 1 });
-    return { status: 200, json: { plot: p } };
-  }
-  if (method === "PUT" && path === "/api/stageplots/overrides") {
-    // The server's own reading of the body and its own rule, never a canned answer.
-    const change = readOverrideChange(body);
-    if ("problem" in change) return { status: 400, json: { error: change.problem } };
-    // The fake document has no published venue, so no secret is missing from it.
-    const next = applyOverride({ ...DOC, backgrounds: [], pendingRemovals: [] } as StagePlotsDoc, change);
-    if ("problem" in next) return { status: next.status, json: { error: next.problem } };
-    DOC.overrides = next.doc.overrides;
-    return { status: 200, json: DOC };
-  }
-  if (method === "DELETE" && (m = /^\/api\/stageplots\/plots\/([^/]+)$/.exec(path))) {
-    const p = DOC.plots.find((x) => x.id === m![1])!;
-    const v = venue(p.venueId);
-    // As the route does: the plot, its place in its venue, the overrides naming it,
-    // and the first plot left as the default when it was the default.
-    const clearedPlans = overridesOfPlot(DOC, p.id).map((o) => o.planId);
-    DOC.plots = DOC.plots.filter((x) => x.id !== p.id);
-    v.plotIds = v.plotIds.filter((x) => x !== p.id);
-    if (v.defaultPlotId === p.id) v.defaultPlotId = v.plotIds[0] ?? null;
-    DOC.overrides = DOC.overrides.filter((o) => o.plotId !== p.id);
-    return { status: 200, json: { ok: true, clearedPlans, defaultPlotId: v.defaultPlotId } };
-  }
-  if (method === "PATCH" && (m = /^\/api\/stageplots\/plots\/([^/]+)$/.exec(path))) {
-    const p = DOC.plots.find((x) => x.id === m![1])!;
-    Object.assign(p, body, { version: p.version + 1 });
-    // The real move of items below a shorter background's edge, as the route makes it.
-    p.items = itemsWithin(p.items, heightOf(p)).items;
-    return { status: 200, json: p };
-  }
-  return { status: 404, json: { error: `the fake has no ${method} ${path}` } };
+  return reply(out.status, out.json);
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const u = new URL(String(url), "http://localhost");
-  const method = init?.method ?? "GET";
-  let status = 200;
+/** A draft write or delete reaches a server that is down, or one that is slow. */
+async function draftArrives(req: FakeRequest) {
+  if (DRAFTS_DOWN) throw new TypeError("Failed to fetch");
+  if (DRAFT_HOLD && req.method === "PUT") await DRAFT_HOLD;
+}
+
+const addBackground = (req: FakeRequest): Result => {
+  const b = bg(`b-new${++ids}`, req.query.get("name")!, req.query.get("original") ? { pdfPage: Number(req.query.get("page")), pdfPages: Number(req.query.get("pages")) } : {});
+  DOC.backgrounds.push(b);
+  return { status: 201, json: b };
+};
+
+/** The fake routes: just enough of each to answer the way the server does. */
+const net = fakeNetwork({
   // A copy, as a real read is: the same object again would be no change to React.
-  let json: unknown = structuredClone(DOC);
-  if (/\/draft$/.test(u.pathname)) {
-    if (DRAFTS_DOWN) throw new TypeError("Failed to fetch");
-    if (method === "PUT") draftPutsOut++;
-    if (DRAFT_HOLD && method === "PUT") await DRAFT_HOLD;
-  }
-  if (u.pathname === "/api/stageplots/drafts") {
-    draftReads++;
+  "GET /api/stageplots": () => structuredClone(DOC),
+  "GET /api/stageplots/drafts": () => {
     if (DRAFTS_READ_FAILS > 0) {
       DRAFTS_READ_FAILS--;
       throw new TypeError("Failed to fetch");
     }
-    const body = { drafts: structuredClone(DRAFTS) };
-    return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  if (u.pathname === "/api/stageplots/patch") {
+    return { drafts: structuredClone(DRAFTS) };
+  },
+  "GET /api/stageplots/patch": async () => {
     if (PATCH_HOLD) await PATCH_HOLD;
-    const [st, body] = PATCH_DOWN ? [503, { error: "patch.json could not be read (EIO)" }] : [200, PATCH];
-    return { ok: st < 300, status: st, statusText: String(st), json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  if (!u.pathname.startsWith("/api/stageplots")) {
-    const other = u.pathname === "/api/state" ? STATE : u.pathname === "/api/plans/upcoming" ? UPCOMING : {};
-    return { ok: true, status: 200, statusText: "OK", json: async () => other, text: async () => JSON.stringify(other) };
-  }
-  if (method !== "GET") {
-    const raw = init?.body;
-    const body = typeof raw === "string" ? JSON.parse(raw) : raw;
-    sent.push({ what: `${method} ${u.pathname}${u.search}`, body });
-    if (refuse && `${method} ${u.pathname}`.startsWith(refuse.what)) {
-      ({ status, json } = { status: 400, json: { error: refuse.error } });
-      refuse = null;
-    } else {
-      ({ status, json } = route(method, u.pathname, u.searchParams, body));
-      if (status < 300) broadcast();
-      if (status < 300 && DRAFT_NOTICE && /^\/api\/stageplots\/plots\/[^/]+(\/items)?$/.test(u.pathname)) json = { ...(json as object), draftNotice: DRAFT_NOTICE };
-    }
-    if (ITEMS_HOLD && method === "PUT" && u.pathname.endsWith("/items")) await ITEMS_HOLD;
-  }
-  return { ok: status < 300, status, statusText: String(status), json: async () => json, text: async () => JSON.stringify(json) };
-};
+    return PATCH_DOWN ? reply(503, { error: "patch.json could not be read (EIO)" }) : PATCH;
+  },
+  "GET /api/state": () => STATE,
+  "GET /api/plans/upcoming?days": () => UPCOMING,
+  "GET /api/servicecue/publish": () => PUBLISH,
+  "POST /api/stageplots/venues": (req) =>
+    written(req, () => {
+      const v = { id: `v-new${++ids}`, slug: `new-venue-${ids}`, oldSlugs: [], plotIds: [], defaultPlotId: null, notes: "", ...(req.body as object) } as unknown as StagePlotsView["venues"][number];
+      DOC.venues.push(v);
+      return { status: 201, json: v };
+    }),
+  "PATCH /api/stageplots/venues/:id": (req) =>
+    written(req, () => {
+      Object.assign(venue(idIn(req)), req.body);
+      return { status: 200, json: venue(idIn(req)) };
+    }),
+  "POST /api/stageplots/backgrounds/pdf?name": (req) => written(req, () => ({ status: 201, json: { originalHash: "aaaaaaaaaaaaaaaa", bytes: 9000 } })),
+  "POST /api/stageplots/backgrounds?name": (req) => written(req, () => addBackground(req)),
+  "POST /api/stageplots/backgrounds?name&original&page&pages": (req) => written(req, () => addBackground(req)),
+  "PATCH /api/stageplots/backgrounds/:id": (req) =>
+    written(req, () => {
+      const b = DOC.backgrounds.find((x) => x.id === idIn(req))!;
+      const changes = req.body as { cleanup?: boolean };
+      if (changes.cleanup !== undefined) Object.assign(b, { cleanup: changes.cleanup, converted: { ...b.converted, bytes: changes.cleanup ? 400 * 1024 : 640 * 1024 } });
+      return { status: 200, json: b };
+    }),
+  "POST /api/stageplots/plots/:id/duplicate": (req) =>
+    written(req, () => {
+      const source = DOC.plots.find((p) => p.id === idIn(req))!;
+      const copy = { ...source, id: `p-copy${++ids}`, name: `${source.name} copy` };
+      DOC.plots.push(copy);
+      const v = venue(source.venueId);
+      v.plotIds.splice(v.plotIds.indexOf(source.id) + 1, 0, copy.id);
+      return { status: 201, json: copy };
+    }),
+  "POST /api/stageplots/venues/:id/default": (req) =>
+    written(req, () => {
+      venue(idIn(req)).defaultPlotId = (req.body as { plotId: string }).plotId;
+      return { status: 200, json: venue(idIn(req)) };
+    }),
+  "PUT /api/stageplots/plots/:id/draft": async (req) => {
+    await draftArrives(req);
+    return written(req, () => {
+      const { baseVersion, items } = req.body as { baseVersion: number; items: PlotDraft["items"] };
+      const draft = { plotId: idIn(req), baseVersion, items, savedAt: `2026-11-14T14:${String(32 + DRAFTS.length).padStart(2, "0")}:00.000Z` };
+      DRAFTS = [...DRAFTS.filter((d) => d.plotId !== idIn(req)), draft];
+      // As the server does: the note goes out before the answer.
+      announceDrafts();
+      return { status: 200, json: { plotId: idIn(req), baseVersion, savedAt: draft.savedAt } };
+    });
+  },
+  "DELETE /api/stageplots/plots/:id/draft": async (req) => {
+    await draftArrives(req);
+    return written(req, () => {
+      DRAFTS = DRAFTS.filter((d) => d.plotId !== idIn(req));
+      return { status: 200, json: { ok: true } };
+    });
+  },
+  "PUT /api/stageplots/plots/:id/items": async (req) => {
+    const answer = written(req, () => {
+      // The server deletes the plot's draft as a save lands.
+      DRAFTS = DRAFTS.filter((d) => d.plotId !== idIn(req));
+      // As the server does, in its order: the items are held to the real rules on
+      // the plot's height, then the version decides; never a canned answer.
+      const p = DOC.plots.find((x) => x.id === idIn(req))!;
+      const b = req.body as { version: number; items: Plot["items"] };
+      const problem = validateItems(b.items, heightOf(p));
+      if (problem) return { status: 400, json: { error: problem } };
+      if (b.version !== p.version) return { status: 409, json: { error: "changed elsewhere", version: p.version } };
+      if (JSON.stringify(b.items) === JSON.stringify(p.items)) return { status: 200, json: { plot: p } };
+      Object.assign(p, { items: b.items, version: p.version + 1 });
+      return { status: 200, json: { plot: p } };
+    });
+    // A save that has landed and not yet answered.
+    if (ITEMS_HOLD) await ITEMS_HOLD;
+    return answer;
+  },
+  "PUT /api/stageplots/overrides": (req) =>
+    written(req, () => {
+      // The server's own reading of the body and its own rule, never a canned answer.
+      const change = readOverrideChange(req.body);
+      if ("problem" in change) return { status: 400, json: { error: change.problem } };
+      // The fake document has no published venue, so no secret is missing from it.
+      const next = applyOverride({ ...DOC, backgrounds: [], pendingRemovals: [] } as StagePlotsDoc, change);
+      if ("problem" in next) return { status: next.status, json: { error: next.problem } };
+      DOC.overrides = next.doc.overrides;
+      return { status: 200, json: DOC };
+    }),
+  "DELETE /api/stageplots/plots/:id": (req) =>
+    written(req, () => {
+      const p = DOC.plots.find((x) => x.id === idIn(req))!;
+      const v = venue(p.venueId);
+      // As the route does: the plot, its place in its venue, the overrides naming it,
+      // and the first plot left as the default when it was the default.
+      const clearedPlans = overridesOfPlot(DOC, p.id).map((o) => o.planId);
+      DOC.plots = DOC.plots.filter((x) => x.id !== p.id);
+      v.plotIds = v.plotIds.filter((x) => x !== p.id);
+      if (v.defaultPlotId === p.id) v.defaultPlotId = v.plotIds[0] ?? null;
+      DOC.overrides = DOC.overrides.filter((o) => o.plotId !== p.id);
+      return { status: 200, json: { ok: true, clearedPlans, defaultPlotId: v.defaultPlotId } };
+    }),
+  "PATCH /api/stageplots/plots/:id": (req) =>
+    written(req, () => {
+      const p = DOC.plots.find((x) => x.id === idIn(req))!;
+      Object.assign(p, req.body, { version: p.version + 1 });
+      // The real move of items below a shorter background's edge, as the route makes it.
+      p.items = itemsWithin(p.items, heightOf(p)).items;
+      return { status: 200, json: p };
+    }),
+});
 
-const { render, cleanup, screen, fireEvent, within } = await import("@testing-library/react");
+/** Every write the page sent, as "METHOD path?query", with its body, in order. */
+const sent = () =>
+  net.requests
+    .filter((r) => r.method !== "GET" && r.path.startsWith("/api/stageplots"))
+    .map((r) => ({ what: `${r.method} ${r.path}${new URL(r.url, "http://localhost").search}`, body: r.body }));
+/** The draft writes that went out, landed or not. */
+const draftPutsOut = () => net.sent("PUT /api/stageplots/plots/:id/draft").length;
+/** The reads of the kept drafts, from any page. */
+const draftReads = () => net.sent("GET /api/stageplots/drafts").length;
+
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { client, render, cleanup, screen, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { StagePlotsEdit } = await import("./stageplots-edit.js");
 const { PATCH_REREAD } = await import("../../main/use-patch-file.js");
 const { serverClock } = await import("../../lib/server-clock.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { itemRenderProbe } = await import("../../main/stageplots/plot-items.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { CleanupPreview } = await import("./stageplots-cleanup-preview.js");
 const { clearClipboard } = await import("../../main/stageplots/clipboard.js");
@@ -306,14 +339,13 @@ const fakePdf = async () => {
 
 /** The edit page, and with `viewer` an open /stageplots beside it, as two browsers would have. */
 async function mount({ viewer = false }: { viewer?: boolean } = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await act(async () => {
-    await mountInAct(render, 
+    await mountInAct(
+      render,
       React.createElement(
-        QueryClientProvider,
-        { client },
+        React.Fragment,
+        null,
         React.createElement(StagePlotsEdit, { openPdf: fakePdf }),
-        React.createElement(ConfirmHost),
         viewer ? React.createElement("div", { "data-testid": "viewer" }, React.createElement(StagePlotsPage)) : null,
       ),
     );
@@ -323,14 +355,13 @@ async function mount({ viewer = false }: { viewer?: boolean } = {}) {
 
 /** The editor and /stageplots as two routes of a real router over a memory history, opened at `url`. */
 async function mountRouted(url: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const root = createRootRoute({});
   const edit = createRoute({ getParentRoute: () => root, path: "/stageplots/edit", component: () => React.createElement(StagePlotsEdit, { openPdf: fakePdf }) });
   const list = createRoute({ getParentRoute: () => root, path: "/stageplots/manage", component: StagePlotsManagePage });
   const venue = createRoute({ getParentRoute: () => root, path: "/stageplots/manage/$venueId", component: StagePlotsManageVenueRoute });
   const router = createRouter({ routeTree: root.addChildren([edit, list, venue]), history: createMemoryHistory({ initialEntries: [url] }) });
   await act(async () => {
-    await mountInAct(render, React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router } as never), React.createElement(ConfirmHost)));
+    await mountInAct(render, React.createElement(RouterProvider, { router } as never));
   });
   for (let i = 0; i < 6; i++) await settle();
   return router;
@@ -354,7 +385,7 @@ async function openMenu() {
   await settle();
 }
 const tabs = () => screen.getAllByRole("tab");
-const writes = () => sent.map((s) => s.what);
+const writes = () => sent().map((s) => s.what);
 
 // The delays a retry asks of setTimeout, read off the call because the retry itself is
 // seconds away. Math.random picks the jitter draw (withJitter).
@@ -388,13 +419,12 @@ beforeEach(() => {
   DRAFT_HOLD = null;
   ITEMS_HOLD = null;
   DRAFT_NOTICE = null;
-  draftPutsOut = 0;
-  draftReads = 0;
   DRAFTS_READ_FAILS = 0;
-  STATE = {};
+  STATE = DEFAULT_STAGE_STATE;
+  PUBLISH = PUBLISH_OFF;
   UPCOMING = { plans: [], cacheAgeMs: 0 };
   localStorage.clear();
-  sent = [];
+  net.requests.length = 0;
   refuse = null;
   rendered.length = 0;
   (globalThis as unknown as { URL: { createObjectURL: unknown; revokeObjectURL: unknown } }).URL.createObjectURL = () => "blob:thumb";
@@ -402,11 +432,9 @@ beforeEach(() => {
 });
 afterEach(async () => {
   serverClock.reset();
-  cleanup();
-  await settle();
   await resetClientCaches();
 });
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 describe("/stageplots/edit", () => {
   test("a venue picked after opening with ?venue= wins over the parameter", async () => {
@@ -465,6 +493,13 @@ describe("/stageplots/edit", () => {
     assert.ok(within(publish).getByRole("button", { name: "Publish Room One" }));
   });
 
+  test("a read of the public link that comes back empty reads as no page set up, and Publish stays off", async () => {
+    PUBLISH = {};
+    await mount();
+    assert.match(card("Publish").textContent!, /Set up the public link first/);
+    assert.equal((within(card("Publish")).getByRole("button", { name: "Publish Room One" }) as HTMLButtonElement).disabled, true);
+  });
+
   test("adding a venue asks its name first, adds it under that name and shows it selected", async () => {
     await mount();
     await click(within(card("Venues")).getByRole("button", { name: "Venue" }));
@@ -477,7 +512,7 @@ describe("/stageplots/edit", () => {
     await settle();
     assert.deepEqual(writes(), ["POST /api/stageplots/venues"]);
     // The name goes with the create, so the address the server makes from it is the venue's name.
-    assert.deepEqual(sent[0].body, { name: "Main Auditorium", kind: "home", notes: "" });
+    assert.deepEqual(sent()[0].body, { name: "Main Auditorium", kind: "home", notes: "" });
     const current = within(card("Venues")).getAllByRole("button").find((b) => b.getAttribute("aria-current") === "true");
     assert.equal(current?.textContent, "Main Auditorium0 plots");
     assert.equal((screen.getByLabelText("Venue name") as HTMLInputElement).value, "Main Auditorium");
@@ -511,7 +546,7 @@ describe("/stageplots/edit", () => {
     await settle();
     await settle();
     assert.deepEqual(writes(), ["POST /api/stageplots/backgrounds?name=Stage+photo.jpg"]);
-    assert.equal(sent[0].body, file, "the body is the file itself, not JSON");
+    assert.equal(sent()[0].body, file, "the body is the file itself, not JSON");
     const rows = within(card("Backgrounds")).getAllByRole("button").filter((b) => b.hasAttribute("aria-current"));
     assert.deepEqual(rows.map((r) => r.querySelector("b")?.textContent), ["Plan one.jpg", "Stage photo.jpg"]);
     assert.equal(rows[1].getAttribute("aria-current"), "true", "the new background is selected");
@@ -544,8 +579,8 @@ describe("/stageplots/edit", () => {
       "POST /api/stageplots/backgrounds/pdf?name=Plan+set.pdf",
       "POST /api/stageplots/backgrounds?name=Plan+set.pdf&original=aaaaaaaaaaaaaaaa&page=2&pages=3",
     ]);
-    assert.equal(sent[0].body, pdf, "the original goes up as the file itself");
-    assert.equal(await (sent[1].body as Blob).text(), "page 2 at 2400", "the raster is page 2 at 2400 px");
+    assert.equal(sent()[0].body, pdf, "the original goes up as the file itself");
+    assert.equal(await (sent()[1].body as Blob).text(), "page 2 at 2400", "the raster is page 2 at 2400 px");
     assert.ok(rendered.includes("2@2400"));
     const row = within(card("Backgrounds")).getAllByRole("button").find((b) => b.getAttribute("aria-current") === "true");
     assert.equal(row?.querySelector("small")?.textContent, "Page 2 of 3 · 400 KB");
@@ -556,7 +591,7 @@ describe("/stageplots/edit", () => {
     assert.equal(screen.getByTestId("web-image").textContent, "400 KB · 2400 × 1600");
     await click(screen.getByRole("switch", { name: "Clean-up" }));
     assert.deepEqual(writes(), ["PATCH /api/stageplots/backgrounds/b-1"]);
-    assert.deepEqual(sent[0].body, { cleanup: false });
+    assert.deepEqual(sent()[0].body, { cleanup: false });
     assert.equal(screen.getByTestId("web-image").textContent, "640 KB · 2400 × 1600");
     assert.equal(screen.getByRole("switch", { name: "Clean-up" }).getAttribute("aria-checked"), "false");
   });
@@ -666,7 +701,7 @@ describe("/stageplots/edit", () => {
     await openMenu();
     assert.equal(screen.getByRole("menuitem", { name: "Move left" }).getAttribute("aria-disabled"), "true");
     await click(screen.getByRole("menuitem", { name: "Move right" }));
-    assert.deepEqual(sent.at(-1), { what: "PATCH /api/stageplots/venues/v-1", body: { plotIds: ["p-2", "p-1"] } });
+    assert.deepEqual(sent().at(-1), { what: "PATCH /api/stageplots/venues/v-1", body: { plotIds: ["p-2", "p-1"] } });
     await settle();
     assert.deepEqual(tabs().map((t) => t.textContent), ["Special", "Standard"]);
   });
@@ -721,7 +756,7 @@ describe("/stageplots/edit", () => {
     await mount();
     // Standard let go at 240: right of Special's middle (150), left of Third's (250), so slot 1.
     await dragTab("p-1", { "p-1": [0, 0], "p-2": [100, 0], "p-3": [200, 0] }, 240, 15);
-    assert.deepEqual(sent.at(-1), { what: "PATCH /api/stageplots/venues/v-1", body: { plotIds: ["p-2", "p-1", "p-3"] } });
+    assert.deepEqual(sent().at(-1), { what: "PATCH /api/stageplots/venues/v-1", body: { plotIds: ["p-2", "p-1", "p-3"] } });
     // The click the browser sends after the drag does not select the tab.
     await act(async () => {
       fireEvent.click(tabOf("p-1"), { detail: 1 });
@@ -736,15 +771,15 @@ describe("/stageplots/edit", () => {
     // Two rows of two: Standard, Special over Third, Fourth. Fourth dragged into the first
     // row's left end is slot 0, not decided by the horizontal position alone.
     await dragTab("p-4", { "p-1": [0, 0], "p-2": [100, 0], "p-3": [0, 40], "p-4": [100, 40] }, 10, 15);
-    assert.deepEqual(sent.at(-1)?.body, { plotIds: ["p-4", "p-1", "p-2", "p-3"] });
-    sent = [];
+    assert.deepEqual(sent().at(-1)?.body, { plotIds: ["p-4", "p-1", "p-2", "p-3"] });
+    net.requests.length = 0;
     DOC.venues[0].plotIds = ["p-1", "p-2", "p-3", "p-4"];
     await act(async () => broadcast());
     await settle();
     // Standard dragged to the second row's left end (x 10, y 55): after the whole first row's
     // other tab (Special) and before Third.
     await dragTab("p-1", { "p-1": [0, 0], "p-2": [100, 0], "p-3": [0, 40], "p-4": [100, 40] }, 10, 55);
-    assert.deepEqual(sent.at(-1)?.body, { plotIds: ["p-2", "p-1", "p-3", "p-4"] });
+    assert.deepEqual(sent().at(-1)?.body, { plotIds: ["p-2", "p-1", "p-3", "p-4"] });
   });
 
   test("a drag with no click after it does not swallow a later click on a tab", async () => {
@@ -789,7 +824,7 @@ describe("/stageplots/edit", () => {
       fireEvent.blur(field);
     });
     await settle();
-    assert.deepEqual(sent.at(-1), { what: "PATCH /api/stageplots/plots/p-2", body: { name: "Christmas" } });
+    assert.deepEqual(sent().at(-1), { what: "PATCH /api/stageplots/plots/p-2", body: { name: "Christmas" } });
   });
 
   test("Escape in the plot name leaves the name alone, even when the removed field's blur still arrives", async () => {
@@ -838,7 +873,7 @@ describe("/stageplots/edit", () => {
     await settle();
     // Not asserted: a saved rename re-renders the tab and its trigger is a new element, so there is no trigger left to hand focus back to.
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1"]);
-    assert.deepEqual(sent[0].body, { name: "Renamed" });
+    assert.deepEqual(sent()[0].body, { name: "Renamed" });
     assert.equal(tabs()[0].textContent, "Renamed");
   });
 
@@ -855,7 +890,7 @@ describe("/stageplots/edit", () => {
     });
     await settle();
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1"]);
-    assert.deepEqual(sent[0].body, { bgFade: 0.7 });
+    assert.deepEqual(sent()[0].body, { bgFade: 0.7 });
   });
 
   test("a fade the server refused is sent again when the same value is let go again", async () => {
@@ -901,7 +936,7 @@ describe("/stageplots/edit", () => {
     });
     await settle();
     assert.deepEqual(writes(), ["PATCH /api/stageplots/plots/p-1"]);
-    assert.deepEqual(sent[0].body, { backgroundId: null });
+    assert.deepEqual(sent()[0].body, { backgroundId: null });
   });
 });
 
@@ -1100,7 +1135,7 @@ describe("the plot editor", () => {
     await mount();
     await addFromPalette("conn");
     await click(screen.getByRole("button", { name: "Save" }));
-    const put = sent.find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
+    const put = sent().find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
     assert.ok(put, `no save: ${writes().join(", ")}`);
     assert.equal((put.body as { version: number }).version, 0);
     assert.equal((put.body as { items: unknown[] }).items.length, 1);
@@ -1121,7 +1156,7 @@ describe("the plot editor", () => {
         fireEvent.blur(field);
       });
       await click(screen.getByRole("button", { name: "Save" }));
-      const put = sent.find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
+      const put = sent().find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
       assert.ok(put, `no save: ${writes().join(", ")}`);
       const rotation = (put.body as { items: { rotation: number }[] }).items[0].rotation;
       assert.equal(rotation, saved, "the saved rotation is not one the server accepts");
@@ -1176,7 +1211,7 @@ describe("the plot editor", () => {
     assert.equal(DOC.plots[0].version, 1, "the fade did not bump the version");
     await click(screen.getByRole("button", { name: "Save" }));
     assert.doesNotMatch(document.body.textContent!, /saved elsewhere/, "my own fade made my Save a 409");
-    assert.equal((sent.at(-1)!.body as { version: number }).version, 1);
+    assert.equal((sent().at(-1)!.body as { version: number }).version, 1);
     assert.equal(DOC.plots[0].items.length, 1);
   });
 
@@ -1457,7 +1492,7 @@ describe("the plot editor", () => {
     // As every screen link does: the address a phone or a volunteer is given is
     // the one the operator set, not whichever the operator's browser happens to use.
     DOC.venues[0].slug = "room-one";
-    STATE = { publicUrl: "http://stage.example.org" };
+    STATE = { ...DEFAULT_STAGE_STATE, publicUrl: "http://stage.example.org" };
     await mountRouted("/stageplots/edit?venue=v-1");
     const row = () => within(card("Venues")).getByRole("button", { name: /Room One/ });
     await act(async () => {
@@ -1672,7 +1707,7 @@ describe("the kept draft", () => {
     await until(isKept, "the draft to be kept");
     assert.deepEqual(draftWrites(), ["PUT /api/stageplots/plots/p-1/draft"]);
     assert.match(screen.getByTestId("draft-kept").textContent!, /^Draft kept \d{1,2}:\d{2}/);
-    assert.equal(sent.at(-1)!.body && (sent.at(-1)!.body as { baseVersion: number }).baseVersion, DOC.plots[0].version);
+    assert.equal(sent().at(-1)!.body && (sent().at(-1)!.body as { baseVersion: number }).baseVersion, DOC.plots[0].version);
   });
 
   test("Save deletes the draft, and no draft write lands after it", async () => {
@@ -1692,10 +1727,16 @@ describe("the kept draft", () => {
     await addFromPalette("box");
     let release!: () => void;
     DRAFT_HOLD = new Promise((r) => (release = r));
-    await until(() => draftPutsOut > 0, "the draft write to go out");
+    await until(() => draftPutsOut() > 0, "the draft write to go out");
     // The draft write is out and has not landed; Save is pressed now.
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Save" })));
     await settle();
+    // The server has the draft write and nothing else: the Save is waiting for it.
+    assert.deepEqual(
+      writes().filter((w) => w.startsWith("PUT")),
+      ["PUT /api/stageplots/plots/p-1/draft"],
+      "the save went out while the draft write was still on its way",
+    );
     release();
     DRAFT_HOLD = null;
     for (let i = 0; i < 4; i++) await settle();
@@ -1719,14 +1760,14 @@ describe("the kept draft", () => {
 
   test("a re-read of the drafts that fails is made again, so another desk's draft opens rather than being stored over", async () => {
     await mount();
-    const reads = draftReads;
+    const reads = draftReads();
     // Another desk keeps a draft of Special, and this editor's read of the drafts fails once.
     DRAFTS_READ_FAILS = 1;
     DRAFTS = [...DRAFTS, { plotId: DOC.plots[1].id, baseVersion: DOC.plots[1].version, items: [item({ id: "theirs" })], savedAt: "2026-11-14T15:00:00.000Z" }];
     await act(async () => announceDrafts());
     // Past the first wait before a read is made again (DRAFTS_RETRY_FIRST_MS).
     await wait(2600);
-    assert.ok(draftReads >= reads + 1, "the note did not set off a read, so this tests nothing");
+    assert.ok(draftReads() >= reads + 1, "the note did not set off a read, so this tests nothing");
     await click(tabs()[1]);
     for (let i = 0; i < 3; i++) await settle();
     assert.ok(ids().includes("theirs"), "the other desk's draft did not open: this editor would store over it");
@@ -1803,6 +1844,7 @@ describe("the kept draft", () => {
     await until(() => DRAFTS[0]?.baseVersion === 1, "the draft to be kept again on version 1");
     assert.ok(isKept(), "the banner does not say the draft is kept");
     cleanup();
+    client().clear();
     await settle();
     await mount();
     assert.equal(screen.queryByText(/This plot was saved elsewhere/), null, "the draft opened as saved elsewhere");
@@ -1841,14 +1883,13 @@ describe("the kept draft", () => {
   test("closing the tab asks only while the newest change has not reached the server", async () => {
     const { createRootRoute, createRoute, createRouter, createBrowserHistory, RouterProvider, Outlet } = await import("@tanstack/react-router");
     window.history.replaceState(null, "", "/stageplots/edit");
-    const root = createRootRoute({ component: () => React.createElement(React.Fragment, null, React.createElement(Outlet), React.createElement(ConfirmHost)) });
+    const root = createRootRoute({ component: Outlet });
     const edit = createRoute({ getParentRoute: () => root, path: "/stageplots/edit", component: () => React.createElement(StagePlotsEdit, { openPdf: fakePdf }) });
     const history = createBrowserHistory();
     const router = createRouter({ routeTree: root.addChildren([edit]), history });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     try {
       await act(async () => {
-        await mountInAct(render, React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router } as never)));
+        await mountInAct(render, React.createElement(RouterProvider, { router } as never));
       });
       for (let i = 0; i < 4; i++) await settle();
       const closing = () => {
@@ -1870,17 +1911,17 @@ describe("the kept draft", () => {
 
   test("its own kept changes are not read back: one read of the drafts on mount, and one for a draft kept elsewhere", async () => {
     await mount();
-    assert.equal(draftReads, 1);
+    assert.equal(draftReads(), 1);
     await addFromPalette("box");
     await until(isKept, "the draft to be kept");
     await addFromPalette("circle");
-    await until(() => draftPutsOut === 2 && isKept(), "the second change to be kept");
-    assert.equal(draftReads, 1, "the editor read back a draft it had just written");
+    await until(() => draftPutsOut() === 2 && isKept(), "the second change to be kept");
+    assert.equal(draftReads(), 1, "the editor read back a draft it had just written");
     // Another desk keeps a draft of the other plot: that is news, read once, and its tab gets the dot.
     DRAFTS = [...DRAFTS, { plotId: "p-2", baseVersion: 0, items: [item({ id: "theirs" })], savedAt: "2026-11-14T15:00:00.000Z" }];
     await act(async () => announceDrafts());
     for (let i = 0; i < 3; i++) await settle();
-    assert.equal(draftReads, 2);
+    assert.equal(draftReads(), 2);
     assert.ok(within(tabs()[1]).queryByLabelText("Unsaved draft"), "the other desk's draft has no dot");
   });
 
@@ -1913,7 +1954,7 @@ describe("the kept draft", () => {
     await mount();
     await click(screen.getByRole("button", { name: "Save" }));
     await settle();
-    const put = sent.find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
+    const put = sent().find((w) => w.what === "PUT /api/stageplots/plots/p-1/items")!;
     assert.equal((put.body as { version: number }).version, 0);
     assert.deepEqual((put.body as { items: { id: string }[] }).items.map((it) => it.id), ["drafted"]);
     assert.deepEqual(DRAFTS, []);
@@ -1947,29 +1988,20 @@ describe("the kept draft", () => {
   });
 
   test("a failed read of the drafts holds the editor rather than store over one it has not seen", async () => {
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (new URL(String(input), "http://x").pathname === "/api/stageplots/drafts") throw new TypeError("Failed to fetch");
-      return real(input, init);
-    }) as typeof fetch;
-    try {
-      await mount();
-      assert.match(document.body.textContent!, /Couldn't read the unsaved drafts/);
-      assert.equal(screen.queryByTestId("canvas"), null);
-    } finally {
-      globalThis.fetch = real;
-    }
+    DRAFTS_READ_FAILS = Infinity;
+    await mount();
+    assert.match(document.body.textContent!, /Couldn't read the unsaved drafts/);
+    assert.equal(screen.queryByTestId("canvas"), null);
   });
 
   test("leaving asks only while the newest change has not reached the server", async () => {
     const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider, Outlet } = await import("@tanstack/react-router");
-    const root = createRootRoute({ component: () => React.createElement(React.Fragment, null, React.createElement(Outlet), React.createElement(ConfirmHost)) });
+    const root = createRootRoute({ component: Outlet });
     const edit = createRoute({ getParentRoute: () => root, path: "/stageplots/edit", component: () => React.createElement(StagePlotsEdit, { openPdf: fakePdf }) });
     const list = createRoute({ getParentRoute: () => root, path: "/stageplots", component: () => React.createElement("p", null, "the list") });
     const router = createRouter({ routeTree: root.addChildren([edit, list]), history: createMemoryHistory({ initialEntries: ["/stageplots/edit"] }) });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     await act(async () => {
-      await mountInAct(render, React.createElement(QueryClientProvider, { client }, React.createElement(RouterProvider, { router } as never)));
+      await mountInAct(render, React.createElement(RouterProvider, { router } as never));
     });
     for (let i = 0; i < 4; i++) await settle();
     const leave = async () => {
@@ -2031,14 +2063,14 @@ describe("the This week card", () => {
     assert.match(within(thisWeek()).getByText(/^Plan/).textContent!, /Plan · Sun 15 Nov/);
     assert.equal(planSelect().value, "");
     await choose(planSelect(), "p-3");
-    assert.deepEqual(sent.at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-15", venueId: "v-1", plotId: "p-3", planDate: LIVE } });
+    assert.deepEqual(sent().at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-15", venueId: "v-1", plotId: "p-3", planDate: LIVE } });
     assert.deepEqual(DOC.overrides, [{ planId: "plan-15", venueId: "v-1", plotId: "p-3", planDate: "2099-11-15T15:00:00.000Z" }]);
     assert.equal(planSelect().value, "p-3");
     assert.equal(within(viewer).getByTestId("plan-badge").textContent, "For this plan · Sun 15 Nov");
     assert.equal(within(viewer).getAllByRole("tab").find((t) => t.getAttribute("aria-selected") === "true")?.textContent, "Baptism");
     // And back.
     await choose(planSelect(), "");
-    assert.deepEqual((sent.at(-1)?.body as { plotId: unknown }).plotId, null);
+    assert.deepEqual((sent().at(-1)?.body as { plotId: unknown }).plotId, null);
     assert.deepEqual(DOC.overrides, []);
     assert.equal(within(viewer).getByTestId("plan-badge").textContent, "Default");
   });
@@ -2055,7 +2087,7 @@ describe("the This week card", () => {
     await mount();
     assert.deepEqual(rows(), ["Sun 22 NovSpecial"]);
     await click(within(thisWeek()).getByRole("button", { name: "Use the default for Sun 22 Nov" }));
-    assert.deepEqual(sent.at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-22", venueId: "v-1", plotId: null, planDate: null } });
+    assert.deepEqual(sent().at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-22", venueId: "v-1", plotId: null, planDate: null } });
     assert.deepEqual(DOC.overrides, []);
     assert.deepEqual(rows(), []);
     assert.ok(within(thisWeek()).getByText("None."));
@@ -2099,7 +2131,7 @@ describe("the This week card", () => {
     const plotFor = within(thisWeek()).getByLabelText("Plot for the plan being added") as HTMLSelectElement;
     assert.deepEqual(options(plotFor).slice(1), ["Special", "Baptism"]);
     await choose(plotFor, "p-2");
-    assert.deepEqual(sent.at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-29", venueId: "v-1", plotId: "p-2", planDate: "2099-11-29T15:00:00Z" } });
+    assert.deepEqual(sent().at(-1), { what: "PUT /api/stageplots/overrides", body: { planId: "plan-29", venueId: "v-1", plotId: "p-2", planDate: "2099-11-29T15:00:00Z" } });
     assert.deepEqual(rows(), ["Sun 29 NovSpecial"]);
   });
 
@@ -2187,7 +2219,7 @@ describe("linking a connection point to the patch", () => {
   const label = () => screen.getByTestId("f-label") as HTMLInputElement;
   const devices = () => within(within(inspector()).getByRole("listbox", { name: "Devices" }));
   const savedItem = (id: string) => {
-    const put = [...sent].reverse().find((w) => w.what === "PUT /api/stageplots/plots/p-1/items");
+    const put = sent().reverse().find((w) => w.what === "PUT /api/stageplots/plots/p-1/items");
     assert.ok(put, `no save: ${writes().join(", ")}`);
     return (put.body as { items: Plot["items"] }).items.find((it) => it.id === id)!;
   };

@@ -244,7 +244,6 @@ const BASES: Base[] = [
     // the test's catch-all says.
     byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
     byHand: [
-      "renderer/settings/sections/stageplots-edit.test.tsx",
     ],
     exceptions: {
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
@@ -404,7 +403,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/servicecue-layout-saves.test.tsx",
       "renderer/settings/sections/servicecue-section-preview.test.tsx",
       "renderer/settings/sections/servicecue-section-reads.test.tsx",
-      "renderer/settings/sections/stageplots-edit.test.tsx",
       "renderer/settings/sections/update-lock-affordance.test.tsx",
       "renderer/settings/sections/video-relay-ports.test.tsx",
       "renderer/settings/sections/whats-new.test.tsx",
