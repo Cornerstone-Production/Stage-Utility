@@ -80,16 +80,19 @@ const ANSWERS: Record<string, unknown> = {
     // What the server answers for an unconfigured Planning Center: an EMPTY
     // rundown, never null.
     "GET /api/pco/plan-items",
+    "GET /api/prodcom/transcript",
     "GET /api/propresenter/status",
     "GET /api/reaper/status",
     "GET /api/resi/status",
     "GET /api/scores/status",
+    "GET /api/spl/metrics",
     "GET /api/youtube/status",
   ),
   "GET /api/integrations": {
     descriptors: [{ id: "obs", label: "OBS" }],
     states: [{ id: "obs", enabled: true, configured: true, connection: "disconnected" }],
   },
+  "GET /api/spl/history/current": null,
   "GET /api/cues/manifest?all": { version: 1, switches: [], buttons: [] },
 };
 
@@ -133,9 +136,6 @@ function holdRead(route: string, settled: unknown) {
 }
 
 fakeNetwork({
-  // Reads the page makes whatever is on it, which no test here is about: answered at once.
-  ...idleReads("GET /api/prodcom/transcript", "GET /api/spl/metrics"),
-  "GET /api/spl/history/current": null,
   "GET /api/state": (req) => {
     reads.begin(req.url);
     return reads.answer(ok(STATE));

@@ -6,9 +6,8 @@
 // renders the real component, fakes the clock, and asserts on the actual
 // POST bodies fetch received.
 //
-// Modeled on stage-view-paths.test.tsx's own harness (a
-// stubbed fetch, the two providers renderer/main/index.tsx wraps the view
-// in), narrowed to the one effect this file is about. `mock.timers` is
+// Set up as stage-view-paths.test.tsx is (the shared network, the app's own
+// providers), narrowed to the one effect this file is about. `mock.timers` is
 // enabled here, which stage-view-paths.test.tsx's shared `settle()` (a REAL
 // setTimeout) cannot cross — this file drains with `setImmediate` instead,
 // left un-mocked, the same pattern video-object.test.tsx's `settleFake` uses.
