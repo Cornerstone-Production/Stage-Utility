@@ -83,9 +83,10 @@ type CreateBody = { name?: string; viewId?: string; newView?: "wall" | "control"
 
 /** The server, as a small one: a write changes the lists, and the next read shows it. */
 const idle = { ...idleReads("GET /api/messages"), ...settingsHookReads() };
-const answerCreate = (req: { body: unknown }, viewMoved: boolean) => {
+/** The refusal when the view changed kind under the create, or null: go on and make it. */
+const refusedByMove = (req: { body: unknown }) => {
   const body = req.body as CreateBody;
-  if (surfaceMovedTo && viewMoved) {
+  if (surfaceMovedTo) {
     const moved = surfaceMovedTo;
     views = views.map((v) => (v.id === body.viewId ? { ...v, surface: moved } : v));
     return reply(409, { error: "The view changed while you were deciding: it is now. Nothing was changed.", code: "surface-changed", surface: moved });
@@ -129,8 +130,8 @@ const net = fakeNetwork({
   "POST /api/displays/refresh": (req) => ({ ok: true, target: (req.body as { id?: string }).id ?? "all" }),
   "POST /api/devices/claim": (req) => {
     if (claimFails) return reply(400, { error: claimFails });
-    const moved = answerCreate(req, true);
-    if (moved) return moved;
+    const refused = refusedByMove(req);
+    if (refused) return refused;
     const body = req.body as CreateBody & { deviceId: string; outputId?: string | null };
     // Taking over a screen the server already has changes nothing in the lists.
     if (body.outputId !== null) return { ok: true, displaced: null, outputId: body.outputId };
@@ -139,8 +140,8 @@ const net = fakeNetwork({
     return { ok: true, displaced: null, outputId: made };
   },
   "POST /api/outputs": (req) => {
-    const moved = answerCreate(req, true);
-    if (moved) return moved;
+    const refused = refusedByMove(req);
+    if (refused) return refused;
     const made = makeScreen(req.body as CreateBody);
     // Another operator adds a screen in the same moment, and lands after ours.
     if (otherOperatorAdds) outputs = [...outputs, { id: "display-99", name: "Their screen", viewId: null }];
