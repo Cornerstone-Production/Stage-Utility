@@ -244,7 +244,6 @@ const BASES: Base[] = [
     // the test's catch-all says.
     byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
     byHand: [
-      "renderer/app/video-feeds/video-feeds-route.test.tsx",
       "renderer/settings/sections/stageplots-edit.test.tsx",
     ],
     exceptions: {
@@ -263,7 +262,6 @@ const BASES: Base[] = [
       "renderer/app/rail-host-names-count.test.tsx",
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/app/stage-state-reply-after-push.test.tsx",
-      "renderer/app/video-feeds/video-feeds-route.test.tsx",
       "renderer/components/connection-badge.test.tsx",
       "renderer/components/history-calendar-keys.test.tsx",
       "renderer/components/history-calendar-shade.test.tsx",
