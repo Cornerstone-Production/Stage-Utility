@@ -20,6 +20,7 @@ import { after, afterEach, test } from "node:test";
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { older, olderItem, splItem, splRecord, timelineRecord } from "@main/services/fixtures/history-records";
 
 const teardown = installRenderDom();
 
@@ -41,23 +42,31 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-/** The plan. `plannedLengthSec` lives HERE and nowhere else. */
-const TIMELINE = {
-  serviceKey: "1:2:3",
-  items: [
-    {
-      itemId: "b",
-      title: "Message",
-      sequence: 0,
-      plannedLengthSec: 1800,
-      startedAt: new Date(T0).toISOString(),
-      endedAt: new Date(T0 + 40 * MIN).toISOString(),
-      actualDurationSec: 2400,
-    },
-  ],
-};
+/** The plan. `plannedLengthSec` lives HERE and nowhere else. Its item is not marked
+ *  pre-service, as an older install's: this card's fallback for that is
+ *  spl-history-section.tsx:316. The record fields left to the builder (serviceTypeName,
+ *  openingItemId, pacingResetAt, and endedAt, read only for a running item) are read by
+ *  nothing this card draws: service-window.ts:39. */
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: "1:2:3",
+    items: [
+      olderItem({
+        itemId: "b",
+        title: "Message",
+        sequence: 0,
+        plannedLengthSec: 1800,
+        startedAt: new Date(T0).toISOString(),
+        endedAt: new Date(T0 + 40 * MIN).toISOString(),
+        actualDurationSec: 2400,
+      }),
+    ],
+  }),
+);
 
-const SPL = {
+// serviceTypeName and openingItemId are left to the builder, and so are the item's itemType
+// and the metric's own fields: nothing this card draws reads them.
+const SPL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -71,7 +80,7 @@ const SPL = {
   startedAt: new Date(T0).toISOString(),
   endedAt: new Date(T0 + 60 * MIN).toISOString(),
   items: [
-    {
+    splItem({
       itemId: "b",
       title: "Message",
       sequence: 0,
@@ -81,9 +90,9 @@ const SPL = {
       sampleCount: 500,
       startedAt: new Date(T0).toISOString(),
       endedAt: new Date(T0 + 40 * MIN).toISOString(),
-    },
+    }),
   ],
-};
+});
 
 /** The 404 an old record gets, which is the per-item fallback path — the lane
  *  draws either way, and the fallback needs no series fixture. */
@@ -103,10 +112,7 @@ after(async () => {
 test("hovering a sound lane segment reads the item's PLANNED length off the timeline", async () => {
   await mountInAct(
     render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-      detail: SPL,
-      timeline: TIMELINE,
-    }),
+    React.createElement(SplDetailOnPage, { detail: SPL, timeline: TIMELINE }),
   );
   // By its label, NOT `querySelector("svg")` — the strip's Customize trigger
   // is a lucide icon, so the first svg on the page is a glyph. The chart draws

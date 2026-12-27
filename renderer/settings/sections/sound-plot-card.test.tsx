@@ -13,6 +13,7 @@ import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct } from "../../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { splItem, splRecord } from "@main/services/fixtures/history-records";
 
 const teardown = installRenderDom();
 
@@ -24,9 +25,11 @@ const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 const ALL = ["FS Peak", "LAeq 15", "LCeq", "SPL A Slow"];
 
+// serviceTypeName and openingItemId are left to the builder, and so is the item's itemType:
+// nothing the card draws reads them (renderer has no reader of either on a History record).
 function recordOf(metrics: string[]): ServiceSplHistory {
   const stat = { max: 96, avg: null, leq: 88, count: 500 };
-  return {
+  return splRecord({
     serviceKey: "1:2:3",
     serviceTypeId: "1",
     planId: "2",
@@ -40,7 +43,7 @@ function recordOf(metrics: string[]): ServiceSplHistory {
     startedAt: new Date(T0).toISOString(),
     endedAt: new Date(T0 + 60 * MIN).toISOString(),
     items: [
-      {
+      splItem({
         itemId: "a",
         title: "MESSAGE",
         sequence: 0,
@@ -50,9 +53,9 @@ function recordOf(metrics: string[]): ServiceSplHistory {
         sampleCount: 500,
         startedAt: new Date(T0).toISOString(),
         endedAt: new Date(T0 + 30 * MIN).toISOString(),
-      },
+      }),
     ],
-  } as unknown as ServiceSplHistory;
+  });
 }
 
 /** The series route answers a raw line for whatever metric was asked. */
@@ -79,7 +82,7 @@ after(async () => {
 
 async function mount(detail: ServiceSplHistory, trendsMetric: string | null = "SPL A Slow") {
   await mountInAct(render, 
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, { detail, trendsMetric }),
+    React.createElement(SplDetailOnPage, { detail, trendsMetric }),
   );
   await eventually(() => assert.ok(document.querySelector("[data-series-line]"), "the raw line never drew"));
 }

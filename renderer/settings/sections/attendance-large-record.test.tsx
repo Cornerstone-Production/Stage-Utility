@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { attendanceRecord } from "@main/services/fixtures/history-records";
 import { installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -22,7 +23,9 @@ const { AttendanceDetail } = await import("./attendance-history-section.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const SAMPLES = 200_000;
 
-const BIG = {
+// serviceTypeName and openingItemId are left to the builder: the chart and its stats read
+// neither (attendance-history-section.tsx:125-225, service-window.ts:39).
+const BIG = attendanceRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -46,7 +49,7 @@ const BIG = {
   minOccupancy: 200,
   lastAttendance: 120,
   lastOccupancy: 220,
-} as unknown as ServiceAttendance;
+});
 
 beforeEach(() => localStorage.clear());
 afterEach(cleanup);
@@ -59,10 +62,7 @@ after(async () => {
 test("a 200,000-sample attendance record draws its chart", async () => {
   await mountInAct(
     render,
-    React.createElement(
-      AttendanceDetail as unknown as React.FunctionComponent<Record<string, unknown>>,
-      { detail: BIG, timeline: null },
-    ),
+    React.createElement(AttendanceDetail, { detail: BIG, timeline: null }),
   );
   assert.ok(screen.getByLabelText(/Attendance and in-room occupancy/), "no chart");
 });

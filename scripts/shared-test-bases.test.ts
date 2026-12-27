@@ -207,15 +207,10 @@ const BASES: Base[] = [
     byHand: [
       "main/services/fixtures/publish-source.ts",
       "renderer/main/projected-end-widget.test.tsx",
-      "renderer/settings/sections/attendance-large-record.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
       "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
       "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
-      "renderer/settings/sections/history-rebuild-cap-e2e.test.tsx",
       "renderer/settings/sections/history-sections-chart.test.tsx",
-      "renderer/settings/sections/sound-plot-card.test.tsx",
-      "renderer/settings/sections/spl-lane-planned.test.tsx",
-      "renderer/settings/sections/spl-metric-toggle.test.tsx",
       "renderer/test-fixtures/weekend-attendance.ts",
     ],
     exceptions: {
