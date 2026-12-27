@@ -924,7 +924,8 @@ Read it at the assertion:
 
 A React act warning still fails the file while the console is recorded.
 
-`scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand.
+`scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand, and
+a helper written for tests that does.
 Its list of the files that still do only shrinks: moving a file to the base deletes its
 line, and no line is added.
 
