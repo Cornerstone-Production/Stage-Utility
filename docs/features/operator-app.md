@@ -498,6 +498,12 @@ Only a view with something to operate can be a control surface: a custom view
 display does not draw). A slot board, dashboard, stage, transcription, script or
 SPL view is never made one.
 
+**Dashboard and Stage are the exception on a wall.** The **Previous**, **Next** and
+**Reset pacing** buttons those two built-in views draw work on a screen showing the
+view itself, for anyone at it, although the screen reads as a wall display. They do
+nothing in a preview, or where the view is a tile in a wall layout. For a wall
+within reach of passers-by, use a custom layout without those buttons.
+
 ### View settings
 
 A view's own panel. Changes save as they are made.
