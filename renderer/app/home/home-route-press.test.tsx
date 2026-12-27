@@ -10,26 +10,24 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, mountInAct, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network.js";
+import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { buttonServer } from "../../test-fixtures/button-server.js";
+import { idleReads, settingsHookReads } from "../../test-fixtures/idle-reads.js";
 import { NoStream } from "../../test-fixtures/no-stream.js";
-import { serve } from "../../test-fixtures/button-server.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { HomeRoute } = await import("./home-route.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(() => resetClientCaches());
 
 const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
@@ -46,46 +44,32 @@ const HOME = {
   },
 };
 
-async function mountHome() {
-  // The shared server answers the commands; the page's own state is stubbed on top of it.
-  const server = serve({
-    extra: (url) => (url.endsWith("/api/state") ? jsonOk({ ...DEFAULT_STAGE_STATE, views: [HOME], onboardingDismissed: true }) : undefined),
-  });
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInAct(render, 
-    React.createElement(
-      RouterContextProvider as never,
-      { router },
-      React.createElement(QueryClientProvider, { client: qc }, React.createElement(TooltipProvider, null, React.createElement(HomeRoute))),
-    ),
-  );
-  await act(async () => settle());
-  return () => server.restore();
-}
+// The shared server answers the commands; the page's own state is on top of it.
+fakeNetwork({
+  ...buttonServer().routes,
+  ...settingsHookReads(),
+  ...idleReads("GET /api/pco/live"),
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, views: [HOME], onboardingDismissed: true }),
+});
 
-const jsonOk = (body: unknown) => ({ ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) });
+async function mountHome() {
+  await mountInAct(render, React.createElement(RouterContextProvider as never, { router }, React.createElement(HomeRoute)));
+  await act(async () => settle());
+}
 
 describe("Home's route and a Button tile", () => {
   test("tapping an unset Button opens the Presses sheet for it", async () => {
-    const done = await mountHome();
-    try {
-      const tile = await eventually(() => screen.getByText("Choose what it presses"));
-      fireEvent.click(tile);
-      await eventually(() => assert.ok(screen.getByText("What this tile presses")));
-    } finally {
-      done();
-    }
+    await mountHome();
+    const tile = await eventually(() => screen.getByText("Choose what it presses"));
+    fireEvent.click(tile);
+    await eventually(() => assert.ok(screen.getByText("What this tile presses")));
   });
 
   test("the card menu's Presses… opens it too", async () => {
-    const done = await mountHome();
-    try {
-      const tile = await eventually(() => screen.getByText("Choose what it presses"));
-      fireEvent.contextMenu(tile.closest("[data-card-id]")!);
-      fireEvent.click(await eventually(() => screen.getByRole("menuitem", { name: /Presses/ })));
-      await eventually(() => assert.ok(screen.getByText("What this tile presses")));
-    } finally {
-      done();
-    }
+    await mountHome();
+    const tile = await eventually(() => screen.getByText("Choose what it presses"));
+    fireEvent.contextMenu(tile.closest("[data-card-id]")!);
+    fireEvent.click(await eventually(() => screen.getByRole("menuitem", { name: /Presses/ })));
+    await eventually(() => assert.ok(screen.getByText("What this tile presses")));
   });
 });

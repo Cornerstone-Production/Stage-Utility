@@ -6,30 +6,25 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network.js";
+import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { buttonServer } from "../../test-fixtures/button-server.js";
+import { idleReads, settingsHookReads } from "../../test-fixtures/idle-reads.js";
 import { NoStream } from "../../test-fixtures/no-stream.js";
-import { serve } from "../../test-fixtures/button-server.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { HomeRoute } = await import("./home-route.js");
 const { PageActionsProvider, PageActionsSlot } = await import("../page-actions.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
-const { __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
-const { __resetReplayCacheForTests: resetReplayCache } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  resetStageState();
-  resetReplayCache();
-});
+after(teardown);
+afterEach(() => resetClientCaches());
 
 const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
 
@@ -46,25 +41,25 @@ const HOME = {
   },
 };
 
+// The shared server answers the commands; the page's own state is on top of it.
+fakeNetwork({
+  ...buttonServer().routes,
+  ...settingsHookReads(),
+  ...idleReads("GET /api/pco/live"),
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, views: [HOME], onboardingDismissed: true }),
+});
+
 async function mountHome() {
-  // The shared server answers the commands; the page's own state is stubbed on top of it.
-  const server = serve({
-    extra: (url) => (url.endsWith("/api/state") ? jsonOk({ ...DEFAULT_STAGE_STATE, views: [HOME], onboardingDismissed: true }) : undefined),
-  });
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInAct(render, 
+  await mountInAct(
+    render,
     React.createElement(
       RouterContextProvider as never,
       { router },
-      React.createElement(QueryClientProvider, { client: qc }, React.createElement(TooltipProvider, null, React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(HomeRoute)))),
+      React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(HomeRoute)),
     ),
   );
   await act(async () => settle());
-  return () => server.restore();
 }
-
-const jsonOk = (body: unknown) => ({ ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) });
-
 
 /** Pointer listeners on the window, live, by counting adds against removes. */
 function trackWindowPointerListeners() {
@@ -102,36 +97,28 @@ async function edit() {
 
 describe("the Home card drag", () => {
   test("a second finger's press does not start a second drag", async () => {
-    const done = await mountHome();
-    try {
-      await edit();
-      const el = overlay();
-      fireEvent.pointerDown(el, ptr(1, 100));
-      fireEvent.pointerDown(el, ptr(2, 100));
-      await act(async () => { fireEvent.pointerMove(el, ptr(2, 140)); });
-      assert.equal(lifted(), false, "the second finger lifted the card");
-    } finally {
-      done();
-    }
+    await mountHome();
+    await edit();
+    const el = overlay();
+    fireEvent.pointerDown(el, ptr(1, 100));
+    fireEvent.pointerDown(el, ptr(2, 100));
+    await act(async () => { fireEvent.pointerMove(el, ptr(2, 140)); });
+    assert.equal(lifted(), false, "the second finger lifted the card");
   });
 
   test("the first finger still drags it", async () => {
-    const done = await mountHome();
-    try {
-      await edit();
-      const el = overlay();
-      fireEvent.pointerDown(el, ptr(1, 100));
-      await act(async () => { fireEvent.pointerMove(el, ptr(1, 140)); });
-      assert.equal(lifted(), true, "the control is void: the owning finger lifted nothing");
-    } finally {
-      done();
-    }
+    await mountHome();
+    await edit();
+    const el = overlay();
+    fireEvent.pointerDown(el, ptr(1, 100));
+    await act(async () => { fireEvent.pointerMove(el, ptr(1, 140)); });
+    assert.equal(lifted(), true, "the control is void: the owning finger lifted nothing");
   });
 
   test("leaving Home mid-drag leaves nothing bound to the window", async () => {
     const t = trackWindowPointerListeners();
-    const done = await mountHome();
     try {
+      await mountHome();
       await edit();
       const el = overlay();
       fireEvent.pointerDown(el, ptr(1, 100));
@@ -141,7 +128,6 @@ describe("the Home card drag", () => {
       assert.deepEqual(t.live(), [], "a dead Home's drag is still listening");
     } finally {
       t.restore();
-      done();
     }
   });
 });

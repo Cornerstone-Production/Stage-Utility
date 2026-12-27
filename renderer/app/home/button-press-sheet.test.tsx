@@ -13,53 +13,44 @@
 // it sits. Driven in a browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network.js";
 import type { LayoutObject } from "@main/types/views.js";
-import { eventually, installDom, unmountAndTeardown, mountInAct } from "../../test-dom.js";
-import { owned, serve as serveButtons } from "../../test-fixtures/button-server.js";
+import { eventually, installDom, mountInAct } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { actionPaneReads, buttonServer, owned } from "../../test-fixtures/button-server.js";
 import { NoStream } from "../../test-fixtures/no-stream.js";
 
 const teardown = installDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup, fireEvent, screen, act } = await import("@testing-library/react");
+const { render, fireEvent, screen, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ButtonPressSheet } = await import("./button-press-sheet.js");
 const { timing } = await import("../../editor/action-pane.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 beforeEach(() => {
   timing.fieldWriteMs = 0;
-});
-
-const restores: (() => void)[] = [];
-afterEach(() => {
-  while (restores.length) restores.pop()!();
 });
 
 const card = (config: Record<string, unknown> = { type: "cue-button", cue: "", showDevice: true }): LayoutObject =>
   ({ id: "home-cue-button-5-4", x: 0, y: 0, w: 1, h: 1, z: 0, home: { size: "s" }, config }) as unknown as LayoutObject;
 
-async function mount(c: LayoutObject, serveOpts: Parameters<typeof serveButtons>[0] = {}, cards: LayoutObject[] = [c]) {
-  const server = serveButtons(serveOpts);
-  restores.push(server.restore);
+async function mount(t: TestContext, c: LayoutObject, serveOpts: Parameters<typeof buttonServer>[0] = {}, cards: LayoutObject[] = [c]) {
+  const server = buttonServer(serveOpts);
+  fakeNetwork({ ...actionPaneReads(), ...server.routes }, t);
   const saved: LayoutObject[] = [];
   let closed = 0;
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInAct(render, 
-    React.createElement(
-      QueryClientProvider as never,
-      { client: qc },
-      React.createElement(ButtonPressSheet as never, {
-        card: c,
-        cards,
-        onSave: (next: LayoutObject) => saved.push(next),
-        onClose: () => closed++,
-      }),
-    ),
+  await mountInAct(
+    render,
+    React.createElement(ButtonPressSheet as never, {
+      card: c,
+      cards,
+      onSave: (next: LayoutObject) => saved.push(next),
+      onClose: () => closed++,
+    }),
   );
   return { server, saved, closes: () => closed };
 }
@@ -71,8 +62,8 @@ const choice = (name: string) => {
 };
 
 describe("the Presses sheet", () => {
-  test("asks what the tile presses: a Label and the three choices", async () => {
-    await mount(card());
+  test("asks what the tile presses: a Label and the three choices", async (t) => {
+    await mount(t, card());
     assert.ok(screen.getByText("What this tile presses"));
     assert.ok(document.querySelector('input[aria-label="Label"]'));
     assert.deepEqual(
@@ -81,8 +72,8 @@ describe("the Presses sheet", () => {
     );
   });
 
-  test("a pick writes a command owned by this tile on Home, and Save stores the choice and the label", async () => {
-    const { server, saved } = await mount(card());
+  test("a pick writes a command owned by this tile on Home, and Save stores the choice and the label", async (t) => {
+    const { server, saved } = await mount(t, card());
     fireEvent.change(document.querySelector('input[aria-label="Label"]')!, { target: { value: "Refresh" } });
     fireEvent.click(choice("App action"));
     await eventually(() => assert.ok(document.querySelector('[role="option"]')));
@@ -99,23 +90,23 @@ describe("the Presses sheet", () => {
     assert.deepEqual(saved[0]!.home, { size: "s" }, "the rest of the card is untouched");
   });
 
-  test("Cancel stores nothing", async () => {
-    const { saved, closes } = await mount(card());
+  test("Cancel stores nothing", async (t) => {
+    const { saved, closes } = await mount(t, card());
     fireEvent.change(document.querySelector('input[aria-label="Label"]')!, { target: { value: "Nope" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     assert.equal(closes(), 1);
     assert.deepEqual(saved, []);
   });
 
-  test("a tile that already presses a command opens on A command, with it chosen", async () => {
-    await mount(card({ type: "cue-button", cue: "stage_reset", showDevice: true }));
+  test("a tile that already presses a command opens on A command, with it chosen", async (t) => {
+    await mount(t, card({ type: "cue-button", cue: "stage_reset", showDevice: true }));
     await eventually(() => assert.equal(choice("A command").getAttribute("aria-pressed"), "true"));
   });
 
-  test("Save waits for a pick that is still being written, and stores the tile with its command", async () => {
+  test("Save waits for a pick that is still being written, and stores the tile with its command", async (t) => {
     let release: () => void = () => {};
     const hold = new Promise<void>((r) => (release = r));
-    const { server, saved } = await mount(card(), { hold });
+    const { server, saved } = await mount(t, card(), { hold });
     fireEvent.click(choice("App action"));
     await eventually(() => assert.ok(document.querySelector('[role="option"]')));
     fireEvent.click([...document.querySelectorAll('[role="option"]')].find((o) => o.textContent === "Refresh displays")!);
@@ -128,9 +119,9 @@ describe("the Presses sheet", () => {
     assert.match((saved[0]!.config as { cue: string }).cue, /^btn_refresh/, "stored with the command it was just given");
   });
 
-  test("Save writes a field that is still waiting out its delay, and stores the tile with its command", async () => {
+  test("Save writes a field that is still waiting out its delay, and stores the tile with its command", async (t) => {
     timing.fieldWriteMs = 60_000;
-    const { server, saved } = await mount(card());
+    const { server, saved } = await mount(t, card());
     fireEvent.click(choice("App action"));
     await eventually(() => assert.ok(document.querySelector('[role="option"]')));
     fireEvent.click([...document.querySelectorAll('[role="option"]')].find((o) => o.textContent === "Write a log message")!);
@@ -142,10 +133,10 @@ describe("the Presses sheet", () => {
     assert.match((saved[0]!.config as { cue: string }).cue, /^btn_/);
   });
 
-  test("Save stays open and keeps the reason when the command could not be written", async () => {
+  test("Save stays open and keeps the reason when the command could not be written", async (t) => {
     // A write that failed leaves the tile unbound: storing it and closing the sheet would show
     // the operator a saved tile and bury the error with the sheet.
-    const { server, saved, closes } = await mount(card(), { refuse: true });
+    const { server, saved, closes } = await mount(t, card(), { refuse: true });
     fireEvent.click(choice("App action"));
     await eventually(() => assert.ok(document.querySelector('[role="option"]')));
     fireEvent.click([...document.querySelectorAll('[role="option"]')].find((o) => o.textContent === "Refresh displays")!);
@@ -159,11 +150,11 @@ describe("the Presses sheet", () => {
     assert.equal(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"), false, "Save stays usable");
   });
 
-  test("a copy of the tile on Home that is not saved yet keeps pressing what it pressed", async () => {
+  test("a copy of the tile on Home that is not saved yet keeps pressing what it pressed", async (t) => {
     const mine = card({ type: "cue-button", cue: "btn_shared", showDevice: true });
     const copy = { ...card({ type: "cue-button", cue: "btn_shared", showDevice: true }), id: "home-copy" } as LayoutObject;
     const shared = owned("btn_shared", { id: "display.refresh", params: {} }, { ownedBy: { viewId: "home", objectId: mine.id } });
-    const { server } = await mount(mine, { rules: [shared], usage: {} }, [mine, copy]);
+    const { server } = await mount(t, mine, { rules: [shared], usage: {} }, [mine, copy]);
     await eventually(() => assert.equal(choice("App action").getAttribute("aria-pressed"), "true"));
     await eventually(() => assert.ok([...document.querySelectorAll('[role="option"]')].some((o) => o.textContent === "Blank displays")));
     fireEvent.click([...document.querySelectorAll('[role="option"]')].find((o) => o.textContent === "Blank displays")!);

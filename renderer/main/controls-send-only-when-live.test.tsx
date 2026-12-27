@@ -23,7 +23,8 @@ import { CAPABILITIES } from "@main/types/object-capabilities";
 import { LAYOUT_OBJECT_TYPES } from "@main/types/layout-object-types";
 import type { MessagesState } from "@main/types/messages";
 import type { LayoutObject, LayoutObjectType, View } from "@main/types/views";
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { manifest } from "../test-fixtures/button-server.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { routerAt } from "../test-fixtures/router.js";
@@ -31,11 +32,9 @@ import { routerAt } from "../test-fixtures/router.js";
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, client, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterContextProvider } = await import("@tanstack/react-router");
-const { ConfirmHost, TooltipProvider } = await import("../components/ui/index.js");
 const { EditorCanvas } = await import("../editor/layout-editor.js");
 const { LiveControls } = await import("./live-controls.js");
 const { ObjectContent } = await import("./layout-renderer.js");
@@ -43,7 +42,7 @@ const { HomeGridView } = await import("../app/home/home-grid.js");
 const { defaultConfig } = await import("./layout-objects.js");
 const { DEFAULT_STAGE_STATE, makeRenderCtx } = await import("./test-render-ctx.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 /** A read these tests are not about: a card that could not read still draws its controls. */
 const REFUSED = () => reply(503, { error: "not in this test" });
@@ -90,10 +89,7 @@ const sent = () =>
     .filter((r) => r.method !== "GET" && !r.path.startsWith("/api/events/") && r.path !== "/api/log/client")
     .map((r) => `${r.method} ${r.url}`);
 beforeEach(() => { net.requests.length = 0; });
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(() => resetClientCaches());
 
 const view = (id: string, kind: View["kind"]): View => ({ id, name: id, kind, createdAt: "2026-01-01T00:00:00.000Z" });
 
@@ -167,11 +163,7 @@ const ctxFor = (surface: { home: boolean; interactive: boolean }) =>
 const inApp = (child: React.ReactElement) =>
   React.createElement(RouterContextProvider, {
     router: routerAt("/", "/", "/screens", "/plan", "/history/manage", "/mic-slots", "/settings/integrations", "/patch"),
-    children: React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(TooltipProvider, null, child),
-    ),
+    children: child,
   });
 
 const onLayout = (type: LayoutObjectType, interactive: boolean) =>
@@ -237,6 +229,8 @@ async function sendersAmong(draw: (type: LayoutObjectType) => React.ReactElement
     await pressEverything(container);
     // Leaving flushes what a field was still waiting to save.
     await act(async () => unmount());
+    // The next type is a page of its own: nothing it reads is already in the cache.
+    client().clear();
     if (sent().length > 0) senders.push(type);
   }
   return senders;
@@ -311,7 +305,7 @@ describe("every card on Home", () => {
 
 describe("Reset pacing, which asks first", () => {
   const draw = (interactive: boolean) =>
-    React.createElement(React.Fragment, null, React.createElement(LiveControls, { live: true, interactive }), React.createElement(ConfirmHost));
+    React.createElement(LiveControls, { live: true, interactive });
   const reset = () => screen.getByRole("button", { name: "Reset pacing", hidden: true });
   const answer = async () => {
     const dialog = await screen.findByRole("alertdialog");
