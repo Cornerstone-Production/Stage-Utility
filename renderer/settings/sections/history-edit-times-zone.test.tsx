@@ -27,9 +27,11 @@ process.env.TZ = "UTC";
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, describe, test } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
-import { eventually, installDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
+import { eventually, installDom, settle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -60,7 +62,7 @@ const PAST_MIDNIGHT: Window = {
 };
 
 function timeline(w: Window) {
-  return {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "weekend",
     serviceTypeName: "Weekend",
@@ -73,7 +75,7 @@ function timeline(w: Window) {
     startedAt: w.startedAt,
     endedAt: w.endedAt,
     items: [
-      {
+      timelineItem({
         itemId: "wel-1",
         title: "Welcome",
         sequence: 0,
@@ -81,9 +83,9 @@ function timeline(w: Window) {
         startedAt: w.startedAt,
         endedAt: new Date(Date.parse(w.startedAt) + 600_000).toISOString(),
         actualDurationSec: 600,
-      },
+      }),
     ],
-  };
+  });
 }
 
 const WINDOW = "POST /api/history/window";
@@ -114,7 +116,7 @@ const net = fakeNetwork({
   },
   [ITEM_TIMES]: (req) => {
     const record = timeline(current);
-    const item = record.items[0];
+    const item = record.items[0]!;
     const { endedAt } = req.body as { endedAt: string };
     const editedFrom = { startedAt: item.startedAt, endedAt: item.endedAt, actualDurationSec: item.actualDurationSec };
     return {
@@ -131,15 +133,10 @@ function setRecording(window: Window, trims = false) {
   net.requests.length = 0;
 }
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(() => resetClientCaches());
 
 // The route names `summary`, not its value; the server sends every sample of every record without "1".
 afterEach(() => {
@@ -169,14 +166,7 @@ describe("History: Edit times in the app's zone, from a browser in another", () 
 
   /** Mount, wait for the app zone to land, open the service and press Edit times. */
   async function openEditTimes() {
-    const view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection),
-        React.createElement(ConfirmHost),
-      ),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     // The form is filled in whatever zone it has when it opens. Before stage
     // state lands that is the browser's, which is the fallback, not the case.

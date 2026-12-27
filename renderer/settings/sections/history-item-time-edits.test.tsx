@@ -19,11 +19,13 @@
 // rendered and what was sent.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -39,19 +41,10 @@ const WINDOW_END = iso("21:45:00");
 const PREROLL_RECORDED_END = iso("20:26:22"); // 11:22
 const PREROLL_FIXED_END = iso("20:17:00"); //    2:00
 
-interface Item {
-  itemId: string;
-  title: string;
-  sequence: number;
-  plannedLengthSec: number | null;
-  startedAt: string;
-  endedAt: string | null;
-  actualDurationSec: number | null;
-  editedFrom?: { startedAt: string; endedAt: string | null; actualDurationSec: number | null };
-}
+type Item = ServiceTimeline["items"][number];
 
 function timeline(items: Item[]) {
-  return {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "weekend",
     serviceTypeName: "Weekend",
@@ -64,24 +57,24 @@ function timeline(items: Item[]) {
     startedAt: WINDOW_START,
     endedAt: WINDOW_END,
     items,
-  };
+  });
 }
 
 /** As recorded: the pre-roll reads 11:22 against a 2:00 plan. */
 const recorded = (): Item[] => [
-  { itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_RECORDED_END, actualDurationSec: 682 },
-  { itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_RECORDED_END, endedAt: iso("20:31:22"), actualDurationSec: 300 },
+  timelineItem({ itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_RECORDED_END, actualDurationSec: 682 }),
+  timelineItem({ itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_RECORDED_END, endedAt: iso("20:31:22"), actualDurationSec: 300 }),
 ];
 
 /** What the server's overlay answers once the end has been corrected. */
 const corrected = (): Item[] => [
-  {
+  timelineItem({
     ...recorded()[0],
     endedAt: PREROLL_FIXED_END,
     actualDurationSec: 120,
     editedFrom: { startedAt: WINDOW_START, endedAt: PREROLL_RECORDED_END, actualDurationSec: 682 },
-  },
-  recorded()[1],
+  }),
+  recorded()[1]!,
 ];
 
 const ITEM_TIMES = "POST /api/history/item-times";
@@ -122,23 +115,10 @@ const savedBody = (nothing = "nothing was POSTed"): Record<string, unknown> => {
   return found.body as Record<string, unknown>;
 };
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
+const { ServiceHistorySection, editedTooltip } = await import("./service-history-section.js");
 
-function mountSection(Section: React.ComponentType, withToasts = false) {
-  return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(Section),
-      React.createElement(ConfirmHost),
-      withToasts ? React.createElement(Toaster) : null,
-    ),
-  );
-}
-
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 const buttonNamed = (view: { container: HTMLElement }, label: string) =>
@@ -152,8 +132,8 @@ const rowButton = (view: { container: HTMLElement }, label: string) =>
   view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
 /** Open the one service and press Edit times. */
-async function openInEditMode(Section: React.ComponentType, withToasts = false) {
-  const view = mountSection(Section, withToasts);
+async function openInEditMode() {
+  const view = render(<ServiceHistorySection />);
   await settle();
   await settle();
   const row = await eventually(() => {
@@ -174,19 +154,9 @@ async function openInEditMode(Section: React.ComponentType, withToasts = false) 
 }
 
 describe("History: correcting one item's recorded times", () => {
-  let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
-  let editedTooltipText: typeof import("./service-history-section.js").editedTooltip;
-
-  before(async () => {
-    ({ ServiceHistorySection, editedTooltip: editedTooltipText } = await import("./service-history-section.js"));
-  });
-
-  beforeEach(() => cleanup());
-
-  test("the item table gains a Started column, and Edit times turns both stamps into fields", async (t) => {
+  test("the item table gains a Started column, and Edit times turns both stamps into fields", async () => {
     serve(recorded());
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     fireEvent.click(await eventually(() => {
       const found = [...view.container.querySelectorAll("button")].find((b) => text(b as HTMLElement).includes("Evening"));
@@ -222,10 +192,9 @@ describe("History: correcting one item's recorded times", () => {
     assert.equal(preroll!.step, "1", "a minute-resolution field cannot express a 2:00 item");
   });
 
-  test("saving a row POSTs that run's ISO stamps and nothing else", async (t) => {
+  test("saving a row POSTs that run's ISO stamps and nothing else", async () => {
     serve(recorded());
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     assert.equal(
       rowButton(view, "Save times — VIDEO: Pre-roll") == null,
@@ -256,10 +225,9 @@ describe("History: correcting one item's recorded times", () => {
     );
   });
 
-  test("a field typed back to what was recorded clears that override", async (t) => {
+  test("a field typed back to what was recorded clears that override", async () => {
     serve(corrected());
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!;
     assert.equal(ended.value, "20:17:00", "precondition: the field opens on the EFFECTIVE time");
@@ -274,10 +242,9 @@ describe("History: correcting one item's recorded times", () => {
     assert.equal(body.startedAt, null);
   });
 
-  test("an edited row shows the marker, its recorded-vs-edited tooltip, and a Reset", async (t) => {
+  test("an edited row shows the marker, its recorded-vs-edited tooltip, and a Reset", async () => {
     serve(corrected());
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     const txt = text(view.container);
     assert.ok(txt.includes("edited"), `the edited marker never rendered: ${txt}`);
@@ -289,7 +256,7 @@ describe("History: correcting one item's recorded times", () => {
     // Tooltip renders. Opening a Radix tooltip needs a pointer this DOM does not
     // have; it was driven in a browser instead.
     assert.equal(
-      editedTooltipText(corrected()[0]),
+      editedTooltip(corrected()[0]!),
       "recorded 11:22, edited to 2:00",
       "the tooltip must name the recorded duration and the edited one",
     );
@@ -305,7 +272,7 @@ describe("History: correcting one item's recorded times", () => {
     assert.equal(body.endedAt, null);
   });
 
-  test("the row shows the effective time from the ROUTE's answer, with no broadcast", async (t) => {
+  test("the row shows the effective time from the ROUTE's answer, with no broadcast", async () => {
     // The panel used to discard the answer and wait for the SSE push. The answer
     // IS the authority — it is the record the server stored, overlay applied —
     // and waiting left the row on its old value for the round trip, and forever
@@ -313,8 +280,7 @@ describe("History: correcting one item's recorded times", () => {
     // all; the row must still be right.
     // The route answers the corrected record, which is what the real one does.
     serve(recorded(), () => timeline(corrected()));
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!;
     fireEvent.change(ended, { target: { value: "20:17:00" } });
@@ -333,18 +299,15 @@ describe("History: correcting one item's recorded times", () => {
   test("a push that reached the page while the save was out is not painted over by the answer", async (t) => {
     // The server broadcasts the record and then answers with it, so on a fast LAN the
     // push can be read first; the answer's older record then replaced it.
-    const at = (end: string, sec: number) => [{ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }, recorded()[1]];
+    const at = (end: string, sec: number) => [timelineItem({ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }), recorded()[1]!];
     let release = () => {};
     const held = new Promise<void>((r) => (release = r));
     serve(recorded(), async () => {
       await held;
       return timeline(at("20:21:43", 403));
     });
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => {
-      release();
-      cleanup();
-    });
+    const view = await openInEditMode();
+    t.after(() => release());
 
     fireEvent.change(view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!, { target: { value: "20:17:00" } });
     await settle();
@@ -359,13 +322,12 @@ describe("History: correcting one item's recorded times", () => {
     assert.ok(!txt.includes("6:43"), `the answer's older record replaced the push: ${txt}`);
   });
 
-  test("Reset stays reachable while the row is being retyped", async (t) => {
+  test("Reset stays reachable while the row is being retyped", async () => {
     // Hidden while dirty, an operator who started retyping had no way back to the
     // recording without first undoing their own typing — and mid-edit is exactly
     // when "put it back" is wanted.
     serve(corrected());
-    const view = await openInEditMode(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     assert.ok(rowButton(view, "Reset times — VIDEO: Pre-roll"), "precondition: Reset is offered on an edited row");
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!;
@@ -379,19 +341,18 @@ describe("History: correcting one item's recorded times", () => {
     );
   });
 
-  test("an OPEN item's Ended takes any typed value — there is no recorded end to match", async (t) => {
+  test("an OPEN item's Ended takes any typed value — there is no recorded end to match", async () => {
     // Compared against the START, as this used to be, typing the item's own start
     // time into its empty Ended field read as "unchanged" and silently cleared
     // it. An item with no recorded end has nothing for a typed value to match.
     const open: Item[] = [
-      { ...recorded()[0], endedAt: null, actualDurationSec: null },
-      recorded()[1],
+      timelineItem({ ...recorded()[0], endedAt: null, actualDurationSec: null }),
+      recorded()[1]!,
     ];
     // The server refuses an end that is not after the start (history-edit.ts, setItemTimes): a 400
     // with the reason. The page still sends it, and says why it was not kept.
     serve(open, () => reply(400, { error: "The end has to come after the start." }));
-    const view = await openInEditMode(ServiceHistorySection, true);
-    t.after(() => cleanup());
+    const view = await openInEditMode();
 
     const ended = view.container.querySelector<HTMLInputElement>('input[aria-label="Ended — VIDEO: Pre-roll"]')!;
     assert.equal(ended.value, "", "precondition: an open item's Ended field is empty");
@@ -418,10 +379,9 @@ describe("History: correcting one item's recorded times", () => {
     );
   });
 
-  test("Actual, delta and the service tiles all read the effective times", async (t) => {
+  test("Actual, delta and the service tiles all read the effective times", async () => {
     serve(corrected());
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     fireEvent.click([...view.container.querySelectorAll("button")].find((b) => text(b as HTMLElement).includes("Evening"))!);

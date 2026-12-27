@@ -11,9 +11,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -27,7 +29,7 @@ const A = "st1:plan-a:t-a";
 const B = "st1:plan-b:t-b";
 
 function service(key: string, title: string, start: string, mid: string, end: string) {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -41,7 +43,7 @@ function service(key: string, title: string, start: string, mid: string, end: st
     endedAt: at(end),
     items: [
       // Already corrected once, so its row offers Reset.
-      {
+      timelineItem({
         itemId: `${key}:welcome`,
         title: `${title} welcome`,
         sequence: 0,
@@ -50,10 +52,10 @@ function service(key: string, title: string, start: string, mid: string, end: st
         endedAt: at(mid),
         actualDurationSec: 900,
         editedFrom: { startedAt: at(start), endedAt: at(end), actualDurationSec: 4500 },
-      },
-      { itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 },
+      }),
+      timelineItem({ itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 }),
     ],
-  };
+  });
 }
 
 const RECORDS = new Map([
@@ -126,11 +128,9 @@ function held() {
   return { gate, release };
 }
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -155,10 +155,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(async () => {
-    cleanup();
-    await resetClientCaches();
-  });
+  beforeEach(() => resetClientCaches());
   afterEach(() => {
     // The attendance list is read as a summary; the route names its parameter and not its value.
     for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
@@ -167,15 +164,7 @@ describe("History: an edit belongs to the service it was opened for", () => {
   async function mount(server: Server) {
     current = server;
     net.requests.length = 0;
-    const view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     return view;
