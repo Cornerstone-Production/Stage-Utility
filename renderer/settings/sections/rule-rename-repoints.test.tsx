@@ -25,7 +25,7 @@ import { after, afterEach, before, beforeEach, describe, mock, test } from "node
 import { captureConsole } from "../../../main/services/fixtures/capture-console.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
-import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 tempDataDir("su-rename-", { home: true });
 
@@ -43,22 +43,17 @@ const { automationLog } = await import("../../../main/services/automation-log.js
 const { stageController } = await import("../../../main/services/stage-controller.js");
 const { viewsStore } = await import("../../../main/services/views-store.js");
 
-const { BROWSER } = await import("../../test-fixtures/real-routes-fetch.js");
+const { answerFrom } = await import("../../test-fixtures/real-routes-fetch.js");
 let usageUnavailable = false;
 
 // These answers come from the real server handlers without a socket.
-const answerFrom = (handler: Parameters<typeof callRoute>[0]) => async (req: FakeRequest) => {
-  const out = await callRoute(handler, req.url, { method: req.method, headers: BROWSER, body: req.body });
-  return new Response(out.body, { status: out.status ?? 500, headers: out.headers });
-};
-
-const cueUsage = answerFrom(cueRoutes);
+const cueUsage = answerFrom(callRoute, cueRoutes);
 const net = fakeNetwork({
-  "GET /api/automation/plan-items": answerFrom(automationRoutes),
-  "GET /api/automation/propresenter-instances": answerFrom(automationRoutes),
-  "GET /api/automation/propresenter-macros": answerFrom(automationRoutes),
-  "GET /api/automation/registry": answerFrom(automationRoutes),
-  "GET /api/automation/rules": answerFrom(automationRoutes),
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
   "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
   "GET /api/cues/usage": (req) => usageUnavailable ? reply(503, { error: "views.json could not be read" }) : cueUsage(req),
   "GET /api/integrations": { descriptors: [], states: [] },
@@ -66,10 +61,10 @@ const net = fakeNetwork({
   "GET /api/osc/targets": [],
   "GET /api/rosstalk/commands": [],
   "GET /api/rosstalk/targets": { targets: [] },
-  "GET /api/state": answerFrom(stateRoutes),
-  "PATCH /api/automation/rules/:id": answerFrom(automationRoutes),
-  "PATCH /api/views/:id": answerFrom(viewRoutes),
-  "POST /api/log/client": answerFrom(clientLogRoutes),
+  "GET /api/state": answerFrom(callRoute, stateRoutes),
+  "PATCH /api/automation/rules/:id": answerFrom(callRoute, automationRoutes),
+  "PATCH /api/views/:id": answerFrom(callRoute, viewRoutes),
+  "POST /api/log/client": answerFrom(callRoute, clientLogRoutes),
 });
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");

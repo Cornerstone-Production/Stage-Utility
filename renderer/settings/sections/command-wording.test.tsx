@@ -27,32 +27,39 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-command-wording-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
 const { cueRoutes } = await import("../../../main/services/routes/cue-routes.js");
-const { viewRoutes } = await import("../../../main/services/routes/view-routes.js");
 const { stateRoutes } = await import("../../../main/services/routes/state-routes.js");
 const { callRoute } = await import("../../../main/services/routes/route-harness.js");
 const { automationEngine } = await import("../../../main/services/automation-engine.js");
 const { stageController } = await import("../../../main/services/stage-controller.js");
-const { installRealRoutesFetch } = await import("../../test-fixtures/real-routes-fetch.js");
+const { answerFrom } = await import("../../test-fixtures/real-routes-fetch.js");
 
-installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/views", handler: viewRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-  ],
-  callRoute,
-);
+// The routes the pages read are the real ones; what is configured elsewhere answers empty.
+fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/osc/targets"),
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "GET /api/cues/tokens": answerFrom(callRoute, cueRoutes),
+  "GET /api/cues/usage": answerFrom(callRoute, cueRoutes),
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": answerFrom(callRoute, stateRoutes),
+});
 
 const { render, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;

@@ -21,12 +21,15 @@
 // and where it sits in the dialog, and the dark and light themes.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-conversion-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -36,27 +39,33 @@ const { callRoute } = await import("../../../main/services/routes/route-harness.
 const { automationEngine } = await import("../../../main/services/automation-engine.js");
 const { automationLog } = await import("../../../main/services/automation-log.js");
 
-const { installRealRoutesFetch, BROWSER: browser } = await import("../../test-fixtures/real-routes-fetch.js");
-const bridge = installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-  ],
-  callRoute,
-);
+const { answerFrom, BROWSER: browser } = await import("../../test-fixtures/real-routes-fetch.js");
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+// The routes the page reads are the real ones; what is configured elsewhere answers empty.
+const net = fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/osc/targets"),
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": answerFrom(callRoute, cueRoutes),
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": answerFrom(callRoute, stateRoutes),
+  "PATCH /api/automation/rules/:id": answerFrom(callRoute, automationRoutes),
+});
+
+const { render, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
 
 type Rule = import("../../../main/types/automation.js").Rule;
 
 const rules = (): Rule[] => automationEngine.listRules();
-const patches = () => bridge.writes.filter((w) => w.method === "PATCH");
+const patches = () => net.sent("PATCH /api/automation/rules/:id");
 
 const base = (over: Partial<Omit<Rule, "id">> = {}): Omit<Rule, "id"> => ({
   name: "Stage reset",
@@ -71,21 +80,11 @@ const base = (over: Partial<Omit<Rule, "id">> = {}): Omit<Rule, "id"> => ({
 const cueRule = (params: Record<string, string | number> = {}, over: Partial<Omit<Rule, "id">> = {}) =>
   base({ trigger: { id: "call.by-name", params: { name: "stage_reset", ...params } }, cooldownSec: 2, ...over });
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 /** The page is tabs now: open the one holding the rules the test seeded (Commands when any is called by name). */
 async function mount(opens?: "commands" | "rules") {
   const tab = opens ?? (rules().some((r) => r.trigger.id === "call.by-name") || rules().length === 0 ? "commands" : "rules");
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab }), React.createElement(ConfirmHost, {})),
-    ),
-  );
+  render(React.createElement(AutomationSection, { tab }));
   for (let i = 0; i < 3; i++) await settle();
-  return view;
 }
 
 async function press(el: Element | null | undefined, what: string) {
@@ -145,22 +144,12 @@ async function save(answer: "confirm" | "cancel" | "none" = "none") {
 before(async () => {
   await automationEngine.init();
 });
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async () => {
   for (const r of rules()) await automationEngine.removeRule(r.id);
   await automationLog.clear();
   await automationEngine.setSettings({ simulate: true, disarmed: false });
-  bridge.writes.length = 0;
-});
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
+  net.requests.length = 0;
 });
 
 describe("the two faces", () => {
@@ -428,7 +417,7 @@ describe("a conversion never renames a cue", () => {
     assert.equal(labelled("Command name")?.value, "stage_reset", "the cue was renamed by going there and back");
     await save();
     // Nothing changed, so what is sent (if anything) carries no trigger.
-    const sentTriggers = patches().filter((p) => p.body && "trigger" in (JSON.parse(p.body) as object));
+    const sentTriggers = patches().filter((p) => p.body && "trigger" in (p.body as object));
     assert.equal(sentTriggers.length, 0, "a round trip wrote the trigger");
     const [r] = rules();
     assert.deepEqual(r.trigger, { id: "call.by-name", params: { name: "stage_reset", says: "reset the stage", aliases: "old_reset", room: "Booth" } });
