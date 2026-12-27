@@ -21,28 +21,26 @@
 // Every id and name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { KIND_DRAWS_TOP_BAR, type ViewKind } from "@main/types/views";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
 /** What /api/devices answers. Swapped per test; the panel's Device line reads it. */
 let devicesPayload: Record<string, unknown> = { scanning: false, seen: [], matches: {}, bound: [], error: null };
-/** Every request the panel made, so a click can be shown to have reached the server. */
-const fetchCalls: { url: string; method: string; body: string }[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  fetchCalls.push({ url: String(input), method: init?.method ?? "GET", body: String(init?.body ?? "") });
-  return {
-  ok: true,
-  status: 200,
-  json: async () => devicesPayload,
-  text: async () => JSON.stringify(devicesPayload),
-  };
-};
+const net = fakeNetwork({
+  // A turn later, as a server's answer is: a page drawn and left in the same turn is gone by then.
+  "GET /api/devices": () => new Promise((resolve) => setTimeout(() => resolve(devicesPayload), 0)),
+  "POST /api/devices/release": { ok: true },
+  "PATCH /api/views/:id": DEFAULT_STAGE_STATE,
+});
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = (await import("react")).default;
 const { ScreenSettingsPanel } = await import("./screen-settings-panel.js");
 const { KIND_LABELS } = await import("./view-kinds.js");
@@ -50,17 +48,13 @@ const { confidenceMonitorTemplate, ultritouchTemplate } = await import("../../ed
 const { __resetDevicesForTests, refreshDevices } = await import("../../app/screens/use-devices.js");
 type PanelProps = import("./screen-settings-panel.js").ScreenSettingsPanelProps;
 type Actions = import("./screen-settings-panel.js").ScreenPanelActions;
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 
 after(async () => { await settle(); teardown(); });
 beforeEach(() => {
-  cleanup();
   __resetDevicesForTests();
   devicesPayload = { scanning: false, seen: [], matches: {}, bound: [], health: [], error: null };
-  fetchCalls.length = 0;
+  net.requests.length = 0;
 });
-afterEach(async () => { cleanup(); await settle(); });
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -130,13 +124,7 @@ function mount(over: Partial<PanelProps> & { actions?: Actions }) {
     onClose,
     ...over,
   };
-  const tree = (p: PanelProps) =>
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(ScreenSettingsPanel, p),
-      React.createElement(ConfirmHost),
-    );
+  const tree = (p: PanelProps) => React.createElement(ScreenSettingsPanel, p);
   const r = render(tree(props));
   /** Re-render with new props, as a stage-state broadcast does. */
   const rerender = async (next: Partial<PanelProps>) => {
@@ -772,18 +760,18 @@ describe("the device of a Mac output helper", () => {
     await click(screen.getByRole("button", { name: "Release" }));
     const dialog = await eventually(() => screen.getByRole("alertdialog"));
     assert.match(dialog.textContent ?? "", /Release booth-mini\?/);
-    assert.equal(fetchCalls.some((c) => c.url.endsWith("/api/devices/release")), false, "released before the answer");
+    assert.equal(net.sent("POST /api/devices/release").length > 0, false, "released before the answer");
     await click(within(dialog).getByRole("button", { name: "Release" }));
-    const release = fetchCalls.find((c) => c.url.endsWith("/api/devices/release"));
+    const release = net.sent("POST /api/devices/release")[0];
     assert.ok(release, "Release never reached the server");
-    assert.deepEqual(JSON.parse(release.body), { deviceId: "mac1.out-1" });
+    assert.deepEqual(release.body, { deviceId: "mac1.out-1" });
   });
 
   test("Cancel on Release keeps the binding", async () => {
     await open(SDI);
     await click(screen.getByRole("button", { name: "Release" }));
     await answerConfirm(null);
-    assert.equal(fetchCalls.some((c) => c.url.endsWith("/api/devices/release")), false, "Cancel released the device");
+    assert.equal(net.sent("POST /api/devices/release").length > 0, false, "Cancel released the device");
     assert.ok(screen.getByRole("button", { name: "Release" }), "the device section went");
   });
 
@@ -973,15 +961,15 @@ describe("view settings", () => {
     const { calls } = mount({ target: { kind: "view", viewId: "mics" }, views: [slots], outputs: [MINE] });
     const width = screen.getByLabelText("Display active width (inches)") as HTMLInputElement;
     assert.equal(width.value, "32.25");
-    fetchCalls.length = 0;
+    net.requests.length = 0;
     await act(async () => {
       fireEvent.change(width, { target: { value: "40" } });
       fireEvent.blur(width);
       await settle();
     });
-    const write = fetchCalls.find((c) => c.method === "PATCH" && c.url.endsWith("/api/views/mics"));
+    const write = net.sent("PATCH /api/views/:id").find((c) => c.url.endsWith("/api/views/mics"));
     assert.ok(write, "the display width reaches the server as a view write");
-    assert.deepEqual(JSON.parse(write!.body), { slotsLayout: { displayWidthIn: 40 } });
+    assert.deepEqual(write!.body, { slotsLayout: { displayWidthIn: 40 } });
     await click(screen.getByRole("button", { name: "Edit slots" }));
     assert.deepEqual(calls.at(-1), ["editLayout", "mics"]);
   });
