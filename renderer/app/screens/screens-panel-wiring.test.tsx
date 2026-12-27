@@ -6,7 +6,7 @@
 // screen, with which body. A panel whose every switch rendered and did nothing,
 // or whose Create screen called the wrong route, stayed green there. This mounts
 // the real route, through the real stage-settings hook and the real api.ts,
-// against a stub fetch standing in for the server, and asserts on the requests.
+// against a small stand-in for the server (fakeNetwork), and asserts on the requests.
 //
 // Two screens that share a view, so a request that reaches the wrong one shows,
 // and a role change that touches the other shows.
@@ -21,17 +21,18 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { idleReads, settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { client, render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { RouterProvider, createRootRoute, createRoute, createRouter, createMemoryHistory, Outlet } = await import("@tanstack/react-router");
-const { TooltipProvider, Toaster, ConfirmHost } = await import("../../components/ui/index.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
+const { DEFAULT_VIDEO_PORTS } = await import("@main/types/video");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { shareStageState, __resetForTests: resetStageState } = await import("../../main/use-stage-state.js");
 const { ScreensRoute } = await import("./screens-route.js");
@@ -42,36 +43,28 @@ const OLD_PANEL_OPEN_KEY = "stage-utility-screens-panel";
 
 type Output = import("@main/types/views").Output;
 type View = import("@main/types/views").View;
+type VideoState = import("@main/types/video").VideoState;
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const WALL: View = { id: "wall-a", name: "Lobby loop", kind: "custom", surface: "display", createdAt: NOW };
 const CONSOLE: View = { id: "ctl-a", name: "Booth controls", kind: "custom", surface: "console", createdAt: NOW };
 const STAGE_GROUP = { id: "g-22222222", name: "Stage" };
+/** The video relay is off and shows no feed: what this page reads about video, which it is not about. */
+const QUIET_VIDEO_STATE: VideoState = { rev: 1, relay: { state: "off" }, kinds: [], ports: DEFAULT_VIDEO_PORTS, binaryPresent: true, archivePresent: true, feeds: [], screens: [] };
 
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 afterEach(async () => {
-  cleanup();
-  fetchStub.restore();
   resetStageState();
   __resetReplayCacheForTests();
   await settle();
 });
 
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 let outputs: Output[];
 let views: View[];
 let seenDevices: unknown[];
-/** Every write the page made, in order. */
-let writes: { method: string; url: string; body: unknown }[];
 let claimFails: string | null;
 /** Answer DELETE /api/views/:id with a refusal, to show the second half of a removal failing. */
 let viewDeleteFails: boolean;
-/** A create naming a view is refused as if the view had just become this kind: the stub's
- *  view flips to it and the answer is the server's 409. Null: creates go through. */
 /** Devices the server holds as bound, and a gate on reading them back. */
 let boundDevices: unknown[];
 let deviceReadHeld: Promise<void> | null;
@@ -79,9 +72,112 @@ let stateReadHeld: Promise<void> | null;
 /** Another operator adds a screen at the same moment as this page does. */
 let otherOperatorAdds: boolean;
 let viewShownByServer: { id: string; name: string }[] | null;
+/** A create naming a view is refused as if the view had just become this kind: the
+ *  view flips to it and the answer is the server's 409. Null: creates go through. */
 let surfaceMovedTo: "display" | "console" | null;
-/** The page's query client, so a test can land a stage-state broadcast. */
-let client: InstanceType<typeof QueryClient>;
+/** What the reads this page makes but is not about answer. Quiet, unless a test sets them. */
+let videoStateAnswer: unknown;
+let updateStatusAnswer: unknown;
+
+type CreateBody = { name?: string; viewId?: string; newView?: "wall" | "control"; viewKind?: View["kind"] };
+
+/** The server, as a small one: a write changes the lists, and the next read shows it. */
+const idle = { ...idleReads("GET /api/messages"), ...settingsHookReads() };
+const answerCreate = (req: { body: unknown }, viewMoved: boolean) => {
+  const body = req.body as CreateBody;
+  if (surfaceMovedTo && viewMoved) {
+    const moved = surfaceMovedTo;
+    views = views.map((v) => (v.id === body.viewId ? { ...v, surface: moved } : v));
+    return reply(409, { error: "The view changed while you were deciding: it is now. Nothing was changed.", code: "surface-changed", surface: moved });
+  }
+  return null;
+};
+const answerViewDelete = (req: { path: string; query: URLSearchParams }) => {
+  if (viewDeleteFails) return reply(500, { error: "the view is locked" });
+  // The server's own answer to a delete that must not touch a view a screen
+  // shows: it knows of a screen the page does not (nothing here updates the page's state).
+  if (req.query.get("ifUnshown") === "1" && viewShownByServer) {
+    return reply(409, { error: "The view was kept.", code: "view-shown", screens: viewShownByServer });
+  }
+  const gone = req.path.split("/").pop();
+  views = views.filter((v) => v.id !== gone);
+  outputs = outputs.map((o) => (o.viewId === gone ? { ...o, viewId: null } : o));
+  return state();
+};
+const net = fakeNetwork({
+  ...idle,
+  "GET /api/state": () => (stateReadHeld ? stateReadHeld.then(() => state()) : state()),
+  "GET /api/messages": () => ({ ...idle["GET /api/messages"], rev: 1, groups: [STAGE_GROUP] }),
+  "GET /api/video/state": () => videoStateAnswer,
+  "GET /api/update/status": () => updateStatusAnswer,
+  // The server's answer after a claim lists the device as bound; `deviceReadHeld`
+  // keeps that answer from arriving, to look at the form meanwhile.
+  "GET /api/devices": () => {
+    const answer = () => ({
+      scanning: false,
+      seen: seenDevices,
+      matches: {},
+      bound: boundDevices,
+      health: [],
+      updates: [],
+      updatesListeningFor: null,
+    });
+    return deviceReadHeld ? deviceReadHeld.then(answer) : answer();
+  },
+  // The page keeps a device scan alive while it is open.
+  "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
+  "POST /api/displays/refresh": (req) => ({ ok: true, target: (req.body as { id?: string }).id ?? "all" }),
+  "POST /api/devices/claim": (req) => {
+    if (claimFails) return reply(400, { error: claimFails });
+    const moved = answerCreate(req, true);
+    if (moved) return moved;
+    const body = req.body as CreateBody & { deviceId: string; outputId?: string | null };
+    // Taking over a screen the server already has changes nothing in the lists.
+    if (body.outputId !== null) return { ok: true, displaced: null, outputId: body.outputId };
+    const made = makeScreen(body);
+    boundDevices = [...boundDevices, { id: body.deviceId, outputId: made, macs: [], hostname: "lobby-pi" }];
+    return { ok: true, displaced: null, outputId: made };
+  },
+  "POST /api/outputs": (req) => {
+    const moved = answerCreate(req, true);
+    if (moved) return moved;
+    const made = makeScreen(req.body as CreateBody);
+    // Another operator adds a screen in the same moment, and lands after ours.
+    if (otherOperatorAdds) outputs = [...outputs, { id: "display-99", name: "Their screen", viewId: null }];
+    return reply(201, { ...state(), outputId: made });
+  },
+  // Answered with the state as it stands: what these tests assert is the REQUEST.
+  // The optimistic handlers reconcile to whatever comes back.
+  "PATCH /api/outputs/:id": () => state(),
+  "DELETE /api/outputs/:id": (req) => {
+    outputs = outputs.filter((o) => o.id !== req.path.split("/").pop());
+    return state();
+  },
+  "POST /api/views": (req) => {
+    const b = req.body as { name: string; kind: View["kind"]; surface?: View["surface"] };
+    views = [...views, { id: `view-new-${views.length}`, name: b.name, kind: b.kind, surface: b.surface ?? "display", createdAt: NOW }];
+    return reply(201, state());
+  },
+  "POST /api/views/:id/duplicate": (req) => {
+    const source = views.find((v) => v.id === req.path.split("/")[3])!;
+    views = [...views, { ...source, id: `${source.id}-copy`, name: `${source.name} copy` }];
+    // Another operator adds a view in the same moment, and lands after ours.
+    if (otherOperatorAdds) views = [...views, { id: "their-view", name: "Their view", kind: "custom", surface: "display", createdAt: NOW }];
+    return reply(201, { ...state(), viewId: `${source.id}-copy` });
+  },
+  "POST /api/views/:id/surface": () => state(),
+  "PATCH /api/views/:id": () => state(),
+  "DELETE /api/views/:id": answerViewDelete,
+  "DELETE /api/views/:id?ifUnshown": answerViewDelete,
+});
+
+/** Every write the page made to a screen, a view or a claim, in order. The page also
+ *  keeps a device scan alive and (re)subscribes to its event channels while it is
+ *  open, and neither is a change to anything. */
+const writes = () =>
+  net.requests
+    .filter((r) => r.method !== "GET" && /^\/api\/(outputs|views|devices\/claim)/.test(r.url))
+    .map((r) => ({ method: r.method, url: r.url, body: r.body }));
 
 beforeEach(() => {
   outputs = [
@@ -91,7 +187,7 @@ beforeEach(() => {
   ];
   views = [WALL, CONSOLE];
   seenDevices = [];
-  writes = [];
+  net.requests.length = 0;
   claimFails = null;
   viewDeleteFails = false;
   surfaceMovedTo = null;
@@ -100,79 +196,15 @@ beforeEach(() => {
   boundDevices = [];
   deviceReadHeld = null;
   stateReadHeld = null;
+  videoStateAnswer = QUIET_VIDEO_STATE;
+  updateStatusAnswer = idle["GET /api/update/status"];
   // The panel's open state is remembered per browser, so one test's close must not
   // be the next test's starting point.
   localStorage.clear();
-  fetchStub = stubFetchWithLog((url, init) => {
-    const method = init?.method ?? "GET";
-    if (method !== "GET") {
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      // Only the writes that change a screen, a view or a claim. The page also
-      // keeps a device scan alive and (re)subscribes to its event channels while
-      // it is open, and neither is a change to anything.
-      if (/^\/api\/(outputs|views|devices\/claim)/.test(url)) writes.push({ method, url, body });
-      if (url === "/api/devices/claim" && claimFails) return reply(400, { error: claimFails });
-      // The writes that change what the page lists, answered the way the server does.
-      if (method === "POST" && (url === "/api/outputs" || url === "/api/devices/claim") && surfaceMovedTo) {
-        const moved = surfaceMovedTo;
-        views = views.map((v) => (v.id === (body as CreateBody).viewId ? { ...v, surface: moved } : v));
-        return reply(409, { error: "The view changed while you were deciding: it is now. Nothing was changed.", code: "surface-changed", surface: moved });
-      }
-      if (method === "POST" && url === "/api/outputs") {
-        const made = makeScreen(body as CreateBody);
-        // Another operator adds a screen in the same moment, and lands after ours.
-        if (otherOperatorAdds) outputs = [...outputs, { id: "display-99", name: "Their screen", viewId: null }];
-        return ok({ ...state(), outputId: made });
-      }
-      if (method === "POST" && url === "/api/devices/claim" && (body as { outputId?: string | null }).outputId === null) {
-        const made = makeScreen(body as CreateBody);
-        boundDevices = [...boundDevices, { id: (body as { deviceId: string }).deviceId, outputId: made, macs: [], hostname: "lobby-pi" }];
-        return ok({ ok: true, displaced: null, outputId: made });
-      }
-      if (method === "POST" && url.endsWith("/duplicate")) {
-        const source = views.find((v) => v.id === url.split("/")[3])!;
-        views = [...views, { ...source, id: `${source.id}-copy`, name: `${source.name} copy` }];
-        // Another operator adds a view in the same moment, and lands after ours.
-        if (otherOperatorAdds) views = [...views, { id: "their-view", name: "Their view", kind: "custom", surface: "display", createdAt: NOW }];
-        return ok({ ...state(), viewId: `${source.id}-copy` });
-      }
-      if (method === "POST" && url === "/api/views") {
-        const b = body as { name: string; kind: View["kind"]; surface?: View["surface"] };
-        views = [...views, { id: `view-new-${views.length}`, name: b.name, kind: b.kind, surface: b.surface ?? "display", createdAt: NOW }];
-      }
-      if (method === "DELETE" && url.startsWith("/api/outputs/")) outputs = outputs.filter((o) => o.id !== url.split("/").pop());
-      if (method === "DELETE" && url.startsWith("/api/views/")) {
-        if (viewDeleteFails) return reply(500, { error: "the view is locked" });
-        const [path, query] = url.split("?");
-        // The server's own answer to a delete that must not touch a view a screen
-        // shows: it knows of a screen the page does not (nothing here updates the page's state).
-        if (query === "ifUnshown=1" && viewShownByServer) {
-          return reply(409, { error: "The view was kept.", code: "view-shown", screens: viewShownByServer });
-        }
-        const gone = path.split("/").pop();
-        views = views.filter((v) => v.id !== gone);
-        outputs = outputs.map((o) => (o.viewId === gone ? { ...o, viewId: null } : o));
-      }
-      // Answer with the state as it stands: what these tests assert is the
-      // REQUEST. The optimistic handlers reconcile to whatever comes back.
-      return ok(state());
-    }
-    if (url === "/api/state") return stateReadHeld ? stateReadHeld.then(() => ok(state())) : ok(state());
-    if (url === "/api/messages") return ok({ rev: 1, groups: [STAGE_GROUP], messages: [], alerts: [] });
-    if (url.startsWith("/api/devices")) {
-      // The server's answer after a claim lists the device as bound; `deviceReadHeld`
-      // keeps that answer from arriving, to look at the form meanwhile.
-      const answer = () => ok({ scanning: false, seen: seenDevices, matches: {}, bound: boundDevices, error: null });
-      return deviceReadHeld ? deviceReadHeld.then(answer) : answer();
-    }
-    if (url === "/api/layout-templates" || url === "/api/presets" || url === "/api/integrations/wireless/channels") return ok([]);
-    return ok({});
-  });
 });
 
 const state = () => ({ ...DEFAULT_STAGE_STATE, outputs, views });
 
-type CreateBody = { name?: string; viewId?: string; newView?: "wall" | "control"; viewKind?: ViewKind };
 /** What POST /api/outputs and a claim of a new screen do to the lists; returns the new id. */
 function makeScreen(body: CreateBody): string {
   const id = `display-${outputs.length + 10}`;
@@ -226,22 +258,11 @@ async function mountScreens() {
     routeTree: root.addChildren([screens, editor, messages]),
     history: createMemoryHistory({ initialEntries: ["/screens"] }),
   });
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   // The client the app keeps its stage state in, as router.tsx hands over its own.
-  shareStageState(client);
+  shareStageState(client());
   render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        // The shell's slot, where the page puts its Settings button.
-        React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(RouterProvider, { router })),
-        React.createElement(Toaster),
-        React.createElement(ConfirmHost),
-      ),
-    ),
+    // The shell's slot, where the page puts its Settings button.
+    React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot), React.createElement(RouterProvider, { router })),
   );
   await act(async () => {
     await settle();
@@ -423,7 +444,7 @@ describe("the panel and its Settings button", () => {
     await mountScreens();
     await openSettings("Lobby TV");
     outputs = outputs.filter((o) => o.id !== "display-3");
-    await act(async () => { client.setQueryData(["stage:getState"], state()); await settle(); await settle(); });
+    await act(async () => { client().setQueryData(["stage:getState"], state()); await settle(); await settle(); });
     assert.ok(panel().getByRole("heading", { name: "Select a screen or view" }), "the panel kept a form for a screen that is gone");
   });
 
@@ -432,7 +453,7 @@ describe("the panel and its Settings button", () => {
     await openSettings("Lobby TV");
     await click(panel().getByRole("button", { name: "Close" }));
     assert.equal(panelIsOpen(), false, "it is on screen");
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 });
 
@@ -507,7 +528,7 @@ describe("the panel follows the click, only while it is open", () => {
     assert.ok(panel().getByRole("heading", { name: "Spare loop" }));
     await type(name, "Spare loop 2");
     await act(async () => { fireEvent.blur(name); await settle(); await settle(); });
-    assert.deepEqual(writes.filter((w) => w.method === "PATCH"), [{ method: "PATCH", url: "/api/views/spare", body: { name: "Spare loop 2" } }]);
+    assert.deepEqual(writes().filter((w) => w.method === "PATCH"), [{ method: "PATCH", url: "/api/views/spare", body: { name: "Spare loop 2" } }]);
   });
 
   test("the selected card says so, and only while the panel is open", async () => {
@@ -590,28 +611,28 @@ describe("each setting reaches the server", () => {
     await mountScreens();
     await openSettings("Lobby TV");
     await click(sw("Top bar"));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { hideTopBar: true } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { hideTopBar: true } }]);
   });
 
   test("the lock switch PATCHes locked", async () => {
     await mountScreens();
     await openSettings("Lobby TV");
     await click(sw("Lock"));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { locked: true } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { locked: true } }]);
   });
 
   test("the HLS switch PATCHes allowHls", async () => {
     await mountScreens();
     await openSettings("Lobby TV");
     await click(sw("Use HLS"));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { allowHls: false } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { allowHls: false } }]);
   });
 
   test("a message group tick PATCHes the whole list", async () => {
     await mountScreens();
     await openSettings("Lobby TV");
     await click(panel().getByRole("checkbox", { name: "Stage" }));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { groups: [STAGE_GROUP.id] } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { groups: [STAGE_GROUP.id] } }]);
   });
 
   test("text size PATCHes the same field the display itself writes, once, when it settles", async () => {
@@ -620,9 +641,9 @@ describe("each setting reaches the server", () => {
     const field = panel().getByLabelText("Text size");
     await act(async () => { fireEvent.focus(field); await settle(); });
     await type(field, "130");
-    assert.deepEqual(writes, [], "a keystroke was written");
+    assert.deepEqual(writes(), [], "a keystroke was written");
     await act(async () => { fireEvent.blur(field); await settle(); await settle(); });
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { textSize: 130 } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { textSize: 130 } }]);
   });
 
   test("the friendly link PATCHes slug", async () => {
@@ -630,7 +651,7 @@ describe("each setting reaches the server", () => {
     await openSettings("Lobby TV");
     await type(panel().getByLabelText(/Friendly link/), "Lobby");
     await click(panel().getByRole("button", { name: "Save" }));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { slug: "lobby" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { slug: "lobby" } }]);
   });
 
   test("the name PATCHes the screen on blur", async () => {
@@ -639,21 +660,21 @@ describe("each setting reaches the server", () => {
     const name = panel().getByLabelText("Name");
     await type(name, "Atrium TV");
     await act(async () => { fireEvent.blur(name); await settle(); await settle(); });
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { name: "Atrium TV" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { name: "Atrium TV" } }]);
   });
 
   test("choosing a view PATCHes viewId", async () => {
     await mountScreens();
     await openSettings("Lobby TV");
     await choose(panel().getByLabelText("View"), "__none__");
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: null } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: null } }]);
   });
 
   test("the sidebar switch PATCHes showInSidebar on the VIEW, not the screen", async () => {
     await mountScreens();
     await openSettings("Booth panel");
     await click(sw("List in the sidebar"));
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/views/ctl-a", body: { showInSidebar: false } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/views/ctl-a", body: { showInSidebar: false } }]);
   });
 });
 
@@ -664,9 +685,9 @@ describe("choosing a view of the other kind in the panel", () => {
     await mountScreens();
     await openSettings("Booth panel");
     await choose(panel().getByLabelText("View"), "wall-a");
-    assert.deepEqual(writes, [], "the screen was routed before the operator said yes");
+    assert.deepEqual(writes(), [], "the screen was routed before the operator said yes");
 await answerConfirm("Show it");
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-1", body: { viewId: "wall-a", expectSurface: "display" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-1", body: { viewId: "wall-a", expectSurface: "display" } }]);
   });
 
   test("a wall display pointed at a console asks, then PATCHes viewId with the kind it asked about", async () => {
@@ -674,7 +695,7 @@ await answerConfirm("Show it");
     await openSettings("Lobby TV");
     await choose(panel().getByLabelText("View"), "ctl-a");
 await answerConfirm("Show it and make it live");
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: "ctl-a", expectSurface: "console" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: "ctl-a", expectSurface: "console" } }]);
   });
 
   test("declining sends nothing", async () => {
@@ -682,7 +703,7 @@ await answerConfirm("Show it and make it live");
     await openSettings("Lobby TV");
     await choose(panel().getByLabelText("View"), "ctl-a");
     await answerConfirm("Cancel");
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 });
 
@@ -701,9 +722,9 @@ describe("the card's own view picker", () => {
     outputs = [...outputs, { id: "display-4", name: "Hallway TV", viewId: "wall-a" }];
     await mountScreens();
     await choose(cardPicker("Lobby TV"), "ctl-a");
-    assert.deepEqual(writes, [], "the screen was routed before the operator said yes");
+    assert.deepEqual(writes(), [], "the screen was routed before the operator said yes");
 await answerConfirm("Show it and make it live");
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: "ctl-a", expectSurface: "console" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/outputs/display-3", body: { viewId: "ctl-a", expectSurface: "console" } }]);
   });
 
   test("declining the confirm assigns nothing", async () => {
@@ -711,7 +732,7 @@ await answerConfirm("Show it and make it live");
     await choose(cardPicker("Lobby TV"), "ctl-a");
     const dialog = await eventually(() => screen.getByRole("alertdialog"));
     await click(within(dialog).getByRole("button", { name: "Cancel" }));
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 });
 
@@ -735,7 +756,7 @@ describe("a console on no screen", () => {
       await settle();
       await settle();
     });
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/views/ctl-free", body: { showInSidebar: false } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/views/ctl-free", body: { showInSidebar: false } }]);
   });
 
   test("a wall view's menu has no such item", async () => {
@@ -761,7 +782,7 @@ describe("Add a screen", () => {
     await mountScreens();
     await click(addTile());
     assert.ok(panel().getByText("New screen · step 1 of 2"));
-    assert.deepEqual(writes, [], "a screen was created by opening the panel");
+    assert.deepEqual(writes(), [], "a screen was created by opening the panel");
   });
 
   test("the panel's own + Add a screen starts it too, and opens a closed panel", async () => {
@@ -780,7 +801,7 @@ describe("Add a screen", () => {
     await click(panel().getByRole("button", { name: /^A new control surface/ }));
     await click(panel().getByRole("button", { name: "Close" }));
     assert.equal(panelIsOpen(), false, "it is on screen");
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
     await click(toggle());
     assert.ok(panel().getByRole("heading", { name: "Select a screen or view" }), "a half-made screen came back");
   });
@@ -792,7 +813,7 @@ describe("Add a screen", () => {
     await type(panel().getByLabelText("Name"), "Wing");
     await nextStep();
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: { name: "Wing", newView: "wall" } }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: { name: "Wing", newView: "wall" } }]);
     assert.ok(panelIsOpen(), "the panel closed after the screen was made");
     assert.ok(panel().getByText("Screen settings"), "the panel did not move to the new screen");
     assert.ok(panel().getByRole("heading", { name: "Wing" }));
@@ -842,7 +863,7 @@ describe("Add a screen", () => {
     await nextStep();
     await click(within(panel().getByRole("radiogroup", { name: "Kind of wall view" })).getByRole("radio", { name: "Mic Slots" }));
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: { newView: "wall", viewKind: "slots" } }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: { newView: "wall", viewKind: "slots" } }]);
     assert.equal(views.at(-1)?.kind, "slots");
   });
 
@@ -852,7 +873,7 @@ describe("Add a screen", () => {
     await nextStep();
     await click(panel().getByRole("button", { name: /^A new control surface/ }));
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: { newView: "control" } }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: { newView: "control" } }]);
   });
 
   test("a view you already have POSTs its id, and the note has no Edit layout of its own: no view was made", async () => {
@@ -862,7 +883,7 @@ describe("Add a screen", () => {
     await click(panel().getByRole("button", { name: /^A view you already have/ }));
     await choose(panel().getByLabelText("Existing view"), "wall-a");
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "display" } }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "display" } }]);
     const note = panel().getByRole("status");
     assert.doesNotMatch(note.textContent ?? "", /and its view/);
     assert.equal(within(note).queryByRole("button", { name: "Edit layout" }) !== null, false, "it is on screen");
@@ -878,7 +899,7 @@ describe("Add a screen", () => {
     assert.ok(panel().getByText("Wall display"), "the role line did not start on the wall kind");
     await click(panel().getByRole("button", { name: "Create screen" }));
     await act(async () => { await settle(); await settle(); await settle(); });
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "display" } }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "display" } }]);
     assert.match(panel().getByRole("alert").textContent ?? "", /The view changed while you were deciding/);
     assert.ok(panel().getByRole("heading", { name: "What should it show?" }), "the panel left step 2");
     assert.equal(outputs.length, 3, "a screen was made");
@@ -886,7 +907,7 @@ describe("Add a screen", () => {
     // Create again: now it sends the kind the line shows.
     surfaceMovedTo = null;
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes.at(-1), { method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "console" } });
+    assert.deepEqual(writes().at(-1), { method: "POST", url: "/api/outputs", body: { viewId: "wall-a", expectSurface: "console" } });
   });
 
   test("Nothing yet POSTs no view at all", async () => {
@@ -895,7 +916,7 @@ describe("Add a screen", () => {
     await nextStep();
     await click(panel().getByRole("button", { name: /^Nothing yet/ }));
     await click(panel().getByRole("button", { name: "Create screen" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/outputs", body: {} }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/outputs", body: {} }]);
   });
 
   test("the note is gone once the operator points the panel somewhere else", async () => {
@@ -927,7 +948,7 @@ describe("removing a screen", () => {
   test("from the card's menu: asks first, and the dialog is centred and names the screen", async () => {
     await mountScreens();
     await removeFromMenu("Lobby TV");
-    assert.deepEqual(writes, [], "the screen was removed before the operator said yes");
+    assert.deepEqual(writes(), [], "the screen was removed before the operator said yes");
     const d = await dialog();
     assert.ok(d.getByText('Remove "Lobby TV"?'));
     assert.ok(d.getByText("Its address and settings go away. This cannot be undone."));
@@ -948,7 +969,7 @@ describe("removing a screen", () => {
     await mountScreens();
     await removeFromMenu("Lobby TV");
     await answerConfirm("Remove screen");
-    assert.deepEqual(writes, [{ method: "DELETE", url: "/api/outputs/display-3", body: undefined }]);
+    assert.deepEqual(writes(), [{ method: "DELETE", url: "/api/outputs/display-3", body: undefined }]);
   });
 
   test("ticked it says so on the button, and removes the screen THEN deletes the view", async () => {
@@ -959,7 +980,7 @@ describe("removing a screen", () => {
     assert.ok(d.getByRole("button", { name: "Remove screen and view" }));
     assert.equal(d.queryByRole("button", { name: "Remove screen" }) !== null, false, "the button still reads as the screen alone");
     await click(d.getByRole("button", { name: "Remove screen and view" }));
-    assert.deepEqual(writes, [
+    assert.deepEqual(writes(), [
       { method: "DELETE", url: "/api/outputs/display-3", body: undefined },
       { method: "DELETE", url: "/api/views/wall-a?ifUnshown=1", body: undefined },
     ]);
@@ -972,7 +993,7 @@ describe("removing a screen", () => {
     assert.equal(d.queryByRole("checkbox") !== null, false, "the view of a shared screen was offered for deletion");
     assert.ok(d.getByText('Its view, "Booth controls", stays: "Stage panel" also shows it.'));
     await click(d.getByRole("button", { name: "Remove screen" }));
-    assert.deepEqual(writes, [{ method: "DELETE", url: "/api/outputs/display-1", body: undefined }]);
+    assert.deepEqual(writes(), [{ method: "DELETE", url: "/api/outputs/display-1", body: undefined }]);
   });
 
   test("three or more other screens are listed, comma-separated", async () => {
@@ -987,7 +1008,7 @@ describe("removing a screen", () => {
     await mountScreens();
     await removeFromMenu("Lobby TV");
     await answerConfirm("Cancel");
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 
   test("the panel's footer asks the same question", async () => {
@@ -999,7 +1020,7 @@ describe("removing a screen", () => {
     assert.ok(d.getByRole("checkbox"));
     await click(d.getByRole("checkbox"));
     await click(d.getByRole("button", { name: "Remove screen and view" }));
-    assert.deepEqual(writes.map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
+    assert.deepEqual(writes().map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
     // The screen is gone, so the panel has nothing to show.
     assert.ok(panel().getByRole("heading", { name: "Select a screen or view" }));
   });
@@ -1022,7 +1043,7 @@ describe("removing a screen", () => {
     const toasts = document.body.textContent ?? "";
     assert.match(toasts, /Removed "Lobby TV", but its view "Lobby loop" was not deleted\./);
     assert.match(toasts, /Failed to remove view/, "the server's own reason was swallowed");
-    assert.deepEqual(writes.map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
+    assert.deepEqual(writes().map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
   });
 
   test("a view another screen was pointed at is NOT deleted: the server says so, the page's own state never showed it, and the operator is told", async () => {
@@ -1035,7 +1056,7 @@ describe("removing a screen", () => {
     await click(d.getByRole("checkbox"));
     await click(d.getByRole("button", { name: "Remove screen and view" }));
     await act(async () => { await settle(); await settle(); });
-    assert.deepEqual(writes.map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
+    assert.deepEqual(writes().map((w) => `${w.method} ${w.url}`), ["DELETE /api/outputs/display-3", "DELETE /api/views/wall-a?ifUnshown=1"]);
     assert.match(document.body.textContent ?? "", /Removed "Lobby TV"\. Its view "Lobby loop" was kept: "Booth panel" now shows it\./);
   });
 });
@@ -1062,7 +1083,7 @@ describe("View settings", () => {
     const name = panel().getByLabelText("View name");
     await type(name, "Lobby wall");
     await act(async () => { fireEvent.blur(name); await settle(); await settle(); });
-    assert.deepEqual(writes, [{ method: "PATCH", url: "/api/views/wall-a", body: { name: "Lobby wall" } }]);
+    assert.deepEqual(writes(), [{ method: "PATCH", url: "/api/views/wall-a", body: { name: "Lobby wall" } }]);
   });
 
   test("a view that screens show goes through the confirm that names them before its kind changes", async () => {
@@ -1072,9 +1093,9 @@ describe("View settings", () => {
     await click(panel().getByRole("button", { name: /^Wall view/ }));
     const d = await dialog();
     assert.match(String(document.querySelector('[role="alertdialog"]')?.textContent), /"Booth panel" and "Stage panel" become read-only, and it leaves the sidebar/);
-    assert.deepEqual(writes.map((w) => w.url), [], "the kind changed before the operator said yes");
+    assert.deepEqual(writes().map((w) => w.url), [], "the kind changed before the operator said yes");
     await click(d.getByRole("button", { name: /^Make (it|them)/ }));
-    assert.deepEqual(writes.map((w) => w.url), ["/api/views/ctl-a/surface"]);
+    assert.deepEqual(writes().map((w) => w.url), ["/api/views/ctl-a/surface"]);
   });
 
   test("Duplicate makes a copy and the panel moves to it", async () => {
@@ -1082,7 +1103,7 @@ describe("View settings", () => {
     await openSettings("Lobby TV");
     await click(panel().getByRole("button", { name: "View settings →" }));
     await click(panel().getByRole("button", { name: "Duplicate" }));
-    assert.deepEqual(writes, [{ method: "POST", url: "/api/views/wall-a/duplicate", body: {} }]);
+    assert.deepEqual(writes(), [{ method: "POST", url: "/api/views/wall-a/duplicate", body: {} }]);
     assert.ok(panel().getByRole("heading", { name: "Lobby loop copy" }), "the panel stayed on the original");
   });
 
@@ -1104,9 +1125,9 @@ describe("View settings", () => {
     assert.ok(d.getByText('Delete view "Booth controls"?'));
     assert.ok(d.getByText("Its layout goes with it. This cannot be undone."));
     assert.ok(d.getByText('"Booth panel" and "Stage panel" show it, and will show nothing until you pick another view. Their buttons stop working.'));
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
     await click(d.getByRole("button", { name: "Delete view" }));
-    assert.deepEqual(writes, [{ method: "DELETE", url: "/api/views/ctl-a", body: undefined }]);
+    assert.deepEqual(writes(), [{ method: "DELETE", url: "/api/views/ctl-a", body: undefined }]);
     // The view is gone, so the panel has nothing to show.
     assert.ok(panel().getByRole("heading", { name: "Select a screen or view" }));
   });
@@ -1127,7 +1148,7 @@ describe("View settings", () => {
     await click(panel().getByRole("button", { name: "View settings →" }));
     await click(panel().getByRole("button", { name: "Delete view…" }));
     await answerConfirm("Cancel");
-    assert.deepEqual(writes, []);
+    assert.deepEqual(writes(), []);
   });
 
   test("a control surface's card menu offers 'Make it a wall view', the word the rest of the page uses for a view's kind", async () => {
@@ -1176,14 +1197,14 @@ describe("a new view from a card's picker", () => {
     await mountScreens();
     await choose(cardPicker("Lobby TV"), "__new_control__");
     await createViewNamed("Lobby desk");
-    const create = writes.find((w) => w.method === "POST" && w.url === "/api/views");
+    const create = writes().find((w) => w.method === "POST" && w.url === "/api/views");
     assert.deepEqual(create?.body, { name: "Lobby desk", kind: "custom", surface: "console" });
     const d = await dialog();
     assert.ok(d.getByText('Make "Lobby TV" a control surface?'));
     assert.ok(d.getByText('"Lobby desk" is a control surface. Buttons on this screen will work, and anyone standing at it can press them.'));
-    assert.equal(writes.some((w) => w.method === "PATCH"), false, "the screen was pointed at the view before the operator said yes");
+    assert.equal(writes().some((w) => w.method === "PATCH"), false, "the screen was pointed at the view before the operator said yes");
     await click(d.getByRole("button", { name: "Show it and make it live" }));
-    const patch = writes.find((w) => w.method === "PATCH");
+    const patch = writes().find((w) => w.method === "PATCH");
     assert.equal(patch?.url, "/api/outputs/display-3");
     assert.match(String((patch?.body as { viewId: string }).viewId), /^view-new-/);
     // The server refuses when the view changed kind while the question was open.
@@ -1195,7 +1216,7 @@ describe("a new view from a card's picker", () => {
     await choose(cardPicker("Lobby TV"), "__new_control__");
     await createViewNamed("Lobby desk");
     await answerConfirm("Cancel");
-    assert.equal(writes.some((w) => w.method === "PATCH"), false);
+    assert.equal(writes().some((w) => w.method === "PATCH"), false);
   });
 
   test("+ New wall view… on a wall screen points it at the view straight away: nothing changes kind", async () => {
@@ -1203,7 +1224,7 @@ describe("a new view from a card's picker", () => {
     await choose(cardPicker("Lobby TV"), "__new_wall__");
     await createViewNamed("Lobby two");
     assert.equal(screen.queryByRole("alertdialog") !== null, false, "a confirm was asked for a change that changes nothing");
-    const patch = writes.find((w) => w.method === "PATCH");
+    const patch = writes().find((w) => w.method === "PATCH");
     assert.equal(patch?.url, "/api/outputs/display-3");
     assert.equal((patch?.body as { expectSurface?: string }).expectSurface, "display");
   });
@@ -1214,7 +1235,7 @@ describe("a new view from a card's picker", () => {
     await choose(panel().getByLabelText("View"), "__new_control__");
     await createViewNamed("Lobby desk");
     await answerConfirm("Show it and make it live");
-    const patch = writes.find((w) => w.method === "PATCH");
+    const patch = writes().find((w) => w.method === "PATCH");
     assert.equal(patch?.url, "/api/outputs/display-3");
     assert.equal((patch?.body as { expectSurface?: string }).expectSurface, "console");
   });
@@ -1230,7 +1251,7 @@ describe("a device waiting to be set up", () => {
     await click(await eventually(() => screen.getByRole("button", { name: "Set up as a new screen" })));
     assert.ok(panel().getByText("New screen · step 1 of 2"));
     assert.ok(panel().getByText("Nothing is created until the last step. The device then shows this screen."));
-    assert.deepEqual(writes.filter((w) => w.url === "/api/devices/claim"), [], "the device was claimed by opening the panel");
+    assert.deepEqual(writes().filter((w) => w.url === "/api/devices/claim"), [], "the device was claimed by opening the panel");
   });
 
   test("after the claim the panel stays on the screen that was made for the device", async () => {
@@ -1254,7 +1275,7 @@ describe("a device waiting to be set up", () => {
     await click(panel().getByRole("button", { name: "Next" }));
     stateReadHeld = new Promise<void>((r) => { release = r; });
     await act(async () => { fireEvent.click(panel().getByRole("button", { name: "Create screen" })); await settle(); await settle(); await settle(); });
-    assert.ok(writes.some((w) => w.url === "/api/devices/claim"), "the claim never went out");
+    assert.ok(writes().some((w) => w.url === "/api/devices/claim"), "the claim never went out");
     assert.ok(panel().getByRole("button", { name: "Create screen" }), "the form is gone before the state arrived: the window was not reached");
     assert.equal(/set up as .* meanwhile/.test(document.body.textContent ?? ""), false, "the form blamed another operator for its own claim");
     stateReadHeld = null;
@@ -1271,7 +1292,7 @@ describe("a device waiting to be set up", () => {
     await choose(panel().getByLabelText("Existing view"), "wall-a");
     await click(panel().getByRole("button", { name: "Create screen" }));
     await act(async () => { await settle(); await settle(); await settle(); });
-    const claim = writes.find((w) => w.url === "/api/devices/claim");
+    const claim = writes().find((w) => w.url === "/api/devices/claim");
     assert.deepEqual(claim?.body, { deviceId: "kiosk-aaaa", outputId: null, name: "lobby-pi", viewId: "wall-a", expectSurface: "display" });
     assert.match(panel().getByRole("alert").textContent ?? "", /The view changed while you were deciding/);
     assert.ok(panel().getByRole("heading", { name: "What should it show?" }));
@@ -1283,7 +1304,7 @@ describe("a device waiting to be set up", () => {
     await click(await eventually(() => screen.getByRole("button", { name: "Set up as a new screen" })));
     await click(panel().getByRole("button", { name: "Next" }));
     await click(panel().getByRole("button", { name: "Close" }));
-    assert.deepEqual(writes.filter((w) => w.url === "/api/devices/claim" || w.url === "/api/outputs"), []);
+    assert.deepEqual(writes().filter((w) => w.url === "/api/devices/claim" || w.url === "/api/outputs"), []);
   });
 
   test("Create screen claims it with the answers, named for the device by default", async () => {
@@ -1292,13 +1313,13 @@ describe("a device waiting to be set up", () => {
     await click(panel().getByRole("button", { name: "Next" }));
     await click(panel().getByRole("button", { name: /^A new control surface/ }));
     await click(panel().getByRole("button", { name: "Create screen" }));
-    const claims = writes.filter((w) => w.url === "/api/devices/claim");
+    const claims = writes().filter((w) => w.url === "/api/devices/claim");
     assert.deepEqual(claims, [{
       method: "POST",
       url: "/api/devices/claim",
       body: { deviceId: "kiosk-aaaa", outputId: null, name: "lobby-pi", newView: "control" },
     }]);
-    assert.equal(writes.filter((w) => w.url === "/api/outputs").length, 0, "the screen was made through the add route, not the claim");
+    assert.equal(writes().filter((w) => w.url === "/api/outputs").length, 0, "the screen was made through the add route, not the claim");
     assert.ok(panelIsOpen(), "the panel closed after the device was set up");
   });
 
@@ -1318,8 +1339,22 @@ describe("a device waiting to be set up", () => {
     const pick = screen.getAllByRole("combobox").find((c) => (c as HTMLSelectElement).textContent?.includes("Use for an existing screen"))!;
     await choose(pick, "display-3");
     assert.deepEqual(
-      writes.filter((w) => w.url === "/api/devices/claim"),
+      writes().filter((w) => w.url === "/api/devices/claim"),
       [{ method: "POST", url: "/api/devices/claim", body: { deviceId: "kiosk-aaaa", outputId: "display-3" } }],
     );
+  });
+});
+
+describe("reads the page makes and is not about", () => {
+  // The video state and the update status are read as the page opens. Their answers
+  // here are quiet and whole; an empty one is what a page that survives them must
+  // still draw through.
+  test("an empty video state and an empty update status leave the page working", async () => {
+    videoStateAnswer = {};
+    updateStatusAnswer = {};
+    await mountScreens();
+    await openSettings("Lobby TV");
+    assert.ok(panel().getByRole("heading", { name: "Lobby TV" }));
+    assert.equal(net.sent("GET /api/video/state").length > 0, true, "the page never read the video state");
   });
 });
