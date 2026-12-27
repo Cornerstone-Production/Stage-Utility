@@ -16,11 +16,13 @@
 // in a browser instead.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
@@ -37,7 +39,7 @@ const DATE = "2026-09-17";
 const KEY = `st1:plan-1:t-1`;
 
 function timeline() {
-  return {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -50,7 +52,7 @@ function timeline() {
     startedAt: `${DATE}T23:23:48.789Z`,
     endedAt: "2026-09-18T00:43:15.189Z",
     items: [
-      {
+      timelineItem({
         itemId: "pco-1",
         title: "Doors",
         sequence: 0,
@@ -59,9 +61,9 @@ function timeline() {
         endedAt: "2026-09-18T00:43:15.189Z",
         actualDurationSec: 4766,
         preService: true,
-      },
+      }),
     ],
-  };
+  });
 }
 
 const REBUILD = "POST /api/history/rebuild";
@@ -94,23 +96,10 @@ function serve(next: () => { status: number; body: unknown }) {
   net.requests.length = 0;
 }
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
+const { ServiceHistorySection } = await import("./service-history-section.js");
 
-function mountSection(Section: React.ComponentType) {
-  return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(Section),
-      React.createElement(ConfirmHost),
-      React.createElement(Toaster),
-    ),
-  );
-}
-
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 const button = (root: HTMLElement, label: string) =>
@@ -172,15 +161,7 @@ async function openRecording(container: HTMLElement) {
 }
 
 describe("History: Rebuild from raw", () => {
-  let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
-
-  before(async () => {
-    ({ ServiceHistorySection } = await import("./service-history-section.js"));
-  });
-
-  beforeEach(() => cleanup());
-
-  test("posts the service key and reports the three counts it got back", async (t) => {
+  test("posts the service key and reports the three counts it got back", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -189,10 +170,10 @@ describe("History: Rebuild from raw", () => {
         attendance: { rebuilt: true, items: 143, missing: false },
         baptism: { rebuilt: false, items: 0, missing: true },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -244,7 +225,7 @@ describe("History: Rebuild from raw", () => {
 
   // Hiding the baptism leg from the result must go red — this is exactly
   // that guard, not just a happy-path render.
-  test("shows the baptism leg, including how many were added, in the result", async (t) => {
+  test("shows the baptism leg, including how many were added, in the result", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -254,10 +235,10 @@ describe("History: Rebuild from raw", () => {
         baptism: { rebuilt: true, items: 2, missing: false },
         baptismDetail: { updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0 },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -274,7 +255,7 @@ describe("History: Rebuild from raw", () => {
   // alone for four different reasons (never matched, a store correction
   // newer than the rows, a disagreement with the rows, or an unreadable
   // finish time), and an operator cannot tell those apart from a bare count.
-  test("names every baptism category the result carries, not just the total and the added count", async (t) => {
+  test("names every baptism category the result carries, not just the total and the added count", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -284,10 +265,10 @@ describe("History: Rebuild from raw", () => {
         baptism: { rebuilt: true, items: 4, missing: false },
         baptismDetail: { updated: 1, added: 1, unchanged: 0, newer: 1, disagreeing: 0, invalid: 0, kept: 1, full: 0 },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -318,7 +299,7 @@ describe("History: Rebuild from raw", () => {
   // phrase nested a second time inside the sentence's own "left alone: ..."
   // list — the whole leg IS the left-alone content here, and the outer list
   // already says so once.
-  test("a newer-only baptism result says 'left alone' exactly once", async (t) => {
+  test("a newer-only baptism result says 'left alone' exactly once", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -328,10 +309,10 @@ describe("History: Rebuild from raw", () => {
         baptism: { rebuilt: false, items: 1, missing: false },
         baptismDetail: { updated: 0, added: 0, unchanged: 0, newer: 1, disagreeing: 0, invalid: 0, kept: 0, full: 0 },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -347,7 +328,7 @@ describe("History: Rebuild from raw", () => {
   // A rebuild never evicts an existing session to make room — at the
   // MAX_SESSIONS cap it simply stops adding new baptism sessions, and
   // History's own result must say so in plain words, only when it happened.
-  test("names a full store only when it turned any baptism session away", async (t) => {
+  test("names a full store only when it turned any baptism session away", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -357,10 +338,10 @@ describe("History: Rebuild from raw", () => {
         baptism: { rebuilt: false, items: 1, missing: false },
         baptismDetail: { updated: 0, added: 0, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 1, full: 3 },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -371,7 +352,7 @@ describe("History: Rebuild from raw", () => {
     assert.match(shown, /the store is full, so 3 baptism sessions were not added/, `missing the full-store clause: ${shown}`);
   });
 
-  test("says nothing about the store being full when nothing was turned away", async (t) => {
+  test("says nothing about the store being full when nothing was turned away", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -381,10 +362,10 @@ describe("History: Rebuild from raw", () => {
         baptism: { rebuilt: true, items: 2, missing: false },
         baptismDetail: { updated: 1, added: 1, unchanged: 0, newer: 0, disagreeing: 0, invalid: 0, kept: 0, full: 0 },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -397,7 +378,7 @@ describe("History: Rebuild from raw", () => {
   // The defect the per-record shape exists for: a count alone read as an
   // achievement even for a record the raw layer held nothing for, so a rebuild
   // that changed nothing reported "Rebuilt: 12 items".
-  test("names the records it left alone, not just the ones it derived", async (t) => {
+  test("names the records it left alone, not just the ones it derived", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -406,10 +387,10 @@ describe("History: Rebuild from raw", () => {
         attendance: { rebuilt: true, items: 143, missing: false },
         baptism: { rebuilt: false, items: 0, missing: true },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -422,7 +403,7 @@ describe("History: Rebuild from raw", () => {
     assert.match(shown, /Rebuilt: 143 attendance samples/, `the one derived record is missing: ${shown}`);
   });
 
-  test("reports a record whose write failed, without claiming the rebuild succeeded", async (t) => {
+  test("reports a record whose write failed, without claiming the rebuild succeeded", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -431,10 +412,10 @@ describe("History: Rebuild from raw", () => {
         attendance: { rebuilt: true, items: 571, missing: false },
         baptism: { rebuilt: false, items: 0, missing: true },
         failed: ["spl"],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -445,7 +426,7 @@ describe("History: Rebuild from raw", () => {
     assert.match(shown, /could not save: spl/, `a failed write was not reported to the operator: ${shown}`);
   });
 
-  test("sends nothing when the confirm is dismissed", async (t) => {
+  test("sends nothing when the confirm is dismissed", async () => {
     serve(() => ({
       status: 200,
       body: {
@@ -454,10 +435,10 @@ describe("History: Rebuild from raw", () => {
         attendance: { rebuilt: false, items: 0, missing: true },
         baptism: { rebuilt: false, items: 0, missing: true },
         failed: [],
+        itemTimeEditsRemoved: [],
       },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
@@ -477,15 +458,14 @@ describe("History: Rebuild from raw", () => {
     );
   });
 
-  test("says why when the server refuses", async (t) => {
+  test("says why when the server refuses", async () => {
     // A rebuild with no raw rows is refused with 409 and its own code, which the page does not show
     // as a bare refusal: the failure prefix, then the server's sentence (history-edit.ts, NoRawRowsError).
     serve(() => ({
       status: 409,
       body: { error: "No raw rows exist for this recording — there is nothing to rebuild it from.", code: "no-raw-rows" },
     }));
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await openRecording(view.container);
