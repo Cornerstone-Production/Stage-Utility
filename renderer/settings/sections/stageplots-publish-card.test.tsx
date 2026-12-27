@@ -11,11 +11,15 @@
 // Every name below is invented. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { beforeEach, describe, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import type { PendingRemovalView, Venue, VenuePublish, VenueView } from "@main/types/stageplots";
+import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
 
 import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 installRenderDom();
 
@@ -24,16 +28,14 @@ const SECRET = "A".repeat(42) + "E";
 
 /** The venue as the fake server stores it, secret and all. The card is handed it as a browser gets it (asView). */
 let VENUE: Venue;
-/** Every GET of the venue's link, and, while set, the status the next one fails with. */
-let linkReads = 0;
+/** While set, the status a read of the venue's link fails with. */
 let linkFails: number | null = null;
 const REFUSED = "Open Stage Utility by its address or a host name listed in Settings → Advanced → Host names to see this link.";
 /** While set, a link read waits for it before it answers. */
 let linkGate: Promise<void> | null = null;
 let PENDING: PendingRemovalView[] = [];
-/** What GET /api/servicecue/publish answers. */
+/** What GET /api/servicecue/publish answers beside the rest of its settings. */
 let SETTINGS: { url: string; token: string } = { url: ORIGIN, token: "••••" };
-let sent: string[] = [];
 /** The next publish call answers this status and error instead. */
 let refuse: { status: number; error: string } | null = null;
 /** A notice the next successful call carries beside the venue. */
@@ -64,60 +66,68 @@ function asView(v: Venue): VenueView {
   return { ...v, publish };
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const u = new URL(String(url), "http://localhost");
-  const method = init?.method ?? "GET";
-  let status = 200;
-  let json: unknown = {};
-  if (u.pathname === "/api/servicecue/publish") json = { enabled: false, ...SETTINGS };
-  else if (method === "GET" && /^\/api\/stageplots\/venues\/[^/]+\/link$/.test(u.pathname)) {
-    linkReads++;
-    if (linkGate) await linkGate;
-    if (linkFails !== null) {
-      status = linkFails;
-      json = { error: linkFails === 403 ? REFUSED : "unavailable" };
-    } else json = { url: VENUE.publish ? `${VENUE.publish.origin}/stageplots/${VENUE.publish.secret}` : null };
+/** The Public link card's read, for a server with publishing off, beside the address and token a test sets. */
+const publishSettings = (): PublishSettingsDTO => ({
+  enabled: false,
+  ...SETTINGS,
+  status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 1_800_000_000_000 },
+  deploy: { state: "off", accountId: "", token: "", bundle: null, noBundle: null, runningVersion: "9.9.9", page: null, files: null, waitingFor: null, waitingUntil: null, liveReasons: null, error: null, now: 1_800_000_000_000 },
+  generating: null,
+});
+
+/** Answer a publish action as the server does: the venue as it now is, or the refusal set above. */
+const publishAction = (action: "publish" | "regenerate" | "unpublish" | "publish-now") => () => {
+  if (refuse) {
+    const { status, error } = refuse;
+    refuse = null;
+    return reply(status, { error });
   }
-  else if (method === "POST" && u.pathname === "/api/stageplots/pending/remove") {
-    sent.push(`${method} ${u.pathname}`);
-    const here = PENDING.filter((e) => e.origin === ORIGIN).length;
-    PENDING = PENDING.filter((e) => e.origin !== ORIGIN);
-    json = { removed: here, left: 0, waiting: PENDING.length };
-  }
-  else if (method === "POST" && /^\/api\/stageplots\/venues\/[^/]+\/listed$/.test(u.pathname)) {
-    sent.push(`${method} ${u.pathname} ${String(init?.body)}`);
-    const listed = (JSON.parse(String(init?.body)) as { listed: boolean }).listed;
-    VENUE = { ...VENUE, publish: { ...VENUE.publish!, listed } };
-    json = asView(VENUE);
-  }
-  else if (method === "POST" && /^\/api\/stageplots\/venues\/[^/]+\/(publish|regenerate|unpublish|publish-now)$/.test(u.pathname)) {
-    sent.push(`${method} ${u.pathname}`);
-    if (refuse) {
-      ({ status } = refuse);
-      json = { error: refuse.error };
-      refuse = null;
-    } else {
-      const action = u.pathname.split("/").pop();
-      VENUE = action === "unpublish" ? { ...VENUE, publish: undefined } : { ...VENUE, publish: published() };
-      json = notice ? { ...asView(VENUE), notice } : asView(VENUE);
-      notice = null;
-    }
-  }
-  return { ok: status < 300, status, statusText: String(status), json: async () => json, text: async () => JSON.stringify(json) };
+  VENUE = action === "unpublish" ? { ...VENUE, publish: undefined } : { ...VENUE, publish: published() };
+  const answer = notice ? { ...asView(VENUE), notice } : asView(VENUE);
+  notice = null;
+  return answer;
 };
 
-const { render, cleanup, screen, fireEvent } = await import("@testing-library/react");
+const net = fakeNetwork({
+  "GET /api/servicecue/publish": publishSettings,
+  "GET /api/stageplots/venues/v-1/link": async () => {
+    if (linkGate) await linkGate;
+    if (linkFails !== null) return reply(linkFails, { error: linkFails === 403 ? REFUSED : "unavailable" });
+    return { url: VENUE.publish ? `${VENUE.publish.origin}/stageplots/${VENUE.publish.secret}` : null };
+  },
+  "POST /api/stageplots/pending/remove": () => {
+    const here = PENDING.filter((e) => e.origin === ORIGIN).length;
+    PENDING = PENDING.filter((e) => e.origin !== ORIGIN);
+    return { removed: here, left: 0, waiting: PENDING.length };
+  },
+  "POST /api/stageplots/venues/v-1/listed": (req) => {
+    const { listed } = req.body as { listed: boolean };
+    VENUE = { ...VENUE, publish: { ...VENUE.publish!, listed } };
+    return asView(VENUE);
+  },
+  "POST /api/stageplots/venues/v-1/publish": publishAction("publish"),
+  "POST /api/stageplots/venues/v-1/regenerate": publishAction("regenerate"),
+  "POST /api/stageplots/venues/v-1/unpublish": publishAction("unpublish"),
+  "POST /api/stageplots/venues/v-1/publish-now": publishAction("publish-now"),
+});
+
+/** The writes the card sent, in order, each as its method and path, and a listing with what it said. */
+const sent = () =>
+  net.requests
+    .filter((r) => r.method === "POST" && r.path.startsWith("/api/stageplots/"))
+    .map((r) => `${r.method} ${r.path}${r.path.endsWith("/listed") ? ` ${JSON.stringify(r.body)}` : ""}`);
+
+/** How many times the venue's link was read. */
+const linkReads = () => net.sent("GET /api/stageplots/venues/v-1/link").length;
+
+const { render, client, screen, fireEvent, act } = await appProviders();
 const React = (await import("react")).default;
-const { act } = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PublishCard, PendingLinksCard, shortSecret } = await import("./stageplots-publish-card.js");
 const { PUBLISH_QUERY_KEY } = await import("./servicecue-publish-query.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { toast } = await import("../../components/ui/index.js");
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
 async function mount() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const save = async <T,>(fn: () => Promise<T>) => {
     try {
       return { ok: true as const, value: await fn() };
@@ -126,20 +136,15 @@ async function mount() {
     }
   };
   const view = () =>
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      VENUE.id === "none"
-        ? React.createElement(PendingLinksCard, { pending: PENDING, save, notice: FOLLOW, timeZone: "America/Chicago" })
-        : React.createElement(PublishCard, { venue: asView(VENUE), pending: PENDING, save, timeZone: "America/Chicago", follow: FOLLOW, landing: LANDING }),
-      React.createElement(ConfirmHost),
-    );
+    VENUE.id === "none"
+      ? React.createElement(PendingLinksCard, { pending: PENDING, save, notice: FOLLOW, timeZone: "America/Chicago" })
+      : React.createElement(PublishCard, { venue: asView(VENUE), pending: PENDING, save, timeZone: "America/Chicago", follow: FOLLOW, landing: LANDING });
   let rerender!: (ui: React.ReactElement) => void;
   await act(async () => {
     ({ rerender } = render(view()));
   });
   for (let i = 0; i < 3; i++) await settle();
-  return { client, refresh: async () => act(async () => rerender(view())) };
+  return { refresh: async () => act(async () => rerender(view())) };
 }
 
 async function click(el: Element) {
@@ -155,8 +160,7 @@ const text = () => card().textContent ?? "";
 beforeEach(() => {
   VENUE = { id: "v-1", name: "Room One", slug: null, oldSlugs: [], kind: "home", notes: "", plotIds: [], defaultPlotId: null };
   SETTINGS = { url: ORIGIN, token: "••••" };
-  sent = [];
-  linkReads = 0;
+  net.requests.length = 0;
   linkFails = null;
   linkGate = null;
   refuse = null;
@@ -166,10 +170,6 @@ beforeEach(() => {
   LANDING = undefined;
   setDisplayHourCycle("24h");
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
 
 describe("the Publish card, off", () => {
   test("explains publishing in the mockup's words and publishes on its button", async () => {
@@ -177,7 +177,7 @@ describe("the Publish card, off", () => {
     assert.equal(screen.getByTestId("publish-pill").textContent, "Off");
     assert.match(text(), /Put Room One on plots\.example\.workers\.dev behind a secret link\. Anyone with the link can view its plots, read-only\. Nothing lists it\./);
     await click(screen.getByRole("button", { name: "Publish Room One" }));
-    assert.deepEqual(sent, ["POST /api/stageplots/venues/v-1/publish"]);
+    assert.deepEqual(sent(), ["POST /api/stageplots/venues/v-1/publish"]);
     await m.refresh();
     assert.equal(screen.getByTestId("publish-pill").textContent, "Published");
   });
@@ -202,11 +202,11 @@ describe("the Publish card, off", () => {
 describe("the Public link settings, read once", () => {
   test("a change the Public link card writes reaches the card without waiting out a stale window", async () => {
     SETTINGS = { url: "", token: "" };
-    const m = await mount();
+    await mount();
     assert.match(text(), /Set up the public link first/);
     // What the Public link card does on every save: setQueryData under its one key.
     await act(async () => {
-      m.client.setQueryData(PUBLISH_QUERY_KEY, { enabled: false, url: ORIGIN, token: "••••" });
+      client().setQueryData(PUBLISH_QUERY_KEY, { enabled: false, url: ORIGIN, token: "••••" });
     });
     for (let i = 0; i < 3; i++) await settle();
     assert.doesNotMatch(text(), /Set up the public link first/);
@@ -222,11 +222,11 @@ describe("the landing page switch", () => {
     assert.equal(sw().getAttribute("aria-checked"), "false");
     assert.match(text(), /Show on the landing pageAnyone who opens plots\.example\.workers\.dev sees Room One and can open its plots, without needing the secret link\./);
     await click(sw());
-    assert.deepEqual(sent, ['POST /api/stageplots/venues/v-1/listed {"listed":true}']);
+    assert.deepEqual(sent(), ['POST /api/stageplots/venues/v-1/listed {"listed":true}']);
     await refresh();
     assert.equal(sw().getAttribute("aria-checked"), "true");
     await click(sw());
-    assert.equal(sent.at(-1), 'POST /api/stageplots/venues/v-1/listed {"listed":false}');
+    assert.equal(sent().at(-1), 'POST /api/stageplots/venues/v-1/listed {"listed":false}');
   });
 
   test("is not there while the venue is not published", async () => {
@@ -259,7 +259,7 @@ describe("the Publish card, published", () => {
   test("the link is its own read, read again when another desk regenerates it, and the old one is never offered meanwhile", async () => {
     VENUE.publish = published();
     const m = await mount();
-    assert.equal(linkReads, 1);
+    assert.equal(linkReads(), 1);
     assert.equal(screen.getByTestId("publish-link").textContent, `plots.example.workers.dev/stageplots/${shortSecret(SECRET)}`);
     // Regenerated elsewhere: the document says only that it was published again.
     const NEW = "B".repeat(42) + "Q";
@@ -268,7 +268,7 @@ describe("the Publish card, published", () => {
     VENUE.publish = published({ secret: NEW, publishedAt: "2026-11-12T21:05:00.000Z", linkAt: "2026-11-12T21:05:00.000Z" });
     await m.refresh();
     for (let i = 0; i < 3; i++) await settle();
-    assert.equal(linkReads, 2, "the link was not read again");
+    assert.equal(linkReads(), 2, "the link was not read again");
     assert.equal(screen.getByTestId("publish-link").textContent, "plots.example.workers.dev/stageplots/…", "the old link is still shown");
     assert.equal((screen.getByRole("button", { name: "Copy link" }) as HTMLButtonElement).disabled, true, "Copy offers the old link");
     await act(async () => open());
@@ -278,7 +278,7 @@ describe("the Publish card, published", () => {
     VENUE.publish = { ...VENUE.publish, listed: true };
     await m.refresh();
     for (let i = 0; i < 3; i++) await settle();
-    assert.equal(linkReads, 2);
+    assert.equal(linkReads(), 2);
   });
 
   test("a republish (a new publishedAt, the same link) reads nothing and leaves the hand-copy field open", async () => {
@@ -293,7 +293,7 @@ describe("the Publish card, published", () => {
     VENUE.publish = { ...VENUE.publish, publishedAt: "2026-11-12T21:09:00.000Z" };
     await m.refresh();
     for (let i = 0; i < 3; i++) await settle();
-    assert.equal(linkReads, 1, "a republish read the link again");
+    assert.equal(linkReads(), 1, "a republish read the link again");
     assert.ok(screen.queryByRole("textbox", { name: "Link" }), "the hand-copy field closed under the operator on an automatic republish");
   });
 
@@ -349,24 +349,24 @@ describe("the Publish card, published", () => {
     assert.match(text(), /Selected: press Ctrl\+C \(⌘C on a Mac\) to copy it\./);
   });
 
-  test("a copy that did not land is a toast and a line on /log, as well as the hand-copy field", async () => {
+  test("a copy that did not land is a toast and a line on /log, as well as the hand-copy field", async (t) => {
     VENUE.publish = published();
     delete (navigator as { clipboard?: unknown }).clipboard;
     Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
     (document as unknown as { execCommand: () => boolean }).execCommand = () => false;
     const toasts: string[] = [];
-    const lines: string[] = [];
     // logToServer writes the same line to the console before it posts it.
-    const mocks = [mock.method(toast, "error", (m: string) => void toasts.push(m)), mock.method(console, "warn", (m: string) => void lines.push(m))];
+    const said = recordConsole(t);
+    const errors = mock.method(toast, "error", (m: string) => void toasts.push(m));
     try {
       await mount();
       await click(screen.getByRole("button", { name: "Copy link" }));
     } finally {
-      for (const m of mocks) m.mock.restore();
+      errors.mock.restore();
     }
     assert.equal(toasts.length, 1);
     assert.match(toasts[0]!, /Couldn't copy the link/);
-    assert.ok(lines.includes("[stageplots] could not copy to the clipboard"), `no line on /log: ${JSON.stringify(lines)}`);
+    assert.ok(said.text("warn").includes("[stageplots] could not copy to the clipboard"), `no line on /log: ${JSON.stringify(said.text("warn"))}`);
   });
 
   test("Regenerate… asks in the mockup's words, does nothing on Cancel, and regenerates on its button", async () => {
@@ -377,10 +377,10 @@ describe("the Publish card, published", () => {
     assert.match(dialog.textContent ?? "", /Regenerate the link\?/);
     assert.match(dialog.textContent ?? "", /Room One is published under a new secret link\. The old link stops working as soon as the new one is up, so anyone using it will need the new one\./);
     await click(screen.getByRole("button", { name: "Cancel" }));
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent(), []);
     await click(screen.getByRole("button", { name: "Regenerate…" }));
     await click(screen.getByRole("button", { name: "Regenerate link" }));
-    assert.deepEqual(sent, ["POST /api/stageplots/venues/v-1/regenerate"]);
+    assert.deepEqual(sent(), ["POST /api/stageplots/venues/v-1/regenerate"]);
   });
 
   test("Unpublish… asks in the mockup's words, naming the host, and unpublishes on its button", async () => {
@@ -391,10 +391,10 @@ describe("the Publish card, published", () => {
     assert.match(dialog.textContent ?? "", /Unpublish Room One\?/);
     assert.match(dialog.textContent ?? "", /Its page and backgrounds are removed from plots\.example\.workers\.dev and the link stops working\. The plots stay here\. Publishing again makes a new link\./);
     await click(screen.getByRole("button", { name: "Cancel" }));
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent(), []);
     await click(screen.getByRole("button", { name: "Unpublish…" }));
     await click(screen.getByRole("button", { name: "Unpublish" }));
-    assert.deepEqual(sent, ["POST /api/stageplots/venues/v-1/unpublish"]);
+    assert.deepEqual(sent(), ["POST /api/stageplots/venues/v-1/unpublish"]);
     await m.refresh();
     assert.equal(screen.getByTestId("publish-pill").textContent, "Off");
   });
@@ -415,7 +415,7 @@ describe("the Publish card, published", () => {
     await mount();
     assert.match(text(), /2 backgrounds not yet published\. Publish now/);
     await click(screen.getByRole("button", { name: "Publish now" }));
-    assert.deepEqual(sent, ["POST /api/stageplots/venues/v-1/publish-now"]);
+    assert.deepEqual(sent(), ["POST /api/stageplots/venues/v-1/publish-now"]);
   });
 
   test("the last error, with its time, says the plots are saved here", async () => {
@@ -439,7 +439,7 @@ describe("old links still live", () => {
     const m = await mount();
     assert.match(text(), /2 old links still live on plots\.example\.workers\.dev\./);
     await click(screen.getByRole("button", { name: "Remove now" }));
-    assert.deepEqual(sent, ["POST /api/stageplots/pending/remove"]);
+    assert.deepEqual(sent(), ["POST /api/stageplots/pending/remove"]);
     await m.refresh();
     assert.equal(/old links? still live/.test(text()), false);
   });

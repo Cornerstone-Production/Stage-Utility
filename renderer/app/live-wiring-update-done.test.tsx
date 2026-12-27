@@ -10,13 +10,14 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, mock, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+fakeNetwork({});
 
 const { render, screen, act } = await appProviders();
 const { useStageLiveWiring, __resetStaleOfferForTests } = await import("./live-wiring.js");
