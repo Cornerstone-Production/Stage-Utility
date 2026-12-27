@@ -251,7 +251,6 @@ const BASES: Base[] = [
     word: "fetch",
     byHandIn: (file, text) => replacesGlobal("fetch", file, text),
     byHand: [
-      "renderer/test-fixtures/integrations-harness.tsx",
     ],
     exceptions: {
       "main/services/fixtures/fake-network.ts": "the base itself",
