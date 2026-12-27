@@ -206,7 +206,6 @@ const BASES: Base[] = [
     byHandIn: writesRecord,
     byHand: [
       "main/services/fixtures/publish-source.ts",
-      "renderer/app/shared-history-readonly.test.ts",
       "renderer/main/projected-end-widget.test.tsx",
       "renderer/settings/sections/attendance-large-record.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
@@ -217,7 +216,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/history-sections-chart.test.tsx",
       "renderer/settings/sections/history-service-page.test.tsx",
       "renderer/settings/sections/sound-plot-card.test.tsx",
-      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
       "renderer/settings/sections/spl-lane-planned.test.tsx",
       "renderer/settings/sections/spl-metric-toggle.test.tsx",
       "renderer/test-fixtures/weekend-attendance.ts",
@@ -249,7 +247,6 @@ const BASES: Base[] = [
       "renderer/app/automation-tab-routes.test.tsx",
       "renderer/app/mic-slots/board-dialogs.test.tsx",
       "renderer/app/rail-host-names-count.test.tsx",
-      "renderer/app/shared-history-readonly.test.ts",
       "renderer/app/stage-state-reply-after-push.test.tsx",
       "renderer/components/connection-badge.test.tsx",
       "renderer/components/history-calendar-keys.test.tsx",
@@ -732,7 +729,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/lazy-preview-kept.test.tsx",
       "renderer/settings/sections/lazy-preview-stable.test.tsx",
       "renderer/settings/sections/rule-rename-repoints.test.tsx",
-      "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
       "renderer/test-dom.test.ts",
     ],
     exceptions: {

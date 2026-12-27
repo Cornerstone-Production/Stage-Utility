@@ -21,16 +21,47 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { baptismSession, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 
-import { settle, unmountAndTeardown } from "../test-dom.js";
+import { installDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { routerWithBaptismDestination } from "../test-fixtures/router.js";
 import { ALL_DESTINATIONS, NESTED_ROUTES } from "./destinations.js";
 
+const teardown = installDom();
+const { render, act, cleanup } = await appProviders();
+after(teardown);
+
+/** api.ts opens an SSE stream on first use; nothing here pushes on it. */
+(globalThis as unknown as { EventSource: unknown }).EventSource = class {
+  readyState = 1;
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  close(): void {}
+};
 
 const DEST = readFileSync(new URL("./destinations.tsx", import.meta.url), "utf8");
+
+const DAY = "2026-09-17";
+
+/** The one service on the list, finished. */
+const evening = () =>
+  timelineRecord({
+    serviceKey: "gathering:plan-1:evening",
+    serviceTypeId: "gathering",
+    planId: "plan-1",
+    planTitle: "Evening",
+    seriesTitle: null,
+    serviceDate: DAY,
+    serviceTimeId: "evening",
+    serviceTimeStartsAt: `${DAY}T20:15:00.000Z`,
+    startedAt: `${DAY}T20:15:00.000Z`,
+    endedAt: `${DAY}T21:45:00.000Z`,
+    items: [],
+  });
 
 const historyReads = {
   "GET /api/attendance/history?summary": [],
@@ -83,54 +114,40 @@ describe("the shared /history link", () => {
     //
     // The header is where Edit times, Merge, Rebuild from raw and Delete live,
     // so the page the shared link resolves to is asked directly what it offers.
-    const { installDom } = await import("../test-dom.js");
-    const teardown = installDom();
-    // After installDom, which puts the globals Testing Library reads on load,
-    // and before the try, so `cleanup` is in scope for the finally.
-    const { render, cleanup } = await import("@testing-library/react");
-    try {
-      const React = (await import("react")).default;
-      const { TooltipProvider } = await import("../components/ui/index.js");
-      const { ServiceHeader } = await import("../settings/sections/history-service-header.js");
-      const view = render(
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(ServiceHeader, {
-            timeline: {
-              serviceKey: "k",
-              planTitle: "Evening",
-              serviceDate: "2026-09-17",
-              serviceTimeStartsAt: null,
-              startedAt: "2026-09-17T20:15:00.000Z",
-              endedAt: "2026-09-17T21:45:00.000Z",
-              items: [],
-            } as unknown as ServiceTimeline,
-            attendance: null,
-            spl: null,
-            plot: { trends: null, chosen: null },
-            readOnly: true,
-            meta: "Evening",
-            onBack: () => {},
-            onEditTimes: () => {},
-            onCopyReport: () => {},
-            onMerge: () => {},
-            onRebuild: () => {},
-            onDelete: () => {},
-            onResetPacing: () => {},
-          }),
-        ),
-      );
-      const labels = [...view.container.querySelectorAll('[data-testid="history-actions"] button')]
-        .map((b) => (b.textContent ?? "").replace(/\s+/g, " ").trim());
-      assert.deepEqual(
-        labels,
-        ["Copy report"],
-        "the shared link must offer nothing that changes or deletes a recording",
-      );
-    } finally {
-      await unmountAndTeardown(cleanup, teardown);
-    }
+    const React = (await import("react")).default;
+    const { ServiceHeader } = await import("../settings/sections/history-service-header.js");
+    const view = render(
+      React.createElement(ServiceHeader, {
+        timeline: timelineRecord({
+          serviceKey: "k",
+          planTitle: "Evening",
+          serviceDate: DAY,
+          serviceTimeStartsAt: null,
+          startedAt: `${DAY}T20:15:00.000Z`,
+          endedAt: `${DAY}T21:45:00.000Z`,
+          items: [],
+        }),
+        attendance: null,
+        spl: null,
+        plot: { trends: null, chosen: null },
+        readOnly: true,
+        meta: "Evening",
+        onBack: () => {},
+        onEditTimes: () => {},
+        onCopyReport: () => {},
+        onMerge: () => {},
+        onRebuild: () => {},
+        onDelete: () => {},
+        onResetPacing: () => {},
+      }),
+    );
+    const labels = [...view.container.querySelectorAll('[data-testid="history-actions"] button')]
+      .map((b) => (b.textContent ?? "").replace(/\s+/g, " ").trim());
+    assert.deepEqual(
+      labels,
+      ["Copy report"],
+      "the shared link must offer nothing that changes or deletes a recording",
+    );
   });
 
   it("the day list carries no recording control on either side of the gate", async (t) => {
@@ -142,85 +159,54 @@ describe("the shared /history link", () => {
     // renders. The list is RENDERED, read-only and not, and the exact set of
     // controls is compared: a Delete that grows back on a row shows up here
     // as a named entry, not as a changed number.
-    const { installDom } = await import("../test-dom.js");
-    const teardown = installDom();
-    // As above: after installDom, before the try.
-    const { render, cleanup } = await import("@testing-library/react");
-    try {
-      (globalThis as unknown as { EventSource: unknown }).EventSource = class {
-        readyState = 1;
-        addEventListener(): void {}
-        removeEventListener(): void {}
-        close(): void {}
-      };
-      const day = "2026-09-17";
-      const rec = {
-        serviceKey: "gathering:plan-1:evening",
-        serviceTypeId: "gathering",
-        planId: "plan-1",
-        planTitle: "Evening",
-        seriesTitle: null,
-        serviceDate: day,
-        serviceTimeId: "evening",
-        serviceTimeStartsAt: `${day}T20:15:00.000Z`,
-        startedAt: `${day}T20:15:00.000Z`,
-        endedAt: `${day}T21:45:00.000Z`,
-        items: [],
-      };
-      const net = fakeNetwork({
-        ...historyReads,
-        "GET /api/service-timeline": [rec],
-        "GET /api/baptism/sessions": [],
-      }, t);
-      const React = (await import("react")).default;
-      const { TooltipProvider } = await import("../components/ui/index.js");
-      const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
+    const net = fakeNetwork({
+      ...historyReads,
+      "GET /api/service-timeline": [evening()],
+      "GET /api/baptism/sessions": [],
+    }, t);
+    const React = (await import("react")).default;
+    const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
 
-      const rowControls = async (readOnly: boolean) => {
-        const view = render(
-          React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly })),
-        );
-        // Four turns, not one: the list and the attendance list settle first,
-        // and only THEN does the selected day's row set kick off its per-row
-        // SPL fetches (the rows' peak level is the service page's own figure).
-        // One fetch starting another genuinely needs another turn — act drains
-        // React's queue, not the network.
-        //
-        // What act does fix is the other half of the crash this comment used to
-        // describe: turns alone left React's passive-effect flush queued, the
-        // DOM went away under it, and "window is not defined" failed the file
-        // after every test in it had passed. Four MORE turns was the same guess
-        // with a bigger number.
-        for (let i = 0; i < 4; i++) await settle();
-        const labels = [...view.container.querySelectorAll("button[aria-label]")]
-          .map((b) => b.getAttribute("aria-label")!)
-          .filter((l) => /recording/i.test(l))
-          .sort();
-        cleanup();
-        return labels;
-      };
+    const rowControls = async (readOnly: boolean) => {
+      const view = render(React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly }));
+      // Four turns, not one: the list and the attendance list settle first,
+      // and only THEN does the selected day's row set kick off its per-row
+      // SPL fetches (the rows' peak level is the service page's own figure).
+      // One fetch starting another genuinely needs another turn — act drains
+      // React's queue, not the network.
+      //
+      // What act does fix is the other half of the crash this comment used to
+      // describe: turns alone left React's passive-effect flush queued, the
+      // DOM went away under it, and "window is not defined" failed the file
+      // after every test in it had passed. Four MORE turns was the same guess
+      // with a bigger number.
+      for (let i = 0; i < 4; i++) await settle();
+      const labels = [...view.container.querySelectorAll("button[aria-label]")]
+        .map((b) => b.getAttribute("aria-label")!)
+        .filter((l) => /recording/i.test(l))
+        .sort();
+      cleanup();
+      return labels;
+    };
 
-      // One entry per line, sorted — a list, not a number, so two branches
-      // adding different controls conflict instead of merging silently.
-      assert.deepEqual(
-        await rowControls(false),
-        [],
-        "a list row must not carry Delete; it lives on the service page header",
-      );
-      assert.deepEqual(
-        await rowControls(true),
-        [],
-        "the shared link's list must carry nothing that deletes a recording",
-      );
-      // The route names `summary`, not its value; the server sends every sample of every record without "1".
-      assert.deepEqual(
-        [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
-        ["1"],
-        "the list read must ask for the summaries",
-      );
-    } finally {
-      await unmountAndTeardown(cleanup, teardown);
-    }
+    // One entry per line, sorted — a list, not a number, so two branches
+    // adding different controls conflict instead of merging silently.
+    assert.deepEqual(
+      await rowControls(false),
+      [],
+      "a list row must not carry Delete; it lives on the service page header",
+    );
+    assert.deepEqual(
+      await rowControls(true),
+      [],
+      "the shared link's list must carry nothing that deletes a recording",
+    );
+    // The route names `summary`, not its value; the server sends every sample of every record without "1".
+    assert.deepEqual(
+      [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
+      ["1"],
+      "the list read must ask for the summaries",
+    );
   });
 
   it("a service's Baptisms card offers no way into the operator app, read-only or not", async (t) => {
@@ -229,97 +215,65 @@ describe("the shared /history link", () => {
     // "Open in Baptisms" link is real navigation INTO the operator app — the
     // live timer's Start testimonies, Undo, Reset, Rebuild from raw and the
     // Workflow toggle — which the shared page must never offer a way to.
-    const { installDom } = await import("../test-dom.js");
-    const teardown = installDom();
-    const { render, cleanup, act } = await import("@testing-library/react");
-    try {
-      (globalThis as unknown as { EventSource: unknown }).EventSource = class {
-        readyState = 1;
-        addEventListener(): void {}
-        removeEventListener(): void {}
-        close(): void {}
-      };
-      const day = "2026-09-17";
-      const rec = {
-        serviceKey: "gathering:plan-1:evening",
-        serviceTypeId: "gathering",
-        planId: "plan-1",
-        planTitle: "Evening",
-        seriesTitle: null,
-        serviceDate: day,
-        serviceTimeId: "evening",
-        serviceTimeStartsAt: `${day}T20:15:00.000Z`,
-        startedAt: `${day}T20:15:00.000Z`,
-        endedAt: `${day}T21:45:00.000Z`,
-        items: [],
-      };
-      const session = {
-        id: "b1",
-        startedAt: `${day}T20:45:00.000Z`,
-        finishedAt: `${day}T20:52:00.000Z`,
-        title: "Evening",
-        serviceTypeId: "gathering",
-        planId: "plan-1",
-        serviceKey: rec.serviceKey,
-        people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
-      };
-      const net = fakeNetwork({
-        ...historyReads,
-        "GET /api/service-timeline": [rec],
-        "GET /api/baptism/sessions": [session],
-        "GET /api/baptism/lane?serviceKey": { spans: [] },
-        "GET /api/service-timeline/:key": rec,
-        "GET /api/attendance/history/:key": null,
-      }, t);
-      const React = (await import("react")).default;
-      const { TooltipProvider } = await import("../components/ui/index.js");
-      const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
-      const { RouterContextProvider } = await import("@tanstack/react-router");
+    const rec = evening();
+    const session = baptismSession({
+      id: "b1",
+      startedAt: `${DAY}T20:45:00.000Z`,
+      finishedAt: `${DAY}T20:52:00.000Z`,
+      title: "Evening",
+      serviceTypeId: "gathering",
+      planId: "plan-1",
+      serviceKey: rec.serviceKey,
+      people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
+    });
+    const net = fakeNetwork({
+      ...historyReads,
+      "GET /api/service-timeline": [rec],
+      "GET /api/baptism/sessions": [session],
+      "GET /api/baptism/lane?serviceKey": { spans: [] },
+      "GET /api/service-timeline/:key": rec,
+      "GET /api/attendance/history/:key": null,
+    }, t);
+    const React = (await import("react")).default;
+    const { ServiceHistorySection } = await import("../settings/sections/service-history-section.js");
+    const { RouterContextProvider } = await import("@tanstack/react-router");
 
-      // A real router, the way history-service-page.test.tsx's own
-      // routerWithBaptismDestination does: without one, a dropped readOnly
-      // gate crashes rendering the real "Open in Baptisms" link
-      // (useLinkProps reading buildLocation off a null router context)
-      // rather than actually rendering it for the assertion below to catch.
-      const router = routerWithBaptismDestination("/history");
+    // A real router, the way history-service-page.test.tsx's own
+    // routerWithBaptismDestination does: without one, a dropped readOnly
+    // gate crashes rendering the real "Open in Baptisms" link
+    // (useLinkProps reading buildLocation off a null router context)
+    // rather than actually rendering it for the assertion below to catch.
+    const router = routerWithBaptismDestination("/history");
 
-      const view = render(
-        React.createElement(RouterContextProvider, {
-          router,
-          children: React.createElement(
-            TooltipProvider,
-            null,
-            React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: true }),
-          ),
-        }),
-      );
-      for (let i = 0; i < 4; i++) await settle();
-      const row = [...view.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Evening"));
-      assert.ok(row, "the service row never rendered");
-      await act(async () => {
-        row!.click();
-      });
-      for (let i = 0; i < 4; i++) await settle();
+    const view = render(
+      React.createElement(RouterContextProvider, {
+        router,
+        children: React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: true }),
+      }),
+    );
+    for (let i = 0; i < 4; i++) await settle();
+    const row = [...view.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("Evening"));
+    assert.ok(row, "the service row never rendered");
+    await act(async () => {
+      row!.click();
+    });
+    for (let i = 0; i < 4; i++) await settle();
 
-      const card = [...view.container.querySelectorAll("section")].find((s) => s.getAttribute("aria-label") === "Baptisms");
-      assert.ok(card, "expected the Baptisms card to render for a linked session even read-only");
-      // Never a DOM node as an assert operand — see timer-card.test.tsx's own
-      // note: node:assert inspecting a live jsdom element to build a failure
-      // message does not finish in any useful time.
-      assert.equal(
-        !!view.container.querySelector('a[href="/baptism"]'),
-        false,
-        "the shared read-only page must not link into the operator app",
-      );
-      // The route names `summary`, not its value; the server sends every sample of every record without "1".
-      assert.deepEqual(
-        [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
-        ["1"],
-        "the list read must ask for the summaries",
-      );
-      cleanup();
-    } finally {
-      await unmountAndTeardown(cleanup, teardown);
-    }
+    const card = [...view.container.querySelectorAll("section")].find((s) => s.getAttribute("aria-label") === "Baptisms");
+    assert.ok(card, "expected the Baptisms card to render for a linked session even read-only");
+    // Never a DOM node as an assert operand — see timer-card.test.tsx's own
+    // note: node:assert inspecting a live jsdom element to build a failure
+    // message does not finish in any useful time.
+    assert.equal(
+      !!view.container.querySelector('a[href="/baptism"]'),
+      false,
+      "the shared read-only page must not link into the operator app",
+    );
+    // The route names `summary`, not its value; the server sends every sample of every record without "1".
+    assert.deepEqual(
+      [...new Set(net.sent("GET /api/attendance/history?summary").map((read) => read.query.get("summary")))],
+      ["1"],
+      "the list read must ask for the summaries",
+    );
   });
 });
