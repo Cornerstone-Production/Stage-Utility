@@ -1,4 +1,4 @@
-// The Mic slots page, rendered over a stubbed server.
+// The Mic slots page, rendered over a small stand-in for the server.
 //
 // What is under test is what an operator can be misled by: a move that lands in
 // the wrong column, a spacer that stacks, a Save all that leaves a board out, a
@@ -20,9 +20,11 @@
 // useful time. Every assertion is on a string or a boolean.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply, type FakeRequest } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, isPlumbing, mountInAct, settle as sharedSettle, resetClientCaches } from "../../test-dom.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -95,7 +97,6 @@ let resolvedExtras: Record<string, Partial<Slot>> = {};
 let checkPrepNobody: { tagCount: number } | null = null;
 let checkNoCapsule: { boardId: string; boardName: string; slotId: string; name: string }[] = [];
 let planId: string | null = null;
-let requests: { url: string; method: string; body: string | null }[] = [];
 let failSave: string | null = null;
 /** Layouts of a service type other than the one being edited, "board|type". */
 let typeLayouts: Record<string, Slot[]> = {};
@@ -129,6 +130,8 @@ let nextReorder: { late: "refused" | "written" | "answered"; until: Promise<void
 let holdBoardAction: Promise<void> | null = null;
 /** A custom view with two slots widgets on Left wall, and its layout revision. */
 let withWidgets = false;
+/** What a width write to a screen's view answers, when a test sends something other than the state. */
+let viewWriteAnswer: unknown = null;
 let padRev = 0;
 let padLayout: unknown = null;
 const PAD_LAYOUT = () => ({
@@ -159,156 +162,150 @@ const STATE = () =>
     ],
   }) as unknown as StageState;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  const method = init?.method ?? "GET";
-  const body = typeof init?.body === "string" ? init.body : null;
-  requests.push({ url, method, body });
-  const path = new URL(url, "http://localhost:8788").pathname;
-  let status = 200;
-  let out: unknown = {};
-  const targets = path.match(/^\/api\/boards\/([^/]+)\/targets$/);
-  const fails = [...failing].some((f) => `${method} ${path}`.endsWith(f));
-  if (fails) {
-    status = 500;
-    out = { error: "the stub was told to fail" };
-  } else if (path === "/api/state") out = STATE();
-  else if (path === "/api/boards" && method === "GET") out = boards.filter((b) => !goneBoards.has(b.id));
-  else if (targets) {
-    out = {
-      scope: "board",
-      key: targets[1],
-      boardId: targets[1],
-      serviceTypeId: "st-1",
-      serviceTypeName: "Weekend",
-      planId: new URL(url, "http://x").searchParams.get("planId"),
-      planDates: "September 13, 2026",
-      planSortDate: new URL(url, "http://x").searchParams.get("planId") ? "2026-09-13T14:00:00Z" : null,
-      defaultSlots: (new URL(url, "http://x").searchParams.get("serviceTypeId") === "st-1" ? layouts[targets[1]!] : typeLayouts[`${targets[1]}|${new URL(url, "http://x").searchParams.get("serviceTypeId")}`]) ?? [],
-      overrideSlots: new URL(url, "http://x").searchParams.get("planId") ? (overrides[targets[1]!] ?? null) : null,
-      defaultRev: revOf(targets[1]!, "default"),
-      overrideRev: revOf(targets[1]!, "plan"),
-    };
-  } else if (path === "/api/plans/upcoming") out = { plans: upcomingPlans, cacheAgeMs: 0 };
-  else if (path === "/api/presets" && method === "GET") {
+/** What one board's targets read answers: its layouts, as the server holds them. */
+const targetsOf = (req: FakeRequest) => {
+  const boardId = req.path.split("/")[3]!;
+  const planId = req.query.get("planId");
+  const typeId = req.query.get("serviceTypeId");
+  return {
+    scope: "board",
+    key: boardId,
+    boardId,
+    serviceTypeId: "st-1",
+    serviceTypeName: "Weekend",
+    planId,
+    planDates: "September 13, 2026",
+    planSortDate: planId ? "2026-09-13T14:00:00Z" : null,
+    defaultSlots: (typeId === "st-1" ? layouts[boardId] : typeLayouts[`${boardId}|${typeId}`]) ?? [],
+    overrideSlots: planId ? (overrides[boardId] ?? null) : null,
+    defaultRev: revOf(boardId, "default"),
+    overrideRev: revOf(boardId, "plan"),
+  };
+};
+const checkOf = () => ({ serviceTypeId: "st-1", planId, roster: "none", unplaced: [], noPosition: [], noCapsule: checkNoCapsule, ...(checkPrepNobody ? { prepTagsNobody: checkPrepNobody } : {}) });
+const boardWrite = async () => {
+  if (holdBoardAction) await holdBoardAction;
+  return STATE();
+};
+
+const idle = idleReads("GET /api/integrations/wireless/channels");
+const routes: Record<string, (req: FakeRequest) => unknown> = {
+  "GET /api/state": () => STATE(),
+  "GET /api/boards": () => boards.filter((b) => !goneBoards.has(b.id)),
+  "GET /api/boards/:id/targets?serviceTypeId": targetsOf,
+  "GET /api/boards/:id/targets?planId&serviceTypeId": targetsOf,
+  "GET /api/boards/check?serviceTypeId": checkOf,
+  "GET /api/boards/check?planId&serviceTypeId": checkOf,
+  "GET /api/plans/upcoming?days": () => ({ plans: upcomingPlans, cacheAgeMs: 0 }),
+  "GET /api/presets": async () => {
     const held = holdPresetsRead;
     holdPresetsRead = null;
     const snapshot = presets; // what the server held when the read arrived
     if (held) await held;
-    out = snapshot;
-  }
-  else if (path === "/api/presets/import" && method === "POST") {
-    const sent = JSON.parse(body ?? "{}") as { name: string; slots: Slot[]; boardId?: string };
+    return snapshot;
+  },
+  "POST /api/presets/import": (req) => {
+    const sent = req.body as { name: string; slots: Slot[]; boardId?: string };
     presets = [...presets, { id: `p-${presets.length + 1}`, name: sent.name, slots: sent.slots, createdAt: "2026-09-20T00:00:00Z", ...(sent.boardId ? { boardId: sent.boardId } : {}) }];
-    out = presets;
-  } else if (path === "/api/presets/reorder" && method === "POST") {
+    return presets;
+  },
+  "POST /api/presets/reorder": async (req) => {
     const held = nextReorder.shift();
     if (held?.late === "refused") {
       await held.until;
-      status = 500;
-      out = { error: "the stub refused this reorder" };
-    } else {
-      if (held?.late === "written") await held.until;
-      const ids = (JSON.parse(body ?? "{}") as { ids: string[] }).ids;
-      presets = ids.map((id) => presets.find((x) => x.id === id)!).filter(Boolean);
-      out = presets;
-      if (held?.late === "answered") await held.until;
+      return reply(500, { error: "the stub refused this reorder" });
     }
-  } else if (/^\/api\/presets\/[^/]+$/.test(path) && method === "PATCH") {
-    const id = path.split("/")[3];
-    presets = presets.map((x) => (x.id === id ? { ...x, ...(JSON.parse(body ?? "{}") as Partial<SlotPreset>) } : x));
-    out = presets;
-  }
-  else if (path === "/api/integrations/wireless/channels") out = [];
-  else if (path === "/api/integrations/wireless/statuses") out = wirelessStatuses;
-  else if (path === "/api/integrations/wireless/chargers") out = chargerBays;
-  else if (path === "/api/views/resolve-slots" && failing.has("resolve")) {
-    status = 500;
-    out = { error: "the roster could not be read" };
-  } else if (path === "/api/views/resolve-slots") out = { slots: (JSON.parse(body ?? "{}").slots as Slot[]).map((x) => ({ ...x, ...(resolvedExtras[x.id] ?? {}) })), roster: "none" };
-  else if (path === "/api/boards/check") out = { serviceTypeId: "st-1", planId, roster: "none", unplaced: [], noPosition: [], noCapsule: checkNoCapsule, ...(checkPrepNobody ? { prepTagsNobody: checkPrepNobody } : {}) };
-  else if (path === "/api/boards/slots" && method === "POST") {
+    if (held?.late === "written") await held.until;
+    const ids = (req.body as { ids: string[] }).ids;
+    presets = ids.map((id) => presets.find((x) => x.id === id)!).filter(Boolean);
+    const answer = presets;
+    if (held?.late === "answered") await held.until;
+    return answer;
+  },
+  "PATCH /api/presets/:id": (req) => {
+    const id = req.path.split("/")[3];
+    presets = presets.map((x) => (x.id === id ? { ...x, ...(req.body as Partial<SlotPreset>) } : x));
+    return presets;
+  },
+  "GET /api/integrations/wireless/channels": () => idle["GET /api/integrations/wireless/channels"],
+  "GET /api/integrations/wireless/statuses": () => wirelessStatuses,
+  "GET /api/integrations/wireless/chargers": () => chargerBays,
+  "POST /api/views/resolve-slots": (req) =>
+    failing.has("resolve")
+      ? reply(500, { error: "the roster could not be read" })
+      : { slots: (req.body as { slots: Slot[] }).slots.map((x) => ({ ...x, ...(resolvedExtras[x.id] ?? {}) })), roster: "none" },
+  "POST /api/boards/slots": async (req) => {
     if (holdSave) await holdSave;
-    const asked = (JSON.parse(body ?? "{}").boards ?? []) as { boardId: string; rev?: string; target?: { kind: string } }[];
+    const asked = ((req.body as { boards?: unknown[] }).boards ?? []) as { boardId: string; rev?: string; target?: { kind: string } }[];
     const dead = asked.find((b) => goneBoards.has(b.boardId));
     const side = (b: { target?: { kind: string } }) => (b.target?.kind === "plan" ? "plan" : "default");
     // As the server does: every stale board is listed, not the first.
     const stale = asked.filter((b) => b.rev !== undefined && b.rev !== revOf(b.boardId, side(b)));
     if (stale.length > 0) {
-      status = 409;
       const names = stale.map((b) => `"${boards.find((x) => x.id === b.boardId)?.name}"`).join(", ");
-      out = {
+      return reply(409, {
         error: stale.length === 1 ? `Board ${names}: It was changed elsewhere since this page read it. Nothing was saved.` : `Boards ${names}: They were changed elsewhere since this page read them. Nothing was saved.`,
         code: "boards-changed",
         boards: stale.map((b) => ({ boardId: b.boardId, name: boards.find((x) => x.id === b.boardId)?.name, target: `${side(b)}:st-1` })),
-      };
-    } else if (dead) {
-      status = 404;
-      out = { error: `Board "${dead.boardId}": There is no board ${dead.boardId}.` };
-    } else if (failSave) {
-      status = 400;
-      out = { error: failSave };
-    } else {
-      for (const b of asked) revs[`${b.boardId}|${side(b)}`] = (revs[`${b.boardId}|${side(b)}`] ?? 0) + 1;
-      if (holdAfterWrite) await holdAfterWrite;
-      out = STATE();
+      });
     }
-  } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "DELETE") out = STATE();
-  else if (/\/copy-from$|\/promote$|\/override\/[^/]+$/.test(path)) {
-    if (holdBoardAction) await holdBoardAction;
-    out = STATE();
-  }
-  else if (/^\/api\/boards\/[^/]+\/duplicate$/.test(path) && method === "POST") {
+    if (dead) return reply(404, { error: `Board "${dead.boardId}": There is no board ${dead.boardId}.` });
+    if (failSave) return reply(400, { error: failSave });
+    for (const b of asked) revs[`${b.boardId}|${side(b)}`] = (revs[`${b.boardId}|${side(b)}`] ?? 0) + 1;
+    if (holdAfterWrite) await holdAfterWrite;
+    return STATE();
+  },
+  "POST /api/boards": () => reply(201, { id: "b-new", boards }),
+  "DELETE /api/boards/:id": () => STATE(),
+  "POST /api/boards/:id/copy-from": boardWrite,
+  "POST /api/boards/:id/promote": boardWrite,
+  "DELETE /api/boards/:id/override/:planId": boardWrite,
+  "POST /api/boards/:id/duplicate": () => {
     boards = [...boards, { id: "b-copy", name: "Left wall copy", columnWidthIn: null, createdAt: "", shownOn: [] } as unknown as SlotBoardDTO];
-    out = { id: "b-copy", boards };
-  } else if (/^\/api\/boards\/[^/]+$/.test(path) && method === "PATCH") {
-    const id = path.split("/")[3];
-    const answer = boards.map((b) => (b.id === id ? { ...b, ...JSON.parse(body ?? "{}") } : { ...b }));
+    return reply(201, { id: "b-copy", boards });
+  },
+  "PATCH /api/boards/:id": async (req) => {
+    const id = req.path.split("/")[3];
+    const answer = boards.map((b) => (b.id === id ? { ...b, ...(req.body as object) } : { ...b }));
     if (holdBoardWrite) await holdBoardWrite;
-    out = answer;
-  }
-  else if (path === "/api/views/v-pad" && method === "PATCH") {
-    const sent = JSON.parse(body ?? "{}") as { layout: unknown; layoutRev?: number };
-    if (sent.layoutRev !== undefined && sent.layoutRev !== padRev) {
-      status = 409;
-      out = { error: "The layout was changed elsewhere." };
-    } else {
-      padRev++;
-      padLayout = sent.layout;
-      out = STATE();
-    }
-  }
-  return {
-    ok: status < 400,
-    status,
-    statusText: status < 400 ? "OK" : "Bad Request",
-    json: async () => out,
-    text: async () => JSON.stringify(out),
-  };
+    return answer;
+  },
+  "PATCH /api/views/:id": (req) => {
+    if (req.path !== "/api/views/v-pad") return viewWriteAnswer ?? STATE();
+    const sent = req.body as { layout: unknown; layoutRev?: number };
+    if (sent.layoutRev !== undefined && sent.layoutRev !== padRev) return reply(409, { error: "The layout was changed elsewhere." });
+    padRev++;
+    padLayout = sent.layout;
+    return STATE();
+  },
 };
+/** A route answers 500 while the test has it in `failing`, matched on the end of "METHOD path". */
+const net = fakeNetwork(
+  Object.fromEntries(
+    Object.entries(routes).map(([key, answer]) => [
+      key,
+      (req: FakeRequest) => ([...failing].some((f) => `${req.method} ${req.path}`.endsWith(f)) ? reply(500, { error: "the stub was told to fail" }) : answer(req)),
+    ]),
+  ),
+);
+/** What the page asked of the server, in order, as the page's tests read it: its own requests, not its live-update plumbing. */
+const requests = () => net.requests.filter((r) => !isPlumbing(r.url)).map((r) => ({ url: r.url, method: r.method, body: typeof r.init?.body === "string" ? r.init.body : null }));
 
-const { render, cleanup, act, fireEvent, screen, within } = await import("@testing-library/react");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { client, cleanup, render, act, fireEvent, screen, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { MicSlotsPage } = await import("./mic-slots-page.js");
 const { registerTargetGuard, __setEditingTargetForTests } = await import("../../settings/sections/editing-target.js");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
-const { Toaster } = await import("../../components/ui/toast.js");
 const { PageActionsProvider, PageActionsSlot } = await import("../page-actions.js");
 
 const settle = () => sharedSettle({ turns: 8 });
 
-let client: InstanceType<typeof QueryClient> | null = null;
 async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  await mountInAct(render, React.createElement(QueryClientProvider, { client: client! }, React.createElement(TooltipProvider, null, React.createElement(MicSlotsPage, null), React.createElement(ConfirmHost, null), React.createElement(Toaster, null))));
+  await mountInAct(render, React.createElement(MicSlotsPage, null));
   await settle();
 }
 
 beforeEach(async () => {
-  cleanup();
   await resetClientCaches();
   __setEditingTargetForTests(null);
   registerTargetGuard("mic-slots", null);
@@ -331,21 +328,16 @@ beforeEach(async () => {
   chargerBays = [];
   withWidgets = false;
   padRev = 0;
+  viewWriteAnswer = null;
   padLayout = null;
   presets = [];
   resolvedExtras = {};
   checkNoCapsule = [];
   checkPrepNobody = null;
   planId = null;
-  requests = [];
+  net.requests.length = 0;
   failSave = null;
   window.history.replaceState(null, "", "/mic-slots");
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
-  client?.clear();
-  client = null;
 });
 after(async () => {
   __setEditingTargetForTests(null);
@@ -370,7 +362,7 @@ function shape(boardId: string): string {
 }
 
 const unsaved = () => !!document.querySelector("[data-mic-unsaved]");
-const posts = (suffix: string) => requests.filter((r) => r.method === "POST" && new URL(r.url, "http://x").pathname === suffix);
+const posts = (suffix: string) => requests().filter((r) => r.method === "POST" && new URL(r.url, "http://x").pathname === suffix);
 
 // ── dnd-kit under jsdom ─────────────────────────────────────────────────────
 
@@ -717,7 +709,7 @@ describe("deleting a board", () => {
       fireEvent.change(within(dialog).getByLabelText("Show instead"), { target: { value: "b-left" } });
     });
     await click(within(dialog).getByRole("button", { name: "Delete board" }));
-    const del = requests.find((r) => r.method === "DELETE" && r.url.endsWith("/api/boards/b-right"));
+    const del = requests().find((r) => r.method === "DELETE" && r.url.endsWith("/api/boards/b-right"));
     assert.ok(del, "DELETE /api/boards/b-right");
     assert.deepEqual(JSON.parse(del!.body!), { replacement: "b-left" });
   });
@@ -727,7 +719,7 @@ describe("deleting a board", () => {
     await openMenu(screen.getByRole("button", { name: "Board actions for Right wall" }));
     await choose(screen.getByRole("menuitem", { name: "Delete board…" }));
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete board" }));
-    const del = requests.find((r) => r.method === "DELETE" && r.url.endsWith("/api/boards/b-right"));
+    const del = requests().find((r) => r.method === "DELETE" && r.url.endsWith("/api/boards/b-right"));
     assert.deepEqual(JSON.parse(del!.body!), { replacement: null });
   });
 });
@@ -737,11 +729,11 @@ describe("saved layouts", () => {
     presets = [{ id: "p1", name: "Easter", slots: board("q | r"), createdAt: "2026-04-02T00:00:00Z", boardId: "b-right" }];
     await mount();
     await click(screen.getByRole("button", { name: "Saved layouts" }));
-    const writesBefore = requests.filter((r) => r.method !== "GET" && !r.url.includes("resolve-slots")).length;
+    const writesBefore = requests().filter((r) => r.method !== "GET" && !r.url.includes("resolve-slots")).length;
     await click(screen.getByRole("button", { name: "Recall Easter" }));
     assert.equal(shape("b-right").replace(/slot-[0-9a-f-]+/g, "?"), "? | ?", "the editor holds the recalled layout's two slots");
     assert.ok(unsaved(), "it is an unsaved change");
-    const writesAfter = requests.filter((r) => r.method !== "GET" && !r.url.includes("resolve-slots")).length;
+    const writesAfter = requests().filter((r) => r.method !== "GET" && !r.url.includes("resolve-slots")).length;
     assert.equal(writesAfter, writesBefore, "recalling reaches no screen, and writes nothing");
     assert.equal(posts("/api/boards/slots").length, 0);
   });
@@ -770,7 +762,7 @@ describe("a saved layout's name", () => {
     });
     await settle();
   }
-  const patches = () => requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/presets/p1"));
+  const patches = () => requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/presets/p1"));
 
   test("saves a changed name trimmed on blur", async () => {
     await rename("  Welcome  ");
@@ -861,6 +853,7 @@ describe("which side of the plan the page edits", () => {
     await mount();
     assert.ok(!document.querySelector("[data-mic-edited]"), "no board is an exception");
     cleanup();
+    client().clear();
     overrides = { "b-right": board("o1") };
     await mount();
     assert.ok(document.querySelector("[data-mic-edited]"), "one board is");
@@ -896,11 +889,8 @@ describe("which side of the plan the page edits", () => {
 
 describe("unsaved work and the plan switcher", () => {
   test("stepping to another plan asks first, and keeps the work when refused", async () => {
-    const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
     const { requestEditingTarget } = await import("../../settings/sections/editing-target.js");
-    client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    await mountInAct(render, React.createElement(QueryClientProvider, { client: client! }, React.createElement(TooltipProvider, null, React.createElement(MicSlotsPage, null), React.createElement(ConfirmHost, null))));
-    await settle();
+    await mount();
     await click(screen.getAllByRole("button", { name: "Slot" })[0]!);
     assert.ok(unsaved());
     let moved: boolean | null = null;
@@ -999,7 +989,7 @@ const PLANS_TWO_TYPES = () => [
   { serviceTypeId: "st-1", serviceTypeName: "Weekend", planId: "p1", title: "Sunday", sortDate: "2026-09-13T14:00:00Z", dates: "September 13, 2026", isCurrent: true },
   { serviceTypeId: "st-2", serviceTypeName: "Youth Night", planId: "y1", title: "Youth", sortDate: "2026-09-16T23:00:00Z", dates: "September 16, 2026", isCurrent: false },
 ];
-const copyPosts = () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/copy-from"));
+const copyPosts = () => requests().filter((r) => r.method === "POST" && r.url.endsWith("/copy-from"));
 const alertDialog = () => screen.getByRole("alertdialog");
 const pickOption = async (label: string, value: string) => {
   const select = screen.getAllByLabelText(label).find((el) => el.tagName === "SELECT")!;
@@ -1082,7 +1072,7 @@ describe("a board deleted in another tab", () => {
     assert.ok(unsaved());
     goneBoards = new Set(["b-right"]);
     await act(async () => {
-      await client!.invalidateQueries({ queryKey: ["boards:list"] });
+      await client().invalidateQueries({ queryKey: ["boards:list"] });
     });
     await settle();
     assert.ok(!unsaved(), "its edits went with it");
@@ -1093,11 +1083,11 @@ describe("a board deleted in another tab", () => {
     await mount();
     await openMenu(screen.getByRole("button", { name: "Board actions for Right wall" }));
     await choose(screen.getByRole("menuitem", { name: "Delete board…" }));
-    const at = requests.length;
+    const at = requests().length;
     goneBoards = new Set(["b-right"]);
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete board" }));
     await settle();
-    const after = requests.slice(at).filter((r) => r.url.includes("/api/boards/b-right/targets"));
+    const after = requests().slice(at).filter((r) => r.url.includes("/api/boards/b-right/targets"));
     assert.equal(after.length, 0, "a read of the deleted board's layouts is a 404 per plan");
   });
 });
@@ -1157,11 +1147,22 @@ describe("the charger layout dialog", () => {
     const input = screen.getByLabelText("Display width of Left Display (inches)") as HTMLInputElement;
     assert.equal(input.value, "32.25", "prefilled with a 37 inch panel's width");
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
-    const writes = requests.filter((r) => r.method !== "GET" && /\/api\/(views|boards)\/(v-left|b-left)$/.test(new URL(r.url, "http://x").pathname));
+    const writes = requests().filter((r) => r.method !== "GET" && /\/api\/(views|boards)\/(v-left|b-left)$/.test(new URL(r.url, "http://x").pathname));
     assert.deepEqual(writes.map((w) => [w.method, new URL(w.url, "http://x").pathname.split("/")[3], JSON.parse(w.body!)]), [
       ["PATCH", "b-left", { columnWidthIn: 3.49 }],
       ["PATCH", "v-left", { slotsLayout: { displayWidthIn: 32.25 } }],
     ]);
+  });
+
+  test("a width write answered with no state in it leaves the page as it was, board and all", async () => {
+    viewWriteAnswer = {};
+    await mount();
+    await open();
+    await click(screen.getByRole("switch", { name: "Align to chargers" }));
+    await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
+    assert.equal(requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/views/v-left")).length, 1, "the width was never written");
+    assert.equal(shape("b-left"), "a | b+c | ~s | d");
+    assert.deepEqual(net.logs.filter((l) => l.tag === "mic-slots"), [], "the write was reported as failed");
   });
 
   test("a screen that already has a width keeps it unless the operator changes it", async () => {
@@ -1170,7 +1171,7 @@ describe("the charger layout dialog", () => {
     await open();
     await click(screen.getByRole("switch", { name: "Align to chargers" }));
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
-    assert.equal(requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/views/v-left")).length, 0, "its own width was overwritten");
+    assert.equal(requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/views/v-left")).length, 0, "its own width was overwritten");
   });
 });
 
@@ -1202,8 +1203,8 @@ describe("Revert and Set as default", () => {
     await openMenu(screen.getByRole("button", { name: "Plan board actions" }));
     await choose(screen.getByRole("menuitem", { name: item }));
   };
-  const deletes = () => requests.filter((r) => r.method === "DELETE" && r.url.includes("/override/"));
-  const promotes = () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote"));
+  const deletes = () => requests().filter((r) => r.method === "DELETE" && r.url.includes("/override/"));
+  const promotes = () => requests().filter((r) => r.method === "POST" && r.url.endsWith("/promote"));
 
   test("Revert says it throws the unsaved edits away, and Cancel keeps them", async () => {
     withPlanLayout();
@@ -1241,7 +1242,7 @@ describe("Revert and Set as default", () => {
     assert.ok((alertDialog().textContent ?? "").includes("Unsaved changes to Left wall are saved first"));
     await click(within(alertDialog()).getByRole("button", { name: "Save, then set as default" }));
     await settle();
-    const order = requests.filter((r) => r.method === "POST" && (r.url.endsWith("/api/boards/slots") || r.url.endsWith("/promote"))).map((r) => r.url.split("/").slice(3).join("/"));
+    const order = requests().filter((r) => r.method === "POST" && (r.url.endsWith("/api/boards/slots") || r.url.endsWith("/promote"))).map((r) => r.url.split("/").slice(3).join("/"));
     assert.deepEqual(order, ["slots", "b-left/promote"], "promoting before saving would promote the old layout");
   });
 
@@ -1306,7 +1307,7 @@ describe("Show them on the Default side", () => {
 
 describe("Overwrite on a saved layout", () => {
   const preset = () => ({ id: "p1", name: "Opening", slots: board("q"), createdAt: "2026-04-02T00:00:00Z", boardId: "b-right" }) as SlotPreset;
-  const patches = () => requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/presets/p1"));
+  const patches = () => requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/presets/p1"));
 
   test("records the board it now comes from", async () => {
     presets = [preset()];
@@ -1341,20 +1342,7 @@ describe("Overwrite on a saved layout", () => {
 
 describe("the inspector folds away with nothing selected", () => {
   async function mountWithChrome() {
-    client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-    await mountInAct(render, 
-      React.createElement(
-        QueryClientProvider,
-        { client: client! },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot, null), React.createElement(MicSlotsPage, null)),
-          React.createElement(ConfirmHost, null),
-          React.createElement(Toaster, null),
-        ),
-      ),
-    );
+    await mountInAct(render, React.createElement(PageActionsProvider, null, React.createElement(PageActionsSlot, null), React.createElement(MicSlotsPage, null)));
     await settle();
   }
   const inspector = () => document.querySelector("[data-mic-inspector]") as HTMLElement;
@@ -1591,7 +1579,7 @@ describe("a board saved from another browser", () => {
 
   test("a stage-state frame does not re-read the layouts: boards:changed does that", async () => {
     await mount();
-    const reads = () => requests.filter((r) => r.method === "GET" && r.url.includes("/targets")).length;
+    const reads = () => requests().filter((r) => r.method === "GET" && r.url.includes("/targets")).length;
     const before = reads();
     await act(async () =>
       emit("stage:state-changed", { ...STATE(), slotsByView: { "v-left": [slot("a", { device: { status: "ok", rf: 3, battery: 50, freq: null, audioLevel: 0.4, charge: null, iemCharge: null, label: null, iemLabel: null } })] } }),
@@ -1602,7 +1590,7 @@ describe("a board saved from another browser", () => {
 });
 
 describe("boards:changed", () => {
-  const targetReads = (boardId: string) => requests.filter((r) => r.method === "GET" && r.url.includes(`/api/boards/${boardId}/targets`)).length;
+  const targetReads = (boardId: string) => requests().filter((r) => r.method === "GET" && r.url.includes(`/api/boards/${boardId}/targets`)).length;
   const changed = (seq: number, ...ids: string[]) => ({ epoch: "e1", seq, boards: ids.map((id) => ({ id, meta: false, targets: ["default:st-1"] })) });
   const frame = async (payload: unknown) => {
     await act(async () => emit("boards:changed", payload));
@@ -1664,9 +1652,9 @@ describe("boards:changed", () => {
   ] as const) {
     test(what, async () => {
       await mount();
-      // Watched as it happens: this client keeps nothing nobody observes (gcTime 0).
+      // Watched as it happens, as the answer is installed.
       let installed = 0;
-      const off = client!.getQueryCache().subscribe((e) => {
+      const off = client().getQueryCache().subscribe((e) => {
         if (e.type === "updated" && e.action.type === "success" && e.query.queryKey[0] === "stage:getState") installed++;
       });
       await frame(changed(1, "b-right"));
@@ -1786,7 +1774,7 @@ describe("two widgets in one view", () => {
     await click(screen.getByRole("switch", { name: "Align to chargers" }));
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply" }));
     await settle();
-    const pads = requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/views/v-pad"));
+    const pads = requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/views/v-pad"));
     assert.deepEqual(pads.map((r) => (JSON.parse(r.body!) as { layoutRev: number }).layoutRev), [0, 1]);
     assert.equal(padRev, 2, "the second widget's width was refused");
     assert.ok(!document.body.textContent!.includes("Couldn't set the display width"));
@@ -1920,7 +1908,7 @@ describe("a board's Rename from its menu", () => {
     await choose(screen.getByRole("menuitem", { name: "Rename" }));
     return screen.getByLabelText("Rename Left wall") as HTMLInputElement;
   }
-  const boardPatches = () => requests.filter((r) => r.method === "PATCH" && r.url.endsWith("/api/boards/b-left"));
+  const boardPatches = () => requests().filter((r) => r.method === "PATCH" && r.url.endsWith("/api/boards/b-left"));
 
   test("puts the caret in the field with its text selected", async () => {
     const field = await rename();
@@ -1977,7 +1965,7 @@ describe("duplicating a board with unsaved changes", () => {
     await choose(screen.getByRole("menuitem", { name: "Duplicate board" }));
     assert.ok((alertDialog().textContent ?? "").includes("unsaved"), "it says the unsaved changes are not in the copy");
     await click(within(alertDialog()).getByRole("button", { name: "Cancel" }));
-    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/duplicate")).length, 0);
+    assert.equal(requests().filter((r) => r.method === "POST" && r.url.endsWith("/duplicate")).length, 0);
   });
 });
 
@@ -1991,7 +1979,7 @@ describe("a board deleted elsewhere while a save waits on a question", () => {
     // While the question is up, Right wall is deleted from another tab: its edits go.
     goneBoards = new Set(["b-right"]);
     await act(async () => {
-      await client!.invalidateQueries({ queryKey: ["boards:list"] });
+      await client().invalidateQueries({ queryKey: ["boards:list"] });
     });
     await settle();
     await click(within(alertDialog()).getByRole("button", { name: "Save over it" }));
@@ -2011,7 +1999,7 @@ describe("a board deleted elsewhere while a save waits on a question", () => {
     await choose(screen.getByRole("menuitem", { name: /^Set .* as/ }));
     await click(within(alertDialog()).getByRole("button", { name: "Save, then set as default" }));
     await settle();
-    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "promoted a layout that was never saved");
+    assert.equal(requests().filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "promoted a layout that was never saved");
   });
 });
 
@@ -2100,12 +2088,12 @@ describe("one write at a time", () => {
     await settle();
     await planMenu(/^Revert/);
     await answer("Revert");
-    assert.equal(requests.filter((r) => r.method === "DELETE" && r.url.includes("/override/")).length, 0, "a revert was written during Save all");
+    assert.equal(requests().filter((r) => r.method === "DELETE" && r.url.includes("/override/")).length, 0, "a revert was written during Save all");
     // Left wall's own Set as default: it has no unsaved edits, so nothing is saved first.
     await openMenu(screen.getByRole("button", { name: "Board actions for Left wall" }));
     await choose(screen.getByRole("menuitem", { name: "Set this board as the default" }));
     await answer("Set as default");
-    assert.equal(requests.filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "a promote was written during Save all");
+    assert.equal(requests().filter((r) => r.method === "POST" && r.url.endsWith("/promote")).length, 0, "a promote was written during Save all");
     await act(async () => release());
     await settle();
   });
@@ -2291,7 +2279,7 @@ describe("importing a saved layout from a file", () => {
 });
 
 describe("a failed board write is on /log, not only in a toast", () => {
-  const logged = () => requests.filter((r) => r.method === "POST" && r.url.endsWith("/api/log/client")).map((r) => (JSON.parse(r.body!) as { tag: string; message: string }));
+  const logged = () => net.logs;
   const line = (start: string) => logged().find((l) => l.tag === "mic-slots" && l.message.startsWith(start));
 
   test("a board write that was refused (delete)", async () => {
