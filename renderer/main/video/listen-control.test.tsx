@@ -1,6 +1,6 @@
 // renderer/main/video/listen-control.test.tsx — the Listen button, driven through
-// the REAL Video widget with a stubbed fetch, RTCPeerConnection, IntersectionObserver
-// and media element.
+// the REAL Video widget with the relay's network stood in for, and a stubbed
+// RTCPeerConnection, IntersectionObserver and media element.
 //
 // NOT covered here, and why: jsdom loads no stylesheet and measures every box as
 // zero, so where the cluster sits on the picture, the clamp()ed sizes, the bar
@@ -15,6 +15,7 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { act } from "react";
 
+import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FAKE_SDP, FakePeerConnection, installFakePeerConnection } from "../../test-fixtures/fake-peer-connection.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
@@ -37,6 +38,17 @@ type VideoState = import("@main/types/video").VideoState;
 type VideoFeedView = import("@main/types/video").VideoFeedView;
 type FeedAudioStatus = import("@main/types/video").FeedAudioStatus;
 type VideoConfig = Extract<LayoutObjectConfig, { type: "video" }>;
+
+const PAGE = "http://localhost:8788";
+/** What the relay is asked, as the test set it: the state it serves, and a path whose WHEP POST it refuses. */
+let served: VideoState;
+let refusing: { path: string; status: number } | undefined;
+const net = fakeNetwork({
+  "GET /api/video/state": () => served,
+  [`POST ${PAGE}/video/:feed/whep`]: (req) =>
+    refusing && req.url.includes(refusing.path) ? reply(refusing.status, { error: "the relay refused the session" }) : new Response(FAKE_SDP, { status: 201, headers: { Location: `${req.url}/1f2e3d4c` } }),
+  [`DELETE ${PAGE}/video/:feed/whep/:session`]: () => new Response(null, { status: 200 }),
+});
 
 after(() => {
   globalThis.setInterval = realSetInterval;
@@ -95,22 +107,12 @@ const everyoneOnScreen = (on = true) => act(() => StubObserver.instances.forEach
 
 /** What the relay is asked: every call, in order. `refuse` answers a WHEP POST to a matching path with that status. */
 function stubGlobals(state: VideoState, refuse?: { path: string; status: number }) {
-  const calls: { method: string; url: string; body?: string }[] = [];
-  const realFetch = globalThis.fetch;
+  served = state;
+  refusing = refuse;
+  net.requests.length = 0;
   const realIo = (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
   const realAbortController = globalThis.AbortController;
   const realAbortSignal = globalThis.AbortSignal;
-  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const url = String(input);
-    calls.push({ method, url, body: typeof init?.body === "string" ? init.body : undefined });
-    if (url.endsWith("/api/video/state")) return { ok: true, status: 200, json: async () => state, text: async () => "" } as unknown as Response;
-    if (method === "POST" && url.includes("/whep")) {
-      if (refuse && url.includes(refuse.path)) return { ok: false, status: refuse.status, headers: { get: () => null }, text: async () => "" } as unknown as Response;
-      return { ok: true, status: 201, headers: { get: (h: string) => (h === "Location" ? `${url}/1f2e3d4c` : null) }, text: async () => FAKE_SDP, json: async () => ({}) } as unknown as Response;
-    }
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "" } as unknown as Response;
-  }) as typeof fetch;
   const restorePc = installFakePeerConnection();
   const realEventSource = (globalThis as unknown as { EventSource?: unknown }).EventSource;
   (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -119,18 +121,11 @@ function stubGlobals(state: VideoState, refuse?: { path: string; status: number 
   globalThis.AbortController = window.AbortController;
   globalThis.AbortSignal = window.AbortSignal;
   return {
-    calls,
-    posts: () => calls.filter((c) => c.method === "POST" && c.url.includes("/video/")).map((c) => new URL(c.url, "http://x").pathname),
-    deletes: () => calls.filter((c) => c.method === "DELETE").map((c) => new URL(c.url, "http://x").pathname),
+    posts: () => net.requests.filter((c) => c.method === "POST" && c.url.includes("/video/")).map((c) => c.path),
+    deletes: () => net.requests.filter((c) => c.method === "DELETE").map((c) => c.path),
     /** What reached /log: each `[video]` line's message, in order. */
-    logLines: () =>
-      calls
-        .filter((c) => c.url.endsWith("/api/log/client"))
-        .map((c) => JSON.parse(c.body ?? "{}") as { tag: string; message: string })
-        .filter((l) => l.tag === "video")
-        .map((l) => l.message),
+    logLines: () => net.logs.filter((l) => l.tag === "video").map((l) => l.message),
     restore() {
-      globalThis.fetch = realFetch;
       restorePc();
       (globalThis as unknown as { EventSource: unknown }).EventSource = realEventSource;
       (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = realIo;

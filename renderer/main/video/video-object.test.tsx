@@ -1,6 +1,6 @@
 // renderer/main/video/video-object.test.tsx — the widget's gates and states,
-// driven through the REAL component with a stubbed fetch, RTCPeerConnection
-// and IntersectionObserver — never a unit test of the boolean logic in
+// driven through the REAL component with the relay's network stood in for, and a
+// stubbed RTCPeerConnection and IntersectionObserver — never a unit test of the boolean logic in
 // isolation, because the bug each of these guards is what a screen SHOWS or
 // SENDS, not what a helper returns.
 //
@@ -20,7 +20,8 @@ import { act } from "react";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FAKE_SDP, FakePeerConnection, installFakePeerConnection } from "../../test-fixtures/fake-peer-connection.js";
 import { installFakeHls } from "../../test-fixtures/fake-hls.js";
-import { captureConsole } from "../../../main/services/fixtures/capture-console.js";
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 
 const teardown = installRenderDom();
@@ -48,6 +49,15 @@ type VideoState = import("@main/types/video").VideoState;
 type VideoFeedView = import("@main/types/video").VideoFeedView;
 
 after(() => unmountAndTeardown(cleanup, teardown));
+
+const PAGE = "http://localhost:8788";
+/** The state the relay serves, as the running test set it. */
+let served: VideoState;
+const net = fakeNetwork({
+  "GET /api/video/state": () => served,
+  [`POST ${PAGE}/video/:feed/whep`]: (req) => new Response(FAKE_SDP, { status: 201, headers: { Location: `${req.url}/1f2e3d4c` } }),
+  [`DELETE ${PAGE}/video/:feed/whep/:session`]: () => new Response(null, { status: 200 }),
+});
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -88,30 +98,6 @@ function makeObject(overrides: Partial<VideoConfig> = {}): { o: LayoutObject; co
   return { o: { id: "obj-1", x: 0, y: 0, w: 1, h: 1, z: 0, config }, config };
 }
 
-/** Every call the widget makes, in order, for a test to inspect. */
-function stubFetch(state: VideoState) {
-  const calls: { method: string; url: string }[] = [];
-  const fn = (async (input: string | URL, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const url = String(input);
-    calls.push({ method, url });
-    if (url.endsWith("/api/video/state")) {
-      return { ok: true, status: 200, json: async () => state, text: async () => "" } as unknown as Response;
-    }
-    if (method === "POST" && url.includes("/whep")) {
-      return {
-        ok: true,
-        status: 201,
-        headers: { get: (h: string) => (h === "Location" ? `${url}/1f2e3d4c` : null) },
-        text: async () => FAKE_SDP,
-        json: async () => ({}),
-      } as unknown as Response;
-    }
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "" } as unknown as Response;
-  }) as typeof fetch;
-  return { fn, calls };
-}
-
 /** The one stubbed IntersectionObserver, handing the test its callback — jsdom
  *  ships no IntersectionObserver at all, so without this useOnScreen's whole
  *  body is skipped and nothing here would ever go on screen. */
@@ -133,12 +119,12 @@ class StubObserver {
 }
 
 function stubGlobals(state: VideoState) {
-  const { fn, calls } = stubFetch(state);
-  const realFetch = globalThis.fetch;
+  served = state;
+  // Every call the widget makes from here on, in order, for the test to inspect.
+  net.requests.length = 0;
   const realIo = (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver;
   const realAbortController = globalThis.AbortController;
   const realAbortSignal = globalThis.AbortSignal;
-  globalThis.fetch = fn;
   const restorePc = installFakePeerConnection();
   (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = StubObserver;
   // jsdom's OWN AbortController/AbortSignal, not Node's: a jsdom-rendered
@@ -153,9 +139,8 @@ function stubGlobals(state: VideoState) {
   globalThis.AbortController = window.AbortController;
   globalThis.AbortSignal = window.AbortSignal;
   return {
-    calls,
+    calls: net.requests,
     restore() {
-      globalThis.fetch = realFetch;
       restorePc();
       (globalThis as unknown as { IntersectionObserver: unknown }).IntersectionObserver = realIo;
       globalThis.AbortController = realAbortController;
@@ -386,7 +371,7 @@ test("a render error inside the player shows the can't-play state, and a sibling
   // during render throws — a REAL render-phase error, not a simulated one.
   const broken = { ...makeFeed(), play: null as unknown as VideoFeedView["play"] };
   const g = stubGlobals(makeState([broken]));
-  captureConsole(t, "error"); // React logs the caught error; expected noise, not a failure
+  recordConsole(t); // React logs the caught error; expected noise, not a failure
   try {
     render(
       React.createElement(

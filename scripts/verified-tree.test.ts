@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { fakeNetwork, ok, reply } from "../main/services/fixtures/fake-network.js";
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { findVerified, GATE_JOBS, gatePassed, sameButVersion, trustedRun } from "./verified-tree.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,7 @@ describe("sameButVersion", () => {
   let verified = "";
 
   before(() => {
-    repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-verified-"));
+    repo = scratchDir();
     git("init", "-q", "-b", "beta");
     write("package.json", pkg("1.2.0-beta.3"));
     write("package-lock.json", lock("1.2.0-beta.3"));
@@ -40,7 +41,6 @@ describe("sameButVersion", () => {
     write("manifest.json", { name: "m", version: "1" });
     verified = commit("feat: the verified commit");
   });
-  after(() => fs.rmSync(repo, { recursive: true, force: true }));
 
   // Each case builds on the verified commit, then goes back to it.
   const onTop = (change: () => void) => {
@@ -179,52 +179,49 @@ describe("findVerified", () => {
     git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", msg);
     return git("rev-parse", "HEAD");
   };
-  const realFetch = globalThis.fetch;
 
   before(() => {
-    repo = fs.mkdtempSync(path.join(os.tmpdir(), "su-verified-find-"));
+    repo = scratchDir();
     git("init", "-q", "-b", "main");
     fs.writeFileSync(path.join(repo, "app.ts"), "export const a = 1;\n");
     gated = commit("feat: the head a dispatched beta release gated", "1.2.0-beta.2");
     commit("chore(release): v1.2.0-beta.3 [skip ci]", "1.2.0-beta.3");
   });
-  after(() => {
-    globalThis.fetch = realFetch;
-    fs.rmSync(repo, { recursive: true, force: true });
+
+  /** What the test set: how the jobs of the run ended, and where the run says its jobs are. */
+  let conclusion = "success";
+  let jobsLink = JOBS;
+  // The Actions API answering with release.yml's runs on beta, started by a dispatch. It answers
+  // only the query the code is meant to send: beta's runs, and the jobs 100 at a time.
+  const net = fakeNetwork({
+    [`GET ${API}/repos/o/r/actions/workflows/release.yml/runs?branch&per_page`]: (req) =>
+      req.query.get("branch") === "beta"
+        ? ok({ workflow_runs: [{ event: "workflow_dispatch", head_branch: "beta", head_sha: gated, html_url: RUN, jobs_url: jobsLink }] })
+        : reply(404, { message: "Not Found" }),
+    [`GET ${JOBS}?per_page`]: (req) => (req.query.get("per_page") === "100" ? ok({ jobs: GATE_JOBS.map((name) => ({ name, conclusion })) }) : reply(404, { message: "Not Found" })),
   });
-
-  /** Every URL the code under test asked the API for, with the token it sent. */
-  let asked: { url: string; auth: string | undefined }[] = [];
-
-  /** The Actions API answering with release.yml's runs on beta, whichever event started them. */
-  const serve = (event: string, conclusion = "success", jobsUrl = JOBS) => {
-    const runs = { workflow_runs: [{ event, head_branch: "beta", head_sha: gated, html_url: RUN, jobs_url: jobsUrl }] };
-    asked = [];
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      asked.push({ url, auth: (init?.headers as Record<string, string> | undefined)?.Authorization });
-      const body = url.startsWith(`${API}/repos/o/r/actions/workflows/release.yml/runs?branch=beta&`)
-        ? event === "push" || !url.includes("event=push") ? runs : { workflow_runs: [] }
-        : url === `${JOBS}?per_page=100` ? { jobs: GATE_JOBS.map((name) => ({ name, conclusion })) } : undefined;
-      return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
-    }) as typeof fetch;
-  };
+  beforeEach(() => {
+    conclusion = "success";
+    jobsLink = JOBS;
+    net.requests.length = 0;
+  });
   const find = () => findVerified({ api: API, repo: "o/r", token: "t", cwd: repo });
 
   it("finds the head a dispatched beta release gated, which is how beta-release-wait.yml releases beta", async () => {
-    serve("workflow_dispatch");
     assert.deepEqual(await find(), { sha: gated, url: RUN });
   });
 
   it("never sends the token to a jobs link that is not the API's own for this run", async () => {
     for (const foreign of ["https://evil.example.invalid/runs/42/jobs", `${API}/repos/other/repo/actions/runs/42/jobs`, `${API}/repos/o/r/actions/runs/43/jobs`, `${JOBS}/../../x`]) {
-      serve("workflow_dispatch", "success", foreign);
+      jobsLink = foreign;
+      net.requests.length = 0;
       assert.equal(await find(), null, foreign);
-      assert.deepEqual(asked.filter((a) => !a.url.startsWith(`${API}/repos/o/r/actions/workflows/`)), [], `${foreign} was fetched`);
+      assert.deepEqual(net.requests.filter((r) => !r.url.startsWith(`${API}/repos/o/r/actions/workflows/`)), [], `${foreign} was fetched`);
     }
   });
 
   it("refuses a run whose gate did not pass", async () => {
-    serve("workflow_dispatch", "failure");
+    conclusion = "failure";
     assert.equal(await find(), null);
   });
 });

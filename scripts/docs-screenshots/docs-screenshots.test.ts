@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import { afterEach, before, describe, it } from "node:test";
 
+import { fakeNetwork, reply, type FakeRequest } from "../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 import { handlePco } from "./fakes/pco.ts";
 import { seedHistoryFiles } from "./seed/history.ts";
@@ -29,17 +30,22 @@ const dir = tempDataDir("docs-shots-history-");
 // 18 Oct 2026 is a Sunday; the anchor is the Thursday before it.
 const NOW = new Date("2026-10-15T18:00:00Z");
 
-const realFetch = globalThis.fetch;
 let live = false;
 
-function installFake(): void {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    assert.equal(url.hostname, "api.planningcenteronline.com", "the app asked something other than Planning Center");
-    const answer = handlePco(url.pathname.replace("/services/v2", ""), url.searchParams, { now: NOW, live });
-    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-}
+/** Every read the two clients make, answered by the fake the screenshots run against. */
+const fromFake = (req: FakeRequest) => {
+  const answer = handlePco(req.path.replace("/services/v2", ""), req.query, { now: NOW, live });
+  return reply(answer.status, answer.body);
+};
+const PCO = "https://api.planningcenteronline.com/services/v2";
+fakeNetwork({
+  [`GET ${PCO}/service_types?per_page`]: fromFake,
+  [`GET ${PCO}/service_types/:type/plans?filter&order&per_page`]: fromFake,
+  [`GET ${PCO}/service_types/:type/plans/:plan/items?include&per_page`]: fromFake,
+  [`GET ${PCO}/service_types/:type/plans/:plan/live?include`]: fromFake,
+  [`GET ${PCO}/service_types/:type/plans/:plan/plan_times?per_page`]: fromFake,
+  [`GET ${PCO}/service_types/:type/plans/:plan/team_members?include&per_page`]: fromFake,
+});
 
 describe("the Planning Center fake, read by the real client", () => {
   let pco: typeof import("../../main/services/pco-services-api.js").pcoServicesApi;
@@ -52,13 +58,11 @@ describe("the Planning Center fake, read by the real client", () => {
     setPcoAccount(pcoHttp, "app", "secret");
   });
   afterEach(() => {
-    globalThis.fetch = realFetch;
     live = false;
     pco.clearCache();
   });
 
   it("lists the three service types by name", async () => {
-    installFake();
     const types = await pco.listServiceTypes();
     assert.deepEqual(
       types.map((t) => t.name),
@@ -67,7 +71,6 @@ describe("the Planning Center fake, read by the real client", () => {
   });
 
   it("lists the upcoming Weekend plan with its title and date", async () => {
-    installFake();
     const plans = await pco.listUpcomingPlans(SERVICE_TYPES[0].id);
     const sunday = planFor("weekend", 0, NOW);
     assert.equal(plans[0].id, sunday.id);
@@ -76,7 +79,6 @@ describe("the Planning Center fake, read by the real client", () => {
   });
 
   it("gives the rundown its songs, headers, notes and arrangement details", async () => {
-    installFake();
     const sunday = planFor("weekend", 0, NOW);
     const items = await pco.listPlanItems(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(items.filter((i) => i.itemType === "header").length, 4);
@@ -87,7 +89,6 @@ describe("the Planning Center fake, read by the real client", () => {
   });
 
   it("gives the roster its twelve people with positions and notes", async () => {
-    installFake();
     const sunday = planFor("weekend", 0, NOW);
     const members = await pco.listTeamMembers(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(members.length, WEEKEND_ROSTER.length);
@@ -98,7 +99,6 @@ describe("the Planning Center fake, read by the real client", () => {
   });
 
   it("reports no item on air in the week phase, and Hold Fast on air when live", async () => {
-    installFake();
     const sunday = planFor("weekend", 0, NOW);
     const quiet = await liveReads.getLive(SERVICE_TYPES[0].id, sunday.id);
     assert.equal(quiet.mode, "preservice");

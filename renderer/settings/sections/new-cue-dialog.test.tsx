@@ -25,11 +25,14 @@
 
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-new-cue-", { home: true });
 
 import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -41,28 +44,42 @@ const { automationEngine } = await import("../../../main/services/automation-eng
 const { automationLog } = await import("../../../main/services/automation-log.js");
 const { stageController } = await import("../../../main/services/stage-controller.js");
 
-const { installRealRoutesFetch, BROWSER: browser } = await import("../../test-fixtures/real-routes-fetch.js");
-const bridge = installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/views", handler: viewRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-  ],
-  callRoute,
-);
-/** Every write the page sent, so "nothing was saved" is a statement about the wire
- *  as well as the store. */
-const writes = (): { method: string; url: string; body: string | null }[] => bridge.writes;
+const { answerFrom, BROWSER: browser } = await import("../../test-fixtures/real-routes-fetch.js");
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+/** While set, the stage state answers 500. */
+let stateDown = false;
+/** While set, a write to a view is held after it has landed, until the test lets it go. */
+let viewWriteHeld: Promise<void> | null = null;
+const stateAnswer = answerFrom(callRoute, stateRoutes);
+const viewAnswer = answerFrom(callRoute, viewRoutes);
+
+// The routes the page reads are the real ones; what is configured elsewhere answers empty.
+const net = fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/osc/targets"),
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "GET /api/cues/usage": answerFrom(callRoute, cueRoutes),
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": (req) => (stateDown ? reply(500, { error: "the stage is not answering" }) : stateAnswer(req)),
+  "PATCH /api/views/:id": async (req) => {
+    const out = await viewAnswer(req);
+    await viewWriteHeld;
+    return out;
+  },
+  "POST /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "POST /api/automation/rules/:id/run": answerFrom(callRoute, automationRoutes),
+});
+
+const { render, cleanup, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import(
   "@tanstack/react-router"
 );
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { Toaster } = await import("../../components/ui/index.js");
 const { AutomationSection } = await import("./automation-section.js");
 const { consoleButtonDeps } = await import("../../lib/console-cue-buttons.js");
 const { dialogTitle } = await import("./new-cue-dialog.js");
@@ -113,16 +130,7 @@ function seedViews() {
 
 const rules = (): Rule[] => automationEngine.listRules();
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-function page(tab: "commands" | "rules" = "commands") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return React.createElement(
-    QueryClientProvider,
-    { client },
-    React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab }), React.createElement(Toaster, {})),
-  );
-}
+const page = (tab: "commands" | "rules" = "commands") => React.createElement(AutomationSection, { tab });
 
 async function mount(tab: "commands" | "rules" = "commands") {
   const view = render(page(tab));
@@ -194,31 +202,27 @@ before(async () => {
   await automationEngine.init();
 });
 
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 beforeEach(async () => {
   for (const r of rules()) await automationEngine.removeRule(r.id);
   await automationLog.clear();
   await automationEngine.setSettings({ simulate: true, disarmed: false });
   seedViews();
-  bridge.writes.length = 0;
-  bridge.holdWritesTo = null;
+  net.requests.length = 0;
+  stateDown = false;
+  viewWriteHeld = null;
 });
 afterEach(async () => {
   Object.assign(consoleButtonDeps, realConsoleDeps);
-  cleanup();
-  client?.clear();
   // The consoles come from the page's one stage state, which outlives a mount.
   await resetClientCaches();
   await settle();
 });
 
-const ruleWrites = () => writes().filter((w) => w.url.startsWith("/api/automation/rules"));
+/** Every write the page sent to the rules route, so "nothing was saved" is a statement about the wire
+ *  as well as the store. */
+const ruleWrites = () => net.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/automation/rules"));
 
 describe("nothing is saved until Create", () => {
   test("Cancel after choosing a kind, an action and a name saves nothing", async () => {
@@ -463,27 +467,17 @@ describe("On a console", () => {
   });
 
   test("a console list that could not be read says so, and does not claim there are none", async () => {
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input instanceof Request ? input.url : input).includes("/api/state")) {
-        return new Response(JSON.stringify({ error: "the stage is not answering" }), { status: 500, headers: { "content-type": "application/json" } });
-      }
-      return realFetch(input, init);
-    }) as typeof fetch;
-    try {
-      await mount();
-      await manualToName();
-      await typeInto(labelledInput("Name"), "x", "Name");
-      await press(button("Next"), "Next past Name");
-      const said = await eventually(() => {
-        const t = dialog()?.textContent ?? "";
-        assert.match(t, /Could not read the consoles/);
-        return t;
-      });
-      assert.equal(said.includes("There are no consoles"), false, "a failed read was reported as no consoles");
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+    stateDown = true;
+    await mount();
+    await manualToName();
+    await typeInto(labelledInput("Name"), "x", "Name");
+    await press(button("Next"), "Next past Name");
+    const said = await eventually(() => {
+      const t = dialog()?.textContent ?? "";
+      assert.match(t, /Could not read the consoles/);
+      return t;
+    });
+    assert.equal(said.includes("There are no consoles"), false, "a failed read was reported as no consoles");
   });
 
   test("a ticked console gets a button bound to the cue, under its content, sized like its other buttons", async () => {
@@ -531,7 +525,7 @@ describe("On a console", () => {
     const cueRow = () => document.querySelector('[data-review-row="Command name"]')?.textContent ?? "";
     assert.ok(cueRow().includes("stage_reset") && !cueRow().includes("stage_reset_2"));
     let release: () => void = () => {};
-    bridge.holdWritesTo = { prefix: "/api/views/", until: new Promise<void>((resolve) => (release = resolve)) };
+    viewWriteHeld = new Promise<void>((resolve) => (release = resolve));
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
@@ -546,7 +540,7 @@ describe("On a console", () => {
     await toConsoleStep("Stage reset", ["booth"]);
     await press(button("Next"), "Next to Review");
     let release: () => void = () => {};
-    bridge.holdWritesTo = { prefix: "/api/views/", until: new Promise<void>((resolve) => (release = resolve)) };
+    viewWriteHeld = new Promise<void>((resolve) => (release = resolve));
     await act(async () => {
       fireEvent.click(button("Create")!);
     });
