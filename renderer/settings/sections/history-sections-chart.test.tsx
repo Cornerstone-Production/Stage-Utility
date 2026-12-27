@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, older, olderItem, splItem, splRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
@@ -26,7 +27,10 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-const ATTENDANCE = {
+// The builders' serviceTypeName and openingItemId are left in the records below: no History detail
+// page reads either. A TIMELINE item without `preService` is one an older install kept
+// (attendance-history-section.tsx:193, spl-history-section.tsx:316 read it as not pre-service).
+const ATTENDANCE = attendanceRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -67,34 +71,37 @@ const ATTENDANCE = {
   minOccupancy: 200,
   lastAttendance: 295,
   lastOccupancy: 30,
-} as unknown as ServiceAttendance;
+});
 
-const TIMELINE = {
-  serviceKey: "1:2:3",
-  items: [
-    {
-      itemId: "a",
-      title: "Pre-roll",
-      sequence: 0,
-      plannedLengthSec: 900,
-      startedAt: new Date(T0 - 15 * MIN).toISOString(),
-      endedAt: new Date(T0).toISOString(),
-      actualDurationSec: 900,
-      preService: true,
-    },
-    {
-      itemId: "b",
-      title: "Message",
-      sequence: 1,
-      plannedLengthSec: 1800,
-      startedAt: new Date(T0).toISOString(),
-      endedAt: new Date(T0 + 40 * MIN).toISOString(),
-      actualDurationSec: 2400,
-    },
-  ],
-} as unknown as ServiceTimeline;
+// endedAt is the builder's: it matters only while an item is unended (service-window.ts:49).
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: "1:2:3",
+    items: [
+      timelineItem({
+        itemId: "a",
+        title: "Pre-roll",
+        sequence: 0,
+        plannedLengthSec: 900,
+        startedAt: new Date(T0 - 15 * MIN).toISOString(),
+        endedAt: new Date(T0).toISOString(),
+        actualDurationSec: 900,
+        preService: true,
+      }),
+      olderItem({
+        itemId: "b",
+        title: "Message",
+        sequence: 1,
+        plannedLengthSec: 1800,
+        startedAt: new Date(T0).toISOString(),
+        endedAt: new Date(T0 + 40 * MIN).toISOString(),
+        actualDurationSec: 2400,
+      }),
+    ],
+  }),
+);
 
-const SPL = {
+const SPL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -108,7 +115,7 @@ const SPL = {
   startedAt: new Date(T0).toISOString(),
   endedAt: new Date(T0 + 60 * MIN).toISOString(),
   items: [
-    {
+    splItem({
       itemId: "b",
       title: "Message",
       sequence: 0,
@@ -118,18 +125,18 @@ const SPL = {
       sampleCount: 500,
       startedAt: new Date(T0).toISOString(),
       endedAt: new Date(T0 + 40 * MIN).toISOString(),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 /** Two items that OVERLAP — the Doors / 10 min Warning shape the repair record
  *  carries, where a reopened item's window runs back over the one before it. A
  *  globally sorted edge list walks back and forth across the overlap and draws
  *  a W through it. */
-const SPL_TWO_ITEMS = {
+const SPL_TWO_ITEMS = splRecord({
   ...SPL,
   items: [
-    {
+    splItem({
       itemId: "doors",
       title: "Doors",
       sequence: 0,
@@ -139,8 +146,8 @@ const SPL_TWO_ITEMS = {
       sampleCount: 100,
       startedAt: new Date(T0 - 25 * MIN).toISOString(),
       endedAt: new Date(T0 + 5 * MIN).toISOString(),
-    },
-    {
+    }),
+    splItem({
       itemId: "warning",
       title: "10 min Warning",
       sequence: 1,
@@ -151,14 +158,14 @@ const SPL_TWO_ITEMS = {
       // Starts BEFORE the item above it ended.
       startedAt: new Date(T0 - 10 * MIN).toISOString(),
       endedAt: new Date(T0 + 1 * MIN).toISOString(),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 
 function attendance() {
   return React.createElement(
-    AttendanceDetail as unknown as React.FunctionComponent<Record<string, unknown>>,
+    AttendanceDetail,
     { detail: ATTENDANCE, timeline: TIMELINE },
   );
 }
@@ -291,7 +298,7 @@ test("a browser that will not store a Customize tick says so, and the tick still
 
 test("the sound section draws the chart and offers Plot and Table columns in Customize", async () => {
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL,
       timeline: TIMELINE,
     }),
@@ -320,7 +327,7 @@ test("the sound section draws the chart and offers Plot and Table columns in Cus
 test("the sound chart plots the real sample series when the route has one", async () => {
   hasSeries = true;
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL,
       timeline: TIMELINE,
     }),
@@ -352,7 +359,7 @@ test("the item peak is a triangle at the loudest bucket, named in the legend, an
   // inside the Message item, which is nowhere near its midpoint (T0 + 20 min).
   hasSeries = true;
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL,
       timeline: TIMELINE,
     }),
@@ -400,7 +407,7 @@ test("the dashed sound series is named Leq, never Average", async () => {
   // failure this exists for.
   hasSeries = true;
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL,
       timeline: TIMELINE,
     }),
@@ -420,7 +427,7 @@ test("the dashed sound series is named Leq, never Average", async () => {
 
 test("a 404 falls back to the per-item step, one run per item", async () => {
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL_TWO_ITEMS,
       timeline: TIMELINE,
     }),
@@ -484,15 +491,15 @@ test("a record that is only arriving has no average at all", async () => {
   // Closed, not live: a LIVE record puts the strip in its LIVE state, which
   // shows the current values rather than the at-rest figures. This is the other
   // half of the same case — a record that closed having never gone live.
-  const arriving = {
+  const arriving = attendanceRecord({
     ...ATTENDANCE,
     serviceStartedAt: null,
     peakOccupancy: 0,
     minOccupancy: null,
-    samples: (ATTENDANCE as unknown as { samples: { phase?: string }[] }).samples.filter((s) => s.phase === "pre"),
-  } as unknown as ServiceAttendance;
+    samples: ATTENDANCE.samples.filter((s) => s.phase === "pre"),
+  });
   await mountInAct(render, 
-    React.createElement(AttendanceDetail as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(AttendanceDetail, {
       detail: arriving,
       timeline: null,
     }),
@@ -516,29 +523,31 @@ test("the SOUND chart hatches its ramp and taper, from the window attendance use
   // charts sit one above the other on the same x scale; a band on one and not
   // the other reads as a difference in the data.
   await mountInAct(render,
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(SplDetailOnPage, {
       detail: SPL_TWO_ITEMS,
-      timeline: {
-        items: [
-          {
-            itemId: "doors",
-            title: "Doors",
-            sequence: 0,
-            startedAt: new Date(T0 - 25 * MIN).toISOString(),
-            endedAt: new Date(T0 + 5 * MIN).toISOString(),
-            preService: true,
-          },
-          {
-            itemId: "warning",
-            title: "10 min Warning",
-            sequence: 1,
-            startedAt: new Date(T0 - 10 * MIN).toISOString(),
-            endedAt: new Date(T0 + 1 * MIN).toISOString(),
-            preService: false,
-          },
-        ],
-      },
-      attendance: { serviceStartedAt: null, endedAt: new Date(T0 + 1 * MIN).toISOString() },
+      timeline: older(
+        timelineRecord({
+          items: [
+            timelineItem({
+              itemId: "doors",
+              title: "Doors",
+              sequence: 0,
+              startedAt: new Date(T0 - 25 * MIN).toISOString(),
+              endedAt: new Date(T0 + 5 * MIN).toISOString(),
+              preService: true,
+            }),
+            timelineItem({
+              itemId: "warning",
+              title: "10 min Warning",
+              sequence: 1,
+              startedAt: new Date(T0 - 10 * MIN).toISOString(),
+              endedAt: new Date(T0 + 1 * MIN).toISOString(),
+              preService: false,
+            }),
+          ],
+        }),
+      ),
+      attendance: attendanceRecord({ serviceStartedAt: null, endedAt: new Date(T0 + 1 * MIN).toISOString() }),
     }),
   );
   await eventually(() => assert.equal(document.querySelectorAll("[data-hatch='pre']").length, 1, "no pre-service hatch on sound"));

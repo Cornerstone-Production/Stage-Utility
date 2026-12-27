@@ -24,6 +24,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { attendanceRecord, older, olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { installDom, pinPageClock } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
@@ -48,77 +49,86 @@ const T0 = Date.parse("2026-09-17T20:00:00.000Z");
 const MIN = 60_000;
 const SERVICE_KEY = "gathering:plan-9:time-1";
 
-/** An OPEN record (endedAt null) with `n` samples, one a minute. */
-function openRecord(n: number) {
-  return {
-    serviceKey: SERVICE_KEY,
-    serviceTypeId: "gathering",
-    serviceTypeName: "The Gathering",
-    planId: "plan-9",
-    planTitle: "Night of Worship",
-    seriesTitle: null,
-    serviceDate: "2026-09-17",
-    serviceTimeId: "time-1",
-    serviceTimeStartsAt: new Date(T0).toISOString(),
-    startedAt: new Date(T0).toISOString(),
-    serviceStartedAt: new Date(T0 + 5 * MIN).toISOString(),
-    endedAt: null,
-    samples: Array.from({ length: n }, (_, i) => ({
-      t: new Date(T0 + i * MIN).toISOString(),
-      attendance: 10 + i * 3,
-      occupancy: 100 + i * 2,
-    })),
-    attendanceBaseline: 10,
-    totalAttendance: 10 + (n - 1) * 3,
-    peakAttendance: 10 + (n - 1) * 3,
-    peakOccupancy: 100 + (n - 1) * 2,
-    minOccupancy: 100,
-    lastAttendance: 10 + (n - 1) * 3,
-    lastOccupancy: 100 + (n - 1) * 2,
-  };
+/** An OPEN record (endedAt null) with `n` samples, one a minute. As an older install kept
+ *  it, without openingItemId: nothing in the chart reads it. */
+function openRecord(n: number): ServiceAttendance {
+  return older(
+    attendanceRecord({
+      serviceKey: SERVICE_KEY,
+      serviceTypeId: "gathering",
+      serviceTypeName: "The Gathering",
+      planId: "plan-9",
+      planTitle: "Night of Worship",
+      seriesTitle: null,
+      serviceDate: "2026-09-17",
+      serviceTimeId: "time-1",
+      serviceTimeStartsAt: new Date(T0).toISOString(),
+      startedAt: new Date(T0).toISOString(),
+      serviceStartedAt: new Date(T0 + 5 * MIN).toISOString(),
+      endedAt: null,
+      samples: Array.from({ length: n }, (_, i) => ({
+        t: new Date(T0 + i * MIN).toISOString(),
+        attendance: 10 + i * 3,
+        occupancy: 100 + i * 2,
+      })),
+      attendanceBaseline: 10,
+      totalAttendance: 10 + (n - 1) * 3,
+      peakAttendance: 10 + (n - 1) * 3,
+      peakOccupancy: 100 + (n - 1) * 2,
+      minOccupancy: 100,
+      lastAttendance: 10 + (n - 1) * 3,
+      lastOccupancy: 100 + (n - 1) * 2,
+    }),
+  );
 }
 
-const TIMELINE = {
-  serviceKey: SERVICE_KEY,
-  items: [
-    {
-      itemId: "welcome",
-      title: "Welcome",
-      sequence: 0,
-      plannedLengthSec: 300,
-      startedAt: new Date(T0 + 5 * MIN).toISOString(),
-      endedAt: new Date(T0 + 10 * MIN).toISOString(),
-      actualDurationSec: 300,
-    },
-    // Still live: no endedAt. Its block must GROW as the clock moves.
-    {
-      itemId: "message",
-      title: "Message",
-      sequence: 1,
-      plannedLengthSec: 1800,
-      startedAt: new Date(T0 + 10 * MIN).toISOString(),
-      endedAt: null,
-      actualDurationSec: null,
-    },
-  ],
-} as unknown as ServiceTimeline;
+/** Its timeline, still open (endedAt null: the live item runs only on an open timeline,
+ *  service-window.ts:49), with items not marked pre-service, as an older install kept them
+ *  (attendance-history-section.tsx:193 reads a missing mark as not pre-service). */
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: SERVICE_KEY,
+    serviceDate: "2026-09-17",
+    startedAt: new Date(T0).toISOString(),
+    endedAt: null,
+    items: [
+      olderItem({
+        itemId: "welcome",
+        title: "Welcome",
+        sequence: 0,
+        plannedLengthSec: 300,
+        startedAt: new Date(T0 + 5 * MIN).toISOString(),
+        endedAt: new Date(T0 + 10 * MIN).toISOString(),
+        actualDurationSec: 300,
+      }),
+      // Still live: no endedAt. Its block must GROW as the clock moves.
+      olderItem({
+        itemId: "message",
+        title: "Message",
+        sequence: 1,
+        plannedLengthSec: 1800,
+        startedAt: new Date(T0 + 10 * MIN).toISOString(),
+        endedAt: null,
+        actualDurationSec: null,
+      }),
+    ],
+  }),
+);
 
 /** The section's own subscription, in miniature: the broadcast replaces the
  *  record, the record is the chart's props. This is exactly what
  *  service-history-section.tsx does with the same channel. */
-function LiveHarness({ initial }: { initial: ReturnType<typeof openRecord> }) {
+function LiveHarness({ initial }: { initial: ServiceAttendance }) {
   const [record, setRecord] = useState(initial);
   useEffect(
     () =>
       onNotification("attendance:history", (p) => {
         const rec = p as ServiceAttendance | null;
-        if (rec && rec.serviceKey === SERVICE_KEY) setRecord(rec as unknown as ReturnType<typeof openRecord>);
+        if (rec && rec.serviceKey === SERVICE_KEY) setRecord(rec);
       }),
     [],
   );
-  return (
-    <AttendanceDetail detail={record as unknown as ServiceAttendance} timeline={TIMELINE} />
-  );
+  return <AttendanceDetail detail={record} timeline={TIMELINE} />;
 }
 
 /** Push one more sample down the SSE channel, as the recorder does every 30s. */

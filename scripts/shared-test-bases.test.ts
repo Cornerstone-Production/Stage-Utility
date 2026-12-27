@@ -208,9 +208,6 @@ const BASES: Base[] = [
       "main/services/fixtures/publish-source.ts",
       "renderer/main/projected-end-widget.test.tsx",
       "renderer/settings/sections/baptisms/session-chart.test.tsx",
-      "renderer/settings/sections/history-chart/history-chart-live.test.tsx",
-      "renderer/settings/sections/history-chart/open-record-axis.test.tsx",
-      "renderer/settings/sections/history-sections-chart.test.tsx",
       "renderer/test-fixtures/weekend-attendance.ts",
     ],
     exceptions: {
