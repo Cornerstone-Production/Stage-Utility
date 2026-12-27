@@ -23,7 +23,7 @@ import { after, afterEach, describe, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
@@ -69,16 +69,19 @@ const fixture = (): PatchFile => ({
   updatedAt: "2026-10-16T12:00:00.000Z",
 });
 
-/** The server: serves the file, and keeps what was saved. */
-function stubServer(t: TestContext, start: PatchFile = fixture()) {
+/** The server: serves the file, and keeps what was saved. A test that saves asks
+ *  for `savingServer`; with `stubServer` a save has no route and fails the test. */
+function server(t: TestContext, start: PatchFile, saves: boolean) {
   let current = start;
   const net = fakeNetwork(
     {
       "GET /api/patch": () => current,
-      "POST /api/patch": (req) => {
-        current = (req.body as { file: PatchFile }).file;
-        return current;
-      },
+      ...(saves && {
+        "POST /api/patch": (req: FakeRequest) => {
+          current = (req.body as { file: PatchFile }).file;
+          return current;
+        },
+      }),
       "GET /api/state": { ...DEFAULT_STAGE_STATE, serviceTypeId: "st1", planId: "p1", planTitle: "Sunday", pcoConfigured: true },
       "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
     },
@@ -88,10 +91,12 @@ function stubServer(t: TestContext, start: PatchFile = fixture()) {
     net,
     /** The files the page saved, in order. */
     get saves() {
-      return net.sent("POST /api/patch").map((r) => (r.body as { file: PatchFile }).file);
+      return saves ? net.sent("POST /api/patch").map((r) => (r.body as { file: PatchFile }).file) : [];
     },
   };
 }
+const stubServer = (t: TestContext, start: PatchFile = fixture()) => server(t, start, false);
+const savingServer = (t: TestContext, start: PatchFile = fixture()) => server(t, start, true);
 
 async function mount(): Promise<void> {
   await mountInAct(render, <PatchSection />);
@@ -376,7 +381,7 @@ describe("sheet tab menu", () => {
   });
 
   test("an edit to another sheet made while the confirm is open survives the delete", async (t) => {
-    const f = stubServer(t);
+    const f = savingServer(t);
     await mount();
     await openMenu(menuTrigger());
     await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: /Delete sheet/ })); });
@@ -428,7 +433,7 @@ describe("export", () => {
   });
 
   test("after Save, each format is a link to the saved sheet", async (t) => {
-    const f = stubServer(t);
+    const f = savingServer(t);
     await mount();
     await type(sourceOf(5), "Edited");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
@@ -492,7 +497,7 @@ describe("variant bar", () => {
   };
 
   test("deleting a variant leaves no service type or plan pointing at it", async (t) => {
-    const f = stubServer(t, withAssignments());
+    const f = savingServer(t, withAssignments());
     await mount();
     await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
     await act(async () => { fireEvent.click(deleteVariantButton()); });
@@ -509,7 +514,7 @@ describe("variant bar", () => {
   test("a plan whose only entry was the deleted variant drops the entry", async (t) => {
     const start = withAssignments();
     start.sheets[0]!.assignments = { byServiceType: {}, byPlan: { p1: { variantId: "var1" } } };
-    const f = stubServer(t, start);
+    const f = savingServer(t, start);
     await mount();
     await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
     await act(async () => { fireEvent.click(deleteVariantButton()); });
@@ -518,7 +523,7 @@ describe("variant bar", () => {
   });
 
   test("an assignment changed while the confirm is open is kept, not written over from the render Delete was pressed in", async (t) => {
-    const f = stubServer(t, withAssignments());
+    const f = savingServer(t, withAssignments());
     await mount();
     await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
     await act(async () => { fireEvent.click(deleteVariantButton()); });
@@ -622,7 +627,7 @@ describe("devices", () => {
   });
 
   test("Discard after removing a device brings the device and its hops back", async (t) => {
-    const f = stubServer(t);
+    const f = savingServer(t);
     await mount();
     const dialog = await askToRemove(/^Snake A/);
     await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
@@ -635,7 +640,7 @@ describe("devices", () => {
   });
 
   test("removing a stage device removes every hop through it, and the endpoints stay", async (t) => {
-    const f = stubServer(t);
+    const f = savingServer(t);
     await mount();
     const dialog = await askToRemove(/^Snake A/);
     await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "Remove" })); });
@@ -654,7 +659,7 @@ describe("devices", () => {
     const analog = start.sheets[0]!;
     analog.variants = [{ id: "var1", name: "Acoustic", overrides: { "rack:in:1": { rackId: "rack", dir: "in", index: 1, label: "Alt" } } }];
     analog.assignments = { byServiceType: {}, byPlan: { p1: { tweaks: { "rack:in:2": { rackId: "rack", dir: "in", index: 2, label: "Tweak" } } } } };
-    const f = stubServer(t, start);
+    const f = savingServer(t, start);
     await mount();
     const dialog = await askToRemove(/^Main Rack/);
     assert.equal(!!within(dialog).queryByText('Remove "Main Rack"? This also removes its 4 endpoints, including in 1 variant and 1 plan. Discard before saving to undo it.'), true);
