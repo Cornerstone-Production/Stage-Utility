@@ -15,10 +15,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
@@ -28,8 +30,8 @@ const DAY = "2026-09-17";
 const KEY = "gathering:plan-1:evening";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
-function timeline() {
-  return {
+function timeline(): ServiceTimeline {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceTypeName: "Main Room",
@@ -42,19 +44,21 @@ function timeline() {
     startedAt: iso("20:15:00"),
     endedAt: iso("21:45:00"),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:00"), endedAt: iso("20:22:00"), actualDurationSec: 300, counted: true },
-      { itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:00"), endedAt: iso("20:32:00"), actualDurationSec: 600, counted: true },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:00"), endedAt: iso("20:22:00"), actualDurationSec: 300, counted: true }),
+      timelineItem({ itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:00"), endedAt: iso("20:32:00"), actualDurationSec: 600, counted: true }),
     ],
-  };
+  });
 }
 
-function attendance() {
-  return {
+function attendance(): ServiceAttendance {
+  return attendanceRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceDate: DAY,
+    serviceTimeStartsAt: iso("20:15:00"),
     planTitle: "Evening",
     startedAt: iso("19:45:00"),
+    serviceStartedAt: iso("20:15:00"),
     endedAt: iso("21:45:00"),
     peakAttendance: 300,
     peakOccupancy: 250,
@@ -63,43 +67,50 @@ function attendance() {
       { t: iso("20:20:00"), attendance: 200, occupancy: 190 },
       { t: iso("20:40:00"), attendance: 300, occupancy: 250 },
     ],
-  };
+  });
 }
 
 /** Both metrics on every item, with peaks far enough apart that a figure on the
  *  wrong one is a different number as well as a different name. */
-function spl() {
+function spl(): ServiceSplHistory {
   const stat = (max: number) => ({ max, avg: max - 6, leq: max - 5, count: 60 });
-  return {
+  return splRecord({
     serviceKey: KEY,
     serviceDate: DAY,
+    serviceTimeStartsAt: iso("20:15:00"),
     metricKey: null,
     meterId: "m1",
     startedAt: iso("20:15:00"),
     endedAt: iso("21:45:00"),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, metrics: { "LAeq 2": stat(88.2), "LCeq 2": stat(99.1) }, maxSpl: 88.2, sampleCount: 60, startedAt: iso("20:17:00"), endedAt: iso("20:22:00") },
-      { itemId: "b", title: "Worship", sequence: 1, metrics: { "LAeq 2": stat(94.4), "LCeq 2": stat(106.3) }, maxSpl: 94.4, sampleCount: 60, startedAt: iso("20:22:00"), endedAt: iso("20:32:00") },
+      splItem({ itemId: "a", title: "Welcome", sequence: 0, metrics: { "LAeq 2": stat(88.2), "LCeq 2": stat(99.1) }, maxSpl: 88.2, sampleCount: 60, startedAt: iso("20:17:00"), endedAt: iso("20:22:00") }),
+      splItem({ itemId: "b", title: "Worship", sequence: 1, metrics: { "LAeq 2": stat(94.4), "LCeq 2": stat(106.3) }, maxSpl: 94.4, sampleCount: 60, startedAt: iso("20:22:00"), endedAt: iso("20:32:00") }),
     ],
-  };
+  });
 }
 
 /** The page's SPL summary: what the Trends metric is resolved against. */
-function splSummary() {
-  return [{ ...timeline(), items: undefined, metrics: { "LAeq 2": { max: 94.4, leq: 89, count: 120 }, "LCeq 2": { max: 106.3, leq: 101, count: 120 } } }];
+function splSummary(): SplServiceSummary[] {
+  return [
+    {
+      serviceKey: KEY,
+      serviceTypeId: "gathering",
+      serviceTypeName: "Main Room",
+      serviceDate: DAY,
+      endedAt: iso("21:45:00"),
+      metrics: { "LAeq 2": { max: 94.4, leq: 89, count: 120 }, "LCeq 2": { max: 106.3, leq: 101, count: 120 } },
+    },
+  ];
 }
 
-let timelineRecords: unknown[];
+let timelineRecords: ServiceTimeline[];
 const SERIES = "GET /api/spl/history/:key/series?bucketSec&metric";
 const net = fakeNetwork({
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/history/milestones": [],
   "GET /api/baptism/sessions": [],
   "GET /api/service-timeline": () => timelineRecords,
-  "GET /api/attendance/history?summary": () => {
-    const { samples: _samples, ...summary } = attendance();
-    return [summary];
-  },
+  "GET /api/attendance/history?summary": () => [without(attendance(), "samples")],
   "GET /api/spl/summary": () => splSummary(),
   "GET /api/history/trends-prefs": { rev: 1, soundMetric: "LCeq 2" },
   [SERIES]: (req) => {
@@ -119,9 +130,7 @@ const net = fakeNetwork({
 
 const seriesAsked = () => net.sent(SERIES).map((req) => req.query.get("metric") ?? "");
 
-const { render, cleanup, fireEvent, screen, within } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, fireEvent, screen, within } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
@@ -131,7 +140,6 @@ beforeEach(() => {
   timelineRecords = [timeline()];
 });
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
 });
 
@@ -139,7 +147,7 @@ afterEach(() => {
 afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -169,7 +177,7 @@ function named(root: Element, onService: boolean) {
 }
 
 async function renderPage() {
-  const view = render(React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection)));
+  const view = render(<ServiceHistorySection />);
   await settle();
   return view;
 }
