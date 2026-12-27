@@ -20,10 +20,13 @@ import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 
 import { ChannelReports } from "../../main/services/channel-reports.js";
-import { heldFetch } from "../test-held-fetch.js";
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 
 import { installDom } from "../test-dom.js";
 
+// Above installDom, whose teardown would take it out. A warning is read at the case that expects one.
+const said = recordConsole();
 const teardown = installDom();
 after(() => teardown());
 
@@ -52,7 +55,54 @@ class FakeUpstreamEventSource {
   }
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeUpstreamEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+
+/** One subscribe report held until a case lets it go, so the case chooses the order they land in. */
+interface Report {
+  body: { cid: string; channels: string[] };
+  signal: AbortSignal | undefined;
+  respond: () => void;
+  fail: (err: Error) => void;
+}
+/** Reports are answered at once, except in a case that holds them (`hold()`). */
+let holding = false;
+const outstanding: Report[] = [];
+let maxConcurrent = 0;
+const net = fakeNetwork({
+  "POST /api/events/subscribe": (req) => {
+    if (!holding) return { ok: true };
+    return new Promise((resolve, reject) => {
+      const report: Report = {
+        body: req.body as Report["body"],
+        signal: req.signal,
+        respond: () => {
+          leave();
+          resolve({ ok: true });
+        },
+        fail: (err) => {
+          leave();
+          reject(err);
+        },
+      };
+      const leave = () => {
+        assert.ok(outstanding.includes(report), "a report was answered twice, or after hold() forgot it");
+        outstanding.splice(outstanding.indexOf(report), 1);
+      };
+      outstanding.push(report);
+      maxConcurrent = Math.max(maxConcurrent, outstanding.length);
+    });
+  },
+});
+/** Hold every report from here on, counting from none; `release()` answers the next ones at once again. */
+function hold(): void {
+  holding = true;
+  net.requests.length = 0;
+  outstanding.length = 0;
+  maxConcurrent = 0;
+}
+const release = () => void (holding = false);
+const reports = () => net.sent("POST /api/events/subscribe");
+/** Let promise continuations (the reporter's .finally) run. */
+const turn = () => new Promise<void>((r) => setImmediate(r));
 
 /** One tab's half of the MessageChannel `ctx.onconnect` receives. */
 function fakePort() {
@@ -166,16 +216,14 @@ test("a removal drops the cached history frame for its key, and nothing else", a
 // the last frame and replays it, so it keeps asking for the removal channel
 // for as long as that frame is cached.
 test("the worker asks for a removal channel while it holds that list's frame, whoever is listening", async () => {
-  const held = heldFetch();
-  const realFetch = globalThis.fetch;
-  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  hold();
   /** Answer every report in order; the channels of the last one sent. */
   const lastReport = async (): Promise<string[]> => {
-    while (held.outstanding.length > 0) {
-      held.outstanding[0]!.respond();
-      await held.settle();
+    while (outstanding.length > 0) {
+      outstanding[0]!.respond();
+      await turn();
     }
-    return (JSON.parse(held.sent.at(-1)!.body) as { channels: string[] }).channels;
+    return (reports().at(-1)!.body as { channels: string[] }).channels;
   };
   try {
     const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
@@ -197,19 +245,16 @@ test("the worker asks for a removal channel while it holds that list's frame, wh
     for (const port of [home.port, history.port]) port.onmessage!({ data: { type: "bye" } });
     await lastReport();
   } finally {
-    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    release();
   }
 });
 
 // The subscribe report. The server overwrites a client's filter with whichever
 // report it handles LAST, and parallel POSTs are handled in no fixed order, so a
-// stale report landing last used to drop a channel added after it. The held-fetch
-// stub lets this test choose the order: it releases the newest request first and
-// feeds each released body into a real ChannelReports, as the server route does.
+// stale report landing last used to drop a channel added after it. `hold()` lets this test
+// choose the order: it releases the newest request first and feeds each released body into a real ChannelReports, as the server route does.
 test("a late-landing stale subscribe report cannot undo a newer one", async () => {
-  const held = heldFetch();
-  const realFetch = globalThis.fetch;
-  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  hold();
   try {
     const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
       .onconnect;
@@ -218,32 +263,27 @@ test("a late-landing stale subscribe report cannot undo a newer one", async () =
     tab.port.onmessage!({ data: { type: "subscribe", channels: ["a"] } });
     tab.port.onmessage!({ data: { type: "subscribe", channels: ["a", "b"] } });
 
-    const reports = new ChannelReports();
+    const filters = new ChannelReports();
     let cid = "";
-    while (held.outstanding.length > 0) {
-      assert.ok(held.maxConcurrent <= 1, `${held.maxConcurrent} subscribe reports were in flight at once`);
-      const req = held.outstanding[held.outstanding.length - 1]!; // newest first
-      const body = JSON.parse(req.body) as { cid: string; channels: string[] };
-      cid = body.cid;
-      reports.report(body.cid, body.channels);
+    while (outstanding.length > 0) {
+      assert.ok(maxConcurrent <= 1, `${maxConcurrent} subscribe reports were in flight at once`);
+      const req = outstanding[outstanding.length - 1]!; // newest first
+      cid = req.body.cid;
+      filters.report(req.body.cid, req.body.channels);
       req.respond();
-      await held.settle();
+      await turn();
     }
-    assert.ok(held.sent.length >= 1, "no report was sent");
-    assert.ok(held.maxConcurrent <= 1, `${held.maxConcurrent} subscribe reports were in flight at once`);
-    assert.ok(reports.get(cid)?.has("b"), `the filter lost b: ${JSON.stringify([...(reports.get(cid) ?? [])])}`);
+    assert.ok(reports().length >= 1, "no report was sent");
+    assert.ok(maxConcurrent <= 1, `${maxConcurrent} subscribe reports were in flight at once`);
+    assert.ok(filters.get(cid)?.has("b"), `the filter lost b: ${JSON.stringify([...(filters.get(cid) ?? [])])}`);
   } finally {
-    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    release();
   }
 });
 
 test("a failed subscribe report still lets the trailing one go", async () => {
-  const held = heldFetch();
-  const realFetch = globalThis.fetch;
-  const realWarn = console.warn;
-  const warnings: unknown[][] = [];
-  console.warn = (...a: unknown[]) => void warnings.push(a);
-  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  hold();
+  said.lines.length = 0;
   try {
     const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
       .onconnect;
@@ -251,17 +291,16 @@ test("a failed subscribe report still lets the trailing one go", async () => {
     onconnect({ ports: [tab.port] });
     tab.port.onmessage!({ data: { type: "subscribe", channels: ["c"] } });
     tab.port.onmessage!({ data: { type: "subscribe", channels: ["c", "d"] } });
-    assert.equal(held.outstanding.length, 1);
-    held.outstanding[0]!.fail(new Error("network down"));
-    await held.settle();
-    assert.equal(held.outstanding.length, 1, "the trailing report did not go after a failure");
-    assert.ok((JSON.parse(held.outstanding[0]!.body) as { channels: string[] }).channels.includes("d"));
-    assert.equal(warnings.length, 1, "a failed report must be said, not swallowed");
-    held.outstanding[0]!.respond();
-    await held.settle();
+    assert.equal(outstanding.length, 1);
+    outstanding[0]!.fail(new Error("network down"));
+    await turn();
+    assert.equal(outstanding.length, 1, "the trailing report did not go after a failure");
+    assert.ok(outstanding[0]!.body.channels.includes("d"));
+    assert.equal(said.text("warn").length, 1, "a failed report must be said, not swallowed");
+    outstanding[0]!.respond();
+    await turn();
   } finally {
-    console.warn = realWarn;
-    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    release();
   }
 });
 
@@ -270,21 +309,19 @@ test("a failed subscribe report still lets the trailing one go", async () => {
 // `post` has its own.) The 15 s abort itself is the platform's; what this pins is
 // that the worker hands one over.
 test("the worker's subscribe report can time out", async () => {
-  const held = heldFetch();
-  const realFetch = globalThis.fetch;
-  (globalThis as unknown as { fetch: unknown }).fetch = held.fetch;
+  hold();
   try {
     const onconnect = (globalThis as unknown as { self: { onconnect: (e: { ports: unknown[] }) => void } }).self
       .onconnect;
     const tab = fakePort();
     onconnect({ ports: [tab.port] });
     tab.port.onmessage!({ data: { type: "subscribe", channels: ["e"] } });
-    assert.equal(held.outstanding.length, 1);
-    assert.ok(held.outstanding[0]!.signal instanceof AbortSignal, "a report with no timeout can hold back every later one");
-    held.outstanding[0]!.respond();
-    await held.settle();
+    assert.equal(outstanding.length, 1);
+    assert.ok(outstanding[0]!.signal instanceof AbortSignal, "a report with no timeout can hold back every later one");
+    outstanding[0]!.respond();
+    await turn();
   } finally {
-    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    release();
   }
 });
 

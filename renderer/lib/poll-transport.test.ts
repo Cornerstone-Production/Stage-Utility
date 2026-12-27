@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
@@ -81,7 +82,6 @@ function firePoll(): number {
 }
 
 // ── a scripted server ───────────────────────────────────────────────────────
-const requests: string[] = [];
 let answer: () => Promise<unknown> = async () => ({ seq: 0, resync: false, frames: [] });
 /** Non-null when the next poll should be answered with a non-2xx rather than a body. */
 let refusal: number | null = null;
@@ -101,41 +101,42 @@ let legMs = 0;
  *  a real `Response.json()` does, and the reason the client does not use it. */
 let parseMs = 0;
 
-/** The channels of each subscribe report, in order. */
-const reported: string[][] = [];
-(globalThis as { fetch?: unknown }).fetch = async (url: unknown, init?: { body?: string; signal?: AbortSignal }) => {
-  const href = String(url);
-  requests.push(href);
-  if (hangNext && href.startsWith("/api/events/poll")) {
+/** What a poll is answered with, as the scripted server stands. The first poll goes out when api.ts
+ *  is imported, so the network is in place before that. */
+async function polled(): Promise<unknown> {
+  // A connection that is never answered: the network rejects it when the caller aborts its signal.
+  if (hangNext) {
     hangNext = false;
-    // Settles only if the caller handed over a signal and aborted it, as a real fetch does.
-    return new Promise((_, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
-    });
+    return new Promise(() => {});
   }
-  if (href.startsWith("/api/events/subscribe") && init?.body) reported.push((JSON.parse(init.body) as { channels: string[] }).channels);
-  if (!href.startsWith("/api/events/poll")) return { ok: true, text: async () => "{}", json: async () => ({ ok: true }) };
   if (refusal !== null) {
     const status = refusal;
     refusal = null;
     // A real non-2xx: `ok` is false and the body is NOT a frame list. The client
     // must reject it on the status, not discover it by parsing.
-    return { ok: false, status, text: async () => '{"error":"unavailable"}', json: async () => ({ error: "unavailable" }) };
+    return reply(status, { error: "unavailable" });
   }
   perfNow += legMs; // the request leg
   const body = await answer();
-  return {
-    ok: true,
-    text: async () => {
-      perfNow += legMs; // the response leg, and nothing else
-      return JSON.stringify(body);
-    },
-    json: async () => {
-      perfNow += legMs + parseMs; // the leg AND the parse, as a browser's does
-      return body;
-    },
+  const res = new Response(JSON.stringify(body));
+  // Reading it costs what a browser's does: the leg, and for json() the parse as well.
+  res.text = async () => {
+    perfNow += legMs; // the response leg, and nothing else
+    return JSON.stringify(body);
   };
-};
+  res.json = async () => {
+    perfNow += legMs + parseMs; // the leg AND the parse, as a browser's does
+    return body;
+  };
+  return res;
+}
+// The first poll asks for a snapshot; the ones after carry where the client got to.
+const net = fakeNetwork({ "GET /api/events/poll?cid": polled, "GET /api/events/poll?cid&since": polled });
+
+/** The address of each request, in order. */
+const requests = () => net.requests.map((r) => r.url);
+/** The channels of each subscribe report, in order. */
+const reported = () => net.sent("POST /api/events/subscribe").map((r) => (r.body as { channels: string[] }).channels);
 
 function serves(body: unknown): void {
   answer = async () => body;
@@ -176,7 +177,7 @@ beforeEach(() => {
 });
 
 /** Only the poll requests, in order. */
-const polls = () => requests.filter((r) => r.startsWith("/api/events/poll"));
+const polls = () => requests().filter((r) => r.startsWith("/api/events/poll"));
 
 describe("?transport=poll", () => {
   test("opens no EventSource, even once something subscribes", () => {
@@ -398,7 +399,7 @@ describe("?transport=poll", () => {
     // Reports go one at a time, so let it settle (and any trailing one it was
     // holding back go out) before counting.
     await flush();
-    const before = requests.filter((r) => r.startsWith("/api/events/subscribe")).length;
+    const before = net.sent("POST /api/events/subscribe").length;
 
     serves({ seq: 300, resync: true, frames: [] });
     firePoll();
@@ -407,7 +408,7 @@ describe("?transport=poll", () => {
     assert.ok(fireReport(), "a resync must arm a fresh channel report");
     await flush();
     assert.equal(
-      requests.filter((r) => r.startsWith("/api/events/subscribe")).length,
+      net.sent("POST /api/events/subscribe").length,
       before + 1,
       "without this the client silently receives every channel on the box, metrics firehose included",
     );
@@ -427,7 +428,7 @@ describe("?transport=poll", () => {
     await flush();
     assert.ok(fireReport(), "no report was armed when a frame a removal can clear was cached");
     await flush();
-    assert.ok(reported.at(-1)?.includes("attendance:removed"), `the panel did not ask for the removal channel: ${JSON.stringify(reported.at(-1))}`);
+    assert.ok(reported().at(-1)?.includes("attendance:removed"), `the panel did not ask for the removal channel: ${JSON.stringify(reported().at(-1))}`);
 
     serves({ seq: 401, resync: false, frames: [{ channel: "attendance:removed", data: { serviceKey: "st:p" } }] });
     firePoll();
