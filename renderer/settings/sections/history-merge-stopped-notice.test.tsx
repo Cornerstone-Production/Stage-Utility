@@ -10,10 +10,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 
-import { installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, pinPageClock, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
@@ -24,12 +26,13 @@ const TARGET = "gathering:plan-1:evening";
 const SOURCE = "gathering:plan-2:early";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
-const record = (serviceKey: string, planTitle: string, from: string, to: string) => ({
-  serviceKey, serviceTypeId: "gathering", serviceTypeName: "Weekend", planId: serviceKey.split(":")[1], planTitle,
-  seriesTitle: null, serviceDate: DAY, serviceTimeId: serviceKey.split(":")[2], serviceTimeStartsAt: iso(from),
-  startedAt: iso(from), endedAt: iso(to),
-  items: [{ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(from), endedAt: iso(to), actualDurationSec: 300 }],
-});
+const record = (serviceKey: string, planTitle: string, from: string, to: string) =>
+  timelineRecord({
+    serviceKey, serviceTypeId: "gathering", serviceTypeName: "Weekend", planId: serviceKey.split(":")[1], planTitle,
+    seriesTitle: null, serviceDate: DAY, serviceTimeId: serviceKey.split(":")[2], serviceTimeStartsAt: iso(from),
+    startedAt: iso(from), endedAt: iso(to),
+    items: [timelineItem({ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(from), endedAt: iso(to), actualDurationSec: 300 })],
+  });
 
 const CAUSE = "The server is not allowed to use its data folder. The log page has the cause.";
 /** The server's sentence for case A, keys and all, as the reply's `error` carries it. */
@@ -67,12 +70,10 @@ function setMergeFailure(status: number, body: unknown, titles: [string, string]
   source = record(SOURCE, titles[1], "18:00:00", "18:05:00");
 }
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
-const { Toaster, __resetToastsForTests } = await import("../../components/ui/toast.js");
+const { render, fireEvent, act } = await appProviders();
+const { __resetToastsForTests } = await import("../../components/ui/toast.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 describe("what the History page shows when a merge fails", () => {
   let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
@@ -81,7 +82,6 @@ describe("what the History page shows when a merge fails", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
   beforeEach(async () => {
-    cleanup();
     __resetToastsForTests();
     net.requests.length = 0;
     await pinPageClock(Date.parse(iso("21:00:00")));
@@ -97,9 +97,7 @@ describe("what the History page shows when a merge fails", () => {
 
   async function mergeTheEarlyServiceIn(sourceTitle = "Early Service"): Promise<void> {
     mock.timers.enable({ apis: ["setTimeout"] });
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost), React.createElement(Toaster)),
-    );
+    const view = render(<ServiceHistorySection />);
     for (let i = 0; i < 3; i++) await settle();
     const text = (el: Element) => el.textContent ?? "";
     // The source's row: the earlier one when both share a title.
@@ -186,7 +184,7 @@ describe("the notice when the page cannot name a recording", () => {
   test("a recording not in the list gives the server's sentence as it came", async () => {
     const { mergeStoppedNotice } = await import("./service-history-section.js");
     const err = Object.assign(new Error(SERVER_A), { status: 500, code: "merge-stopped-part-way", body: replyA });
-    const target = record(TARGET, "Evening", "20:15:00", "20:20:00") as unknown as ServiceTimeline;
+    const target = record(TARGET, "Evening", "20:15:00", "20:20:00");
     assert.equal(mergeStoppedNotice(err, [target], SOURCE, TARGET), SERVER_A);
     assert.equal(mergeStoppedNotice(err, null, SOURCE, TARGET), SERVER_A);
   });

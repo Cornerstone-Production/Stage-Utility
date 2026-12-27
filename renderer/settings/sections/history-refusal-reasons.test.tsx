@@ -11,11 +11,13 @@
 // operator would read, after pressing the real control.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -24,8 +26,8 @@ const teardown = installDom();
 const DATE = "2026-09-17";
 const KEY = "st1:plan-1:t-1";
 
-function timeline() {
-  return {
+const timeline = () =>
+  timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -38,7 +40,7 @@ function timeline() {
     startedAt: `${DATE}T23:23:48.789Z`,
     endedAt: "2026-09-18T00:43:15.189Z",
     items: [
-      {
+      timelineItem({
         itemId: "pco-1",
         title: "Doors",
         sequence: 0,
@@ -47,10 +49,9 @@ function timeline() {
         endedAt: "2026-09-18T00:43:15.189Z",
         actualDurationSec: 4766,
         preService: true,
-      },
+      }),
     ],
-  };
-}
+  });
 
 interface Refusal {
   status: number;
@@ -81,11 +82,9 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -109,15 +108,11 @@ describe("History: a refused edit says why", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(() => cleanup());
-
   /** Mount, open the one recording and enter Edit times. */
   async function openEditing(answer: Refusal) {
     refusal = answer;
     net.requests.length = 0;
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(Toaster)),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     fireEvent.click(await buttonLater(view.container, "Sunday Gathering", "the recording's row never rendered"));
@@ -176,18 +171,16 @@ describe("History: a refused edit says why", () => {
   ];
 
   for (const [name, row] of REFUSALS) {
-    test(`Recalculate shows the server's reason: ${name}`, async (t) => {
+    test(`Recalculate shows the server's reason: ${name}`, async () => {
       const view = await openEditing(row.recalc);
-      t.after(() => cleanup());
       const recalc = await buttonLater(view.container, "Recalculate", "Edit times never showed Recalculate");
       const shown = await toastAfter(() => fireEvent.click(recalc));
       // A live service's refusal is the sentence alone; any other wears the failure prefix.
       assert.equal(shown, row.alone ? row.recalc.error : `Recalculate failed: ${row.recalc.error}`, `the toast: ${shown}`);
     });
 
-    test(`the counted checkbox shows the server's reason: ${name}`, async (t) => {
+    test(`the counted checkbox shows the server's reason: ${name}`, async () => {
       const view = await openEditing(row.counted);
-      t.after(() => cleanup());
       const box = await eventually(() => {
         const found = view.container.querySelector('[aria-label$="the service timers"]');
         assert.ok(found, "Edit times never showed the counted checkbox");

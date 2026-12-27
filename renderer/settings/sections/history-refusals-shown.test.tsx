@@ -13,11 +13,13 @@
 // the operator reads and what reached the server's log.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -30,7 +32,7 @@ const A = "st1:plan-a:t-a";
 const B = "st1:plan-b:t-b";
 
 function service(key: string, title: string, start: string, mid: string, end: string) {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -43,9 +45,9 @@ function service(key: string, title: string, start: string, mid: string, end: st
     startedAt: at(start),
     endedAt: at(end),
     items: [
-      { itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 0, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 },
+      timelineItem({ itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 0, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 }),
     ],
-  };
+  });
 }
 
 const RECORDS = new Map([
@@ -89,11 +91,10 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
+const { ServiceHistorySection } = await import("./service-history-section.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 const toasts = () => [...document.querySelectorAll("[data-su-toast] .text-footnote")].map(text);
@@ -203,30 +204,13 @@ const HANDLERS: { name: string; path: string; failedPrefix: string; press: (view
 ];
 
 describe("History: a refused edit is a refusal, not a failure", () => {
-  let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
-
-  before(async () => {
-    ({ ServiceHistorySection } = await import("./service-history-section.js"));
-  });
-
-  beforeEach(async () => {
-    cleanup();
-    await resetClientCaches();
-  });
+  beforeEach(() => resetClientCaches());
 
   /** Mount, open First Service, press the control, and return what the operator saw and what was logged. */
   async function run(h: (typeof HANDLERS)[number], answer: Answer) {
     net.requests.length = 0;
     refusal = answer;
-    const view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     fireEvent.click(await buttonLater(view.container, "First Service", "the row never rendered"));
@@ -243,9 +227,8 @@ describe("History: a refused edit is a refusal, not a failure", () => {
 
   for (const h of HANDLERS) {
     for (const [code, sentence] of [["live", LIVE], ["recording-open", OPEN]] as const) {
-      test(`${h.name}: a 409 ${code} shows the sentence alone and logs nothing`, async (t) => {
+      test(`${h.name}: a 409 ${code} shows the sentence alone and logs nothing`, async () => {
         const { logs, shown } = await run(h, { status: 409, body: { error: sentence, code } });
-        t.after(() => cleanup());
         assert.deepEqual(shown, [sentence], `the refusal was not shown as the sentence alone: ${JSON.stringify(shown)}`);
         assert.ok(!/failed|couldn't/i.test(shown.join(" ")), `the refusal wears a failure prefix: ${shown.join(" | ")}`);
         assert.deepEqual(logs, [], `a refusal was logged as a client failure: ${JSON.stringify(logs)}`);
@@ -258,19 +241,17 @@ describe("History: a refused edit is a refusal, not a failure", () => {
       ["a 409 with no code", { status: 409, body: { error: "The disk is full." } }],
       ["a 400", { status: 400, body: { error: "The disk is full.", code: "live" } }],
     ] as [string, Answer][]) {
-      test(`${h.name}: ${name} still says "${h.failedPrefix}: …" and logs`, async (t) => {
+      test(`${h.name}: ${name} still says "${h.failedPrefix}: …" and logs`, async () => {
         const { logs, shown } = await run(h, answer);
-        t.after(() => cleanup());
         assert.deepEqual(shown, [`${h.failedPrefix}: The disk is full.`]);
         assert.equal(logs.filter((l) => l.tag === "history" && l.message.includes("The disk is full.")).length, 1, `the failure was not logged once: ${JSON.stringify(logs)}`);
       });
     }
   }
 
-  test("a refused delete keeps the operator on the service they were looking at", async (t) => {
+  test("a refused delete keeps the operator on the service they were looking at", async () => {
     const del = HANDLERS.find((h) => h.name === "delete")!;
     const { view } = await run(del, { status: 409, body: { error: LIVE, code: "live" } });
-    t.after(() => cleanup());
     await eventually(() => assert.equal(title(view.container), "First Service", "the refusal dropped the operator back to the list"));
     assert.ok(
       [...view.container.querySelectorAll("button")].some((b) => text(b).includes("Delete")),

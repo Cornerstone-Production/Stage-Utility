@@ -23,10 +23,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, pinPageClock, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -50,8 +52,8 @@ function preSamples() {
   })).map((s, i) => (i === 5 ? { ...s, occupancy: 42, attendance: 42 } : s));
 }
 
-function arrivingAttendance() {
-  return {
+function arrivingAttendance(): ServiceAttendance {
+  return attendanceRecord({
     serviceKey: SERVICE_KEY,
     serviceTypeId: "weekend",
     serviceTypeName: "Weekend",
@@ -72,14 +74,14 @@ function arrivingAttendance() {
     minOccupancy: null,
     lastAttendance: 0,
     lastOccupancy: 0,
-  };
+  });
 }
 
-let server: { list: unknown[]; attList: unknown[]; heldAttendance?: Promise<void> };
+let server: { list: ServiceTimeline[]; attList: ServiceAttendance[]; heldAttendance?: Promise<void> };
 
-function findRecord(records: unknown[], path: string) {
+function findRecord(records: { serviceKey: string }[], path: string) {
   const key = decodeURIComponent(path.split("/").at(-1)!);
-  return records.find((record) => (record as { serviceKey: string }).serviceKey === key) ?? null;
+  return records.find((record) => record.serviceKey === key) ?? null;
 }
 
 const net = fakeNetwork({
@@ -105,25 +107,9 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 
-/** The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx)
- *  and mounts one ConfirmHost — every row here carries a tooltip and the delete
- *  button opens a confirm dialog; both throw/no-op without their provider. */
-function mountSection(Section: React.ComponentType) {
-  return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(Section),
-      React.createElement(ConfirmHost),
-    ),
-  );
-}
-
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 /** Everything a rendered node says, whitespace flattened. */
 const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -145,15 +131,11 @@ describe("History: a service still in its arrival ramp", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(async () => {
-    cleanup();
-    await pinPageClock(FIXTURE_NOW);
-  });
+  beforeEach(() => pinPageClock(FIXTURE_NOW));
 
-  test("(a) shows one row, captioned 'arriving' with the last occupancy, and the day count is 1", async (t) => {
+  test("(a) shows one row, captioned 'arriving' with the last occupancy, and the day count is 1", async () => {
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
 
     await eventually(() => {
@@ -170,10 +152,9 @@ describe("History: a service still in its arrival ramp", () => {
     assert.equal(dayButtons.length, 1, `expected exactly one day marked with data: ${txt}`);
   });
 
-  test("(b) opening the row shows the Attendance chart, and no items table or Copy report", async (t) => {
+  test("(b) opening the row shows the Attendance chart, and no items table or Copy report", async () => {
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
 
     const row = await eventually(() => {
@@ -195,7 +176,7 @@ describe("History: a service still in its arrival ramp", () => {
     assert.ok(!txt.includes("PlanActual"), `an items table rendered with no timeline to build one from: ${txt}`);
   });
 
-  test("(b2) opened before its attendance lands, it shows the service loading, not the list", async (t) => {
+  test("(b2) opened before its attendance lands, it shows the service loading, not the list", async () => {
     // The attendance is all an arriving service has, so there is nothing of it
     // to draw until that read answers. The list used to stay on screen for
     // that whole wait, and the page then jumped to the service.
@@ -204,8 +185,7 @@ describe("History: a service still in its arrival ramp", () => {
       release = resolve;
     });
     server = { list: [], attList: [arrivingAttendance()], heldAttendance };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
 
     const row = await eventually(() => {
@@ -230,10 +210,9 @@ describe("History: a service still in its arrival ramp", () => {
     await eventually(() => assert.ok(view.container.querySelector("svg"), "the Attendance chart replaced the placeholder"));
   });
 
-  test("(d) the 'No service timings recorded yet' empty state is not shown", async (t) => {
+  test("(d) the 'No service timings recorded yet' empty state is not shown", async () => {
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
 
     // Read once the row is there: before it, no empty state is shown either way.
@@ -245,7 +224,7 @@ describe("History: a service still in its arrival ramp", () => {
   /** Yesterday's finished service — a timeline record with nothing else, so the
    *  newest TIMELINE day is not today. */
   function yesterdayTimeline() {
-    return {
+    return timelineRecord({
       serviceKey: "weekend:plan-0:2026-09-02",
       serviceTypeId: "weekend",
       serviceTypeName: "Weekend",
@@ -258,10 +237,10 @@ describe("History: a service still in its arrival ramp", () => {
       startedAt: "2026-09-02T10:01:00Z",
       endedAt: "2026-09-02T11:05:00Z",
       items: [],
-    };
+    });
   }
 
-  test("(e) the page lands on today when today is only an arrival ramp", async (t) => {
+  test("(e) the page lands on today when today is only an arrival ramp", async () => {
     // The timeline list and the attendance list are two fetches. Selecting the
     // newest day once, from whichever arrived first, left the page on yesterday
     // while today's ramp sat one calendar click away — the operator opened
@@ -272,8 +251,7 @@ describe("History: a service still in its arrival ramp", () => {
     // fetch, today is the newest day from the start and the old select-once rule
     // passes too — that version of this test was vacuous and was rewritten.
     server = { list: [yesterdayTimeline()], attList: [] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await eventually(() => assert.ok(text(view.container).includes("Midweek"), "precondition: yesterday selected first"));
 
@@ -291,10 +269,9 @@ describe("History: a service still in its arrival ramp", () => {
     });
   });
 
-  test("(f) but a day the operator picked is not taken away from them", async (t) => {
+  test("(f) but a day the operator picked is not taken away from them", async () => {
     server = { list: [yesterdayTimeline()], attList: [] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await eventually(() => assert.ok(text(view.container).includes("Midweek"), "precondition: yesterday selected"));
 
@@ -320,15 +297,14 @@ describe("History: a service still in its arrival ramp", () => {
     assert.equal(selectedDay(view.container), "2026-09-02", `a day the operator picked was switched away from: ${txt}`);
   });
 
-  test("(c) a service-timeline:history push for the same key collapses to one normal row", async (t) => {
+  test("(c) a service-timeline:history push for the same key collapses to one normal row", async () => {
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
 
     await eventually(() => assert.ok(text(view.container).includes("arriving"), "precondition: row should start out captioned 'arriving'"));
 
-    const timeline = {
+    const timeline = timelineRecord({
       serviceKey: SERVICE_KEY,
       serviceTypeId: "weekend",
       serviceTypeName: "Weekend",
@@ -341,7 +317,7 @@ describe("History: a service still in its arrival ramp", () => {
       startedAt: `${TODAY}T10:00:05Z`,
       endedAt: null,
       items: [
-        {
+        timelineItem({
           itemId: "item-1",
           title: "Welcome",
           sequence: 0,
@@ -349,9 +325,9 @@ describe("History: a service still in its arrival ramp", () => {
           startedAt: `${TODAY}T10:00:05Z`,
           endedAt: null,
           actualDurationSec: null,
-        },
+        }),
       ],
-    };
+    });
     await act(async () => FakeEventSource.last!.push("service-timeline:history", timeline));
     await settle();
 
@@ -374,14 +350,13 @@ describe("History: a service still in its arrival ramp", () => {
   // timeline row. No assertion below takes a DOM node as an operand: a failing
   // one would print the whole tree.
   const freshPage = async () => (await import("../../lib/api.js")).__resetReplayCacheForTests();
-  const rowButton = (view: ReturnType<typeof mountSection>) =>
+  const rowButton = (view: ReturnType<typeof render>) =>
     [...view.container.querySelectorAll("button")].find((b) => text(b as HTMLElement).includes("Sunday Gathering"));
 
-  test("(g) a ramp record removed on the server leaves the list without a reload", async (t) => {
+  test("(g) a ramp record removed on the server leaves the list without a reload", async () => {
     await freshPage();
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await eventually(() => assert.ok(rowButton(view), "precondition: the arriving row rendered"));
 
@@ -391,11 +366,10 @@ describe("History: a service still in its arrival ramp", () => {
     await eventually(() => assert.equal(rowButton(view) === undefined, true, "the removed ramp row is still listed"));
   });
 
-  test("(h) a ramp record removed while it is open goes back to the list, and a later push does not reopen it", async (t) => {
+  test("(h) a ramp record removed while it is open goes back to the list, and a later push does not reopen it", async () => {
     await freshPage();
     server = { list: [], attList: [arrivingAttendance()] };
-    const view = mountSection(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     const row = await eventually(() => {
       const found = rowButton(view);

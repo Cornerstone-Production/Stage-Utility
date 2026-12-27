@@ -12,6 +12,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -29,12 +31,11 @@ Object.defineProperty(Element.prototype, "getBoundingClientRect", {
   },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
 const { Sparkline } = await import("./sparkline.js");
 const { TrendsCard, pctChange, pctLabel, basisLabel, noPriorCaption } = await import("./trends-card.js");
 type TrendClock = import("./trends.js").TrendClock;
-const { TooltipProvider } = await import("../../../components/ui/index.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 
 /** What the milestone read answers in the running test: the operator's marks, or a throw. */
@@ -44,15 +45,11 @@ fakeNetwork({ "GET /api/history/milestones": () => milestones() });
 
 afterEach(() => {
   milestones = () => [];
-  cleanup();
   // The series toggle is a localStorage preference; one test's untick would
   // otherwise be the next test's starting state.
   try { localStorage.clear(); } catch { /* jsdom always has one */ }
 });
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 /** The y of each point in a sparkline's `d`, in order. */
 function ys(container: HTMLElement): number[] {
@@ -1108,27 +1105,22 @@ describe("while the page's history is still arriving", () => {
 });
 
 describe("when the milestone list will not load", () => {
-  test("the card says so, and the reason is logged", async () => {
+  test("the card says so, and the reason is logged", async (t) => {
     // Swallowed, the chart drew the derived series-change marks and simply
     // lacked the operator's own — indistinguishable from having none, so
     // somebody who had just added one was looking at a chart that silently
     // disagreed with Settings.
-    const warned: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
-    try {
-      const view = await renderCard(alternating(), { milestones: "fail" });
-      assert.ok(
-        view.container.querySelector("[data-milestones-failed]"),
-        "the card must say the marks are missing, not just be missing them",
-      );
-      assert.ok(
-        warned.some((l) => l.startsWith("[history] could not read the milestone list") && l.includes("nope")),
-        `no tagged line carrying the reason: ${warned.join(" | ")}`,
-      );
-    } finally {
-      console.warn = realWarn;
-    }
+    const said = recordConsole(t);
+    const view = await renderCard(alternating(), { milestones: "fail" });
+    assert.ok(
+      view.container.querySelector("[data-milestones-failed]"),
+      "the card must say the marks are missing, not just be missing them",
+    );
+    const warned = said.text("warn");
+    assert.ok(
+      warned.some((l) => l.startsWith("[history] could not read the milestone list") && l.includes("nope")),
+      `no tagged line carrying the reason: ${warned.join(" | ")}`,
+    );
   });
 
   test("a list that loads fine says nothing", async () => {
@@ -1167,9 +1159,7 @@ async function renderCard(
   };
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings, clock: opts.clock ?? null, loading: opts.loading ?? false })),
-    );
+    view = render(<TrendsCard recordings={recordings} clock={opts.clock ?? null} loading={opts.loading ?? false} />);
     for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
   });
   return view;
@@ -1182,9 +1172,7 @@ async function withCard(check: (view: ReturnType<typeof render>) => void | Promi
   milestones = () => [{ id: "m1", date: recs[10].serviceDate, label: "Youth moved", serviceTypeId: "weekend" }];
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings: recs })),
-    );
+    view = render(<TrendsCard recordings={recs} />);
     await new Promise((r) => setTimeout(r, 0));
   });
   try {

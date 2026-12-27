@@ -24,9 +24,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
@@ -38,7 +40,7 @@ const A = "st1:plan-a:t-a";
 const B = "st1:plan-b:t-b";
 
 function service(key: string, title: string, start: string, end: string) {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -50,8 +52,8 @@ function service(key: string, title: string, start: string, end: string) {
     serviceTimeStartsAt: at(start),
     startedAt: at(start),
     endedAt: at(end),
-    items: [{ itemId: `${key}:x`, title: `${title} sermon`, sequence: 0, plannedLengthSec: 600, startedAt: at(start), endedAt: at(end), actualDurationSec: 600 }],
-  };
+    items: [timelineItem({ itemId: `${key}:x`, title: `${title} sermon`, sequence: 0, plannedLengthSec: 600, startedAt: at(start), endedAt: at(end), actualDurationSec: 600 })],
+  });
 }
 
 const RECORDS = new Map([
@@ -83,23 +85,17 @@ const net = fakeNetwork({
   },
 });
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } = await import("@tanstack/react-router");
 const { ServiceHistorySection } = await import("./service-history-section.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(cleanup);
+after(teardown);
 
 // The route names `summary`, not its value; the server sends every sample of every record without "1".
 afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
-beforeEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+beforeEach(() => resetClientCaches());
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 const toasts = () => [...document.querySelectorAll("[data-su-toast] .text-footnote")].map(text);
@@ -128,20 +124,13 @@ async function mount(answer: Answer) {
   const historyRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/history/manage",
-    component: () =>
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
+    component: () => <ServiceHistorySection />,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([historyRoute]),
     history: createMemoryHistory({ initialEntries: ["/history/manage"] }),
   });
-  const view = render(React.createElement(RouterProvider, { router } as never));
+  const view = render(<RouterProvider router={router as never} />);
   for (let i = 0; i < 4; i++) await settle();
   fireEvent.click(await buttonLater(view.container, "First Service", "the First Service row never rendered"));
   await eventually(() => assert.equal(openTitle(view.container), "First Service", "the service page never opened"));

@@ -19,11 +19,14 @@
 // light and dark.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, describe, test, type TestContext } from "node:test";
 
-import { eventually, installDom, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { routerWithBaptismDestination } from "../../test-fixtures/router.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply, type FakeRequest, type Route } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -39,7 +42,7 @@ const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
 /** One recorded service: scheduled `start`, three counted items, ends `end`. */
 function timeline(key: string, title: string, start: string, end: string): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "weekend",
     serviceTypeName: "Weekend",
@@ -52,36 +55,40 @@ function timeline(key: string, title: string, start: string, end: string): Servi
     startedAt: iso(start),
     endedAt: iso(end),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 330, counted: true },
-      { itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 700, counted: true },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 330, counted: true }),
+      timelineItem({ itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 700, counted: true }),
     ],
-  } as unknown as ServiceTimeline;
+  });
 }
 
-/** The matching attendance record — the row's Peak attendance is `peakOccupancy`
- *  (people in the room), never `peakAttendance` (the cumulative door count). */
-function attendance(key: string, peakOccupancy: number, entries: number): ServiceAttendance {
-  return {
-    serviceKey: key,
-    serviceTypeId: "weekend",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday",
-    seriesTitle: "Rooted",
-    serviceDate: DAY,
-    serviceTimeId: key,
-    serviceTimeStartsAt: iso("09:00:00"),
-    startedAt: iso("09:00:00"),
-    endedAt: iso("10:30:00"),
-    samples: [],
-    attendanceBaseline: 0,
-    totalAttendance: entries,
-    peakAttendance: entries,
-    peakOccupancy,
-    minOccupancy: 10,
-    lastAttendance: entries,
-    lastOccupancy: peakOccupancy,
-  } as unknown as ServiceAttendance;
+/** The matching attendance summary, as the list read sends it: a finished record has no
+ *  samples. The row's Peak attendance is `peakOccupancy` (people in the room), never
+ *  `peakAttendance` (the cumulative door count). */
+function attendance(key: string, peakOccupancy: number, entries: number): ServiceAttendanceSummary {
+  return without(
+    attendanceRecord({
+      serviceKey: key,
+      serviceTypeId: "weekend",
+      serviceTypeName: "Weekend",
+      planId: "plan-1",
+      planTitle: "Sunday",
+      seriesTitle: "Rooted",
+      serviceDate: DAY,
+      serviceTimeId: key,
+      serviceTimeStartsAt: iso("09:00:00"),
+      startedAt: iso("09:00:00"),
+      serviceStartedAt: iso("09:00:00"),
+      endedAt: iso("10:30:00"),
+      attendanceBaseline: 0,
+      totalAttendance: entries,
+      peakAttendance: entries,
+      peakOccupancy,
+      minOccupancy: 10,
+      lastAttendance: entries,
+      lastOccupancy: peakOccupancy,
+    }),
+    "samples",
+  );
 }
 
 const NINE = timeline("weekend:plan-1:0900", "Sunday 9:00", "09:00:00", "10:20:00");
@@ -97,7 +104,7 @@ const ATT = [attendance(NINE.serviceKey, 1196, 2061), attendance(ELEVEN.serviceK
  * a record and the other does not, which also keeps the "no sound recorded"
  * case honest.
  */
-const SPL = {
+const SPL = splRecord({
   serviceKey: ELEVEN.serviceKey,
   serviceTypeId: "weekend",
   planId: "plan-1",
@@ -111,7 +118,7 @@ const SPL = {
   startedAt: iso("11:00:00"),
   endedAt: iso("12:22:00"),
   items: [
-    {
+    splItem({
       itemId: "a",
       title: "Welcome",
       sequence: 0,
@@ -120,8 +127,8 @@ const SPL = {
       sampleCount: 400,
       startedAt: iso("11:00:00"),
       endedAt: iso("11:06:00"),
-    },
-    {
+    }),
+    splItem({
       itemId: "b",
       title: "Worship",
       sequence: 1,
@@ -130,9 +137,9 @@ const SPL = {
       sampleCount: 900,
       startedAt: iso("11:06:00"),
       endedAt: iso("11:24:00"),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 /** What the server answers in the running test, and which of its reads fail. */
 let served: { extra?: ServiceTimeline[]; baptisms?: BaptismSession[] } = {};
@@ -184,9 +191,7 @@ function installFetch(opts: { extra?: ServiceTimeline[]; baptisms?: BaptismSessi
   net.requests.length = 0;
 }
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, cleanup, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { serviceKpis, serviceRowFigures } = await import("./history-service-header.js");
 const { baptismSessionFixture } = await import("./baptisms/baptism-session-fixture.js");
@@ -198,27 +203,21 @@ const { RouterContextProvider } = await import("@tanstack/react-router");
 // for their own cross-links.
 
 afterEach(() => {
-  cleanup();
   // The attendance list is read as a summary; the route names its parameter and not its value.
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
 });
-// Unmount, let React finish, THEN take the DOM away: the unmount's own effects
-// flush after a bare teardown, onto a window that is gone, and fail the file.
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 /** `rows: false` for a list that is expected to draw none (a failed load). */
 async function renderList(readOnly = false, router?: ReturnType<typeof routerWithBaptismDestination>, { rows = true } = {}) {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    const section = React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly });
+    const section = <ServiceHistorySection readOnly={readOnly} />;
     // Only when a test needs a real destination for AppLink (the Baptisms
     // card's "Open in Baptisms") — useRouter({warn:false}) tolerates no
     // ancestor router just fine, but AppLink/Link itself throws outright
     // without one, so every OTHER test here keeps rendering with none.
-    const tree = router
-      ? React.createElement(RouterContextProvider, { router, children: section })
-      : section;
-    view = render(React.createElement(TooltipProvider, null, tree));
+    view = render(router ? <RouterContextProvider router={router}>{section}</RouterContextProvider> : section);
     await new Promise((r) => setTimeout(r, 0));
   });
   // The list, the attendance list and the day settling are reads behind the
@@ -525,42 +524,35 @@ describe("the level figure on a row", () => {
     assert.equal(drawn.level.caption, "no sound recorded", "a dash with no reason under it");
   });
 
-  test("a FAILED read says so, rather than borrowing the sentence for silence", async () => {
+  test("a FAILED read says so, rather than borrowing the sentence for silence", async (t) => {
     // Both used to land as null, so a server that was down told the operator
     // their meter had not been recording. And it is logged, per key: a day where
     // one of three services will not load is a different problem from a day
     // where none of them will.
-    const warned: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
-    try {
-      installFetch();
-      failing = (url) => url.startsWith("/api/spl/history/");
-      const view = await renderList();
-      const row = view.container.querySelector(`[data-history-row="${ELEVEN.serviceKey}"]`)!;
-      assert.equal(
-        figuresOf(row).level.caption,
-        "sound unavailable",
-        "a failed read must not read as a service that recorded nothing",
-      );
-      assert.deepEqual(
-        warned.filter((l) => l.startsWith("[history] could not read the sound record")).length,
-        2,
-        `one [history] line per failed key, not one for the batch: ${warned.join(" | ")}`,
-      );
-      assert.ok(warned.some((l) => l.includes("socket hang up")), "the line must carry the reason");
-    } finally {
-      console.warn = realWarn;
-    }
+    const said = recordConsole(t);
+    installFetch();
+    failing = (url) => url.startsWith("/api/spl/history/");
+    const view = await renderList();
+    const row = view.container.querySelector(`[data-history-row="${ELEVEN.serviceKey}"]`)!;
+    assert.equal(
+      figuresOf(row).level.caption,
+      "sound unavailable",
+      "a failed read must not read as a service that recorded nothing",
+    );
+    const warned = said.text("warn");
+    assert.deepEqual(
+      warned.filter((l) => l.startsWith("[history] could not read the sound record")).length,
+      2,
+      `one [history] line per failed key, not one for the batch: ${warned.join(" | ")}`,
+    );
+    assert.ok(warned.some((l) => l.includes("socket hang up")), "the line must carry the reason");
   });
 });
 
 describe("a history load that failed, rather than came back empty", () => {
-  /** Renders with the URLs `failsRead` names throwing, and collects the log lines. */
-  async function withFailures(failsRead: (url: string) => boolean) {
-    const warned: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
+  /** Renders with the URLs `failsRead` names throwing, and records the log lines. */
+  async function withFailures(t: TestContext, failsRead: (url: string) => boolean) {
+    const said = recordConsole(t);
     installFetch();
     const thrown = new Set<string>();
     failing = (url) => {
@@ -568,22 +560,17 @@ describe("a history load that failed, rather than came back empty", () => {
       thrown.add(url);
       return true;
     };
-    try {
-      const view = await renderList(false, undefined, { rows: false });
-      // Each failed read is logged once it has failed; the collector must still
-      // be in place when the last of them is.
-      await eventually(() => assert.ok(warned.length >= thrown.size && thrown.size > 0, `${thrown.size} read(s) failed, ${warned.length} line(s) logged`));
-      return { view, warned };
-    } finally {
-      console.warn = realWarn;
-    }
+    const view = await renderList(false, undefined, { rows: false });
+    // Each failed read is logged once it has failed; the recorder is in until the test ends.
+    await eventually(() => assert.ok(said.text("warn").length >= thrown.size && thrown.size > 0, `${thrown.size} read(s) failed, ${said.text("warn").length} line(s) logged`));
+    return { view, warned: said.text("warn") };
   }
 
-  test("the empty state says the history could not be READ", async () => {
+  test("the empty state says the history could not be READ", async (t) => {
     // All three loads used to `.catch(() => set…([]))`, which is the same lie
     // three times: a server that was down read as "No service timings recorded
     // yet" and sent an operator to look at a recorder that was fine.
-    const { view, warned } = await withFailures((url) =>
+    const { view, warned } = await withFailures(t, (url) =>
       url === "/api/service-timeline" || url === "/api/attendance/history?summary=1");
     await eventually(() => {
       const shown = (view.container.textContent ?? "").replace(/\s+/g, " ");
@@ -605,8 +592,8 @@ describe("a history load that failed, rather than came back empty", () => {
     assert.ok(lines.every((l) => l.includes("socket hang up")), "the lines must carry the reason");
   });
 
-  test("a failed SOUND summary says so on Trends instead of reading as silence", async () => {
-    const { view, warned } = await withFailures((url) => url === "/api/spl/summary");
+  test("a failed SOUND summary says so on Trends instead of reading as silence", async (t) => {
+    const { view, warned } = await withFailures(t, (url) => url === "/api/spl/summary");
     // The note lives on the SOUND measure, which is where the lie would be —
     // an attendance chart is not wrong because the sound summary did not load.
     // So this walks the path an operator walks: click Sound, then read it.
@@ -650,8 +637,8 @@ describe("a history load that failed, rather than came back empty", () => {
   // indistinguishable from a month with no baptisms at all — silently, on
   // every row. baptism-operator.tsx's own reloadSessions() already logs and
   // flags this exact fetch; the list must do the same, once, not per row.
-  test("a failed baptism-sessions read says so, once, never reading as a baptism-free month", async () => {
-    const { view, warned } = await withFailures((url) => url === "/api/baptism/sessions");
+  test("a failed baptism-sessions read says so, once, never reading as a baptism-free month", async (t) => {
+    const { view, warned } = await withFailures(t, (url) => url === "/api/baptism/sessions");
     await eventually(() => {
       const shown = (view.container.textContent ?? "").replace(/\s+/g, " ");
       assert.ok(shown.includes("Baptism counts could not be loaded"), `expected a note that baptism counts failed to load: ${shown.slice(0, 300)}`);
@@ -867,10 +854,10 @@ describe("a row's columns", () => {
     // under the "VS PLAN" heading. The heading is drawn once per day group, so
     // a row that closes a gap lies about every column to its right, and it does
     // it on exactly the rows an operator is most likely to be looking at.
-    const LIVE = {
+    const LIVE: ServiceTimeline = {
       ...timeline("weekend:plan-1:1300", "Sunday 1:00", "13:00:00", "14:00:00"),
       endedAt: null,
-    } as unknown as ServiceTimeline;
+    };
     installFetch({ extra: [LIVE] });
     const view = await renderList();
 
@@ -898,10 +885,10 @@ describe("a row's columns", () => {
     // squeezed to nothing or not. What it CAN see is the structure that did the
     // squeezing: which column the pill is in, and whether anything shares the
     // type's line. Driven in Chrome at 1440 and 900 as well.
-    const LIVE = {
+    const LIVE: ServiceTimeline = {
       ...timeline("weekend:plan-1:1300", "Sunday 1:00", "13:00:00", "14:00:00"),
       endedAt: null,
-    } as unknown as ServiceTimeline;
+    };
     installFetch({ extra: [LIVE] });
     const view = await renderList();
     const live = view.container.querySelector(`[data-history-row="${LIVE.serviceKey}"]`) as HTMLElement;

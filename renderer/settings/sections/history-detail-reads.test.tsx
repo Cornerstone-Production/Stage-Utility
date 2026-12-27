@@ -29,30 +29,29 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, type FakeRequest, reply } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom({ intersectionObserver: true });
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const DAY = "2026-09-17";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
 /** Two services on one day, so a test can open one and then the other. */
 function service(key: string, planTitle: string, start: string, end: string) {
-  const timeline = {
+  const timeline = timelineRecord({
     serviceKey: key,
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -65,33 +64,48 @@ function service(key: string, planTitle: string, start: string, end: string) {
     startedAt: iso(start),
     endedAt: iso(end),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 330, counted: true },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(start), endedAt: iso(end), actualDurationSec: 330, counted: true }),
     ],
-  };
-  const attendance = {
+  });
+  // As an older install kept it: no day total, which the page shows as absent (attendance-history-section.tsx).
+  const attendance = without(
+    attendanceRecord({
+      serviceKey: key,
+      serviceTypeId: "gathering",
+      serviceDate: DAY,
+      serviceTimeStartsAt: iso(start),
+      planTitle,
+      startedAt: iso(start),
+      serviceStartedAt: iso(start),
+      endedAt: iso(end),
+      peakAttendance: 1727,
+      peakOccupancy: 1196,
+      minOccupancy: 933,
+      samples: [
+        { t: iso(start), attendance: 1187, occupancy: 1150 },
+        { t: iso(end), attendance: 1727, occupancy: 1196 },
+      ],
+    }),
+    "totalAttendance",
+  );
+  const spl = splRecord({
     serviceKey: key,
     serviceTypeId: "gathering",
-    serviceDate: DAY,
+    serviceTypeName: "The Gathering",
+    planId: key.split(":")[1],
     planTitle,
+    seriesTitle: "Kickoff",
+    serviceDate: DAY,
+    serviceTimeId: key.split(":")[2],
+    serviceTimeStartsAt: iso(start),
     startedAt: iso(start),
-    endedAt: iso(end),
-    peakAttendance: 1727,
-    peakOccupancy: 1196,
-    minOccupancy: 933,
-    samples: [
-      { t: iso(start), attendance: 1187, occupancy: 1150 },
-      { t: iso(end), attendance: 1727, occupancy: 1196 },
-    ],
-  };
-  const spl: ServiceSplHistory = {
-    ...timeline,
     endedAt: null,
     metricKey: null,
     meterId: "m1",
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso(start), endedAt: iso(end) },
+      splItem({ itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso(start), endedAt: iso(end) }),
     ],
-  };
+  });
   return { key, timeline, attendance, spl };
 }
 const A = service("gathering:plan-1:evening", "Evening", "20:15:00", "21:45:00");
@@ -132,11 +146,8 @@ const net = fakeNetwork({
   "GET /api/history/milestones": [],
   "GET /api/baptism/sessions": () => read("baptisms", []),
   "GET /api/service-timeline": [A.timeline, B.timeline],
-  "GET /api/attendance/history?summary": [A.attendance, B.attendance].map((record) => {
-    if (record.endedAt === null) return record;
-    const { samples: _samples, ...summary } = record;
-    return summary;
-  }),
+  // Both are finished, so the summaries come without their samples.
+  "GET /api/attendance/history?summary": [A.attendance, B.attendance].map((record) => without(record, "samples")),
   "GET /api/spl/summary": [],
   // Which record the sound recorder holds open: none, so the open sound record here is not live.
   "GET /api/spl/history/current": null,
@@ -165,12 +176,6 @@ afterEach(() => {
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
-function mountSection() {
-  return render(
-    React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
-  );
-}
-
 /** Click the row whose text includes `title`, and let its reads land. */
 async function open(container: HTMLElement, title: string): Promise<void> {
   const row = await eventually(() => {
@@ -187,7 +192,7 @@ async function open(container: HTMLElement, title: string): Promise<void> {
 }
 
 async function openA(): Promise<HTMLElement> {
-  const view = mountSection();
+  const view = render(<ServiceHistorySection />);
   await settle();
   await settle();
   await open(view.container, "Evening");
@@ -297,15 +302,7 @@ test("Copy report waits for the attendance rather than copying a report without 
     attendanceFor: (key) => (key === A.key ? attendance.promise : B.attendance),
   };
   try {
-    const view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection),
-        React.createElement(ConfirmHost),
-        React.createElement(Toaster),
-      ),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await open(view.container, "Evening");

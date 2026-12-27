@@ -11,11 +11,13 @@
 // it. Those were driven in a real browser.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
-import { eventually, installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, pinPageClock, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { routerWithBaptismDestination } from "../../test-fixtures/router.js";
 import { fmtTime } from "./overview-data.js";
@@ -31,7 +33,7 @@ const KEY = "gathering:plan-1:evening";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
 function timeline(): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -44,24 +46,26 @@ function timeline(): ServiceTimeline {
     startedAt: iso("20:15:00"),
     endedAt: iso("21:45:00"),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:14"), endedAt: iso("20:22:44"), actualDurationSec: 330, counted: true },
-      { itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:44"), endedAt: iso("20:33:44"), actualDurationSec: 660, counted: true },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:14"), endedAt: iso("20:22:44"), actualDurationSec: 330, counted: true }),
+      timelineItem({ itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:44"), endedAt: iso("20:33:44"), actualDurationSec: 660, counted: true }),
     ],
-  };
+  });
 }
 
 /** Pre, in-service and post samples, so peak-in-room (1,196), entries during
  *  the service (1,727) and the door count taken across every sample (2,061)
  *  are three different numbers — see the cross-check below. Only the first two
  *  may reach the screen. */
-function attendance() {
-  return {
+function attendance(): ServiceAttendance {
+  return attendanceRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceDate: DAY,
+    serviceTimeStartsAt: iso("20:15:00"),
     planTitle: "Evening",
     startedAt: iso("19:15:00"),
-    endedAt: iso("21:45:00") as string | null,
+    serviceStartedAt: iso("20:15:00"),
+    endedAt: iso("21:45:00"),
     peakAttendance: 1727,
     peakOccupancy: 1196,
     minOccupancy: 933,
@@ -72,26 +76,35 @@ function attendance() {
       { t: iso("21:20:00"), attendance: 1727, occupancy: 933 },
       { t: iso("21:50:00"), attendance: 2061, occupancy: 210, phase: "post" },
     ],
-  };
+  });
 }
 
 function spl(): ServiceSplHistory {
-  return {
-    ...timeline(),
+  return splRecord({
+    serviceKey: KEY,
+    serviceTypeId: "gathering",
+    serviceTypeName: "The Gathering",
+    planId: "plan-1",
+    planTitle: "Evening",
+    seriesTitle: "Kickoff",
+    serviceDate: DAY,
+    serviceTimeId: "evening",
+    serviceTimeStartsAt: iso("20:15:00"),
+    startedAt: iso("20:15:00"),
     endedAt: null,
     metricKey: null,
     meterId: "m1",
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso("20:17:14"), endedAt: iso("20:22:44") },
-      { itemId: "b", title: "Worship", sequence: 1, metrics: { "SPL LAeq": { max: 101.6, avg: 96, leq: 97, count: 80 } }, maxSpl: 101.6, sampleCount: 80, startedAt: iso("20:22:44"), endedAt: iso("20:33:44") },
+      splItem({ itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso("20:17:14"), endedAt: iso("20:22:44") }),
+      splItem({ itemId: "b", title: "Worship", sequence: 1, metrics: { "SPL LAeq": { max: 101.6, avg: 96, leq: 97, count: 80 } }, maxSpl: 101.6, sampleCount: 80, startedAt: iso("20:22:44"), endedAt: iso("20:33:44") }),
     ],
-  };
+  });
 }
 
 /** One session inside the service window, so the Baptisms card renders. */
 function baptisms() {
   return [
-    {
+    baptismSession({
       id: "b1",
       startedAt: iso("20:45:00"),
       finishedAt: iso("20:52:00"),
@@ -100,7 +113,7 @@ function baptisms() {
       planId: "plan-1",
       serviceKey: KEY,
       people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
-    },
+    }),
   ];
 }
 
@@ -123,10 +136,10 @@ const sessionReads = () => net.sent(SESSIONS).length;
 
 const defaults = {
   timelines: () => [timeline()],
-  record: (_key: string): ReturnType<typeof timeline> | null => timeline(),
+  record: (_key: string): ServiceTimeline | null => timeline(),
   attendanceList: () => [attendance()],
   attendance: (_key: string) => attendance(),
-  sessions: (): unknown[] => [],
+  sessions: (): BaptismSession[] => [],
   lane: (): unknown => ({ spans: [] }),
 };
 let server = defaults;
@@ -138,11 +151,8 @@ const net: FakeNetwork = fakeNetwork({
   "GET /api/history/milestones": [],
   "GET /api/service-timeline": () => server.timelines(),
   "GET /api/service-timeline/:key": (req) => server.record(decodeURIComponent(req.path.split("/").at(-1)!)),
-  "GET /api/attendance/history?summary": () => server.attendanceList().map((record) => {
-    if (record.endedAt === null) return record;
-    const { samples: _samples, ...summary } = record;
-    return summary;
-  }),
+  // A finished record comes without its samples; one still recording keeps them.
+  "GET /api/attendance/history?summary": () => server.attendanceList().map((record) => (record.endedAt === null ? record : without(record, "samples"))),
   "GET /api/attendance/history/:key": (req) => server.attendance(decodeURIComponent(req.path.split("/").at(-1)!)),
   "GET /api/attendance/history/current": () => server.attendance(KEY),
   "GET /api/spl/history/current": () => spl(),
@@ -165,12 +175,11 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
 const { RouterContextProvider } = await import("@tanstack/react-router");
+const { ServiceHistorySection } = await import("./service-history-section.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -183,12 +192,15 @@ const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " "
 // for that link asks for this; every other test keeps rendering with no
 // router at all, exactly as before.
 
-async function openTheService(Section: React.ComponentType, opts: { router?: ReturnType<typeof routerWithBaptismDestination> } = {}) {
-  const section = opts.router
-    ? React.createElement(RouterContextProvider, { router: opts.router, children: React.createElement(Section) })
-    : React.createElement(Section);
+async function openTheService(opts: { router?: ReturnType<typeof routerWithBaptismDestination> } = {}) {
   const view = render(
-    React.createElement(TooltipProvider, null, section, React.createElement(ConfirmHost)),
+    opts.router ? (
+      <RouterContextProvider router={opts.router}>
+        <ServiceHistorySection />
+      </RouterContextProvider>
+    ) : (
+      <ServiceHistorySection />
+    ),
   );
   await settle();
   const row = await eventually(() => {
@@ -206,24 +218,14 @@ async function openTheService(Section: React.ComponentType, opts: { router?: Ret
 }
 
 describe("the History service page", () => {
-  let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
-
-  before(async () => {
-    ({ ServiceHistorySection } = await import("./service-history-section.js"));
-  });
-
   // The page's clock is pinned to the fixture's day (pinPageClock): a live chart
   // runs its axis to the clock, and on the host's an axis back to this date grew
   // slower to draw every day the suite ran.
-  beforeEach(async () => {
-    cleanup();
-    await pinPageClock(Date.parse(iso("21:00:00")));
-  });
+  beforeEach(() => pinPageClock(Date.parse(iso("21:00:00"))));
 
-  test("composes a header and three cards, in the nav's order", async (t) => {
+  test("composes a header and three cards, in the nav's order", async () => {
     setServer();
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
 
     assert.equal(view.container.querySelector(String.raw`[data-testid="history-service-header"]`) != null, true, "no header");
 
@@ -252,10 +254,9 @@ describe("the History service page", () => {
     }
   });
 
-  test("no figure the header shows is repeated anywhere else on the page", async (t) => {
+  test("no figure the header shows is repeated anywhere else on the page", async () => {
     setServer();
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
 
     // The four the tile grid above the rundown used to carry. They are the
     // whole reason this guard exists: the tiles and the header KPIs were the
@@ -278,10 +279,9 @@ describe("the History service page", () => {
     }
   });
 
-  test("Baptisms is a card between Rundown and Attendance, in the nav in the same order, with the chart and splits inline", async (t) => {
+  test("Baptisms is a card between Rundown and Attendance, in the nav in the same order, with the chart and splits inline", async () => {
     setServer({ sessions: baptisms, lane: baptismLane });
-    const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    const view = await openTheService({ router: routerWithBaptismDestination() });
 
     const cards = [...view.container.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
     assert.deepEqual(
@@ -316,7 +316,7 @@ describe("the History service page", () => {
     assert.equal(openLink!.getAttribute("href"), "/baptism");
   });
 
-  test("the Baptisms card's six figures are the approved mockup's, computed for real", async (t) => {
+  test("the Baptisms card's six figures are the approved mockup's, computed for real", async () => {
     // A tailored fixture, not the shared timeline()/baptisms() pair: those
     // two do not overlap in time at all, which would leave Vs plan with
     // nothing to compare against and prove nothing about the happy path.
@@ -332,11 +332,11 @@ describe("the History service page", () => {
     //     Great Are You Lord 20:44–20:50  planned 4:00 (240s)
     //   Planned total 9:00 (540s); segment 8:00 (480s) → Vs plan −1:00.
     const tlItems = [
-      { itemId: "a", title: "Baptism Stories", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:40:00"), endedAt: iso("20:44:00"), actualDurationSec: 240, counted: true },
-      { itemId: "b", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 240, startedAt: iso("20:44:00"), endedAt: iso("20:50:00"), actualDurationSec: 360, counted: true },
+      timelineItem({ itemId: "a", title: "Baptism Stories", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:40:00"), endedAt: iso("20:44:00"), actualDurationSec: 240, counted: true }),
+      timelineItem({ itemId: "b", title: "Great Are You Lord", sequence: 1, plannedLengthSec: 240, startedAt: iso("20:44:00"), endedAt: iso("20:50:00"), actualDurationSec: 360, counted: true }),
     ];
     const tl = { ...timeline(), items: tlItems };
-    const session = {
+    const session = baptismSession({
       id: "figs-1",
       startedAt: iso("20:41:00"),
       finishedAt: iso("20:49:00"),
@@ -348,10 +348,9 @@ describe("the History service page", () => {
         { testimonyMs: 120_000, baptizeMs: 60_000 },
         { testimonyMs: 60_000, baptizeMs: 90_000 },
       ],
-    };
+    });
     setServer({ timelines: () => [tl], record: () => tl, sessions: () => [session] });
-    const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    const view = await openTheService({ router: routerWithBaptismDestination() });
 
     const bap = [...view.container.querySelectorAll("section")].find((s) => s.getAttribute("aria-label") === "Baptisms")!;
     assert.ok(bap, "expected the Baptisms card to render");
@@ -383,17 +382,17 @@ describe("the History service page", () => {
   // proves the wiring unless it goes through THIS page's state, edited through
   // the page's own Edit times flow, not a component rerender the page never
   // triggers on its own.
-  test("the Baptisms card's chart plan lane draws this page's own items, and follows an item-time edit", async (t) => {
+  test("the Baptisms card's chart plan lane draws this page's own items, and follows an item-time edit", async () => {
     // A tailored fixture: the shared timeline()/baptisms() pair's session and
     // item windows never overlap at all (see the six-figures test's own
     // comment above), so neither would put anything in the plan lane.
     let tl: ServiceTimeline = {
       ...timeline(),
       items: [
-        { itemId: "song", title: "Baptism Song", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:41:00"), endedAt: iso("20:46:00"), actualDurationSec: 300, counted: true },
+        timelineItem({ itemId: "song", title: "Baptism Song", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:41:00"), endedAt: iso("20:46:00"), actualDurationSec: 300, counted: true }),
       ],
     };
-    const laneSession = {
+    const laneSession = baptismSession({
       id: "b-plan-lane",
       startedAt: iso("20:41:00"),
       finishedAt: iso("20:49:00"),
@@ -402,7 +401,7 @@ describe("the History service page", () => {
       planId: "plan-1",
       serviceKey: KEY,
       people: [{ testimonyMs: 120_000, baptizeMs: 60_000 }],
-    };
+    });
     setServer({
       timelines: () => [tl],
       record: () => tl,
@@ -430,8 +429,7 @@ describe("the History service page", () => {
       };
       return tl;
     };
-    const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    const view = await openTheService({ router: routerWithBaptismDestination() });
 
     const bap = [...view.container.querySelectorAll("section")].find((s) => s.getAttribute("aria-label") === "Baptisms")!;
     assert.ok(bap, "expected the Baptisms card to render");
@@ -468,12 +466,12 @@ describe("the History service page", () => {
     );
   });
 
-  test("Vs plan says the plan has no lengths rather than pretending they are zero", async (t) => {
+  test("Vs plan says the plan has no lengths rather than pretending they are zero", async () => {
     const tlItems = [
-      { itemId: "a", title: "Baptism Stories", sequence: 0, plannedLengthSec: null, startedAt: iso("20:40:00"), endedAt: iso("20:50:00"), actualDurationSec: 600, counted: true },
+      timelineItem({ itemId: "a", title: "Baptism Stories", sequence: 0, plannedLengthSec: null, startedAt: iso("20:40:00"), endedAt: iso("20:50:00"), actualDurationSec: 600, counted: true }),
     ];
     const tl = { ...timeline(), items: tlItems };
-    const session = {
+    const session = baptismSession({
       id: "figs-2",
       startedAt: iso("20:41:00"),
       finishedAt: iso("20:49:00"),
@@ -482,10 +480,9 @@ describe("the History service page", () => {
       planId: "plan-1",
       serviceKey: KEY,
       people: [{ testimonyMs: 60_000, baptizeMs: 30_000 }],
-    };
+    });
     setServer({ timelines: () => [tl], record: () => tl, sessions: () => [session] });
-    const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    const view = await openTheService({ router: routerWithBaptismDestination() });
 
     const bap = [...view.container.querySelectorAll("section")].find((s) => s.getAttribute("aria-label") === "Baptisms")!;
     const labelSpan = [...bap.querySelectorAll("span")].find((s) => (s.textContent ?? "").trim() === "Vs plan")!;
@@ -495,10 +492,9 @@ describe("the History service page", () => {
     assert.equal((subSpan?.textContent ?? "").trim(), "the plan has no lengths to compare against");
   });
 
-  test("a baptism-free service has no Baptisms card at all, and no nav entry for it", async (t) => {
+  test("a baptism-free service has no Baptisms card at all, and no nav entry for it", async () => {
     setServer();
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
     assert.deepEqual(
       [...view.container.querySelectorAll("section")].map((s) => s.getAttribute("aria-label")),
       ["Rundown", "Attendance", "Sound"],
@@ -507,14 +503,13 @@ describe("the History service page", () => {
     assert.deepEqual(nav, ["Rundown", "Attendance", "Sound"], "no Baptisms entry when the service has none");
   });
 
-  test("a session finished after the page mounted still shows once its own service is opened", async (t) => {
+  test("a session finished after the page mounted still shows once its own service is opened", async () => {
     // The page's baptisms list is fetched once, for the whole page, on mount —
     // stale the moment a session finishes anywhere on this page's own life:
     // answering [] on mount and only a real session afterward, the same shape
     // a page left open through a live baptism session actually sees.
     setServer({ sessions: () => sessionReads() === 1 ? [] : baptisms(), lane: baptismLane });
-    const view = await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    const view = await openTheService({ router: routerWithBaptismDestination() });
 
     assert.ok(sessionReads() >= 2, `expected selecting the service to refetch baptisms (only [] on mount otherwise); saw ${sessionReads()} call(s)`);
     assert.deepEqual(
@@ -524,10 +519,9 @@ describe("the History service page", () => {
     );
   });
 
-  test("a live baptism:state push for the OPEN service refetches its sessions", async (t) => {
+  test("a live baptism:state push for the OPEN service refetches its sessions", async () => {
     setServer({ sessions: baptisms, lane: baptismLane });
-    await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    await openTheService({ router: routerWithBaptismDestination() });
     const before = sessionReads();
 
     FakeEventSource.last!.push("baptism:state", { finishedAt: iso("20:52:00"), saveErrors: null });
@@ -537,10 +531,9 @@ describe("the History service page", () => {
     assert.ok(sessionReads() > before, `expected a live baptism:state push to refetch this page's own sessions; calls stayed at ${sessionReads()}`);
   });
 
-  test("a live baptism:rebuilt push for the OPEN service refetches its sessions", async (t) => {
+  test("a live baptism:rebuilt push for the OPEN service refetches its sessions", async () => {
     setServer({ sessions: baptisms, lane: baptismLane });
-    await openTheService(ServiceHistorySection, { router: routerWithBaptismDestination() });
-    t.after(() => cleanup());
+    await openTheService({ router: routerWithBaptismDestination() });
     const before = sessionReads();
 
     FakeEventSource.last!.push("baptism:rebuilt", { serviceKey: KEY, ids: ["b1"] });
@@ -550,16 +543,13 @@ describe("the History service page", () => {
     assert.ok(sessionReads() > before, `expected a live baptism:rebuilt push to refetch this page's own sessions; calls stayed at ${sessionReads()}`);
   });
 
-  test("the arriving page speaks the same vocabulary as a service's page", async (t) => {
+  test("the arriving page speaks the same vocabulary as a service's page", async () => {
     // Attendance is recording, the first plan item has not gone live, so there
     // is no timeline record — no rundown, no KPIs, no report. This page kept a
     // red LIVE badge, an "Audio (SPL)" heading and border-t dividers long after
     // the service page moved to a green `recording` pill, "Sound" and cards.
     setServer({ timelines: () => [], record: () => null });
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
-    );
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     const row = [...view.container.querySelectorAll("button")].find((b) => text(b).includes("Evening"));
@@ -585,13 +575,10 @@ describe("the History service page", () => {
     for (const s of view.container.querySelectorAll("section")) assert.match(s.className, /su-card/);
   });
 
-  test("the arriving page says recording with the same pill", async (t) => {
-    const open = { ...attendance(), endedAt: null };
+  test("the arriving page says recording with the same pill", async () => {
+    const open: ServiceAttendance = { ...attendance(), serviceStartedAt: null, endedAt: null };
     setServer({ timelines: () => [], record: () => null, attendanceList: () => [open], attendance: () => open });
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
-    );
-    t.after(() => cleanup());
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     fireEvent.click([...view.container.querySelectorAll("button")].find((b) => text(b).includes("Evening"))!);
@@ -616,8 +603,7 @@ describe("the History service page", () => {
       JSON.stringify(["occupancy", "avg", "markers", "peak", "lowest", "average", "samples", "entries"]),
     );
     t.after(() => localStorage.removeItem("attendance:visibleMetrics"));
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
 
     // THE cross-check. Both surfaces quote peak-in-room and the cumulative door
     // count, and they had them swapped: the header said "Peak attendance 2,061 /
@@ -671,8 +657,8 @@ describe("the History service page", () => {
     // for a service whose Lowest was 933.
     const { buildReport } = await import("./service-history-section.js");
     const { averageOccupancy } = await import("./attendance-history-section.js");
-    const rec = attendance() as unknown as ServiceAttendance;
-    const line = buildReport(timeline() as unknown as ServiceTimeline, rec, null)
+    const rec = attendance();
+    const line = buildReport(timeline(), rec, null)
       .split("\n")
       .find((l) => l.startsWith("Peak attendance"));
     assert.ok(line, "the report has no attendance line");
@@ -697,7 +683,7 @@ describe("the History service page", () => {
   test("the pasted report dashes an average whose baptism (or testimony) never happened, never '0:00'", async () => {
     const { buildReport } = await import("./service-history-section.js");
     const nobodyBaptized = [
-      {
+      baptismSession({
         id: "b-nobody",
         startedAt: iso("20:45:00"),
         finishedAt: iso("20:47:00"),
@@ -706,9 +692,9 @@ describe("the History service page", () => {
         planId: "plan-1",
         serviceKey: KEY,
         people: [{ testimonyMs: 60_000, baptizeMs: 0 }, { testimonyMs: 50_000, baptizeMs: 0 }],
-      },
-    ] as unknown as BaptismSession[];
-    const lines = buildReport(timeline() as unknown as ServiceTimeline, null, null, nobodyBaptized).split("\n");
+      }),
+    ];
+    const lines = buildReport(timeline(), null, null, nobodyBaptized).split("\n");
     assert.equal(
       lines.find((l) => l.startsWith("baptism ")),
       "baptism 0:00 (avg —)",
@@ -724,7 +710,7 @@ describe("the History service page", () => {
   test("historyBaptismFigures dashes Testimony/Baptism total's own average the same way, for the same reason", async () => {
     const { historyBaptismFigures } = await import("./service-history-section.js");
     const nobodyBaptized = [
-      {
+      baptismSession({
         id: "b-nobody",
         startedAt: iso("20:45:00"),
         finishedAt: iso("20:47:00"),
@@ -733,8 +719,8 @@ describe("the History service page", () => {
         planId: "plan-1",
         serviceKey: KEY,
         people: [{ testimonyMs: 60_000, baptizeMs: 0 }],
-      },
-    ] as unknown as BaptismSession[];
+      }),
+    ];
     const figs = historyBaptismFigures(nobodyBaptized, []);
     assert.equal(figs.find((f) => f.key === "baptism")?.sub, "avg —");
     assert.equal(figs.find((f) => f.key === "testimony")?.sub, "avg 1:00");
@@ -746,31 +732,33 @@ describe("the History service page", () => {
   // until that push arrived. It then resurrected itself as an attendance-only "no items
   // recorded" row (and an extra Trends point) the instant `rows` recomputed. This test
   // sends no push, as a page that missed it would: the row must go on the merge alone.
-  test("merging a mis-split service clears the source's row everywhere, not just from the timeline list", async (t) => {
+  test("merging a mis-split service clears the source's row everywhere, not just from the timeline list", async () => {
     const SOURCE_KEY = "gathering:plan-2:early";
-    const sourceTimeline = () => ({
-      serviceKey: SOURCE_KEY,
-      serviceTypeId: "gathering",
-      serviceTypeName: "Weekend",
-      planId: "plan-2",
-      planTitle: "Early Service",
-      seriesTitle: "Kickoff",
-      serviceDate: DAY,
-      serviceTimeId: "early",
-      serviceTimeStartsAt: iso("18:00:00"),
-      startedAt: iso("18:00:00"),
-      endedAt: iso("18:30:00"),
-      items: [
-        { itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("18:00:00"), endedAt: iso("18:05:00"), actualDurationSec: 300 },
-      ],
-    });
-    const sourceAttendance = () => ({
-      serviceKey: SOURCE_KEY, serviceTypeId: "gathering", serviceDate: DAY, planTitle: "Early Service",
-      startedAt: iso("18:00:00"), endedAt: iso("18:30:00"),
-      peakAttendance: 50, peakOccupancy: 40, minOccupancy: 10, totalAttendance: 50,
-      lastAttendance: 50, lastOccupancy: 10, attendanceBaseline: 0,
-      samples: [{ t: iso("18:05:00"), attendance: 50, occupancy: 40 }],
-    });
+    const sourceTimeline = () =>
+      timelineRecord({
+        serviceKey: SOURCE_KEY,
+        serviceTypeId: "gathering",
+        serviceTypeName: "Weekend",
+        planId: "plan-2",
+        planTitle: "Early Service",
+        seriesTitle: "Kickoff",
+        serviceDate: DAY,
+        serviceTimeId: "early",
+        serviceTimeStartsAt: iso("18:00:00"),
+        startedAt: iso("18:00:00"),
+        endedAt: iso("18:30:00"),
+        items: [
+          timelineItem({ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("18:00:00"), endedAt: iso("18:05:00"), actualDurationSec: 300 }),
+        ],
+      });
+    const sourceAttendance = () =>
+      attendanceRecord({
+        serviceKey: SOURCE_KEY, serviceTypeId: "gathering", serviceDate: DAY, planTitle: "Early Service",
+        serviceTimeStartsAt: iso("18:00:00"), startedAt: iso("18:00:00"), serviceStartedAt: iso("18:00:00"), endedAt: iso("18:30:00"),
+        peakAttendance: 50, peakOccupancy: 40, minOccupancy: 10, totalAttendance: 50,
+        lastAttendance: 50, lastOccupancy: 10, attendanceBaseline: 0,
+        samples: [{ t: iso("18:05:00"), attendance: 50, occupancy: 40 }],
+      });
 
     setServer({
       timelines: () => net.sent(MERGE).length ? [timeline()] : [timeline(), sourceTimeline()],
@@ -778,11 +766,8 @@ describe("the History service page", () => {
       attendanceList: () => net.sent(MERGE).length ? [attendance()] : [attendance(), sourceAttendance()],
       attendance: (key) => key === SOURCE_KEY ? sourceAttendance() : attendance(),
     });
-    t.after(() => cleanup());
 
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)),
-    );
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     await settle();
@@ -833,10 +818,9 @@ describe("the History service page", () => {
     );
   });
 
-  test("the header's KPI row is not a live region; a chart strip is", async (t) => {
+  test("the header's KPI row is not a live region; a chart strip is", async () => {
     setServer();
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
 
     // `announce={false}` on the header, default on the charts. The header's
     // figures tick every second while a service records, and a polite live
@@ -852,10 +836,9 @@ describe("the History service page", () => {
     assert.equal(chart.getAttribute("aria-live"), "polite");
   });
 
-  test("the header's actions are reachable in order, and the nav links are real anchors", async (t) => {
+  test("the header's actions are reachable in order, and the nav links are real anchors", async () => {
     setServer();
-    const view = await openTheService(ServiceHistorySection);
-    t.after(() => cleanup());
+    const view = await openTheService();
 
     // Nothing here is taken out of the tab order or given a positive tabIndex —
     // an action group reached by keyboard in a different order than it reads is

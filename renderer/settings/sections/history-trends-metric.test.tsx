@@ -20,9 +20,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installDom, settleChain as settle } from "../../test-dom.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -30,44 +32,46 @@ const teardown = installDom();
 
 const iso = (day: string, hhmmss: string) => new Date(`${day}T${hhmmss}`).toISOString();
 
+/** When each type's services start, local. */
+const STARTS: Record<string, string> = { weekend: "09:00:00", evening: "17:00:00", xmas: "17:00:00" };
+
+/** What the timeline and attendance lists read as one service: all at 09:00, with the type's own name. */
 const row = (day: string, type: string, name: string, start: string) => {
   const key = `${type}:plan:${day}`;
   return {
     serviceKey: key,
     serviceTypeId: type,
     serviceTypeName: name,
-    planId: "plan",
-    planTitle: "Sunday",
     seriesTitle: null,
     serviceDate: day,
     serviceTimeId: key,
     serviceTimeStartsAt: iso(day, start),
     startedAt: iso(day, start),
     endedAt: iso(day, "12:30:00"),
-    items: [],
   };
 };
 
 const peak = (max: number) => ({ leq: max - 8, max, count: 600 });
 
 /** Two types on two Sundays. Weekend carries four metrics; Evening never recorded LCeq 2. */
-const summary = (day: string, type: string, name: string, metrics: Record<string, number>, start: string) => ({
-  ...row(day, type, name, start),
-  items: undefined,
+const summary = (day: string, type: string, name: string, metrics: Record<string, number>): SplServiceSummary => ({
+  serviceKey: `${type}:plan:${day}`,
+  serviceTypeId: type,
+  serviceTypeName: name,
+  serviceDate: day,
+  endedAt: iso(day, "12:30:00"),
   metrics: Object.fromEntries(Object.entries(metrics).map(([k, v]) => [k, peak(v)])),
 });
 
 const SPL = [
-  summary("2026-09-06", "weekend", "Weekend", { "LAeq 2": 94.1, "LCeq 2": 105.2, "SPL Fast": 112.0, "LAeq 10": 91.0 }, "09:00:00"),
-  summary("2026-09-13", "weekend", "Weekend", { "LAeq 2": 95.4, "LCeq 2": 106.6, "SPL Fast": 113.4, "LAeq 10": 92.0 }, "09:00:00"),
-  summary("2026-09-06", "evening", "Evening", { "LAeq 2": 90.2, "SPL Fast": 108.0 }, "17:00:00"),
-  summary("2026-09-13", "evening", "Evening", { "LAeq 2": 91.3, "SPL Fast": 109.0 }, "17:00:00"),
+  summary("2026-09-06", "weekend", "Weekend", { "LAeq 2": 94.1, "LCeq 2": 105.2, "SPL Fast": 112.0, "LAeq 10": 91.0 }),
+  summary("2026-09-13", "weekend", "Weekend", { "LAeq 2": 95.4, "LCeq 2": 106.6, "SPL Fast": 113.4, "LAeq 10": 92.0 }),
+  summary("2026-09-06", "evening", "Evening", { "LAeq 2": 90.2, "SPL Fast": 108.0 }),
+  summary("2026-09-13", "evening", "Evening", { "LAeq 2": 91.3, "SPL Fast": 109.0 }),
 ];
 
 /** A third type that recorded only last Christmas Eve: on its tile, out of every range's chart. */
-const CHRISTMAS = summary("2025-12-24", "xmas", "Christmas Eve", { "LAeq 2": 97.0, "LCeq 2": 108.0 }, "17:00:00");
-
-type Summary = (typeof SPL)[number];
+const CHRISTMAS = summary("2025-12-24", "xmas", "Christmas Eve", { "LAeq 2": 97.0, "LCeq 2": 108.0 });
 
 /** One POST the stub is holding, so a test decides when its answer lands. */
 interface HeldPost {
@@ -93,9 +97,9 @@ const server = {
   hold: false,
   held: [] as HeldPost[],
   /** What every route reports as recorded: timeline, attendance and SPL. */
-  recordings: SPL as Summary[],
+  recordings: SPL,
   /** The SPL summary, when it differs from what was recorded. */
-  summaries: null as unknown[] | null,
+  summaries: null as SplServiceSummary[] | null,
   splFails: false,
   /** Hold the GET until this resolves: the saved choice arrives after everything else. */
   readGate: null as Promise<void> | null,
@@ -106,20 +110,24 @@ const server = {
 };
 
 const net = fakeNetwork({
-  "GET /api/service-timeline": () => server.recordings.map((s) => ({ ...row(s.serviceDate, s.serviceTypeId, s.serviceTypeName ?? "", "09:00:00"), endedAt: s.endedAt })),
+  "GET /api/service-timeline": () => server.recordings.map((s) => timelineRecord({ ...row(s.serviceDate, s.serviceTypeId ?? "", s.serviceTypeName ?? "", "09:00:00"), endedAt: s.endedAt, items: [] })),
   "GET /api/attendance/history?summary": () =>
-    server.recordings.map((x) => ({
-      ...row(x.serviceDate, x.serviceTypeId, x.serviceTypeName ?? "", "09:00:00"),
-      items: undefined,
-      serviceStartedAt: x.startedAt,
-      attendanceBaseline: 0,
-      totalAttendance: 300,
-      peakAttendance: 300,
-      peakOccupancy: x.serviceTypeId === "weekend" ? 640 : 210,
-      minOccupancy: 10,
-      lastAttendance: 300,
-      lastOccupancy: 250,
-    })),
+    server.recordings.map((x) =>
+      without(
+        attendanceRecord({
+          ...row(x.serviceDate, x.serviceTypeId ?? "", x.serviceTypeName ?? "", "09:00:00"),
+          serviceStartedAt: iso(x.serviceDate, STARTS[x.serviceTypeId ?? ""]!),
+          attendanceBaseline: 0,
+          totalAttendance: 300,
+          peakAttendance: 300,
+          peakOccupancy: x.serviceTypeId === "weekend" ? 640 : 210,
+          minOccupancy: 10,
+          lastAttendance: 300,
+          lastOccupancy: 250,
+        }),
+        "samples",
+      ),
+    ),
   "GET /api/spl/summary": () => (server.splFails ? reply(500, { error: "unreadable" }) : server.summaries ?? server.recordings),
   "GET /api/baptism/sessions": [],
   "GET /api/history/trends-prefs": async () => {
@@ -144,9 +152,7 @@ const net = fakeNetwork({
   "GET /api/spl/history/:key": null,
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, act, fireEvent } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
@@ -157,21 +163,16 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
   // The attendance list is read as a summary; the route names its parameter and not its value.
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
 });
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 async function renderHistory(readOnly = false): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    const section = React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly });
-    view = render(React.createElement(TooltipProvider, null, section));
+    view = render(<ServiceHistorySection readOnly={readOnly} />);
   });
   await settle();
   return view;

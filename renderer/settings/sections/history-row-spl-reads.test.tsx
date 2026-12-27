@@ -21,9 +21,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installDom, settle as sharedSettle } from "../../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, splItem, splRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -33,45 +35,44 @@ const teardown = installDom();
 const DAY = "2026-09-13";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
-const base = (key: string, start: string) => ({
+// What tells one service of the day from another; the rest is the builders' own.
+const when = (key: string, start: string) => ({
   serviceKey: key,
-  serviceTypeId: "weekend",
-  serviceTypeName: "Weekend",
-  planId: "plan-1",
-  planTitle: "Sunday",
-  seriesTitle: null,
   serviceDate: DAY,
   serviceTimeId: key,
   serviceTimeStartsAt: iso(start),
   startedAt: iso(start),
 });
 
-const timeline = (key: string, start: string, end: string) =>
-  ({ ...base(key, start), endedAt: iso(end), items: [] }) as unknown as ServiceTimeline;
+const timeline = (key: string, start: string, end: string) => timelineRecord({ ...when(key, start), endedAt: iso(end), items: [] });
 
-const attendance = (key: string, start: string, end: string) =>
-  ({
-    ...base(key, start),
-    serviceStartedAt: iso(start),
-    endedAt: iso(end),
-    attendanceBaseline: 0,
-    totalAttendance: 300,
-    peakAttendance: 300,
-    peakOccupancy: 250,
-    minOccupancy: 10,
-    lastAttendance: 300,
-    lastOccupancy: 250,
-  }) as unknown as ServiceAttendanceSummary;
+// A list read asks for summaries: a finished record comes without its samples.
+const attendance = (key: string, start: string, end: string): ServiceAttendanceSummary =>
+  without(
+    attendanceRecord({
+      ...when(key, start),
+      serviceStartedAt: iso(start),
+      endedAt: iso(end),
+      attendanceBaseline: 0,
+      totalAttendance: 300,
+      peakAttendance: 300,
+      peakOccupancy: 250,
+      minOccupancy: 10,
+      lastAttendance: 300,
+      lastOccupancy: 250,
+    }),
+    "samples",
+  );
 
 /** A sound record with a level, as the recorder pushes it. */
 const soundRecord = (key: string, start: string) =>
-  ({
-    ...base(key, start),
+  splRecord({
+    ...when(key, start),
     meterId: "meter-1",
     metricKey: "LAeq 10",
     endedAt: null,
     items: [
-      {
+      splItem({
         itemId: "a",
         title: "Worship",
         sequence: 0,
@@ -80,9 +81,9 @@ const soundRecord = (key: string, start: string) =>
         sampleCount: 900,
         startedAt: iso(start),
         endedAt: null,
-      },
+      }),
     ],
-  }) as unknown as ServiceSplHistory;
+  });
 
 const NINE = "weekend:plan-1:0900";
 const ELEVEN = "weekend:plan-1:1100";
@@ -136,14 +137,11 @@ const splReads = (): Record<string, number> => {
   return counts;
 };
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 afterEach(() => {
-  cleanup();
   // spl:history is replayed to a late subscriber; a pushed record must not
   // reach the next case.
   __resetReplayCacheForTests();
@@ -152,18 +150,14 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
   net.requests.length = 0;
 });
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 const settle = () => sharedSettle({ turns: 4 });
 
 async function renderHistory(): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    const section = React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: true });
-    view = render(React.createElement(TooltipProvider, null, section));
+    view = render(<ServiceHistorySection readOnly />);
   });
   await settle();
   return view;
