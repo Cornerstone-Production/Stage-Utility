@@ -251,7 +251,6 @@ const BASES: Base[] = [
       "renderer/main/video/listen-meter.test.ts",
       "renderer/main/video/use-video-session.test.ts",
       "renderer/main/video/video-object.test.tsx",
-      "renderer/main/video/whep-client.test.ts",
       "renderer/settings/sections/stageplots-edit.test.tsx",
       "scripts/docs-screenshots/docs-screenshots.test.ts",
       "scripts/verified-tree.test.ts",
