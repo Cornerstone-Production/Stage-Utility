@@ -170,7 +170,7 @@ describe("History: Rebuild from raw", () => {
         attendance: { rebuilt: true, items: 143, missing: false },
         baptism: { rebuilt: false, items: 0, missing: true },
         failed: [],
-        itemTimeEditsRemoved: [],
+        // No itemTimeEditsRemoved, which the server always sends: the report survives without it.
       },
     }));
     const view = render(<ServiceHistorySection />);

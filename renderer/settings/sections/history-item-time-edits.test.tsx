@@ -22,7 +22,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
-import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
+import { olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import { eventually, installDom, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
@@ -60,15 +60,16 @@ function timeline(items: Item[]) {
   });
 }
 
-/** As recorded: the pre-roll reads 11:22 against a 2:00 plan. */
+/** As recorded: the pre-roll reads 11:22 against a 2:00 plan. The items are an older install's,
+ *  not marked pre-service or not, so the page works that out from the scheduled start. */
 const recorded = (): Item[] => [
-  timelineItem({ itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_RECORDED_END, actualDurationSec: 682 }),
-  timelineItem({ itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_RECORDED_END, endedAt: iso("20:31:22"), actualDurationSec: 300 }),
+  olderItem({ itemId: "vid-1", title: "VIDEO: Pre-roll", sequence: 0, plannedLengthSec: 120, startedAt: WINDOW_START, endedAt: PREROLL_RECORDED_END, actualDurationSec: 682 }),
+  olderItem({ itemId: "wel-1", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: PREROLL_RECORDED_END, endedAt: iso("20:31:22"), actualDurationSec: 300 }),
 ];
 
 /** What the server's overlay answers once the end has been corrected. */
 const corrected = (): Item[] => [
-  timelineItem({
+  olderItem({
     ...recorded()[0],
     endedAt: PREROLL_FIXED_END,
     actualDurationSec: 120,
@@ -299,7 +300,7 @@ describe("History: correcting one item's recorded times", () => {
   test("a push that reached the page while the save was out is not painted over by the answer", async (t) => {
     // The server broadcasts the record and then answers with it, so on a fast LAN the
     // push can be read first; the answer's older record then replaced it.
-    const at = (end: string, sec: number) => [timelineItem({ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }), recorded()[1]!];
+    const at = (end: string, sec: number) => [olderItem({ ...recorded()[0], endedAt: iso(end), actualDurationSec: sec }), recorded()[1]!];
     let release = () => {};
     const held = new Promise<void>((r) => (release = r));
     serve(recorded(), async () => {
@@ -346,7 +347,7 @@ describe("History: correcting one item's recorded times", () => {
     // time into its empty Ended field read as "unchanged" and silently cleared
     // it. An item with no recorded end has nothing for a typed value to match.
     const open: Item[] = [
-      timelineItem({ ...recorded()[0], endedAt: null, actualDurationSec: null }),
+      olderItem({ ...recorded()[0], endedAt: null, actualDurationSec: null }),
       recorded()[1]!,
     ];
     // The server refuses an end that is not after the start (history-edit.ts, setItemTimes): a 400

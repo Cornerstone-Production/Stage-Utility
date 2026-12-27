@@ -50,15 +50,15 @@ function timeline(): ServiceTimeline {
   });
 }
 
-// As an older install kept it: no start of service, which the chart's window then reads as absent
-// (history-chart/service-window.ts).
+// As an older install kept it, without three fields the page copes with: the start of service
+// (history-chart/service-window.ts), and the scheduled start and the type's name, which the
+// list's own rows fall back from (service-history-section.tsx).
 function attendance() {
   return without(
     attendanceRecord({
       serviceKey: KEY,
       serviceTypeId: "gathering",
       serviceDate: DAY,
-      serviceTimeStartsAt: iso("20:15:00"),
       planTitle: "Evening",
       startedAt: iso("19:45:00"),
       endedAt: iso("21:45:00"),
@@ -71,6 +71,8 @@ function attendance() {
       ],
     }),
     "serviceStartedAt",
+    "serviceTimeStartsAt",
+    "serviceTypeName",
   );
 }
 

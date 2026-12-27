@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, describe, it } from "node:test";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import { baptismSession, timelineRecord } from "@main/services/fixtures/history-records";
+import { baptismSession, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 
 import { installDom, settle } from "../test-dom.js";
@@ -47,21 +47,24 @@ const DEST = readFileSync(new URL("./destinations.tsx", import.meta.url), "utf8"
 
 const DAY = "2026-09-17";
 
-/** The one service on the list, finished. */
+/** The one service on the list, finished, as an older install kept it: without its type's name. */
 const evening = () =>
-  timelineRecord({
-    serviceKey: "gathering:plan-1:evening",
-    serviceTypeId: "gathering",
-    planId: "plan-1",
-    planTitle: "Evening",
-    seriesTitle: null,
-    serviceDate: DAY,
-    serviceTimeId: "evening",
-    serviceTimeStartsAt: `${DAY}T20:15:00.000Z`,
-    startedAt: `${DAY}T20:15:00.000Z`,
-    endedAt: `${DAY}T21:45:00.000Z`,
-    items: [],
-  });
+  without(
+    timelineRecord({
+      serviceKey: "gathering:plan-1:evening",
+      serviceTypeId: "gathering",
+      planId: "plan-1",
+      planTitle: "Evening",
+      seriesTitle: null,
+      serviceDate: DAY,
+      serviceTimeId: "evening",
+      serviceTimeStartsAt: `${DAY}T20:15:00.000Z`,
+      startedAt: `${DAY}T20:15:00.000Z`,
+      endedAt: `${DAY}T21:45:00.000Z`,
+      items: [],
+    }),
+    "serviceTypeName",
+  );
 
 const historyReads = {
   "GET /api/attendance/history?summary": [],

@@ -15,7 +15,7 @@ import { eventually, installDom, resetClientCaches, settle } from "../../test-do
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
-import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
+import { olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -41,9 +41,11 @@ function service(key: string, title: string, start: string, mid: string, end: st
     serviceTimeStartsAt: at(start),
     startedAt: at(start),
     endedAt: at(end),
+    // As an older install kept them, not marked pre-service or not: the page works that out
+    // from the scheduled start.
     items: [
       // Already corrected once, so its row offers Reset.
-      timelineItem({
+      olderItem({
         itemId: `${key}:welcome`,
         title: `${title} welcome`,
         sequence: 0,
@@ -53,7 +55,7 @@ function service(key: string, title: string, start: string, mid: string, end: st
         actualDurationSec: 900,
         editedFrom: { startedAt: at(start), endedAt: at(end), actualDurationSec: 4500 },
       }),
-      timelineItem({ itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 }),
+      olderItem({ itemId: `${key}:sermon`, title: `${title} sermon`, sequence: 1, plannedLengthSec: 1800, startedAt: at(mid), endedAt: at(end), actualDurationSec: 3600 }),
     ],
   });
 }
