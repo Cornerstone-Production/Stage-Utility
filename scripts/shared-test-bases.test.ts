@@ -247,7 +247,6 @@ const BASES: Base[] = [
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
       "renderer/app/screens/screens-panel-wiring.test.tsx",
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
-      "renderer/main/video/use-video-session.test.ts",
       "renderer/settings/sections/stageplots-edit.test.tsx",
     ],
     exceptions: {
@@ -761,7 +760,6 @@ const BASES: Base[] = [
       "renderer/main/messages-object.test.tsx",
       "renderer/main/use-message-groups.test.tsx",
       "renderer/main/use-messages-state.test.tsx",
-      "renderer/main/video/use-video-session.test.ts",
       "renderer/settings/sections/baptisms/timer-card.test.tsx",
       "renderer/settings/sections/history-list-rows.test.tsx",
       "renderer/settings/sections/history-trends/trends-card.test.tsx",

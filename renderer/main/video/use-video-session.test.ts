@@ -14,10 +14,15 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import type { VideoFeedView } from "@main/types/video";
 import { LISTEN_START_TIMEOUT_MS } from "@main/types/video";
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
+import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
 import { FAKE_SDP, FakePeerConnection, installFakePeerConnection, NodeEvent } from "../../test-fixtures/fake-peer-connection.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 
+// Every retry writes a console.debug line (the browser console's Verbose level); dozens of
+// them per backoff test are noise, so the console is recorded and printed only if a test fails.
+recordConsole();
 const teardown = installRenderDom();
 
 import {
@@ -47,14 +52,6 @@ const { renderHook, act, cleanup } = await import("@testing-library/react");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => cleanup());
-
-// Every retry writes a console.debug line (the browser console's Verbose
-// level); dozens of them per backoff test are noise in the test output.
-const realDebug = console.debug;
-console.debug = () => {};
-after(() => {
-  console.debug = realDebug;
-});
 
 /**
  * Drains every already-queued microtask, not a fixed guess at how many
@@ -133,39 +130,6 @@ const EXTERNAL_WHEP: VideoFeedView = {
 
 type FetchBehavior = "succeed" | "reject" | "hang" | { status: number };
 
-/** Every fetch call, and which promises are still pending (never resolved
- *  unless the test settles them) — for proving a hung POST is bounded by the
- *  connect timeout rather than left open forever. `getHangingSignal()` is for
- *  proving the connect timeout actually ABORTS the hung request's own
- *  signal, not merely its own app-level callback. */
-function stubFetch(behaviorOrFn: FetchBehavior | (() => FetchBehavior)) {
-  const calls: { method: string; url: string }[] = [];
-  let hangingSignal: AbortSignal | undefined;
-  const fn = (async (input: string | URL, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    calls.push({ method, url: String(input) });
-    const behavior = typeof behaviorOrFn === "function" ? behaviorOrFn() : behaviorOrFn;
-    if (method === "DELETE") return { ok: true, status: 200, headers: { get: () => null }, text: async () => "" } as unknown as Response;
-    if (behavior === "reject") throw new Error("fetch failed");
-    if (behavior === "hang") {
-      hangingSignal = init?.signal ?? undefined;
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-      });
-    }
-    if (typeof behavior === "object") {
-      return { ok: false, status: behavior.status, headers: { get: () => null }, text: async () => "" } as unknown as Response;
-    }
-    return {
-      ok: true,
-      status: 201,
-      headers: { get: (h: string) => (h === "Location" ? "/video/p/whep/abcd" : null) },
-      text: async () => FAKE_SDP,
-    } as unknown as Response;
-  }) as typeof fetch;
-  return { fn, calls, getHangingSignal: () => hangingSignal };
-}
-
 // `window.location.href` needs no stubbing here: `installRenderDom()` above
 // already provides jsdom's own window at exactly "http://localhost:8788/"
 // (test-dom.ts's own JSDOM constructor URL) — the SAME origin a hand-built
@@ -173,16 +137,51 @@ function stubFetch(behaviorOrFn: FetchBehavior | (() => FetchBehavior)) {
 // Overwriting `globalThis.window` with a plain object per test, as a stub
 // once did, would have pulled the rug out from under `renderHook` in this
 // same file, which needs the real one.
+const PAGE = "http://localhost:8788";
+/** How the relay answers the next request: set by the running test, and asked afresh at every request. */
+let behaviorOrFn: FetchBehavior | (() => FetchBehavior) = "succeed";
+/** The signal of the last POST that was left hanging. */
+let hangingSignal: AbortSignal | undefined;
+
+/** The relay's answer to a POST, as the test's behavior says. */
+function answerPost(req: { signal: AbortSignal | undefined }): unknown {
+  const behavior = typeof behaviorOrFn === "function" ? behaviorOrFn() : behaviorOrFn;
+  if (behavior === "reject") throw new Error("fetch failed");
+  if (behavior === "hang") {
+    hangingSignal = req.signal;
+    return new Promise<Response>(() => {});
+  }
+  if (typeof behavior === "object") return reply(behavior.status, { error: "the relay refused the offer" });
+  return new Response(FAKE_SDP, { status: 201, headers: { Location: "/video/p/whep/abcd" } });
+}
+/** The relay's answer to a DELETE, which is always that the session is gone; the behavior is asked all the same, as it counts what it is asked. */
+function answerDelete(): Response {
+  if (typeof behaviorOrFn === "function") behaviorOrFn();
+  return new Response(null, { status: 200 });
+}
+
+const net = fakeNetwork({
+  [`POST ${PAGE}/video/:feed/whep`]: answerPost,
+  [`DELETE ${PAGE}/video/p/whep/abcd`]: answerDelete,
+  "POST http://h/cam/whep": answerPost,
+  "POST http://h/whep": answerPost,
+  "DELETE http://h/video/p/whep/abcd": answerDelete,
+});
+
+/** Every call the relay is asked, and which promises are still pending (never resolved
+ *  unless the test settles them) — for proving a hung POST is bounded by the connect
+ *  timeout rather than left open forever. `getHangingSignal()` is for proving the
+ *  connect timeout actually ABORTS the hung request's own signal, not merely its own
+ *  app-level callback. */
 function stubGlobals(behavior: FetchBehavior | (() => FetchBehavior)) {
-  const { fn, calls, getHangingSignal } = stubFetch(behavior);
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = fn;
+  behaviorOrFn = behavior;
+  hangingSignal = undefined;
+  net.requests.length = 0;
   const restorePc = installFakePeerConnection();
   return {
-    calls,
-    getHangingSignal,
+    calls: net.requests,
+    getHangingSignal: () => hangingSignal,
     restore() {
-      globalThis.fetch = realFetch;
       restorePc();
     },
   };
