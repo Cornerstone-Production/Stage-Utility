@@ -14,31 +14,33 @@
 // class can come back.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, assertAbsent, integrationCard, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, assertAbsent, integrationCard, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
+
+/** A fresh server and its network, for the test `t`. */
+let server: ReturnType<typeof integrationsServer>;
+function serve(t: TestContext): void {
+  server = integrationsServer();
+  fakeNetwork({ ...server.routes, "GET /api/state": DEFAULT_STAGE_STATE, ...idleReads("GET /api/update/status") }, t);
+}
 
 /** Awaits the card. The synchronous read this replaced could run before React
  *  had committed it — see integrationCard. */
@@ -57,9 +59,9 @@ const hostField = (): HTMLInputElement => {
 };
 
 describe("a draft survives the card moving between groups", () => {
-  test("the typed host is still there after the switch moves the card", async () => {
+  test("the typed host is still there after the switch moves the card", async (t) => {
     // OBS starts dormant: the exact position the bug was reported from.
-    server = installFakeServer();
+    serve(t);
     const c = render(withQueryClient(<IntegrationsPanel />));
     await actIdle();
 
@@ -88,13 +90,13 @@ describe("a draft survives the card moving between groups", () => {
     );
   });
 
-  test("the dialog is never remounted by the move", async () => {
+  test("the dialog is never remounted by the move", async (t) => {
     // The invariant, stated as identity rather than as form contents: a dialog
     // OWNED by a tile is torn down and rebuilt when that tile moves, and the
     // fields come back from `state` rather than from what was typed. Note that
     // DOM ancestry proves nothing here — Radix portals the content to <body>
     // whichever component rendered it — so this compares the node itself.
-    server = installFakeServer();
+    serve(t);
     const c = render(withQueryClient(<IntegrationsPanel />));
     await actIdle();
     fireEvent.click((await tile(c, "obs")));
@@ -117,11 +119,11 @@ describe("a draft survives the card moving between groups", () => {
     );
   });
 
-  test("nothing survives leaving the page — a draft lives as long as the dialog", async () => {
+  test("nothing survives leaving the page — a draft lives as long as the dialog", async (t) => {
     // The store this replaced outlived the card on purpose and had to be cleared
     // by hand on unmount. Closing the dialog is the operator walking away from
     // the edit, and a value that reappeared later would be a surprise.
-    server = installFakeServer();
+    serve(t);
     const c = render(withQueryClient(<IntegrationsPanel />));
     await actIdle();
 

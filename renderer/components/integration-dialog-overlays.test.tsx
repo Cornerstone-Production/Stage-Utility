@@ -9,40 +9,38 @@
 // Both work; both are worth a guard rather than a redesign.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type Route } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, until, actUntil, integrationCard, settleFor, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, until, actUntil, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[role="dialog"]');
 
+/** `reads` are the ones this dialog makes beyond the page's own. */
 async function open(
+  t: TestContext,
   id: string,
-  overrides: Record<string, Partial<IntegrationState>> = {},
-  routes: Record<string, unknown> = {},
+  overrides: Record<string, Partial<IntegrationState>>,
+  reads: Record<string, Route>,
 ) {
-  server = installFakeServer(overrides, routes);
+  const server = integrationsServer(overrides);
+  fakeNetwork({ ...server.routes, "GET /api/state": DEFAULT_STAGE_STATE, ...idleReads("GET /api/update/status"), ...reads }, t);
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
   fireEvent.click(await integrationCard(c.container, id));
@@ -54,8 +52,8 @@ async function open(
 }
 
 describe("a popover inside the dialog", () => {
-  test("the team picker opens and the dialog underneath stays up", async () => {
-    await open("scores");
+  test("the team picker opens and the dialog underneath stays up", async (t) => {
+    await open(t, "scores", {}, { "GET /api/scores/favourites": { favourites: [] } });
 
     const trigger = [...dialog()!.querySelectorAll("button")].find(
       (b) => b.textContent?.includes("Add a team"),
@@ -86,14 +84,16 @@ describe("a popover inside the dialog", () => {
 });
 
 describe("a scroll inside the dialog's scroll", () => {
-  test("the SenSource zone list keeps its own bound", async () => {
+  test("the SenSource zone list keeps its own bound", async (t) => {
     // Configured, so the picker loads its lists on mount and actually renders
     // the box rather than its "load zones" prompt.
     await open(
+      t,
       "sensource",
       { sensource: { configured: true } },
       {
-        "/api/sensource/zones": Array.from({ length: 12 }, (_, i) => ({
+        "GET /api/sensource/locations": [],
+        "GET /api/sensource/zones": Array.from({ length: 12 }, (_, i) => ({
           zoneId: `zone-${i}`,
           name: `Zone ${i}`,
           locationId: null,

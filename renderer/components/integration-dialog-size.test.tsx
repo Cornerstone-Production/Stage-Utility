@@ -15,12 +15,16 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, type Route } from "@main/services/fixtures/fake-network";
+import type { IntegrationDescriptor } from "@main/types/integrations";
+import type { PropInstancesDTO } from "@main/types/live";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState } = await import(
+const { installQuietEventSource, withQueryClient, blankState } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { WIDE_DIALOG_IDS, WIDE_PANEL_ATTR, integrationDialogClass } = await import(
@@ -32,18 +36,26 @@ const { RossTalkTargetsPanel } = await import("./rosstalk-targets-panel.js");
 const { RossTslFeedsPanel } = await import("./ross-tsl-feeds-panel.js");
 const { ProPresenterInstancesPanel } = await import("./propresenter-instances-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-  server = installFakeServer();
-});
+beforeEach(() => cleanup());
 
-after(() => unmountAndTeardown(cleanup, () => {
-  server.restore();
-  teardown();
-}));
+after(() => unmountAndTeardown(cleanup, teardown));
+
+/** What each panel reads as it mounts, and nothing it does not. */
+const READS: Record<string, Record<string, Route>> = {
+  wireless: {
+    "GET /api/wireless/providers": [{ id: "none", kind: "wireless", label: "None", docs: "wireless", configSchema: [] }] satisfies IntegrationDescriptor[],
+    "GET /api/wireless/connections": [],
+    "GET /api/wireless/meter-rate": { ms: 1000 },
+  },
+  osc: { "GET /api/osc/targets": [], "GET /api/osc/feedback-port": { port: 9000 } },
+  rosstalk: { "GET /api/rosstalk/targets": { targets: [], simulate: true } },
+  "ross-tsl": idleReads("GET /api/people/count"),
+  propresenter: {
+    "GET /api/propresenter/instances": { list: [{ id: "default", name: "Main" }], status: {}, conn: {} } satisfies PropInstancesDTO,
+  },
+};
 
 /** Each repeater panel, paired with the integration whose dialog holds it. */
 const REPEATER_PANELS: [string, () => React.ReactElement][] = [
@@ -60,7 +72,8 @@ const REPEATER_PANELS: [string, () => React.ReactElement][] = [
 
 describe("the five repeater panels get a wide dialog", () => {
   for (const [id, node] of REPEATER_PANELS) {
-    test(`${id} renders a panel that declares it cannot wrap`, async () => {
+    test(`${id} renders a panel that declares it cannot wrap`, async (t) => {
+      fakeNetwork(READS[id]!, t);
       const c = render(withQueryClient(node()));
       await settle();
       assert.ok(
