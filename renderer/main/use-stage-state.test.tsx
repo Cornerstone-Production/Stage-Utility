@@ -17,8 +17,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle, resetClientCaches } from "../test-dom.js";
-import { captureClientLog } from "../test-log-capture.js";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installDom();
 
@@ -57,28 +58,17 @@ class StubEventSource {
 (globalThis as unknown as { EventSource: unknown }).EventSource = StubEventSource;
 
 /** Enough of a StageState for a consumer to render something identifiable. */
-const BASE = {
-  appName: "Stage",
-  accentColor: null,
-  hourCycle: "12h",
-  slotsByView: {},
-  slotsByLayoutObject: {},
-} as unknown as StageState;
+const BASE: StageState = { ...DEFAULT_STAGE_STATE, appName: "Stage", accentColor: null, hourCycle: "12h" };
 
 /**
- * Every url the renderer asked for, in order.
+ * What GET /api/state answers: the base state, until a test sets another route.
  *
  * The hydrate is the only request either consumer makes on its own; the SSE
  * channel report (`/api/events/subscribe`) is debounced past the end of a case
- * and matches neither filter below in any event.
+ * and is answered by the network itself.
  */
-const requests: string[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  requests.push(url);
-  const body = url.includes("/api/state") ? BASE : {};
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+let stateRoute: () => unknown = () => BASE;
+const net = fakeNetwork({ "GET /api/state": () => stateRoute() });
 
 const { render, screen, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -122,7 +112,8 @@ beforeEach(async () => {
   // would inherit the previous one's state and pass or fail on test ORDER.
   await resetClientCaches();
   listeners.clear();
-  requests.length = 0;
+  net.requests.length = 0;
+  stateRoute = () => BASE;
 });
 afterEach(async () => {
   cleanup();
@@ -133,24 +124,22 @@ describe("the state is fetched once for everyone", () => {
   test("three mounts make ONE request", async () => {
     // Not "fewer than three" — exactly one. A floor would go on passing if a
     // fourth consumer added its own fetch, which is how this started.
-    requests.length = 0;
     render(React.createElement(ThreeConsumers));
     await settle();
-    const hydrates = requests.filter((u) => u.includes("stage") || u.includes("state"));
+    const hydrates = net.sent("GET /api/state");
     assert.equal(hydrates.length, 1, `hydrated ${hydrates.length} times for 3 consumers`);
   });
 
   test("a later mount gets the state already held, without refetching", async () => {
-    requests.length = 0;
     const first = render(React.createElement(OneConsumer));
     await settle();
     // Not `after`: that is node:test's own `after`, imported at the top of this
     // file. Harmless while the only after() call sits outside this body, and a
     // trap the moment somebody adds a per-case teardown here.
-    const before = requests.length;
+    const before = net.requests.length;
     render(React.createElement(OneConsumer));
     await settle();
-    assert.equal(requests.length, before, "a second consumer refetched what was already in hand");
+    assert.equal(net.requests.length, before, "a second consumer refetched what was already in hand");
     first.unmount();
   });
 
@@ -195,16 +184,16 @@ describe("the state is fetched once for everyone", () => {
     // so the state is read again, and the page does not go on showing the last one.
     render(React.createElement(OneConsumer));
     await settle();
-    assert.equal(requests.filter((u) => u.includes("/api/state")).length, 1);
+    assert.equal(net.sent("GET /api/state").length, 1);
     const say = (keys: string[]) => {
       for (const handler of [...(listeners.get("publish:docs") ?? [])]) handler({ data: JSON.stringify({ keys }) });
     };
     act(() => say(["servicecue-layouts", "rundown-100"]));
     await settle();
-    assert.equal(requests.filter((u) => u.includes("/api/state")).length, 1, "a doc that is not the state read the state again");
+    assert.equal(net.sent("GET /api/state").length, 1, "a doc that is not the state read the state again");
     act(() => say(["state"]));
     await settle();
-    assert.equal(requests.filter((u) => u.includes("/api/state")).length, 2, "the removed state was not read again");
+    assert.equal(net.sent("GET /api/state").length, 2, "the removed state was not read again");
   });
 
   test("unmounting one consumer does not blind the others", async () => {
@@ -238,11 +227,13 @@ describe("the brand accent", () => {
   const accent = () => document.documentElement.style.getPropertyValue("--brand-accent");
   const seedAccent = () => document.documentElement.style.setProperty("--brand-accent", "#3b82f6");
 
-  test("is not cleared by a consumer that has not hydrated", () => {
+  test("is not cleared by a consumer that has not hydrated", async () => {
     seedAccent();
     // No settle: this is the window the bug lived in — mounted, state still null.
     render(React.createElement(OneConsumer));
     assert.equal(accent(), "#3b82f6", "an un-hydrated consumer stripped the accent off the page");
+    // The first read lands now, inside act.
+    await act(settle);
   });
 
   test("but a hydrated null accent still clears it — that is a real choice", async () => {
@@ -283,10 +274,11 @@ describe("the tab icon", () => {
     document.head.appendChild(el);
   });
 
-  test("is not touched by a consumer that has not hydrated", () => {
+  test("is not touched by a consumer that has not hydrated", async () => {
     link()?.setAttribute("href", LOGO);
     render(React.createElement(OneConsumer)); // no settle: state still null
     assert.equal(href(), LOGO, "an un-hydrated consumer reset the tab icon");
+    await act(settle);
   });
 
   test("a hydrated logo becomes the tab icon, and clearing it restores the stock icon", async () => {
@@ -361,8 +353,7 @@ describe("a failed hydrate", () => {
   test("is reported, not left silently blank", async () => {
     // A shared cache that never retries and never says anything would leave
     // every surface on the wall permanently empty with no explanation.
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async () => {
+    stateRoute = () => {
       throw new Error("no server");
     };
     function ErrorConsumer(): React.ReactElement {
@@ -373,19 +364,13 @@ describe("a failed hydrate", () => {
         isLoading ? "loading" : (error ?? "ok"),
       );
     }
-    const log = captureClientLog();
     render(React.createElement(ErrorConsumer));
     await settle();
-    try {
-      await eventually(() => {
-        const seen = screen.getByTestId("err").textContent ?? "";
-        assert.ok(seen.includes("no server"), `error never reached the consumer (${seen})`);
-      });
-      await eventually(() => assert.ok(log.lines.some((l) => l.tag === "stage" && l.message === "could not read the stage state: no server"), `not on /log: ${JSON.stringify(log.lines)}`));
-    } finally {
-      log.restore();
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    await eventually(() => {
+      const seen = screen.getByTestId("err").textContent ?? "";
+      assert.ok(seen.includes("no server"), `error never reached the consumer (${seen})`);
+    });
+    await eventually(() => assert.ok(net.logs.some((l) => l.tag === "stage" && l.message === "could not read the stage state: no server"), `not on /log: ${JSON.stringify(net.logs)}`));
   });
 
   test("does NOT blank a broadcast that beat it", async () => {
@@ -399,16 +384,11 @@ describe("a failed hydrate", () => {
     //
     // Driven by holding the hydrate open rather than by timing, so the ordering
     // under test is the one asserted rather than whatever the event loop chose.
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
     let failHydrate!: (err: unknown) => void;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-      if (String(input).includes("/api/state")) {
-        return new Promise((_resolve, reject) => {
-          failHydrate = reject;
-        });
-      }
-      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-    };
+    stateRoute = () =>
+      new Promise((_resolve, reject) => {
+        failHydrate = reject;
+      });
     function Watcher(): React.ReactElement {
       const { state, error, isLoading } = useStageState();
       return React.createElement(
@@ -417,7 +397,6 @@ describe("a failed hydrate", () => {
         error ? `error:${error}` : state ? state.appName : isLoading ? "loading" : "",
       );
     }
-    const log = captureClientLog();
     render(React.createElement(Watcher));
     await settle(); // subscribed, hydrate still in flight
 
@@ -430,9 +409,7 @@ describe("a failed hydrate", () => {
       failHydrate(new Error("wifi blip"));
       await new Promise((r) => setTimeout(r, 0));
     });
-    log.restore();
-    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    await eventually(() => assert.ok(log.lines.some((l) => l.tag === "stage" && l.message.includes("keeping the newer broadcast") && l.message.endsWith("wifi blip")), `not on /log: ${JSON.stringify(log.lines)}`));
+    await eventually(() => assert.ok(net.logs.some((l) => l.tag === "stage" && l.message.includes("keeping the newer broadcast") && l.message.endsWith("wifi blip")), `not on /log: ${JSON.stringify(net.logs)}`));
 
     assert.equal(
       screen.getByTestId("watch").textContent,
@@ -451,24 +428,17 @@ describe("a failed hydrate", () => {
     }
     render(React.createElement(Watcher));
     await eventually(() => assert.equal(screen.getByTestId("reread").textContent, "Stage"));
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
-    const logged: string[] = [];
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { body?: string }) => {
-      if (String(input).includes("/api/log/client")) logged.push(String(init?.body ?? ""));
-      if (String(input).includes("/api/state")) throw new Error("wifi blip");
-      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
+    stateRoute = () => {
+      throw new Error("wifi blip");
     };
-    try {
-      let landed: boolean | undefined;
-      await act(async () => {
-        landed = await reloadStageState();
-      });
-      assert.equal(landed, false, "a failed re-read told its caller it landed");
-      assert.equal(screen.getByTestId("reread").textContent, "Stage", "a failed re-read blanked the state the page had");
-      await eventually(() => assert.ok(logged.some((l) => l.includes("could not read the stage state again")), `not on /log: ${logged.join(" | ")}`));
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    net.requests.length = 0;
+    let landed: boolean | undefined;
+    await act(async () => {
+      landed = await reloadStageState();
+    });
+    assert.equal(landed, false, "a failed re-read told its caller it landed");
+    assert.equal(screen.getByTestId("reread").textContent, "Stage", "a failed re-read blanked the state the page had");
+    await eventually(() => assert.ok(net.logs.some((l) => l.message.includes("could not read the stage state again")), `not on /log: ${net.logs.map((l) => l.message).join(" | ")}`));
   });
 });
 
@@ -477,33 +447,25 @@ describe("a re-read a write asks for", () => {
     // A write that changed what the page should hold asks for a fresh copy. A read
     // already out started before the write, so its answer can be the state from
     // before it: the re-read waits for it and then reads again.
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
     const answers: ((body: unknown) => void)[] = [];
-    (globalThis as unknown as { fetch: unknown }).fetch = (input: unknown) => {
-      if (!String(input).includes("/api/state")) return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
-      return new Promise((resolve) => answers.push((body) => resolve({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) })));
-    };
-    try {
-      render(React.createElement(OneConsumer));
+    stateRoute = () => new Promise((resolve) => answers.push(resolve));
+    render(React.createElement(OneConsumer));
+    await settle();
+    assert.equal(answers.length, 1, "the first read is out");
+    let done = false;
+    const reread = reloadStageState().then(() => (done = true));
+    // The write lands now; the read that went out before it answers with the state before it.
+    await act(async () => {
+      answers[0]!({ ...BASE, appName: "Before the write" });
       await settle();
-      assert.equal(answers.length, 1, "the first read is out");
-      let done = false;
-      const reread = reloadStageState().then(() => (done = true));
-      // The write lands now; the read that went out before it answers with the state before it.
-      await act(async () => {
-        answers[0]!({ ...BASE, appName: "Before the write" });
-        await settle();
-      });
-      assert.equal(done, false, "the re-read resolved on a read that started before the write");
-      await eventually(() => assert.equal(answers.length, 2, "no read went out after the write"));
-      await act(async () => {
-        answers[1]!({ ...BASE, appName: "After the write" });
-        await reread;
-      });
-      assert.equal(screen.getByTestId("app-name").textContent, "After the write");
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    });
+    assert.equal(done, false, "the re-read resolved on a read that started before the write");
+    await eventually(() => assert.equal(answers.length, 2, "no read went out after the write"));
+    await act(async () => {
+      answers[1]!({ ...BASE, appName: "After the write" });
+      await reread;
+    });
+    assert.equal(screen.getByTestId("app-name").textContent, "After the write");
   });
 });
 
@@ -513,12 +475,8 @@ describe("a telemetry push", () => {
     // the clock and the tab icon are read off the rest of the state and are not
     // re-applied for it.
     const SLOT = { id: "slot-1", name: "Lead vocal", device: null };
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
     const withSlot = { ...BASE, accentColor: "#336699", slotsByView: { v1: [SLOT] } };
-    (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-      const body = String(input).includes("/api/state") ? withSlot : {};
-      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-    };
+    stateRoute = () => withSlot;
     function SlotWatcher(): React.ReactElement {
       const { state } = useStageState();
       const device = (state?.slotsByView?.v1?.[0] as { device?: { battery?: number } | null } | undefined)?.device;
@@ -536,7 +494,6 @@ describe("a telemetry push", () => {
       assert.equal(screen.getByTestId("battery").textContent, "42", "the telemetry did not reach the slot");
       assert.equal(document.documentElement.style.getPropertyValue("--brand-accent"), "#aa0000", "a telemetry push re-applied the page's settings");
     } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
       document.documentElement.style.removeProperty("--brand-accent");
     }
   });

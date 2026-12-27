@@ -24,16 +24,14 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { after, afterEach, beforeEach, describe, it, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import type { CalendarEventDTO, CalendarGrid } from "@main/types/calendar";
 
 const teardown = installDom();
 
 // CalendarMonth is handed its grid and fetches nothing; CalendarView does, and
-// the navigation suite at the bottom reads what it asked for. The stub also keeps
-// a stray call from settling after teardown and failing the whole FILE while
-// every test in it passes.
-let sent: { url: string; method: string; body?: string }[] = [];
+// the navigation suite at the bottom reads what it asked for.
 /** Set to fail any request whose URL carries a `month=` — a paged month 502ing
  *  while the live channel is perfectly healthy, which is the real case. */
 let failPagedMonths = false;
@@ -48,30 +46,20 @@ let answerLiveGrid: ((body: unknown) => void) | null = null;
 /** A per-view answer for the LIVE read (not a paged month), consulted first. May
  *  return a promise that never settles, or throw to fail the read. */
 const perView = new Map<string, () => unknown>();
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  sent.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
-  const asked = new URL(url, "http://x").searchParams.get("viewId");
-  if (asked && perView.has(asked) && url.includes("/api/pco/calendar") && !url.includes("month=")) {
-    const body = await perView.get(asked)!();
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  if (holdLiveGrid && url.includes("/api/pco/calendar") && !url.includes("month=")) {
-    return new Promise((res) => {
-      answerLiveGrid = (body: unknown) =>
-        res({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-    });
-  }
-  if (failPagedMonths && url.includes("month=")) {
-    return { ok: false, status: 502, json: async () => ({ error: "down" }), text: async () => '{"error":"down"}' };
-  }
-  if (liveGridIsNull && url.includes("/api/pco/calendar") && !url.includes("month=")) {
-    return { ok: true, status: 200, json: async () => null, text: async () => "null" };
-  }
-  // A real grid for the calendar route: CalendarView renders a notice rather
-  // than a header until it has one, and the chevrons live in the header.
-  const payload = url.includes("/api/pco/calendar") ? grid() : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+const net = fakeNetwork({
+  // The live month, off the pushed channel's hydrate: no month parameter.
+  "GET /api/pco/calendar?viewId": async (req) => {
+    const asked = req.query.get("viewId");
+    if (asked && perView.has(asked)) return perView.get(asked)!();
+    if (holdLiveGrid) return new Promise((res) => (answerLiveGrid = res));
+    if (liveGridIsNull) return null;
+    // A real grid for the calendar route: CalendarView renders a notice rather
+    // than a header until it has one, and the chevrons live in the header.
+    return grid();
+  },
+  // A month the operator paged to.
+  "GET /api/pco/calendar?month&viewId": () => (failPagedMonths ? reply(502, { error: "down" }) : grid()),
+});
 
 // EventSource for the pushed calendar:grid channel. It records its listeners so
 // a test can DELIVER a frame — the server-side push has its own tests in
@@ -139,7 +127,7 @@ function grid(byDate: Record<string, CalendarEventDTO[]> = {}): CalendarGrid {
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
-  sent = [];
+  net.requests.length = 0;
   failPagedMonths = false;
   liveGridIsNull = false;
   holdLiveGrid = false;
@@ -735,11 +723,11 @@ describe("paging is per screen, and the current month stays live", () => {
   it("never asks for a paged month on a wall display", async () => {
     // Belt and braces on the same gate: even if an offset were somehow set, a
     // display must not start fetching months.
-    sent = [];
+    net.requests.length = 0;
     render(React.createElement(CalendarView, { viewId: "v-1", pcoConfigured: true, interactive: false }));
     await pastDebounce();
     assert.deepEqual(
-      sent.filter((r) => r.url.includes("month=")),
+      net.requests.filter((r) => r.url.includes("month=")),
       [],
     );
   });
@@ -873,12 +861,12 @@ describe("paging is per screen, and the current month stays live", () => {
     // been gated on the id — it has nothing to key the payload by without one —
     // so a hydrate that ran anyway fetched the UNFILTERED grid once and then sat
     // frozen at mount for the life of the page, looking perfectly current.
-    sent = [];
+    net.requests.length = 0;
     render(React.createElement(CalendarView, { viewId: null, pcoConfigured: true, interactive: true }));
     await pastDebounce();
 
     assert.deepEqual(
-      sent.filter((r) => r.url.includes("/api/pco/calendar")),
+      net.requests.filter((r) => r.url.includes("/api/pco/calendar")),
       [],
       "fetched a grid it could never receive an update for",
     );
@@ -896,7 +884,7 @@ describe("paging is per screen, and the current month stays live", () => {
     fireEvent.click(screen.getByRole("button", { name: /next month/i }));
     await pastDebounce();
     assert.deepEqual(
-      sent.filter((r) => r.url.includes("/api/pco/calendar")),
+      net.requests.filter((r) => r.url.includes("/api/pco/calendar")),
       [],
       "paging a view-less calendar fetched the unfiltered month",
     );
@@ -909,10 +897,10 @@ describe("paging is per screen, and the current month stays live", () => {
   it("asks for the current month with NO month parameter, so it is the live one", async () => {
     // The current month must come off the pushed channel. A `month=` on the
     // mount fetch is the tell that it is being served from the one-shot path.
-    sent = [];
+    net.requests.length = 0;
     render(React.createElement(CalendarView, { viewId: "v-1", pcoConfigured: true, interactive: true }));
     await pastDebounce();
-    const calls = sent.filter((r) => r.url.includes("/api/pco/calendar"));
+    const calls = net.requests.filter((r) => r.url.includes("/api/pco/calendar"));
     assert.equal(calls.length, 1, `expected one hydrate, saw ${JSON.stringify(calls.map((c) => c.url))}`);
     assert.ok(!calls[0].url.includes("month="), `the current month was fetched as a paged month: ${calls[0].url}`);
   });
@@ -961,7 +949,7 @@ describe("a view change and the clock", () => {
       await mounted();
       fireEvent.click(screen.getByRole("button", { name: /next month/i }));
       await pastDebounce();
-      const paged = sent.filter((r) => r.url.includes("month="));
+      const paged = net.requests.filter((r) => r.url.includes("month="));
       assert.equal(paged.length, 1, JSON.stringify(paged));
       assert.ok(paged[0].url.includes("month=2026-09"), `asked for ${paged[0].url}`);
     } finally {
@@ -975,11 +963,11 @@ describe("a view change and the clock", () => {
     });
     render(React.createElement(CalendarView, { viewId: "v-down", pcoConfigured: true, interactive: true }));
     await mounted();
-    const lines = () => sent.filter((r) => r.url.includes("/api/log/client")).map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+    const lines = () => net.logs;
     assert.ok(lines().some((l) => l.tag === "calendar" && /could not read the calendar:/.test(l.message)), JSON.stringify(lines()));
 
     cleanup();
-    sent = [];
+    net.requests.length = 0;
     failPagedMonths = true;
     render(React.createElement(CalendarView, { viewId: "v-1", pcoConfigured: true, interactive: true }));
     await mounted();
