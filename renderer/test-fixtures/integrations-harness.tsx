@@ -9,9 +9,11 @@
 // Import this only from a test, and only after installDom().
 
 import { strict as assert } from "node:assert";
+import { after } from "node:test";
 import { notifyManager } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
+import type { FakeRequest } from "@main/services/fixtures/fake-network.js";
 import { appProviders } from "./app-providers";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "./integration-descriptors";
 
@@ -161,6 +163,74 @@ export function installFakeServer(
       else g.EventSource = prevES;
     },
   };
+}
+
+/** What `integrationsServer` answers, as routes for `fakeNetwork`. */
+export interface IntegrationsServer {
+  /** Live integration states, changed by the writes the page makes. */
+  states: Map<string, IntegrationState>;
+  /** The integrations list, and what enabling, configuring and testing one does to it.
+   *  A test spreads these into its own table, then the reads its page makes. */
+  routes: Record<string, (req: FakeRequest) => unknown>;
+}
+
+/**
+ * An in-memory server for the Integrations page, as routes for `fakeNetwork`:
+ *
+ *   const server = integrationsServer({ obs: { enabled: true } });
+ *   const net = fakeNetwork({ ...server.routes, "GET /api/state": () => DEFAULT_STAGE_STATE }, t);
+ *
+ * A write changes `server.states`, and the list read after it says so. What the page
+ * asked is `net.sent(…)`. A test that starts from a fresh state calls this again.
+ *
+ * @param overrides per-integration state, merged over the fresh-install default.
+ */
+export function integrationsServer(overrides: Record<string, Partial<IntegrationState>> = {}): IntegrationsServer {
+  const states = new Map<string, IntegrationState>(INTEGRATION_DESCRIPTOR_FIXTURE.map((d) => [d.id, blankState(d.id, overrides[d.id] ?? {})]));
+  /** `/api/integrations/<id>/…` */
+  const idOf = (req: FakeRequest): string => decodeURIComponent(req.path.split("/")[3]!);
+  return {
+    states,
+    routes: {
+      "GET /api/integrations": () => ({ descriptors: INTEGRATION_DESCRIPTOR_FIXTURE, states: [...states.values()] }),
+      "POST /api/integrations/:id/enabled": (req) => {
+        const id = idOf(req);
+        const next = { ...states.get(id)!, enabled: (req.body as { enabled: boolean }).enabled };
+        states.set(id, next);
+        return next;
+      },
+      "POST /api/integrations/:id/config": (req) => {
+        const id = idOf(req);
+        const prev = states.get(id)!;
+        const next = { ...prev, config: { ...prev.config, ...(req.body as { config: Record<string, unknown> }).config }, configured: true };
+        states.set(id, next);
+        return next;
+      },
+      "POST /api/integrations/:id/test": () => ({ ok: true, message: "OK" }),
+    },
+  };
+}
+
+/** jsdom ships no EventSource, and api.ts opens one the moment anything subscribes. This
+ *  one never delivers an event: the tests here drive state through the writes, which is
+ *  the path the operator's clicks take. Put in once at the top of a file, and put back
+ *  when the file is done. */
+export function installQuietEventSource(): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const had = Object.getOwnPropertyDescriptor(g, "EventSource");
+  g.EventSource = class {
+    static readonly CLOSED = 2;
+    readyState = 1;
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    close(): void {
+      this.readyState = 2;
+    }
+  };
+  after(() => {
+    if (had) Object.defineProperty(g, "EventSource", had);
+    else delete g.EventSource;
+  });
 }
 
 /**
