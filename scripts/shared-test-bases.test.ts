@@ -245,9 +245,6 @@ const BASES: Base[] = [
     // the test's catch-all says.
     byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
     byHand: [
-      "main/services/sensource-attendance-cadence.test.ts",
-      "main/services/sensource-day-aggregates.test.ts",
-      "main/services/sensource-safespace.test.ts",
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
       "renderer/app/screens/screens-panel-wiring.test.tsx",
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
@@ -734,9 +731,6 @@ const BASES: Base[] = [
       "main/services/secrets-unreadable.test.ts",
       "main/services/secrets-wrong-key.test.ts",
       "main/services/secrets.test.ts",
-      "main/services/sensource-attendance-cadence.test.ts",
-      "main/services/sensource-day-aggregates.test.ts",
-      "main/services/sensource-safespace.test.ts",
       "main/services/server-port.test.ts",
       "main/services/service-activity.test.ts",
       "main/services/service-recorder-opening-item.test.ts",
