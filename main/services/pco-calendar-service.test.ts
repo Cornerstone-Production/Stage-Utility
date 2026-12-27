@@ -18,12 +18,14 @@
 // Every id, name and colour below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach } from "node:test";
+import { describe, it, beforeEach, type TestContext } from "node:test";
 import { CALENDAR_API_VERSION, pcoCalendarService } from "./pco-calendar-service.js";
 import { PCO_API_VERSION } from "./pco-http.js";
 import { pcoServicesApi } from "./pco-services-api.js";
 import { pcoHttp } from "./pco-http.js";
 import { CALENDAR_REFRESH_MS } from "../types/calendar.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, type Route } from "./fixtures/fake-network.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 setPcoAccount(pcoHttp, "app", "secret");
@@ -299,19 +301,6 @@ describe("pagination", () => {
   const pcoNext = (offset: number) =>
     `https://api.planningcenteronline.com/calendar/v2/event_instances?per_page=100&offset=${offset}`;
 
-  /** Run `body` with console.warn captured. */
-  async function warnings(body: () => Promise<unknown>): Promise<string[]> {
-    const real = console.warn;
-    const seen: string[] = [];
-    console.warn = (...args: unknown[]) => void seen.push(args.map(String).join(" "));
-    try {
-      await body();
-    } finally {
-      console.warn = real;
-    }
-    return seen;
-  }
-
   beforeEach(() => pcoCalendarService.clearCache());
 
   it("concatenates every page, following the offset out of links.next", async () => {
@@ -355,13 +344,15 @@ describe("pagination", () => {
     assert.deepEqual(events.map((e) => e.id), ["e1", "e2"]);
   });
 
-  it("stops at the page bound, and SAYS SO", async () => {
+  it("stops at the page bound, and SAYS SO", async (t) => {
     // 13 pages on offer, MAX_PAGES is 12. Exiting on the bound is otherwise
     // indistinguishable from having read everything, so the operator gets a line
     // in /log rather than a month that is quietly missing its last week.
     const pages = Array.from({ length: 13 }, (_, i) => [instance(`e${i}`, {})]);
     stubPaged(pages, (page) => (page < 12 ? pcoNext((page + 1) * 100) : undefined));
-    const seen = await warnings(() => pcoCalendarService.listEventInstances(WINDOW));
+    const said = recordConsole(t);
+    await pcoCalendarService.listEventInstances(WINDOW);
+    const seen = said.text("warn");
     assert.equal(urls.length, 12, `the page bound let ${urls.length} requests through`);
     assert.equal(seen.length, 1, `expected one truncation warning, got ${seen.length}`);
     assert.match(seen[0], /page limit reached/);
@@ -489,25 +480,12 @@ describe("the cache", () => {
 // source for a constant. A version pin that is declared and never sent is
 // exactly the shape of guard this repository has shipped green nine times.
 describe("the API version pin", () => {
-  /** Run `body` with fetch stubbed; returns the headers each request carried. */
-  async function captureHeaders(body: () => Promise<unknown>): Promise<Headers[]> {
-    const realFetch = globalThis.fetch;
+  /** Run `body` against the real transport and a fake network with `routes`; returns the headers each request carried. */
+  async function captureHeaders(t: TestContext, routes: Record<string, Route>, body: () => Promise<unknown>): Promise<Headers[]> {
     restorePcoRequest(pcoHttp); // the real transport, not the stub above
-    const seen: Headers[] = [];
-    globalThis.fetch = (async (_url: string, init: RequestInit) => {
-      seen.push(new Headers(init.headers));
-      return new Response(JSON.stringify({ data: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-    try {
-      await body();
-    } finally {
-      globalThis.fetch = realFetch;
-      restorePcoRequest(pcoHttp);
-    }
-    return seen;
+    const net = fakeNetwork(routes, t);
+    await body();
+    return net.requests.map((req) => req.headers);
   }
 
   beforeEach(() => {
@@ -515,8 +493,8 @@ describe("the API version pin", () => {
     pcoServicesApi.clearCache();
   });
 
-  it("sends X-PCO-API-Version on a calendar request", async () => {
-    const seen = await captureHeaders(() => pcoCalendarService.listCalendars());
+  it("sends X-PCO-API-Version on a calendar request", async (t) => {
+    const seen = await captureHeaders(t, { "GET https://api.planningcenteronline.com/calendar/v2/calendars?per_page": { data: [] } }, () => pcoCalendarService.listCalendars());
     assert.equal(seen.length, 1);
     assert.equal(
       seen[0].get("X-PCO-API-Version"),
@@ -526,7 +504,7 @@ describe("the API version pin", () => {
     assert.match(CALENDAR_API_VERSION, /^\d{4}-\d{2}-\d{2}$/, "PCO versions each product by DATE");
   });
 
-  it("pins a /services/v2 request from the Services constant, not from this argument", async () => {
+  it("pins a /services/v2 request from the Services constant, not from this argument", async (t) => {
     // INVERTED, exactly as the note that stood here predicted. This used to
     // assert that a /services/v2 request grew NO version header: the pin arrived
     // as an optional argument so the live-service path would keep the header set
@@ -554,7 +532,7 @@ describe("the API version pin", () => {
       PCO_API_VERSION,
       "the two products publish independent version lists; a shared date is how the Calendar pin went stale",
     );
-    const seen = await captureHeaders(() => pcoServicesApi.listServiceTypes());
+    const seen = await captureHeaders(t, { "GET https://api.planningcenteronline.com/services/v2/service_types?per_page": { data: [] } }, () => pcoServicesApi.listServiceTypes());
     assert.equal(seen.length, 1);
     assert.equal(seen[0].get("X-PCO-API-Version"), PCO_API_VERSION, "a /services/v2 request lost the pin");
     assert.ok(seen[0].get("Authorization")?.startsWith("Basic "), "the auth header is still built the same way");

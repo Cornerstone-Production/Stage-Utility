@@ -13,9 +13,10 @@
 // client failing to tighten, and a copy of the gate cannot fail that way.
 
 import assert from "node:assert/strict";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
 
 import { buildLogChecks } from "./log-checks.js";
 import {
@@ -36,27 +37,26 @@ let headers: Record<string, string> = {};
 let inFlight = 0;
 let peak = 0;
 
-const realFetch = globalThis.fetch;
-let warns: string[] = [];
-let logs: string[] = [];
+let said: ConsoleRecord;
+/** What the code warned, and what it logged, in order. */
+const warns = (): string[] => said.text("warn");
+const logs = (): string[] => said.text("log");
 
-/** A fetch that holds the connection open briefly so overlap is observable. */
-function stubFetch(): void {
-  globalThis.fetch = (async () => {
-    inFlight++;
-    peak = Math.max(peak, inFlight);
-    await new Promise((r) => setTimeout(r, 3));
-    inFlight--;
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      headers: new Headers(headers),
-      json: async () => ({ data: [], included: [] }),
-      text: async () => JSON.stringify({ data: [], included: [] }),
-    } as unknown as Response;
-  }) as typeof fetch;
-}
+const SERVICES = "https://api.planningcenteronline.com/services/v2";
+/** Holds the connection open briefly so overlap is observable, then answers with `headers`. */
+const heldBriefly = async (): Promise<Response> => {
+  inFlight++;
+  peak = Math.max(peak, inFlight);
+  await new Promise((r) => setTimeout(r, 3));
+  inFlight--;
+  return new Response(JSON.stringify({ data: [], included: [] }), { status: 200, headers });
+};
+/** What the next request does; most tests keep the one that holds it briefly. */
+let answer: () => Response | Promise<Response> = heldBriefly;
+const net = fakeNetwork({
+  [`GET ${SERVICES}/service_types?per_page`]: () => answer(),
+  [`GET ${SERVICES}/service_types/:id/teams?per_page`]: () => answer(),
+});
 
 /** Rate headers describing `count` of `limit` used. */
 function rate(count: number, limit = 100, periodSec = 20): Record<string, string> {
@@ -79,14 +79,13 @@ describe("PCO rate headroom", () => {
     headers = rate(1);
     inFlight = 0;
     peak = 0;
-    warns = captureConsole(t, "warn");
-    logs = captureConsole(t, "log");
+    said = recordConsole(t);
+    net.requests.length = 0;
+    answer = heldBriefly;
     pcoServicesApi.clearCache();
-    stubFetch();
   });
 
   afterEach(() => {
-    globalThis.fetch = realFetch;
     pcoServicesApi.clearCache();
     // Leave the shared singleton clear — a tight flag carried into another file's
     // tests would throttle them and read as a flake.
@@ -136,7 +135,7 @@ describe("PCO rate headroom", () => {
   test("THE GUARD: the transition is logged once, not once per request", async () => {
     headers = rate(95);
     await burst(12);
-    const tightLines = warns.filter((l) => l.includes("rate-limit headroom is tight"));
+    const tightLines = warns().filter((l) => l.includes("rate-limit headroom is tight"));
     assert.equal(
       tightLines.length,
       1,
@@ -147,7 +146,7 @@ describe("PCO rate headroom", () => {
     headers = rate(5);
     pcoServicesApi.clearCache();
     await burst(12);
-    const clearLines = logs.filter((l) => l.includes("rate-limit headroom recovered"));
+    const clearLines = logs().filter((l) => l.includes("rate-limit headroom recovered"));
     assert.equal(
       clearLines.length,
       1,
@@ -163,8 +162,7 @@ describe("PCO rate headroom", () => {
     // Between the clear mark (0.5) and the tight mark (0.75): still holding, and
     // silent. A single threshold would have logged a recovery here and a fresh
     // "tight" on the next request over the line, forever.
-    warns = [];
-    logs = [];
+    said.lines.length = 0;
     for (const count of [70, 60, 55, 70]) {
       headers = rate(count);
       pcoServicesApi.clearCache();
@@ -172,7 +170,7 @@ describe("PCO rate headroom", () => {
       assert.equal(pcoHttp.rateLimitTight(), true, `${count}/100 is inside the gap and must stay held`);
     }
     assert.deepEqual(
-      [...warns, ...logs].filter((l) => l.includes("rate-limit headroom")),
+      said.text("warn", "log").filter((l) => l.includes("rate-limit headroom")),
       [],
       "nothing crossed a threshold, so nothing should have been said",
     );
@@ -181,22 +179,15 @@ describe("PCO rate headroom", () => {
   test("the headers are read off a 429 too — a refused request still counted", async () => {
     // The response that matters most is the one PCO refused. Reading the headers
     // in pcoFetch rather than on the success path is what makes that true.
-    let served = 0;
-    globalThis.fetch = (async () => {
-      served++;
-      return {
-        ok: served > 1,
-        status: served > 1 ? 200 : 429,
-        statusText: served > 1 ? "OK" : "Too Many Requests",
-        headers: new Headers(served > 1 ? rate(5) : { ...rate(100), "Retry-After": "0" }),
-        json: async () => ({ data: [], included: [] }),
-        text: async () => JSON.stringify({ data: [], included: [] }),
-      } as unknown as Response;
-    }) as typeof fetch;
+    // Real Responses, not reply(): the rate headers and Retry-After are what this test is about.
+    answer = () =>
+      net.requests.length > 1
+        ? new Response(JSON.stringify({ data: [], included: [] }), { status: 200, headers: rate(5) })
+        : new Response(JSON.stringify({ data: [], included: [] }), { status: 429, headers: { ...rate(100), "Retry-After": "0" } });
 
     await pcoServicesApi.listServiceTypes();
-    assert.ok(served >= 2, "the 429 should have been retried");
-    const tight = warns.filter((l) => l.includes("rate-limit headroom is tight"));
+    assert.ok(net.requests.length >= 2, "the 429 should have been retried");
+    const tight = warns().filter((l) => l.includes("rate-limit headroom is tight"));
     assert.equal(tight.length, 1, "the 429's own headers must be read");
   });
 

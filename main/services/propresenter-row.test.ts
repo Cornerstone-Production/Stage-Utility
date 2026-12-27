@@ -18,6 +18,8 @@
 import assert from "node:assert/strict";
 import * as http from "node:http";
 import { after, before, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { sleep, until } from "./fixtures/within.js";
 
@@ -27,13 +29,8 @@ tempDataDir("prop-row-", { home: true });
 
 // ProPresenter is dialled with http.request, at the stub below. Everything else
 // in the graph reaches for fetch, and an integration nobody configured should
-// never get that far — `fetched` is asserted empty at the end so that stays true.
-const realFetch = globalThis.fetch;
-const fetched: string[] = [];
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  fetched.push(typeof input === "string" ? input : String((input as Request)?.url ?? input));
-  return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-}) as typeof fetch;
+// never get that far — the network has no route, and the last test asserts it was never asked.
+const net = fakeNetwork({});
 
 const { integrationManager } = await import("./integration-manager.js");
 const { propresenterService, propresenterManager } = await import("./propresenter-service.js");
@@ -88,7 +85,6 @@ after(async () => {
   propresenterManager.apply(null, []);
   for (const t of heartbeats) clearInterval(t);
   for (const s of streams) s.destroy();
-  globalThis.fetch = realFetch;
   await new Promise<void>((r) => server.close(() => r()));
 });
 
@@ -184,26 +180,18 @@ describe("the ProPresenter row on the Integrations card", () => {
     assert.deepEqual(row(), { connection: "connected", message: streaming });
   });
 
-  it("a poll interval saved before polling was removed is kept, ignored, and reported once", async () => {
+  it("a poll interval saved before polling was removed is kept, ignored, and reported once", async (t) => {
     await live();
-    const lines: string[] = [];
-    const original = console.log;
-    console.log = (...args: unknown[]) => {
-      lines.push(args.join(" "));
-    };
-    const removed = (): string[] => lines.filter((l) => l.includes("the polling fallback was removed"));
-    try {
-      const target = { name: "Main", host: "127.0.0.1", port: String(port) };
-      await integrationManager.setConfig("propresenter", target);
-      assert.deepEqual(removed(), [], "a config with no poll interval reported one");
+    const said = recordConsole(t);
+    const removed = (): string[] => said.text("log").filter((l) => l.includes("the polling fallback was removed"));
+    const target = { name: "Main", host: "127.0.0.1", port: String(port) };
+    await integrationManager.setConfig("propresenter", target);
+    assert.deepEqual(removed(), [], "a config with no poll interval reported one");
 
-      await integrationManager.setConfig("propresenter", { ...target, pollMs: "900" });
-      await integrationManager.setConfig("propresenter", { ...target, pollMs: "900", name: "Again" });
-      assert.equal(removed().length, 1, `expected one line, got ${JSON.stringify(removed())}`);
-      assert.match(removed()[0], /^\[propresenter\] /);
-    } finally {
-      console.log = original;
-    }
+    await integrationManager.setConfig("propresenter", { ...target, pollMs: "900" });
+    await integrationManager.setConfig("propresenter", { ...target, pollMs: "900", name: "Again" });
+    assert.equal(removed().length, 1, `expected one line, got ${JSON.stringify(removed())}`);
+    assert.match(removed()[0], /^\[propresenter\] /);
     assert.equal(states.get("propresenter")?.config.pollMs, "900", "the stored poll interval was deleted");
   });
 
@@ -211,6 +199,6 @@ describe("the ProPresenter row on the Integrations card", () => {
     // The constraint this file runs under: no external host, no LAN device. Every
     // other integration is unconfigured and switched off, so nothing should have
     // reached for fetch at all.
-    assert.deepEqual(fetched, []);
+    assert.deepEqual(net.requests, []);
   });
 });

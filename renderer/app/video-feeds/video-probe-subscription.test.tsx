@@ -12,6 +12,7 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
@@ -50,22 +51,14 @@ const STATE: VideoState = {
   ],
 };
 
-const posts: { channels: string[] }[] = [];
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const path = String(url).split("?")[0]!;
-  if (path.endsWith("/api/events/subscribe")) posts.push(JSON.parse(String(init?.body)) as { channels: string[] });
-  const body = path.endsWith("/api/video/state")
-    ? STATE
-    : path.endsWith("/usage")
-      ? { layouts: [] }
-      : path.endsWith("/api/video/probe")
-      ? { feeds: {} }
-      : path.endsWith("/api/integrations")
-        ? { descriptors: [{ id: "video", label: "Video feeds" }], states: [{ id: "video", enabled: true, connection: "disconnected", message: null, config: {} }] }
-        : {};
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/video/state": STATE,
+  "GET /api/video/feeds/:id/usage": { layouts: [] },
+  "GET /api/video/probe": { feeds: {} },
+  "GET /api/integrations": { descriptors: [{ id: "video", label: "Video feeds" }], states: [{ id: "video", enabled: true, connection: "disconnected", message: null, config: {} }] },
+});
+/** What the page reported it watches, each time it said so. */
+const posts = () => net.sent("POST /api/events/subscribe").map((req) => req.body as { channels: string[] });
 
 test("the page reports video:probe as a channel it watches, and a pushed frame changes its row", async () => {
   const rootRoute = createRootRoute({ component: () => React.createElement(VideoFeedsRoute) });
@@ -76,8 +69,8 @@ test("the page reports video:probe as a channel it watches, and a pushed frame c
 
   // reportChannels() is debounced 200 ms.
   await new Promise((resolve) => setTimeout(resolve, 400));
-  assert.ok(posts.length > 0, "the page reported no subscription at all");
-  assert.ok(posts.at(-1)!.channels.includes("video:probe"), `video:probe missing from what the page reported: ${JSON.stringify(posts.at(-1))}`);
+  assert.ok(posts().length > 0, "the page reported no subscription at all");
+  assert.ok(posts().at(-1)!.channels.includes("video:probe"), `video:probe missing from what the page reported: ${JSON.stringify(posts().at(-1))}`);
 
   const row = () => screen.getAllByText("Cam")[0]!.closest("button")!;
   assert.ok(within(row()).getByText("Standby"));

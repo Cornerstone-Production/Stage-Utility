@@ -9,7 +9,8 @@
 //    which would take the Authorization header with it.
 
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { pcoHttp, pcoUrlFrom, readPcoPages } from "./pco-http.js";
 import type { PcoUrl } from "./pco-path.js";
@@ -49,19 +50,13 @@ describe("PcoReadCache.set at capacity", () => {
 });
 
 describe("pcoFetch", () => {
-  const realFetch = globalThis.fetch;
-  afterEach(() => {
-    globalThis.fetch = realFetch;
-  });
-
-  it("refuses redirects", async () => {
-    const seen: (RequestRedirect | undefined)[] = [];
-    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-      seen.push(init?.redirect);
-      return { ok: true, status: 200, statusText: "OK", headers: new Headers(), text: async () => '{"data":[]}' } as unknown as Response;
-    }) as typeof fetch;
+  it("refuses redirects", async (t) => {
+    const net = fakeNetwork({ "POST https://api.planningcenteronline.com/services/v2/service_types?per_page": { data: [] } }, t);
     const url = pcoUrlFrom(PCO) as PcoUrl;
     await pcoHttp.postJson(url, { appId: "app", secret: "secret" } as never);
-    assert.deepEqual(seen, ["error"]);
+    assert.deepEqual(
+      net.requests.map((req) => req.init?.redirect),
+      ["error"],
+    );
   });
 });

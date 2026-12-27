@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 
 import { setAppTimeZone } from "./app-timezone.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { scoresService, todayStamp, yesterdayStamp } from "./scores-service.js";
 import type { ScoreFavourite } from "../types/scores.js";
 
@@ -51,7 +52,6 @@ const BEFORE_MIDNIGHT = Date.parse("2026-09-01T03:50:00.000Z");
 /** 00:10 on the 1st in New York — twenty minutes later, and a day later. */
 const AFTER_MIDNIGHT = Date.parse("2026-09-01T04:10:00.000Z");
 
-const realFetch = globalThis.fetch;
 const realNow = Date.now;
 
 /** The late game, gone final. Built from the fixture rather than a third file. */
@@ -63,24 +63,21 @@ function lateSlateFinal(): unknown {
   return copy;
 }
 
-/** Every `dates` value asked for since the last reset, in order. */
-let asked: string[] = [];
 /** What the late slate answers with. Flipped when the game goes final. */
 let lateSlate: unknown = LATE_SLATE;
 
+const SCOREBOARD = "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates";
+
 /** A fake ESPN that answers per `dates`, exactly as the real one does. */
-function fakeEspn(): void {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const dates = new URL(String(input)).searchParams.get("dates") ?? "";
-    asked.push(dates);
-    const body =
-      dates === "20260831" ? lateSlate : dates === "20260901" ? NEXT_SLATE : { events: [] };
-    return new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  }) as typeof fetch;
-}
+const net = fakeNetwork({
+  [SCOREBOARD]: (req) => {
+    const dates = req.query.get("dates");
+    return dates === "20260831" ? lateSlate : dates === "20260901" ? NEXT_SLATE : { events: [] };
+  },
+});
+
+/** Every `dates` value asked for since the last reset, in order. */
+const asked = (): string[] => net.sent(SCOREBOARD).map((req) => req.query.get("dates") ?? "");
 
 /** Let the in-flight poll finish. connect() is fired and not awaited. */
 async function settle(): Promise<void> {
@@ -90,16 +87,15 @@ async function settle(): Promise<void> {
 /** One poll at `at`, reporting the `dates` values it asked ESPN for. */
 async function pollAt(at: number): Promise<string[]> {
   Date.now = () => at;
-  asked = [];
+  net.requests.length = 0;
   scoresService.stop();
   scoresService.start();
   await settle();
-  return asked;
+  return asked();
 }
 
 afterEach(() => {
   scoresService.stop();
-  globalThis.fetch = realFetch;
   Date.now = realNow;
   setAppTimeZone(null);
   lateSlate = LATE_SLATE;
@@ -129,7 +125,6 @@ describe("the day stamps a poll asks for", () => {
 describe("a followed game running past local midnight", () => {
   test("THE GUARD: it is still on the board after the date rolls", async () => {
     setAppTimeZone(ZONE);
-    fakeEspn();
     scoresService.configure([FOLLOWED]);
     await settle();
 
@@ -160,7 +155,6 @@ describe("a followed game running past local midnight", () => {
 
   test("the carry stops once that game is over, and does not become a second request for ever", async () => {
     setAppTimeZone(ZONE);
-    fakeEspn();
     scoresService.configure([FOLLOWED]);
     await settle();
 
@@ -186,7 +180,6 @@ describe("a followed game running past local midnight", () => {
     // The other half of the guard: the extra request exists only across the
     // handover, so a normal day's polling costs exactly what it did.
     setAppTimeZone(ZONE);
-    fakeEspn();
     scoresService.configure([FOLLOWED]);
     await settle();
 

@@ -22,6 +22,7 @@
 // stubbed clock. getLive() is deliberately UNCACHED and is not touched here.
 
 import assert from "node:assert/strict";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { test, describe, beforeEach, afterEach } from "node:test";
 
@@ -38,8 +39,11 @@ const MIN = 60 * SEC;
 const T0 = Date.parse("2026-03-01T14:00:00.000Z");
 
 let now = T0;
-let fetches = 0;
-const realFetch = globalThis.fetch;
+const PCO = "https://api.planningcenteronline.com/services/v2";
+const net = fakeNetwork({
+  [`GET ${PCO}/service_types/11/plans/21/team_members?include&per_page`]: () => ({ data: [], included: [] }),
+  [`GET ${PCO}/service_types?per_page`]: () => ({ data: [], included: [] }),
+});
 const realNow = Date.now;
 
 /** Put "now" inside a service window, or well outside every one. */
@@ -55,25 +59,13 @@ function inWindow(yes: boolean): void {
 describe("MEDIUM cache TTL inside a service window", () => {
   beforeEach(() => {
     now = T0;
-    fetches = 0;
+    net.requests.length = 0;
     Date.now = () => now;
-    globalThis.fetch = (async () => {
-      fetches++;
-      return {
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        headers: new Headers(),
-        json: async () => ({ data: [], included: [] }),
-        text: async () => JSON.stringify({ data: [], included: [] }),
-      } as unknown as Response;
-    }) as typeof fetch;
     pcoServicesApi.clearCache();
   });
 
   afterEach(() => {
     Date.now = realNow;
-    globalThis.fetch = realFetch;
     serviceWindow.setWindows([]);
     serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
     pcoServicesApi.clearCache();
@@ -86,7 +78,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     await pcoServicesApi.listTeamMembers("11", "21");
     now += 30 * SEC;
     await pcoServicesApi.listTeamMembers("11", "21");
-    assert.equal(fetches, 1, "30s is inside the 45s in-window TTL — should be a cache hit");
+    assert.equal(net.requests.length, 1, "30s is inside the 45s in-window TTL — should be a cache hit");
   });
 
   test("inside a window a MEDIUM entry expires by 60s", async () => {
@@ -95,7 +87,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     now += 60 * SEC;
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
-      fetches,
+      net.requests.length,
       2,
       "a plan edit must reach the display inside a minute during a service; " +
         "60s is past the 45s in-window TTL and should have re-pulled",
@@ -110,7 +102,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     now += 60 * SEC;
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
-      fetches,
+      net.requests.length,
       1,
       "away from a service this must cost no more requests than before — 60s is " +
         "well inside the 3-minute MEDIUM TTL and should be a cache hit",
@@ -118,7 +110,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
 
     now += 2.5 * MIN; // 3.5 min total
     await pcoServicesApi.listTeamMembers("11", "21");
-    assert.equal(fetches, 2, "past 3 minutes it should re-pull, as it always did");
+    assert.equal(net.requests.length, 2, "past 3 minutes it should re-pull, as it always did");
   });
 
   test("with no windows known at all the MEDIUM tier stays at 3 minutes", async () => {
@@ -130,7 +122,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     await pcoServicesApi.listTeamMembers("11", "21");
     now += 60 * SEC;
     await pcoServicesApi.listTeamMembers("11", "21");
-    assert.equal(fetches, 1);
+    assert.equal(net.requests.length, 1);
   });
 
   // ── Read time, not write time ───────────────────────────────────────────
@@ -138,7 +130,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
   test("a window opening AFTER the write shortens an entry already cached", async () => {
     inWindow(false);
     await pcoServicesApi.listTeamMembers("11", "21");
-    assert.equal(fetches, 1);
+    assert.equal(net.requests.length, 1);
 
     // 60s later a service window opens. Under a write-time TTL this entry was
     // stamped with a 3-minute expiry and would still be served; the tightening
@@ -147,7 +139,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     inWindow(true);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
-      fetches,
+      net.requests.length,
       2,
       "the MEDIUM TTL must be resolved when the entry is READ, so a window that " +
         "opens after the write still shortens what is already in the cache",
@@ -164,7 +156,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     inWindow(false);
     now += 30 * SEC; // 60s old
     await pcoServicesApi.listTeamMembers("11", "21");
-    assert.equal(fetches, 1);
+    assert.equal(net.requests.length, 1);
   });
 
   // ── The other tiers are untouched ───────────────────────────────────────
@@ -174,6 +166,6 @@ describe("MEDIUM cache TTL inside a service window", () => {
     await pcoServicesApi.listServiceTypes();
     now += 10 * MIN;
     await pcoServicesApi.listServiceTypes();
-    assert.equal(fetches, 1, "service types are static day-of; the window must not shorten them");
+    assert.equal(net.requests.length, 1, "service types are static day-of; the window must not shorten them");
   });
 });

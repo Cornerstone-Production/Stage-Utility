@@ -9,18 +9,21 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, mock, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 
+// The page's warnings and logs are not what this file is about: recorded, printed only if a case fails.
+recordConsole();
 const teardown = installDom('<!doctype html><html data-servicecue-public><body></body></html>');
 after(teardown);
 
 const g = globalThis as unknown as Record<string, unknown>;
 g.WebSocket = FakeSocket;
 g.location = { protocol: "https:", host: "servicecue.example.workers.dev", search: "" };
-g.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ at: null, now: 5_000_000 }), json: async () => ({}) });
-console.warn = () => {};
-console.log = () => {};
+// The page reads the edge's clock and heartbeat; the church has not sent one.
+fakeNetwork({ "GET /api/publish/heartbeat": { at: null, now: 5_000_000 } });
 
 const { docsChanged, refreshWhileMounted, PUBLIC_SAFETY_READ_MS } = await import("./live-refresh.js");
 const { __resetPublicLiveForTests } = await import("./public-live.js");

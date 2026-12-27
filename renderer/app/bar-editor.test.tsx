@@ -10,7 +10,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, mountInAct, resetClientCaches, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { eventually, installDom, mountInAct, resetClientCaches } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true, matchMedia: true });
 
@@ -45,7 +47,6 @@ let refuseOnce = false;
 let answerOnly = false;
 /** The Nth save (1-based) is answered but its broadcast is held back until the test sends it. */
 let lateEchoOf: number | null = null;
-const saves: Record<string, unknown>[] = [];
 /** While set, the next save waits here: a slow link. */
 let hold: Promise<void> | null = null;
 let releaseHold: (() => void) | null = null;
@@ -78,44 +79,41 @@ function emitState(): void {
     for (const h of [...(listeners.get("stage:state-changed") ?? [])]) h(frame);
   });
 }
-const json = (status: number, value: unknown) => ({ ok: status < 400, status, json: async () => value, text: async () => JSON.stringify(value) });
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: { method?: string; body?: string }) => {
-  const path = String(input);
-  const method = init?.method ?? "GET";
-  if (method === "GET" && path.startsWith("/api/state")) return json(200, state);
-  if (method === "POST" && path === "/api/bar-items") {
-    const body = JSON.parse(init?.body ?? "{}") as { items?: string[]; mobileItems?: string[] };
-    saves.push(body);
-    const nth = saves.length;
+const net = fakeNetwork({
+  // The bar's readings, as an idle server answers them.
+  ...idleReads("GET /api/integrations", "GET /api/obs/status", "GET /api/pco/live", "GET /api/reaper/status", "GET /api/resi/status", "GET /api/scores/status", "GET /api/youtube/status"),
+  "GET /api/state": () => state,
+  "POST /api/bar-items": async (req) => {
+    const body = req.body as { items?: string[]; mobileItems?: string[] };
+    const nth = saves().length;
     const waiting = hold;
     hold = null; // only this one waits
     if (waiting && holdAt === "request") await waiting;
     if (refuse || refuseOnce) {
       refuseOnce = false;
       if (waiting && holdAt === "answer") await waiting;
-      return json(400, { error: "refused for the test" });
+      return reply(400, { error: "refused for the test" });
     }
     const answered = serverSaves({ barItems: body.items ?? state.barItems, barMobileItems: body.mobileItems ?? state.barMobileItems });
     if (!answerOnly && lateEchoOf !== nth) emitState();
     if (waiting && holdAt === "answer") await waiting;
-    return json(200, answered);
-  }
-  return json(200, {});
-};
+    return answered;
+  },
+});
+/** The saves the page sent, in order, as the server was given them. */
+const saves = (): Record<string, unknown>[] => net.sent("POST /api/bar-items").map((req) => req.body as Record<string, unknown>);
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, act, fireEvent, screen } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ContextBar } = await import("./context-bar.js");
 const { CustomizeProvider, useCustomize } = await import("./customize-mode.js");
 const { CustomizeTray } = await import("./sidebar-tray.js");
 const { PageActionsProvider } = await import("./page-actions.js");
-const { Toaster, TooltipProvider } = await import("../components/ui/index.js");
 const { DEFAULT_BAR_ORDER, normalizeBarRows } = await import("./bar-items.js");
 const { narrowWarning } = await import("./bar-editor.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => {
   state = {
     views: [],
@@ -133,12 +131,11 @@ beforeEach(() => {
   hold = null;
   holdAt = "request";
   releaseHold = null;
-  saves.length = 0;
+  net.requests.length = 0;
 });
 afterEach(async () => {
   // A save a failed test left waiting must not keep the run open.
   releaseHold?.();
-  cleanup();
   await resetClientCaches();
   listeners.clear();
 });
@@ -167,25 +164,16 @@ async function mountInMode({ barOnPage = true }: { barOnPage?: boolean } = {}): 
   // and it must land inside the scope or React reports it as an update outside act.
   await mountInAct(render,
     React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
+      PageActionsProvider,
+      null,
       React.createElement(
-        TooltipProvider,
+        CustomizeProvider,
         null,
-        React.createElement(
-          PageActionsProvider,
-          null,
-          React.createElement(
-            CustomizeProvider,
-            null,
-            React.createElement(Probe),
-            // A console without the app's chrome draws no bar; the shell then
-            // tells the tray so.
-            barOnPage ? React.createElement(ContextBar, { active: null }) : null,
-            React.createElement(TrayGate, { barOnPage }),
-          ),
-        ),
-        React.createElement(Toaster),
+        React.createElement(Probe),
+        // A console without the app's chrome draws no bar; the shell then
+        // tells the tray so.
+        barOnPage ? React.createElement(ContextBar, { active: null }) : null,
+        React.createElement(TrayGate, { barOnPage }),
       ),
     ),
   );
@@ -215,7 +203,7 @@ describe("the context bar's editor", () => {
     await eventually(() => assert.ok(chip("Clock"), "the strip has no Clock to remove"));
     refuse = true;
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Clock" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await eventually(() => assert.ok(chip("Clock"), "the strip still shows a removal the server refused"));
   });
 
@@ -224,14 +212,14 @@ describe("the context bar's editor", () => {
     await toPhone();
     await eventually(() => assert.ok(screen.getByText(/The phone is showing the desktop bar/)));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Recording" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // The phone set only: the desktop set is not sent at all.
-    assert.equal("items" in saves[0], false, "a phone edit carried the desktop set too");
-    assert.deepEqual(saves[0].mobileItems, normalizeBarRows(["clock", "spacer", "live-timer", "recording"]));
+    assert.equal("items" in saves()[0], false, "a phone edit carried the desktop set too");
+    assert.deepEqual(saves()[0].mobileItems, normalizeBarRows(["clock", "spacer", "live-timer", "recording"]));
     await eventually(() => assert.ok(!screen.queryByText(/The phone is showing the desktop bar/), "the note stayed after the fork"));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Follow the desktop bar" })));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual(saves[1], { mobileItems: [] });
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual(saves()[1], { mobileItems: [] });
   });
 
   test("a used reading's tile is dimmed and adds nothing; a gap can be added again and again", async () => {
@@ -239,21 +227,21 @@ describe("the context bar's editor", () => {
     const used = screen.getByRole("button", { name: "Clock: already in the bar" });
     assert.equal(used.getAttribute("aria-disabled"), "true");
     await act(async () => fireEvent.click(used));
-    assert.equal(saves.length, 0);
+    assert.equal(saves().length, 0);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
   });
 
   test("Use the default set restores it, and Undo puts back what was there", async () => {
     await mountInMode();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Use the default set/ })));
-    await eventually(() => assert.equal(saves.length, 1));
-    assert.deepEqual(saves[0].items, normalizeBarRows(DEFAULT_BAR_ORDER));
+    await eventually(() => assert.equal(saves().length, 1));
+    assert.deepEqual(saves()[0].items, normalizeBarRows(DEFAULT_BAR_ORDER));
     const undo = screen.getAllByRole("button", { name: "Undo" });
     await act(async () => fireEvent.click(undo[undo.length - 1]));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual(saves[1].items, normalizeBarRows(["clock", "spacer", "live-timer"]));
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual(saves()[1].items, normalizeBarRows(["clock", "spacer", "live-timer"]));
   });
 
   test("switching to the Sidebar tab keeps the mode, and Done ends it", async () => {
@@ -276,21 +264,21 @@ describe("the bar editor, beyond one set and one browser", () => {
     assert.ok(screen.getByText("This page has no context bar. Open Customize from a page that has one."));
     assert.ok(!screen.queryByRole("button", { name: "Add Clock" }), "tiles were offered with no bar to put them in");
     assert.ok(!screen.queryByRole("button", { name: /Use the default set/ }), "the default set was offered with no bar");
-    assert.equal(saves.length, 0);
+    assert.equal(saves().length, 0);
   });
 
   test("Undo after the default set puts back the set it was offered for, not the one on screen", async () => {
     state.barMobileItems = ["clock", "spacer"];
     await mountInMode();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Use the default set/ })));
-    await eventually(() => assert.equal(saves.length, 1));
-    assert.ok("items" in saves[0]);
+    await eventually(() => assert.equal(saves().length, 1));
+    assert.ok("items" in saves()[0]);
     await toPhone();
     await eventually(() => assert.ok(chip("Clock"), "the phone's own set is not on screen"));
     const undo = screen.getAllByRole("button", { name: "Undo" });
     await act(async () => fireEvent.click(undo[undo.length - 1]));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual(saves[1], { items: normalizeBarRows(["clock", "spacer", "live-timer"]) }, "the Undo wrote to the set on screen");
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual(saves()[1], { items: normalizeBarRows(["clock", "spacer", "live-timer"]) }, "the Undo wrote to the set on screen");
     // The phone's strip is untouched by an Undo for the desktop set.
     assert.ok(chip("Clock") && !chip("Live state and timer"), "the phone's strip was repainted with the desktop set");
   });
@@ -300,21 +288,21 @@ describe("the bar editor, beyond one set and one browser", () => {
     await toPhone();
     assert.ok(screen.getByText(/The phone is showing the desktop bar/));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Use the default set/ })));
-    await eventually(() => assert.equal(saves.length, 1));
-    assert.deepEqual(saves[0], { mobileItems: normalizeBarRows(DEFAULT_BAR_ORDER) });
+    await eventually(() => assert.equal(saves().length, 1));
+    assert.deepEqual(saves()[0], { mobileItems: normalizeBarRows(DEFAULT_BAR_ORDER) });
     const undo = screen.getAllByRole("button", { name: "Undo" });
     await act(async () => fireEvent.click(undo[undo.length - 1]));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual(saves[1], { mobileItems: [] }, "the phone was left forked");
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual(saves()[1], { mobileItems: [] }, "the phone was left forked");
     await eventually(() => assert.ok(screen.getByText(/The phone is showing the desktop bar/)));
   });
 
   test("a newer change retires the default set's Undo", async () => {
     await mountInMode();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Use the default set/ })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     const offered = screen.queryAllByRole("button", { name: "Undo" }).map((u) => u.parentElement?.textContent ?? "");
     assert.ok(!offered.some((t) => t.includes("Restored the default bar")), "the older change's Undo is still on screen");
   });
@@ -324,8 +312,8 @@ describe("the bar editor, beyond one set and one browser", () => {
     await act(async () => otherBrowserSaves({ barItems: ["clock", "spacer", "live-timer", "recording"] }));
     await eventually(() => assert.ok(chip("Recording"), "the other browser's change never reached the strip"));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 1));
-    assert.ok((saves[0].items as string[]).includes("recording"), "this browser's save undid the other's");
+    await eventually(() => assert.equal(saves().length, 1));
+    assert.ok((saves()[0].items as string[]).includes("recording"), "this browser's save undid the other's");
   });
 
   test("the set chosen stays chosen across a change of tab", async () => {
@@ -343,8 +331,8 @@ describe("the bar editor, beyond one set and one browser", () => {
     await toPhone();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Clock" })));
     await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Remove Flexible space" })[0]));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.notDeepEqual(saves[1].mobileItems, [], "an emptied phone set was saved as following the desktop bar");
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.notDeepEqual(saves()[1].mobileItems, [], "an emptied phone set was saved as following the desktop bar");
   });
 
   test("the 320 px probe is laid out only for a set a phone shows", async () => {
@@ -372,15 +360,15 @@ describe("saves that are still out when the operator moves on", () => {
     await mountInMode();
     holdNextSave();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await toPhone();
     await act(async () => releaseHold!());
     await eventually(() => assert.ok(chip("Recording"), "the phone's own set never reached the strip"));
     assert.equal(chip("Clock") !== null, false, `the phone strip still shows the desktop rows: ${JSON.stringify(rowLabels())}`);
     // And the next phone edit is built on the phone's set, not on the desktop rows.
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Recording" })));
-    await eventually(() => assert.equal(saves.length, 2));
-    assert.deepEqual(saves[1], { mobileItems: normalizeBarRows(["spacer"]) });
+    await eventually(() => assert.equal(saves().length, 2));
+    assert.deepEqual(saves()[1], { mobileItems: normalizeBarRows(["spacer"]) });
   });
 
   test("another browser's change that lands while a save is out is taken in once it settles", async () => {
@@ -388,7 +376,7 @@ describe("saves that are still out when the operator moves on", () => {
     answerOnly = true;
     holdNextSave("answer"); // saved at once; the answer is what is slow
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Recording" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // The other browser saved after this one; its broadcast gets here before this answer does.
     await act(async () => otherBrowserSaves({ barItems: ["clock", "spacer", "live-timer", "streaming"] }));
     await act(async () => releaseHold!());
@@ -402,7 +390,7 @@ describe("saves that are still out when the operator moves on", () => {
     const before = spacers();
     holdNextSave("answer"); // saved and broadcast at once; the answer is slow
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
     // The first save has taken, and its broadcast arrives (again) while the second edit waits.
     await act(async () => emitState());
@@ -412,7 +400,7 @@ describe("saves that are still out when the operator moves on", () => {
       releaseHold!();
       await new Promise((r) => setTimeout(r, 100));
     });
-    assert.equal(saves.length, 2);
+    assert.equal(saves().length, 2);
     assert.equal(spacers(), before + 2, `${JSON.stringify(rowLabels())}`);
   });
 });
@@ -430,7 +418,7 @@ describe("an echo that arrives late", () => {
       releaseHold!();
       await new Promise((r) => setTimeout(r, 150));
     });
-    assert.equal(saves.length, 2);
+    assert.equal(saves().length, 2);
     // Both saved. The first's broadcast is what the page last heard; the second's is still on its way.
     assert.equal(spaces(), before + 2, "the older echo drew the strip back over the newer answer");
     await act(async () => emitState());
@@ -446,7 +434,7 @@ describe("whose save is newer", () => {
     const start = spaces();
     holdNextSave();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Space" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     const remove = screen.getAllByRole("button", { name: "Remove Space" });
     await act(async () => fireEvent.click(remove[remove.length - 1]));
     // The second save runs after the first answers: let both finish inside the scope.
@@ -454,7 +442,7 @@ describe("whose save is newer", () => {
       releaseHold!();
       await new Promise((r) => setTimeout(r, 100));
     });
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     await eventually(() => assert.equal(spaces(), start));
     // Another browser adds a Space: the same list our first save made, but newer than our last.
     await act(async () => otherBrowserSaves({ barItems: [...state.barItems, "space"] }));
@@ -476,16 +464,16 @@ describe("what a change lands on", () => {
     refuseOnce = true;
     // Forks the following phone from the desktop bar; the server will refuse it.
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Clock" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add Recording" })));
     // The refusal reads the bar back before the next save runs: let both finish inside the scope.
     await act(async () => {
       releaseHold!();
       await new Promise((r) => setTimeout(r, 100));
     });
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     assert.deepEqual(
-      saves[1],
+      saves()[1],
       { mobileItems: normalizeBarRows(["clock", "spacer", "live-timer", "recording"]) },
       "the second edit built a phone set from nothing, not from the desktop bar the phone was showing",
     );
@@ -496,22 +484,22 @@ describe("what a change lands on", () => {
     holdNextSave();
     refuseOnce = true;
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove Clock" })));
-    await eventually(() => assert.equal(saves.length, 1));
+    await eventually(() => assert.equal(saves().length, 1));
     // Clicked while the removal is still drawn; the server refuses it and saves this.
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Use the default set/ })));
     await act(async () => {
       releaseHold!();
       await new Promise((r) => setTimeout(r, 100));
     });
-    await eventually(() => assert.equal(saves.length, 2));
+    await eventually(() => assert.equal(saves().length, 2));
     const undo = await eventually(() => {
       const u = screen.getAllByRole("button", { name: "Undo" }).filter((b) => (b.parentElement?.textContent ?? "").includes("Restored the default bar"));
       assert.ok(u.length > 0, "no Undo for the default set");
       return u[u.length - 1];
     });
     await act(async () => fireEvent.click(undo));
-    await eventually(() => assert.equal(saves.length, 3));
-    assert.deepEqual(saves[2], { items: normalizeBarRows(["clock", "spacer", "live-timer"]) }, "Undo put back a removal the server had refused");
+    await eventually(() => assert.equal(saves().length, 3));
+    assert.deepEqual(saves()[2], { items: normalizeBarRows(["clock", "spacer", "live-timer"]) }, "Undo put back a removal the server had refused");
   });
 });
 
