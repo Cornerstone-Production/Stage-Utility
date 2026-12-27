@@ -556,6 +556,27 @@ test("the SOUND chart hatches its ramp and taper, from the window attendance use
   await flushReact();
 });
 
+/** The item lane's blocks, each with the row it stands in: before the service, or in it. */
+const laneRows = () =>
+  Object.fromEntries(
+    [...document.querySelectorAll("[data-lane-row]")].map((g) => [
+      g.querySelector("[data-lane-segment]")?.getAttribute("data-lane-segment"),
+      g.getAttribute("data-lane-row"),
+    ]),
+  );
+
+test("the people lane puts an item with no pre-service mark in the service", async () => {
+  await mountInAct(render, attendance());
+  assert.deepEqual(laneRows(), { a: "pre", b: "service" });
+});
+
+test("the sound lane takes each item's pre-service mark from the timeline, and no mark as the service", async () => {
+  const [message] = SPL.items;
+  const detail = splRecord({ ...SPL, items: [splItem({ ...message, itemId: "a", title: "Pre-roll" }), splItem({ ...message, sequence: 1 })] });
+  await mountInAct(render, React.createElement(SplDetailOnPage, { detail, timeline: TIMELINE }));
+  await eventually(() => assert.deepEqual(laneRows(), { a: "pre", b: "service" }));
+});
+
 test("the chart's colours come through the app's tokens, not raw Radix vars", async () => {
   // The commit that switched these claimed a guard that did not exist.
   //
