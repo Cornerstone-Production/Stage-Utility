@@ -44,18 +44,21 @@ const LAYOUTS: ServiceCueLayout[] = [
   { id: "l-light", name: "Lighting", order: 1, columnRoles: [] },
 ];
 const TYPES = [{ id: "sun", name: "Sunday Morning" }, { id: "wed", name: "Wednesday Night" }];
+const HOST_NAMES = "GET /api/security/host-names";
 const ORIGIN = "https://servicecue.example-account.example";
 
-/** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail. */
-function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = []) {
+/** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail,
+ *  `hostNames` what the page's host names read answers. */
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES]) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
   const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ["sun"], types: TYPES });
-  fakeNetwork(
+  const net = fakeNetwork(
     {
       ...server.routes,
       // What the Advanced page reads beside the card it shows.
-      ...idleReads("GET /api/update/status", "GET /api/security/host-names"),
+      ...idleReads("GET /api/update/status"),
+      [HOST_NAMES]: () => hostNames,
       ...Object.fromEntries(refuse.map((read) => [`GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
       "POST /api/servicecue/publish/test": { ok: true, message: "Reached the page." },
       "GET /api/servicecue/publish": () => dto,
@@ -74,7 +77,7 @@ function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[]
     },
     t,
   );
-  return { saves };
+  return { saves, net };
 }
 
 function mount(tab: string, onTabChange?: (t: string) => void) {
@@ -120,6 +123,19 @@ test("what the public sees names the landing page's types and the layouts, read 
   const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
   await waitFor(() => assert.ok(region().includes("Sunday Morning · follows Landing page"), region()));
   assert.ok(region().includes("Audio, Lighting, All columns · every ServiceCue layout"), region());
+});
+
+test("the switch still publishes when the page's host names cannot be read", async (t) => {
+  // An answer without its lists is a failed read (host-names-query.ts), and it is not this tab's business.
+  const s = publishServer(t, [], {});
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  await waitFor(() => assert.ok(s.net.sent(HOST_NAMES).length > 0));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  await waitFor(() => assert.equal(sw().getAttribute("aria-checked"), "true"));
+  assert.equal(s.saves.some((b) => b.enabled === true && b.url === ORIGIN), true, "the switch never wrote");
 });
 
 test("Search finds the Public link card", async (t) => {
