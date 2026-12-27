@@ -1,15 +1,18 @@
 // The card, which is a summary and a button and never a form.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type Route } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 import { INTEGRATION_IDS } from "@main/services/integration-ids.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState, assertAbsent, integrationCard, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, blankState, assertAbsent, integrationCard, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
@@ -19,22 +22,19 @@ const { IntegrationsPanel, integrationFlashId, summaryLine } = await import(
   "./integrations-panel.js"
 );
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
-async function panel(overrides: Record<string, Partial<IntegrationState>> = {}) {
-  server = installFakeServer(overrides);
+/** What an open dialog reads, beside the page's own. */
+const DIALOG_READS = idleReads("GET /api/update/status");
+
+let server: ReturnType<typeof integrationsServer>;
+async function panel(t: TestContext, reads: Record<string, Route> = {}) {
+  server = integrationsServer();
+  fakeNetwork({ ...server.routes, "GET /api/state": DEFAULT_STAGE_STATE, ...reads }, t);
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
   return c;
@@ -59,13 +59,13 @@ describe("the descriptor fixture is the whole list", () => {
 });
 
 describe("the integration card", () => {
-  test("a card has a switch exactly when the switch would gate something", async () => {
+  test("a card has a switch exactly when the switch would gate something", async (t) => {
     // No switch where it gates nothing. Companion dials US: turning it off left
     // the module controlling the app while the row claimed it was disabled.
     // Wireless Gear, OSC and RossTalk switch each connection or target, and
     // their row switch reached none of them. Every other card keeps its own, so
     // the absences are not passing because no card has a switch at all.
-    const c = await panel();
+    const c = await panel(t);
     const switchless: string[] = [];
     for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
       const sw = (await tile(c, d.id)).querySelector(`[aria-label="Enable ${d.label}"]`);
@@ -79,8 +79,8 @@ describe("the integration card", () => {
     ]);
   });
 
-  test("clicking the switch flips it without opening the dialog", async () => {
-    const c = await panel();
+  test("clicking the switch flips it without opening the dialog", async (t) => {
+    const c = await panel(t);
     const sw = (await tile(c, "obs")).querySelector<HTMLElement>('[aria-label="Enable OBS Studio"]')!;
     fireEvent.click(sw);
     await settle();
@@ -88,15 +88,15 @@ describe("the integration card", () => {
     assertAbsent(dialog(), "flicking the switch also opened the settings dialog");
   });
 
-  test("clicking the card opens that integration's dialog", async () => {
-    const c = await panel();
+  test("clicking the card opens that integration's dialog", async (t) => {
+    const c = await panel(t, DIALOG_READS);
     fireEvent.click((await tile(c, "reaper")));
     await settle();
     assert.match(dialog()?.textContent ?? "", /REAPER/);
   });
 
-  test("Enter and Space open it too", async () => {
-    const c = await panel();
+  test("Enter and Space open it too", async (t) => {
+    const c = await panel(t, DIALOG_READS);
     fireEvent.keyDown((await tile(c, "reaper")), { key: "Enter" });
     await settle();
     assert.ok(dialog(), "Enter did not open the dialog");
@@ -108,8 +108,8 @@ describe("the integration card", () => {
     assert.ok(dialog(), "Space did not open the dialog");
   });
 
-  test(`all ${INTEGRATION_IDS.length} cards carry the flash id the sender derives`, async () => {
-    const c = await panel();
+  test(`all ${INTEGRATION_IDS.length} cards carry the flash id the sender derives`, async (t) => {
+    const c = await panel(t);
     const seen = new Map(
       [...c.container.querySelectorAll<HTMLElement>("[data-integration-card]")].map((el) => [
         el.getAttribute("data-integration-card")!,
@@ -124,8 +124,8 @@ describe("the integration card", () => {
     }
   });
 
-  test("every card carries the id the slide animation follows", async () => {
-    const c = await panel();
+  test("every card carries the id the slide animation follows", async (t) => {
+    const c = await panel(t);
     for (const id of INTEGRATION_IDS) {
       assert.equal((await tile(c, id)).getAttribute("data-slide-id"), id);
     }
