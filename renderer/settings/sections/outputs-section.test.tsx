@@ -40,7 +40,10 @@ type VideoState = import("@main/types/video").VideoState;
 type SectionHandlers = import("../types.js").SectionHandlers;
 
 after(teardown);
-afterEach(__resetReplayCacheForTests);
+afterEach(() => {
+  groupsReadFails = false;
+  __resetReplayCacheForTests();
+});
 
 const OUTPUT: Output = { id: "display-1", name: "Left Mic Display", viewId: null };
 
@@ -72,15 +75,22 @@ function videoState(screens: VideoState["screens"]): VideoState {
 // ScreenDevice's own useDevices() reads GET /api/devices on mount — answered with an
 // empty bound list so the card renders no "machine showing this screen" strip.
 // IconTint reaches for the shared stage-state hydrate on mount too (every icon-tinted
-// control does), so /api/state is answered as well. Neither is what this file tests.
+// control does), so /api/state is answered as well. The section reads the message
+// groups too. None of these is what this file tests, except that the page must
+// survive the groups read failing, which `groupsReadFails` makes it do for one test.
 // video:state is answered per test via `stubVideoState`, set fresh before each render.
 let currentVideoState: VideoState = videoState([]);
 function stubVideoState(state: VideoState): void {
   currentVideoState = state;
 }
-fakeNetwork({
+let groupsReadFails = false;
+const idle = idleReads("GET /api/messages");
+const net = fakeNetwork({
   "GET /api/devices": { scanning: false, seen: [], matches: {}, bound: [] },
-  ...idleReads("GET /api/messages"),
+  "GET /api/messages": () => {
+    if (groupsReadFails) throw new TypeError("Failed to fetch");
+    return idle["GET /api/messages"];
+  },
   "GET /api/state": DEFAULT_STAGE_STATE,
   "GET /api/video/state": () => currentVideoState,
 });
@@ -255,6 +265,22 @@ test("OutputsSection shows the struggling feed's box, correctly naming it from v
   await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
   assert.ok(screen.getByText(/This screen dropped 300 frames in the last minute\./), "the box must carry THIS pair's own EPISODE numbers, not a placeholder");
   assert.equal(screen.queryByText(/Struggling with Stage PTZ/) === null, true, "a feed reporting clean on the same screen must get no box");
+});
+
+test("OutputsSection still draws the screen and its struggle box when the message groups cannot be read", async () => {
+  groupsReadFails = true;
+  stubVideoState(
+    videoState([
+      { outputId: OUTPUT.id, feedId: "program", via: "webrtc", struggling: true, lagging: false, jitterBufferMsInWindow: null, droppedInWindow: 300, decodedInWindow: 4000, stallsInWindow: 0, width: 1920, height: 1080, reportedAt: Date.now(), episode: { droppedInWindow: 300, decodedInWindow: 4000, stallsInWindow: 0, width: 1920, height: 1080 }, laggingEpisode: null },
+    ]),
+  );
+  await mountInAct(render,
+    React.createElement(OutputsSection, { stageState: stageStateWith([OUTPUT]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+  );
+
+  await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
+  assert.ok(net.sent("GET /api/messages").length > 0, "the groups were never asked for, so their failure was not tested");
+  assert.ok(screen.getByDisplayValue(OUTPUT.name), "the screen's own card must still be drawn");
 });
 
 test("OutputsSection builds the box from the pair's episode, not its live window, when the two differ", async () => {
