@@ -55,8 +55,6 @@ const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 
 /** One item carrying two metrics, both of which `defaultVisible` picks: one
  *  matching /spl/i and one matching /laeq/i. */
-// serviceTypeName, openingItemId and the item's itemType are left to the builder: nothing the
-// section draws reads them (renderer has no reader of any on a History record).
 const DETAIL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",

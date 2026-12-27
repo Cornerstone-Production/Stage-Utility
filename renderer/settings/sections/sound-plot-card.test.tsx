@@ -25,8 +25,6 @@ const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 const ALL = ["FS Peak", "LAeq 15", "LCeq", "SPL A Slow"];
 
-// serviceTypeName and openingItemId are left to the builder, and so is the item's itemType:
-// nothing the card draws reads them (renderer has no reader of either on a History record).
 function recordOf(metrics: string[]): ServiceSplHistory {
   const stat = { max: 96, avg: null, leq: 88, count: 500 };
   return splRecord({

@@ -21,7 +21,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { attendanceRecord, older, splItem, splRecord } from "@main/services/fixtures/history-records";
+import { attendanceRecord, splItem, splRecord } from "@main/services/fixtures/history-records";
 import { installDom } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
@@ -54,37 +54,34 @@ const KEY = "gathering:plan-9:time-1";
 const SAMPLES = 60;
 const LAST_SAMPLE = T0 + (SAMPLES - 1) * MIN;
 
-/** An attendance record opened 109 days ago, sampled for an hour, never closed. As an older
- *  install kept it, without openingItemId: the chart does not read it. */
+/** An attendance record opened 109 days ago, sampled for an hour, never closed. */
 function staleRecord(serviceKey = KEY) {
-  return older(
-    attendanceRecord({
-      serviceKey,
-      serviceTypeId: "gathering",
-      serviceTypeName: "The Gathering",
-      planId: "plan-9",
-      planTitle: "Night of Worship",
-      seriesTitle: null,
-      serviceDate: new Date(T0).toISOString().slice(0, 10),
-      serviceTimeId: "time-1",
-      serviceTimeStartsAt: new Date(T0).toISOString(),
-      startedAt: new Date(T0).toISOString(),
-      serviceStartedAt: new Date(T0).toISOString(),
-      endedAt: null,
-      samples: Array.from({ length: SAMPLES }, (_, i) => ({
-        t: new Date(T0 + i * MIN).toISOString(),
-        attendance: 10 + i,
-        occupancy: 100 + i,
-      })),
-      attendanceBaseline: 10,
-      totalAttendance: 10 + SAMPLES - 1,
-      peakAttendance: 10 + SAMPLES - 1,
-      peakOccupancy: 100 + SAMPLES - 1,
-      minOccupancy: 100,
-      lastAttendance: 10 + SAMPLES - 1,
-      lastOccupancy: 100 + SAMPLES - 1,
-    }),
-  );
+  return attendanceRecord({
+    serviceKey,
+    serviceTypeId: "gathering",
+    serviceTypeName: "The Gathering",
+    planId: "plan-9",
+    planTitle: "Night of Worship",
+    seriesTitle: null,
+    serviceDate: new Date(T0).toISOString().slice(0, 10),
+    serviceTimeId: "time-1",
+    serviceTimeStartsAt: new Date(T0).toISOString(),
+    startedAt: new Date(T0).toISOString(),
+    serviceStartedAt: new Date(T0).toISOString(),
+    endedAt: null,
+    samples: Array.from({ length: SAMPLES }, (_, i) => ({
+      t: new Date(T0 + i * MIN).toISOString(),
+      attendance: 10 + i,
+      occupancy: 100 + i,
+    })),
+    attendanceBaseline: 10,
+    totalAttendance: 10 + SAMPLES - 1,
+    peakAttendance: 10 + SAMPLES - 1,
+    peakOccupancy: 100 + SAMPLES - 1,
+    minOccupancy: 100,
+    lastAttendance: 10 + SAMPLES - 1,
+    lastOccupancy: 100 + SAMPLES - 1,
+  });
 }
 
 function reducedMotion(on: boolean) {
@@ -220,8 +217,7 @@ describe("a record left open that no recorder is writing", () => {
   });
 });
 
-/** A sound record opened 109 days ago with one item, an hour long, never closed. The builder's
- *  serviceTypeName, openingItemId and itemType are left in: no History detail page reads one. */
+/** A sound record opened 109 days ago with one item, an hour long, never closed. */
 function staleSpl(serviceKey = KEY) {
   return splRecord({
     serviceKey,

@@ -42,14 +42,12 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-/** The plan. `plannedLengthSec` lives HERE and nowhere else. Its item is not marked
- *  pre-service, as an older install's: this card's fallback for that is
- *  spl-history-section.tsx:316. The record fields left to the builder (serviceTypeName,
- *  openingItemId, pacingResetAt, and endedAt, read only for a running item) are read by
- *  nothing this card draws: service-window.ts:39. */
+/** The plan. `plannedLengthSec` lives HERE and nowhere else. Its item is an older
+ *  install's, not marked pre-service or not. */
 const TIMELINE = older(
   timelineRecord({
     serviceKey: "1:2:3",
+    endedAt: null,
     items: [
       olderItem({
         itemId: "b",
@@ -64,8 +62,6 @@ const TIMELINE = older(
   }),
 );
 
-// serviceTypeName and openingItemId are left to the builder, and so are the item's itemType
-// and the metric's own fields: nothing this card draws reads them.
 const SPL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",

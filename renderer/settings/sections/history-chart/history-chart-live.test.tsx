@@ -49,42 +49,38 @@ const T0 = Date.parse("2026-09-17T20:00:00.000Z");
 const MIN = 60_000;
 const SERVICE_KEY = "gathering:plan-9:time-1";
 
-/** An OPEN record (endedAt null) with `n` samples, one a minute. As an older install kept
- *  it, without openingItemId: nothing in the chart reads it. */
+/** An OPEN record (endedAt null) with `n` samples, one a minute. */
 function openRecord(n: number): ServiceAttendance {
-  return older(
-    attendanceRecord({
-      serviceKey: SERVICE_KEY,
-      serviceTypeId: "gathering",
-      serviceTypeName: "The Gathering",
-      planId: "plan-9",
-      planTitle: "Night of Worship",
-      seriesTitle: null,
-      serviceDate: "2026-09-17",
-      serviceTimeId: "time-1",
-      serviceTimeStartsAt: new Date(T0).toISOString(),
-      startedAt: new Date(T0).toISOString(),
-      serviceStartedAt: new Date(T0 + 5 * MIN).toISOString(),
-      endedAt: null,
-      samples: Array.from({ length: n }, (_, i) => ({
-        t: new Date(T0 + i * MIN).toISOString(),
-        attendance: 10 + i * 3,
-        occupancy: 100 + i * 2,
-      })),
-      attendanceBaseline: 10,
-      totalAttendance: 10 + (n - 1) * 3,
-      peakAttendance: 10 + (n - 1) * 3,
-      peakOccupancy: 100 + (n - 1) * 2,
-      minOccupancy: 100,
-      lastAttendance: 10 + (n - 1) * 3,
-      lastOccupancy: 100 + (n - 1) * 2,
-    }),
-  );
+  return attendanceRecord({
+    serviceKey: SERVICE_KEY,
+    serviceTypeId: "gathering",
+    serviceTypeName: "The Gathering",
+    planId: "plan-9",
+    planTitle: "Night of Worship",
+    seriesTitle: null,
+    serviceDate: "2026-09-17",
+    serviceTimeId: "time-1",
+    serviceTimeStartsAt: new Date(T0).toISOString(),
+    startedAt: new Date(T0).toISOString(),
+    serviceStartedAt: new Date(T0 + 5 * MIN).toISOString(),
+    endedAt: null,
+    samples: Array.from({ length: n }, (_, i) => ({
+      t: new Date(T0 + i * MIN).toISOString(),
+      attendance: 10 + i * 3,
+      occupancy: 100 + i * 2,
+    })),
+    attendanceBaseline: 10,
+    totalAttendance: 10 + (n - 1) * 3,
+    peakAttendance: 10 + (n - 1) * 3,
+    peakOccupancy: 100 + (n - 1) * 2,
+    minOccupancy: 100,
+    lastAttendance: 10 + (n - 1) * 3,
+    lastOccupancy: 100 + (n - 1) * 2,
+  });
 }
 
-/** Its timeline, still open (endedAt null: the live item runs only on an open timeline,
- *  service-window.ts:49), with items not marked pre-service, as an older install kept them
- *  (attendance-history-section.tsx:193 reads a missing mark as not pre-service). */
+/** Its timeline, still open, with items not marked pre-service or not, as an older install
+ *  kept them. */
 const TIMELINE = older(
   timelineRecord({
     serviceKey: SERVICE_KEY,

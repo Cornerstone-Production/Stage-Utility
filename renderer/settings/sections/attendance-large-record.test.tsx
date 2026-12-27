@@ -23,8 +23,6 @@ const { AttendanceDetail } = await import("./attendance-history-section.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const SAMPLES = 200_000;
 
-// serviceTypeName and openingItemId are left to the builder: the chart and its stats read
-// neither (attendance-history-section.tsx:125-225, service-window.ts:39).
 const BIG = attendanceRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",

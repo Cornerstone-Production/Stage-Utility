@@ -204,14 +204,10 @@ const BASES: Base[] = [
     use: "the builders in main/services/fixtures/history-records.ts",
     word: "planTitle",
     byHandIn: writesRecord,
-    byHand: [
-      "main/services/fixtures/publish-source.ts",
-      "renderer/main/projected-end-widget.test.tsx",
-      "renderer/settings/sections/baptisms/session-chart.test.tsx",
-      "renderer/test-fixtures/weekend-attendance.ts",
-    ],
+    byHand: [],
     exceptions: {
       "main/services/fixtures/history-records.ts": "the base itself",
+      "main/services/fixtures/publish-source.ts": "every value in it that must not be published is a marker the ServiceCue tests look for, and one a builder filled in would carry none",
       "scripts/docs-screenshots/seed/history.ts": "the docs screenshots' demo history, not a test's",
     },
   },

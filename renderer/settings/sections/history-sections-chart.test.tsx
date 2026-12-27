@@ -27,9 +27,6 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-// The builders' serviceTypeName and openingItemId are left in the records below: no History detail
-// page reads either. A TIMELINE item without `preService` is one an older install kept
-// (attendance-history-section.tsx:193, spl-history-section.tsx:316 read it as not pre-service).
 const ATTENDANCE = attendanceRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
@@ -73,10 +70,12 @@ const ATTENDANCE = attendanceRecord({
   lastOccupancy: 30,
 });
 
-// endedAt is the builder's: it matters only while an item is unended (service-window.ts:49).
+// As an older install kept it, the Message not marked pre-service or not. Still open, with every
+// item ended, so nothing in it is running.
 const TIMELINE = older(
   timelineRecord({
     serviceKey: "1:2:3",
+    endedAt: null,
     items: [
       timelineItem({
         itemId: "a",
@@ -527,6 +526,7 @@ test("the SOUND chart hatches its ramp and taper, from the window attendance use
       detail: SPL_TWO_ITEMS,
       timeline: older(
         timelineRecord({
+          endedAt: null, // open, and nothing in it is running
           items: [
             timelineItem({
               itemId: "doors",
