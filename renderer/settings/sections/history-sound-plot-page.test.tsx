@@ -50,9 +50,9 @@ function timeline(): ServiceTimeline {
   });
 }
 
-// As an older install kept it, without three fields the page copes with: the start of service
-// (history-chart/service-window.ts), and the scheduled start and the type's name, which the
-// list's own rows fall back from (service-history-section.tsx).
+// As an older install kept it, without four fields the page copes with: the start of service
+// (history-chart/service-window.ts), and the scheduled start, the type's name and the series,
+// which the list's own rows fall back from (service-history-section.tsx).
 function attendance() {
   return without(
     attendanceRecord({
@@ -73,6 +73,7 @@ function attendance() {
     "serviceStartedAt",
     "serviceTimeStartsAt",
     "serviceTypeName",
+    "seriesTitle",
   );
 }
 

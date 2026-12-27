@@ -39,6 +39,9 @@ function sawTooth() {
   }
   return attendanceRecord({
     serviceKey: KEY,
+    // No series and no scheduled time, which the export copes with (history-export.ts).
+    seriesTitle: null,
+    serviceTimeStartsAt: null,
     serviceDate: "2026-10-18",
     startedAt: new Date(T9).toISOString(),
     serviceStartedAt: new Date(T9).toISOString(),

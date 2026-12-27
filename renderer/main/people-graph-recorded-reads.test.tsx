@@ -17,7 +17,7 @@ import { strict as assert } from "node:assert";
 import { after, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import { attendanceRecord, timelineRecord } from "@main/services/fixtures/history-records";
+import { attendanceRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { alerts } from "../test-fixtures/alerts.js";
@@ -32,16 +32,20 @@ const { makeRenderCtx } = await import("./test-render-ctx.js");
 after(() => unmountAndTeardown(cleanup, teardown));
 
 const KEY = "st-1:plan-1:t1";
-const RECORD = attendanceRecord({
-  serviceKey: KEY,
-  startedAt: "2026-09-20T15:00:00.000Z",
-  endedAt: "2026-09-20T16:15:00.000Z",
-  samples: [
-    { t: "2026-09-20T15:05:00.000Z", attendance: 10, occupancy: 120 },
-    { t: "2026-09-20T15:20:00.000Z", attendance: 90, occupancy: 400 },
-    { t: "2026-09-20T15:40:00.000Z", attendance: 150, occupancy: 520 },
-  ],
-});
+/** As an older install kept it: no start of service, so the graph dims no arrivals before it. */
+const RECORD = without(
+  attendanceRecord({
+    serviceKey: KEY,
+    startedAt: "2026-09-20T15:00:00.000Z",
+    endedAt: "2026-09-20T16:15:00.000Z",
+    samples: [
+      { t: "2026-09-20T15:05:00.000Z", attendance: 10, occupancy: 120 },
+      { t: "2026-09-20T15:20:00.000Z", attendance: 90, occupancy: 400 },
+      { t: "2026-09-20T15:40:00.000Z", attendance: 150, occupancy: 520 },
+    ],
+  }),
+  "serviceStartedAt",
+);
 
 type Read = "list" | "curve" | "markers";
 
