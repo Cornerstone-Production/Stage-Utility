@@ -46,7 +46,7 @@ before(async () => {
   await serviceTimelineStore.upsert(recorded("late", "2026-10-04T16:00:00.000Z", ["L1", "L2"]));
   await serviceTimelineStore.upsert(recorded("early", "2026-10-04T14:00:00.000Z", ["E1", "E2"]));
   // A service with no timeline sorts by its own start too.
-  await attendanceStore.upsert(attendanceRecord({ ...service("noon", "2026-10-04T17:00:00.000Z"), samples: [] }));
+  await attendanceStore.upsert(attendanceRecord({ ...service("noon", "2026-10-04T17:00:00.000Z"), samples: [], minOccupancy: null }));
 });
 
 async function rowsOf(include: ("services" | "items")[], sheet: string, date = DATE) {

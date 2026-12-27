@@ -17,7 +17,7 @@ import { strict as assert } from "node:assert";
 import { after, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
-import { attendanceRecord, timelineRecord } from "@main/services/fixtures/history-records";
+import { attendanceRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { alerts } from "../test-fixtures/alerts.js";
@@ -35,6 +35,7 @@ const KEY = "st-1:plan-1:t1";
 const RECORD = attendanceRecord({
   serviceKey: KEY,
   startedAt: "2026-09-20T15:00:00.000Z",
+  serviceStartedAt: "2026-09-20T15:20:00.000Z",
   endedAt: "2026-09-20T16:15:00.000Z",
   samples: [
     { t: "2026-09-20T15:05:00.000Z", attendance: 10, occupancy: 120 },
@@ -129,4 +130,21 @@ test("control: a service with no samples says 'no recorded data', with no alert"
   assert.equal(!!screen.queryByText(/no recorded data/i), true);
   assert.equal(alerts(), "");
   assert.deepEqual(net.logs, []);
+});
+
+/** The shaded parts of the plot: what came before the service, and after it. */
+const shaded = () => document.querySelectorAll("svg rect").length;
+
+test("the recorded curve shades the arrivals before the service started", async (t) => {
+  stubFetch(t, null);
+  await mount(KEY);
+  assert.equal(document.querySelectorAll("svg polyline").length, 1, "the curve drew");
+  assert.equal(shaded(), 1);
+});
+
+test("a record an older install kept, with no start of service, draws its curve and shades nothing", async (t) => {
+  stubFetch(t, null, without(RECORD, "serviceStartedAt"));
+  await mount(KEY);
+  assert.equal(document.querySelectorAll("svg polyline").length, 1, "the curve drew");
+  assert.equal(shaded(), 0);
 });
