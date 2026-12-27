@@ -7,10 +7,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
-import { installDom, pinPageClock, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, pinPageClock, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
@@ -21,12 +23,13 @@ const TARGET = "gathering:plan-1:evening";
 const SOURCE = "gathering:plan-2:early";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
-const record = (serviceKey: string, planTitle: string, from: string, to: string) => ({
-  serviceKey, serviceTypeId: "gathering", serviceTypeName: "Weekend", planId: serviceKey.split(":")[1], planTitle,
-  seriesTitle: null, serviceDate: DAY, serviceTimeId: serviceKey.split(":")[2], serviceTimeStartsAt: iso(from),
-  startedAt: iso(from), endedAt: iso(to),
-  items: [{ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(from), endedAt: iso(to), actualDurationSec: 300 }],
-});
+const record = (serviceKey: string, planTitle: string, from: string, to: string) =>
+  timelineRecord({
+    serviceKey, serviceTypeId: "gathering", serviceTypeName: "Weekend", planId: serviceKey.split(":")[1], planTitle,
+    seriesTitle: null, serviceDate: DAY, serviceTimeId: serviceKey.split(":")[2], serviceTimeStartsAt: iso(from),
+    startedAt: iso(from), endedAt: iso(to),
+    items: [timelineItem({ itemId: "x", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso(from), endedAt: iso(to), actualDurationSec: 300 })],
+  });
 
 const target = record(TARGET, "Evening", "20:15:00", "20:20:00");
 const source = record(SOURCE, "Early Service", "18:00:00", "18:05:00");
@@ -54,12 +57,10 @@ afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, ConfirmHost } = await import("../../components/ui/index.js");
+const { render, fireEvent } = await appProviders();
 const { toast } = await import("../../components/ui/toast.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 describe("what a History merge says when it is done", () => {
   let ServiceHistorySection: typeof import("./service-history-section.js").ServiceHistorySection;
@@ -70,7 +71,6 @@ describe("what a History merge says when it is done", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
   beforeEach(async () => {
-    cleanup();
     said.length = 0;
     net.requests.length = 0;
     await pinPageClock(Date.parse(iso("21:00:00")));
@@ -85,7 +85,7 @@ describe("what a History merge says when it is done", () => {
     toast.success = (m: string) => void said.push(`success ${m}`);
     toast.info = (m: string) => void said.push(`info ${m}`);
     toast.error = (m: string) => void said.push(`error ${m}`);
-    const view = render(React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(ConfirmHost)));
+    const view = render(<ServiceHistorySection />);
     for (let i = 0; i < 3; i++) await settle();
     const text = (el: Element) => el.textContent ?? "";
     fireEvent.click([...view.container.querySelectorAll("button")].find((b) => text(b).includes("Early Service"))!);
@@ -102,53 +102,46 @@ describe("what a History merge says when it is done", () => {
     for (let i = 0; i < 3; i++) await settle();
   }
 
-  test("a merge that applied every correction says Merged", async (t) => {
+  test("a merge that applied every correction says Merged", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["success Merged"]);
   });
 
-  test("a merge that did not apply a correction says so, naming the service it came from", async (t) => {
+  test("a merge that did not apply a correction says so, naming the service it came from", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied; its times are in the server log.']);
   });
 
-  test("and counts them", async (t) => {
+  test("and counts them", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "y#2"] }] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 2 time corrections from "Early Service" were not applied; their times are in the server log.']);
   });
 
-  test("a correction of this service's that the merged record no longer fits is named as this service's, not the source's", async (t) => {
+  test("a correction of this service's that the merged record no longer fits is named as this service's, not the source's", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0"] }] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["info Merged. 1 time correction on this service no longer fits it and was removed; its times are in the server log."]);
   });
 
-  test("a reader that could not be told comes first, the corrections after it, in one toast", async (t) => {
+  test("a reader that could not be told comes first, the corrections after it, in one toast", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, [
       'error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which. Also, 1 time correction from "Early Service" was not applied; its times are in the server log.',
     ]);
   });
 
-  test("a reader that could not be told, alone, is the whole toast", async (t) => {
+  test("a reader that could not be told, alone, is the whole toast", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, readersNotTold: ["2026-09-17_x (baptism)"], itemTimeEditsDropped: [], ownItemTimeEditsDropped: [] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ["error Merged, but a page showing this service may be out of date until it is reloaded. The server log says which."]);
   });
 
-  test("and both, when both happened", async (t) => {
+  test("and both, when both happened", async () => {
     mergeReply = { ok: true, merged: ["timeline"], moved: [], archivesMoved: true, itemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["y#1"] }], ownItemTimeEditsDropped: [{ serviceKey: TARGET, runs: ["x#0", "z#2"] }] };
-    t.after(() => cleanup());
     await mergeTheEarlyServiceIn();
     assert.deepEqual(said, ['info Merged. 1 time correction from "Early Service" was not applied, and 2 time corrections on this service no longer fit it and were removed; their times are in the server log.']);
   });
