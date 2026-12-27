@@ -17,7 +17,8 @@
 // made under a fixed name.
 //
 // It reads the tests' helpers too: every file in a fixtures folder, and every other one
-// that only tests import. One helper that replaced fetch served 17 test files unseen.
+// that only tests import. One helper that replaced fetch served 17 test files unseen. It
+// does not see one outside a fixtures folder that nothing imports, or the app imports too.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
 // `exceptions` is for a file the base can never serve, with the reason.

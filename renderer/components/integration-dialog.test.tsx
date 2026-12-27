@@ -349,6 +349,11 @@ describe("the dialog footer", () => {
     assert.ok(labels(content).includes("Clear transcript"));
   });
 
+  test("ProdCom opens when the server's channels and transcript are not lists", async (t) => {
+    serve(t, ["prodcom"], {}, { "GET /api/prodcom/channels": {}, "GET /api/prodcom/transcript": {} });
+    await show("prodcom");
+  });
+
   test("only Planning Center and ProdCom carry their own action", async (t) => {
     serve(t, ["obs", "reaper", "smaart"]);
     for (const id of ["obs", "reaper", "smaart"]) {
