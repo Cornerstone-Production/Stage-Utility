@@ -49,7 +49,8 @@ const net = fakeNetwork({
   "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
   "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
   "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
-  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  // An older server sends none of the lists, and the editor must still draw.
+  "GET /api/companion/pairs": { ok: true },
   "GET /api/cues/usage": answerFrom(callRoute, cueRoutes),
   "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
   "GET /api/rosstalk/commands": [],

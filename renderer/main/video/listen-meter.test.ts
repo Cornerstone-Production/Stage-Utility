@@ -77,4 +77,5 @@ test("a stream with no audio track, or a context that refuses, gives no meter an
   assert.equal(attachMeter(refusing, withTracks(1), () => {}), null);
   assert.equal(attachMeter(refusing, withTracks(1), () => {}), null);
   assert.deepEqual(said.text(), ["[video] the Listen meter could not read the sound (InvalidStateError); the sound plays without it"]);
+  assert.equal(said.text("warn").length, 1, "the refusal is a warning, not an error");
 });
