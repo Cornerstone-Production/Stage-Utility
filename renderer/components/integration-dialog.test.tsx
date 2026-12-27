@@ -7,14 +7,19 @@
 // case that gets neither a switch nor a Save.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type FakeNetwork, type Route } from "@main/services/fixtures/fake-network";
+import type { IntegrationDescriptor } from "@main/types/integrations";
+import type { PropInstancesDTO } from "@main/types/live";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
@@ -23,24 +28,50 @@ const { INTEGRATION_DESCRIPTOR_FIXTURE } = await import(
 const { WIDE_DIALOG_IDS, WIDE_PANEL_ATTR } = await import("./integration-dialog-size.js");
 const { IntegrationsPanel } = await import("./integrations-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[role="dialog"]');
 
-async function open(id: string) {
-  server = installFakeServer();
+/** What each dialog reads as it opens, beside the page's own. An integration not named here reads nothing more. */
+const READS: Record<string, Record<string, Route>> = {
+  osc: { "GET /api/osc/targets": [], "GET /api/osc/feedback-port": { port: 9000 } },
+  prodcom: { ...idleReads("GET /api/prodcom/transcript"), "GET /api/prodcom/channels": [] },
+  propresenter: {
+    "GET /api/propresenter/instances": { list: [{ id: "default", name: "Main" }], status: {}, conn: {} } satisfies PropInstancesDTO,
+  },
+  "ross-tsl": idleReads("GET /api/people/count"),
+  rosstalk: { "GET /api/rosstalk/targets": { targets: [], simulate: true } },
+  scores: { "GET /api/scores/favourites": { favourites: [] } },
+  wireless: {
+    "GET /api/wireless/providers": [{ id: "none", kind: "wireless", label: "None", docs: "wireless", configSchema: [] }] satisfies IntegrationDescriptor[],
+    "GET /api/wireless/connections": [],
+    "GET /api/wireless/meter-rate": { ms: 1000 },
+  },
+};
+
+/** The network for the test `t`, answering the page and the dialogs of `ids`, which a test opens one after another.
+ *  `reads` are the ones a test makes beyond those. */
+let net: FakeNetwork;
+function serve(t: TestContext, ids: string[], overrides: Record<string, Partial<IntegrationState>> = {}, reads: Record<string, Route> = {}): void {
+  const server = integrationsServer(overrides);
+  net = fakeNetwork(
+    {
+      ...server.routes,
+      "GET /api/state": DEFAULT_STAGE_STATE,
+      ...idleReads("GET /api/update/status"),
+      ...Object.assign({}, ...ids.map((id) => READS[id])),
+      ...reads,
+    },
+    t,
+  );
+}
+
+/** Open `id`'s dialog on a page drawn over whatever network is in place. */
+async function show(id: string) {
   const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
   await actIdle();
   fireEvent.click(await integrationCard(c.container, id));
@@ -50,13 +81,18 @@ async function open(id: string) {
   return d;
 }
 
+async function open(t: TestContext, id: string) {
+  serve(t, [id]);
+  return show(id);
+}
+
 const labels = (root: HTMLElement) =>
   [...root.querySelectorAll("button")].map((b) => b.textContent?.trim()).filter(Boolean);
 
 describe("every dialog", () => {
   for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
-    test(`${d.id} opens with its name and its settings`, async () => {
-      const content = await open(d.id);
+    test(`${d.id} opens with its name and its settings`, async (t) => {
+      const content = await open(t, d.id);
       assert.match(content.textContent ?? "", new RegExp(d.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
       // Whichever way this integration is configured, the body is not empty:
@@ -76,16 +112,16 @@ describe("every dialog", () => {
     });
   }
 
-  test("only the five repeater integrations render a panel that cannot wrap", async () => {
+  test("only the five repeater integrations render a panel that cannot wrap", async (t) => {
     // The direction integration-dialog-size.test.tsx cannot check on its own: it
     // renders the five panels, this renders every BODY. Between them,
     // neither a missing marker nor a stray one can pass.
     const marked: string[] = [];
+    serve(t, INTEGRATION_DESCRIPTOR_FIXTURE.map((d) => d.id));
     for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
-      const content = await open(d.id);
+      const content = await show(d.id);
       if (content.querySelector(`[${WIDE_PANEL_ATTR}]`)) marked.push(d.id);
       cleanup();
-      server.restore();
     }
     assert.deepEqual(marked.sort(), [...WIDE_DIALOG_IDS].sort());
   });
@@ -96,8 +132,8 @@ describe("the dialog footer", () => {
   // feeds". An <a href> IS the navigation mechanism, so asserting the real,
   // resolved href (not a stub prop, not a button with an onClick) proves a
   // click actually goes to /video-feeds, the same way it would in a browser.
-  test("the video card's panel links to /video-feeds, a real anchor href — not a button, not a dead link", async () => {
-    const content = await open("video");
+  test("the video card's panel links to /video-feeds, a real anchor href — not a button, not a dead link", async (t) => {
+    const content = await open(t, "video");
     const link = [...content.querySelectorAll<HTMLAnchorElement>("a")].find(
       (a) => a.textContent?.trim() === "Open Video feeds",
     );
@@ -105,15 +141,15 @@ describe("the dialog footer", () => {
     assert.equal(link!.getAttribute("href"), "/video-feeds");
   });
 
-  test("a dialog has a switch exactly when the switch would gate something", async () => {
+  test("a dialog has a switch exactly when the switch would gate something", async (t) => {
     // The card's rule, held in the dialog header too (integration-tile.test.tsx
     // says why each of these has none).
     const switchless: string[] = [];
+    serve(t, INTEGRATION_DESCRIPTOR_FIXTURE.map((d) => d.id));
     for (const d of INTEGRATION_DESCRIPTOR_FIXTURE) {
-      const content = await open(d.id);
+      const content = await show(d.id);
       if (!content.querySelector(`[aria-label="Enable ${d.label}"]`)) switchless.push(d.id);
       cleanup();
-      server.restore();
     }
     assert.deepEqual(switchless.sort(), [
       "companion",
@@ -123,14 +159,14 @@ describe("the dialog footer", () => {
     ]);
   });
 
-  test("Companion is two cards: its address to copy, and the outbound fields with Test, Browse buttons and Save", async () => {
+  test("Companion is two cards: its address to copy, and the outbound fields with Test, Browse buttons and Save", async (t) => {
     // Two halves in one dialog. The first card is the inbound half (what to type
     // into Companion); the second is the outbound half (where this server dials
     // Companion to press buttons). As a bespoke panel the info REPLACED the form,
     // so the host and port the server declared were never on screen, and the
     // fixture's empty schema let the "declares N fields and rendered none" guard
     // above pass over it.
-    const content = await open("companion");
+    const content = await open(t, "companion");
     const cards = [...content.querySelectorAll("[data-companion-card]")].map((c) => c.getAttribute("data-companion-card"));
     assert.deepEqual(cards, ["inbound", "outbound"], "Companion is not two cards, inbound then outbound");
     const headings = [...content.querySelectorAll("[data-companion-card] h3")].map((h) => h.textContent);
@@ -150,8 +186,8 @@ describe("the dialog footer", () => {
     assert.equal(l.includes("Test connection"), false, "Test is in the footer as well as the card");
   });
 
-  test("Companion's Test runs from its card and its answer is read in that card", async () => {
-    const content = await open("companion");
+  test("Companion's Test runs from its card and its answer is read in that card", async (t) => {
+    const content = await open(t, "companion");
     const test = [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Test")!;
     fireEvent.click(test);
     await settleFor(60);
@@ -161,10 +197,10 @@ describe("the dialog footer", () => {
     assert.equal(content.querySelectorAll("[data-test-result]").length, 1, "the answer is drawn in the footer as well as the card");
   });
 
-  test("Companion opens with its saved host, an edit is saved with Save, and the write carries both fields", async () => {
+  test("Companion opens with its saved host, an edit is saved with Save, and the write carries both fields", async (t) => {
     // The guard the Companion card lacked: that the fields are the saved config, that typing
     // in them is an edit, and that Save sends exactly what is on screen.
-    server = installFakeServer({ companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
+    serve(t, ["companion"], { companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
     await actIdle();
     fireEvent.click(await integrationCard(c.container, "companion"));
@@ -180,13 +216,13 @@ describe("the dialog footer", () => {
     assert.equal(save().disabled, false, "an edit did not make the card dirty");
     fireEvent.click(save());
     await settleFor(60);
-    const wrote = server.posts.filter((p) => p.path === "/api/integrations/companion/config");
+    const wrote = net.sent("POST /api/integrations/:id/config").filter((p) => p.path === "/api/integrations/companion/config");
     assert.equal(wrote.length, 1);
     assert.deepEqual(wrote[0]!.body, { config: { host: "10.0.0.9", port: 8000 } });
   });
 
-  test("a Test's answer goes when a field changes and when Save lands: it never outlives the settings it ran against", async () => {
-    server = installFakeServer({ companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
+  test("a Test's answer goes when a field changes and when Save lands: it never outlives the settings it ran against", async (t) => {
+    serve(t, ["companion"], { companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
     await actIdle();
     fireEvent.click(await integrationCard(c.container, "companion"));
@@ -202,8 +238,8 @@ describe("the dialog footer", () => {
     assert.equal(answers(), 0, "an answer stayed over an edited field");
   });
 
-  test("Save and Discard clear the answer too, and a Test that finishes after an edit is not shown", async () => {
-    const content = await open("obs");
+  test("Save and Discard clear the answer too, and a Test that finishes after an edit is not shown", async (t) => {
+    const content = await open(t, "obs");
     const field = () => content.querySelector("[data-config-field] input") as HTMLInputElement;
     const btn = (t: string) => [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === t) as HTMLButtonElement;
     const answers = () => content.querySelectorAll("[data-test-result]").length;
@@ -229,8 +265,8 @@ describe("the dialog footer", () => {
     assert.equal(answers(), 0, "a Test that finished after an edit was shown");
   });
 
-  test("a footer dialog's Test waits for Save while the fields hold edits, and says so", async () => {
-    const content = await open("obs");
+  test("a footer dialog's Test waits for Save while the fields hold edits, and says so", async (t) => {
+    const content = await open(t, "obs");
     const test = () => [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Test connection") as HTMLButtonElement;
     assert.equal(test().disabled, false);
     fireEvent.change(content.querySelector("[data-config-field] input")!, { target: { value: "edited" } });
@@ -239,8 +275,8 @@ describe("the dialog footer", () => {
     assert.match(content.querySelector("[data-test-needs-save]")?.textContent ?? "", /Save first/);
   });
 
-  test("the same in a footer dialog: an edit clears the answer beside Test connection", async () => {
-    const content = await open("obs");
+  test("the same in a footer dialog: an edit clears the answer beside Test connection", async (t) => {
+    const content = await open(t, "obs");
     const fieldInput = content.querySelector("[data-config-field] input") as HTMLInputElement;
     fireEvent.click([...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Test connection")!);
     await settleFor(60);
@@ -250,10 +286,10 @@ describe("the dialog footer", () => {
     assert.equal(content.querySelectorAll("[data-test-result]").length, 0, "the footer kept a stale answer");
   });
 
-  test("Test waits for Save while the fields hold edits, and says so", async () => {
+  test("Test waits for Save while the fields hold edits, and says so", async (t) => {
     // Test reads the SAVED host and port. Beside edited fields it would answer for a Companion
     // the operator is not looking at.
-    server = installFakeServer({ companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
+    serve(t, ["companion"], { companion: { config: { host: "10.0.0.5", port: 8000 }, configured: true } });
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
     await actIdle();
     fireEvent.click(await integrationCard(c.container, "companion"));
@@ -268,14 +304,16 @@ describe("the dialog footer", () => {
     assert.match(content.querySelector("[data-test-needs-save]")?.textContent ?? "", /Save first/);
   });
 
-  test("Escape in Companion's page list closes the list, not the dialog behind it", async () => {
+  test("Escape in Companion's page list closes the list, not the dialog behind it", async (t) => {
     // The list is a popover of its own inside the dialog. Escape pressed in its filter was
     // Radix's too, and closed the whole dialog, over unsaved fields and all.
-    server = installFakeServer(
+    serve(
+      t,
+      ["companion"],
       {},
       {
-        "/api/companion/buttons": { ok: true, buttons: [], pages: [{ page: 1, name: "Main", labelled: 2 }, { page: 3, name: "Looks", labelled: 4 }] },
-        "/api/companion/pages/1": { ok: true, page: 1, name: "Main", cols: 8, rows: 4, keys: [] },
+        "GET /api/companion/buttons": { ok: true, buttons: [], pages: [{ page: 1, name: "Main", labelled: 2 }, { page: 3, name: "Looks", labelled: 4 }], cachedAt: 1 },
+        "GET /api/companion/pages/:page": { ok: true, page: 1, name: "Main", cols: 8, rows: 4, keys: [], cachedAt: 1 },
       },
     );
     const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
@@ -299,47 +337,47 @@ describe("the dialog footer", () => {
     assert.equal(dialog() === null, true, "Escape no longer closes the dialog once the list is shut");
   });
 
-  test("Planning Center keeps Refresh now and its synced label", async () => {
-    const content = await open("planning-center");
+  test("Planning Center keeps Refresh now and its synced label", async (t) => {
+    const content = await open(t, "planning-center");
     assert.ok(labels(content).includes("Refresh now"));
     assert.match(content.textContent ?? "", /Never synced|Synced /);
     assert.ok(labels(content).includes("Test connection"));
   });
 
-  test("ProdCom keeps Clear transcript", async () => {
-    const content = await open("prodcom");
+  test("ProdCom keeps Clear transcript", async (t) => {
+    const content = await open(t, "prodcom");
     assert.ok(labels(content).includes("Clear transcript"));
   });
 
-  test("only Planning Center and ProdCom carry their own action", async () => {
+  test("only Planning Center and ProdCom carry their own action", async (t) => {
+    serve(t, ["obs", "reaper", "smaart"]);
     for (const id of ["obs", "reaper", "smaart"]) {
-      const content = await open(id);
+      const content = await show(id);
       const l = labels(content);
       assert.ok(l.includes("Test connection"), `${id} lost Test connection`);
       assert.equal(l.includes("Refresh now"), false, `${id} grew a Refresh now`);
       assert.equal(l.includes("Clear transcript"), false, `${id} grew a Clear transcript`);
       cleanup();
-      server.restore();
     }
   });
 
-  test("a panel that saves its own list gets no Save, Discard or Test", async () => {
+  test("a panel that saves its own list gets no Save, Discard or Test", async (t) => {
     // wireless, osc, rosstalk and scores each save as they are edited and had
     // none of these in the row either. Companion is not in this list: its cards
     // hold a real form, which keeps Save and Discard and has its own Test.
+    serve(t, ["wireless", "osc", "rosstalk", "scores"]);
     for (const id of ["wireless", "osc", "rosstalk", "scores"]) {
-      const content = await open(id);
+      const content = await show(id);
       const l = labels(content);
       for (const gone of ["Save", "Discard", "Test connection"]) {
         assert.equal(l.includes(gone), false, `${id}'s dialog grew a "${gone}" it never had`);
       }
       cleanup();
-      server.restore();
     }
   });
 
-  test("Save and Discard are dead until something is edited", async () => {
-    const content = await open("obs");
+  test("Save and Discard are dead until something is edited", async (t) => {
+    const content = await open(t, "obs");
     const save = [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save")!;
     const discard = [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Discard")!;
     assert.equal(save.disabled, true);
