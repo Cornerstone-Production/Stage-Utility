@@ -18,31 +18,26 @@
 // threshold to be on the wrong side of.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, until, actUntil, integrationCard, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, until, actUntil, integrationCard, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 /** Where focus is, in a few words — never the node itself. See the note below. */
 const where = (el: Element | null): string => {
@@ -73,16 +68,18 @@ const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[r
  * half-loaded grid. Asking react-query whether it has finished is the honest
  * condition; see the harness.
  */
-async function panel() {
-  server = installFakeServer();
+let server: ReturnType<typeof integrationsServer>;
+async function panel(t: TestContext) {
+  server = integrationsServer();
+  fakeNetwork({ ...server.routes, "GET /api/state": DEFAULT_STAGE_STATE, ...idleReads("GET /api/update/status") }, t);
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
   return c;
 }
 
 describe("focus returns to the card", () => {
-  test("after a plain open and close", async () => {
-    const c = await panel();
+  test("after a plain open and close", async (t) => {
+    const c = await panel(t);
     const before = (await card(c, "reaper"));
     before.focus();
     fireEvent.click(before);
@@ -102,10 +99,10 @@ describe("focus returns to the card", () => {
     );
   });
 
-  test("after enabling it moved the card into the other grid", async () => {
+  test("after enabling it moved the card into the other grid", async (t) => {
     // The case that used to drop focus on <body>: the node focus was taken from
     // has been unmounted by the time the dialog closes.
-    const c = await panel();
+    const c = await panel(t);
     const before = (await card(c, "reaper"));
     before.focus();
     fireEvent.click(before);

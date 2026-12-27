@@ -6,28 +6,22 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState, settleFor } = await import("../test-fixtures/integrations-harness.js");
+const { installQuietEventSource, withQueryClient, blankState, settleFor } = await import("../test-fixtures/integrations-harness.js");
 const { RossTslFeedsPanel, firstFreeTslIndex } = await import("./ross-tsl-feeds-panel.js");
 
-let server = installFakeServer();
+installQuietEventSource();
+fakeNetwork(idleReads("GET /api/people/count"));
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-  server = installFakeServer();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 describe("the Ross TSL feeds", () => {
   const feed = (id: string, displayIndex: number) => ({ id, metric: "attendance", zoneId: null, displayIndex, prefix: "", suffix: "" });

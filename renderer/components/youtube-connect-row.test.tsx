@@ -5,7 +5,7 @@
 // into. A control that renders is not a control that does anything — this file
 // used to only render the four states and never once fire a click.
 //
-// The network is faked directly rather than through installFakeServer — this
+// The routes are this file's own rather than integrationsServer's — this
 // component talks to exactly three routes and the assertions are about STATE
 // TRANSITIONS and REQUESTS a mounted control drives itself into.
 //

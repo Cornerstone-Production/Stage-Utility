@@ -13,8 +13,12 @@
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
 // …`), not one handed to a function or read back off an object, it takes a
-// provider given another name for one used by hand, and it does not see what is done in a
-// helper that is not a *.test.ts, or a temporary folder made under a fixed name.
+// provider given another name for one used by hand, and it does not see a temporary folder
+// made under a fixed name.
+//
+// It reads the tests' helpers too: every file in a fixtures folder, and every other one
+// that only tests import. One helper that replaced fetch served 17 test files unseen. It
+// does not see one outside a fixtures folder that nothing imports, or the app imports too.
 //
 // `byHand` only shrinks: delete a file's line when it moves to the base. Never add one.
 // `exceptions` is for a file the base can never serve, with the reason.
@@ -26,6 +30,7 @@ import { describe, it } from "node:test";
 import ts from "typescript";
 
 import { REPO, scanSource } from "../main/services/fixtures/ast-scan.js";
+import { buildImportGraph } from "./affected-tests.js";
 import { isTestFile } from "./run-tests.js";
 
 interface Base {
@@ -200,6 +205,7 @@ const BASES: Base[] = [
     word: "planTitle",
     byHandIn: writesRecord,
     byHand: [
+      "main/services/fixtures/publish-source.ts",
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/main/projected-end-widget.test.tsx",
       "renderer/settings/sections/attendance-large-record.test.tsx",
@@ -233,16 +239,22 @@ const BASES: Base[] = [
       "renderer/settings/sections/spl-history-rerun-rows.test.tsx",
       "renderer/settings/sections/spl-lane-planned.test.tsx",
       "renderer/settings/sections/spl-metric-toggle.test.tsx",
+      "renderer/test-fixtures/weekend-attendance.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "main/services/fixtures/history-records.ts": "the base itself",
+      "scripts/docs-screenshots/seed/history.ts": "the docs screenshots' demo history, not a test's",
+    },
   },
   {
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
     word: "fetch",
     byHandIn: (file, text) => replacesGlobal("fetch", file, text),
-    byHand: [],
+    byHand: [
+    ],
     exceptions: {
+      "main/services/fixtures/fake-network.ts": "the base itself",
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
       "renderer/lib/api-channels.test.ts": "calls every channel there is and answers all of their URLs alike: hundreds of paths, none of them the point",
     },
@@ -410,6 +422,7 @@ const BASES: Base[] = [
       "renderer/components/ui/tooltip.test.tsx": "about TooltipProvider itself, and what a Tooltip does without it",
       "renderer/lib/optimistic.test.ts": "about writes to a QueryClient, with no page and no DOM",
       "renderer/main/use-stage-state.test.tsx": "about handing the stage state from one client to another",
+      "renderer/test-fixtures/app-providers.tsx": "the base itself",
     },
   },
   {
@@ -462,6 +475,7 @@ const BASES: Base[] = [
       "main/services/baptism-autostart-silent.test.ts",
       "main/services/baptism-flush.test.ts",
       "main/services/baptism-save-error.test.ts",
+      "main/services/baptism-save-harness.ts",
       "main/services/baptism-store.test.ts",
       "main/services/baptism-timer-autostart-log.test.ts",
       "main/services/baptism-timer-raw.test.ts",
@@ -501,6 +515,7 @@ const BASES: Base[] = [
       "main/services/event-stream-bounds.test.ts",
       "main/services/failed-collection-save.test.ts",
       "main/services/failed-setter-save.test.ts",
+      "main/services/fixtures/capture-console.ts",
       "main/services/history-edit-failed-save.test.ts",
       "main/services/history-edit-open-record.test.ts",
       "main/services/history-edit.test.ts",
@@ -742,7 +757,6 @@ const BASES: Base[] = [
       "publish/servicecue/src/handle.test.ts",
       "publish/servicecue/src/stageplots.test.ts",
       "renderer/app/screens/kept-screens.test.tsx",
-      "renderer/components/ui/error-boundary-view.test.tsx",
       "renderer/editor/messages-groups-picker.test.tsx",
       "renderer/lib/server-clock-line.test.ts",
       "renderer/main/message-composer-object.test.tsx",
@@ -762,6 +776,10 @@ const BASES: Base[] = [
     exceptions: {
       "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
       "main/services/fixtures/console-record.test.ts": "the base's own test: it puts a console of its own under the recorder",
+      "main/services/fixtures/console-record.ts": "the base itself",
+      "main/services/fixtures/shutdown-child.ts": "a process of its own, with no test in it",
+      "main/services/fixtures/xlsx-probe.ts": "a process of its own, with no test in it",
+      "renderer/test-dom.ts": "watches for React's act warnings and passes every line on",
     },
   },
   {
@@ -776,7 +794,11 @@ const BASES: Base[] = [
       "main/services/boot-stored-shapes.test.ts",
       "main/services/data-store.test.ts",
       "main/services/fixtures/console-record.test.ts",
+      "main/services/fixtures/deploy-bundle.ts",
       "main/services/fixtures/fake-network.test.ts",
+      "main/services/fixtures/kick-canary-child.ts",
+      "main/services/fixtures/self-signed-page.ts",
+      "main/services/fixtures/test-signing-key.ts",
       "main/services/integration-start-failure.test.ts",
       "main/services/kept-entry-leak.test.ts",
       "main/services/log-persist.test.ts",
@@ -802,6 +824,7 @@ const BASES: Base[] = [
       "scripts/build-inputs-cli.test.ts",
       "scripts/build-inputs.test.ts",
       "scripts/bundle-server.test.ts",
+      "scripts/changed-files-test-helpers.ts",
       "scripts/check-beta-only.test.ts",
       "scripts/check-commit-subjects.test.ts",
       "scripts/check-display-bundle.test.ts",
@@ -831,6 +854,7 @@ const BASES: Base[] = [
       "scripts/release-notes.test.ts",
       "scripts/release-signing-workflow.test.ts",
       "scripts/release-tag-commit-workflow.test.ts",
+      "scripts/release-tag-test-helpers.ts",
       "scripts/release-workflow-helper.test.ts",
       "scripts/runner-check-workflow.test.ts",
       "scripts/servicecue-bundle-deploy.test.ts",
@@ -850,7 +874,12 @@ const BASES: Base[] = [
       "scripts/verify-node-checksums.test.ts",
       "scripts/verify-release.test.ts",
     ],
-    exceptions: {},
+    exceptions: {
+      "main/services/fixtures/scratch-dir.ts": "the base itself",
+      "main/services/fixtures/temp-data-dir.ts": "tempDataDir itself",
+      "scripts/bundle-server.ts": "the release build, not a test's",
+      "scripts/docs-screenshots/run.ts": "the docs screenshots' run, not a test's",
+    },
   },
 ];
 
@@ -860,6 +889,19 @@ function testFiles(dir: string): string[] {
     if (e.isDirectory()) return e.name === "node_modules" ? [] : testFiles(rel);
     return isTestFile(e.name) ? [rel] : [];
   });
+}
+
+/** The files written for tests that are not tests: those in a fixtures folder, and those
+ *  imported by tests alone, straight or through one another. A script that is run as well
+ *  as tested looks the same from here, and is excepted by name. */
+function helperFiles(importers: ReadonlyMap<string, ReadonlySet<string>>, all: Iterable<string>): string[] {
+  const files = [...all].filter((f) => !isTestFile(f));
+  const only = new Set(files.filter((f) => (importers.get(f)?.size ?? 0) > 0));
+  for (let before = -1; before !== only.size; ) {
+    before = only.size;
+    for (const f of only) if ([...importers.get(f)!].some((by) => !isTestFile(by) && !only.has(by))) only.delete(f);
+  }
+  return files.filter((f) => only.has(f) || /(^|\/)(test-)?fixtures\//.test(f)).sort();
 }
 
 /** What is wrong with `base`'s list, given the files that do its job by hand. */
@@ -872,7 +914,9 @@ function problems(base: Base, found: string[]): string[] {
 }
 
 describe("a test starts from the shared bases", () => {
-  const files = ["main", "renderer", "scripts", "publish/servicecue/src"].flatMap(testFiles).map((file) => ({ file, text: readFileSync(path.join(REPO, file), "utf8") }));
+  const graph = buildImportGraph(REPO);
+  const helpers = helperFiles(graph.importers, graph.imports.keys());
+  const files = [...["main", "renderer", "scripts", "publish/servicecue/src"].flatMap(testFiles), ...helpers].map((file) => ({ file, text: readFileSync(path.join(REPO, file), "utf8") }));
 
   for (const base of BASES) {
     it(`${base.name}: no new copy by hand, and no line left for one that has gone`, () => {
@@ -887,6 +931,19 @@ describe("a test starts from the shared bases", () => {
       assert.deepEqual(excepted.filter((f) => base.byHand.includes(f) || base.exceptions[f] === ""), []);
     });
   }
+
+  it("reads a helper only tests import, through another helper too, and every fixture, but not what the app imports", () => {
+    const importers = new Map(
+      Object.entries({
+        "main/a-harness.ts": ["main/a.test.ts"],
+        "main/b-harness.ts": ["main/a-harness.ts"],
+        "main/app.ts": ["main/a.test.ts", "main/server.ts"],
+        "main/part.ts": ["main/app.ts", "main/a-harness.ts"],
+      }).map(([file, by]) => [file, new Set(by)] as const),
+    );
+    const all = [...importers.keys(), "main/a.test.ts", "main/server.ts", "main/fixtures/child.ts", "renderer/test-fixtures/x.tsx"];
+    assert.deepEqual(helperFiles(importers, all), ["main/a-harness.ts", "main/b-harness.ts", "main/fixtures/child.ts", "renderer/test-fixtures/x.tsx"]);
+  });
 
   it("names the file and the base for a new copy, and says to delete a line that is not needed", () => {
     const base: Base = { name: "the clock", use: "fakeClock", word: "now", byHandIn: () => true, byHand: ["a.test.ts", "gone.test.ts"], exceptions: { "b.test.ts": "why" } };
