@@ -72,12 +72,15 @@ test("a request that is held keeps the answers it was sent with", async () => {
   const refused = fetch(TRAFFIC);
   answers({ trafficDelayMs: 20, traffic: () => ZONE("sent-with") });
   const answered = fetch(TRAFFIC);
-  answers({ trafficStatus: () => 500, traffic: () => ZONE("set-later") });
+  answers({ trafficDelayMs: 20, dataStatus: () => 401, rejectBody: () => "sent-with" });
+  const rejected = fetch(TRAFFIC);
+  answers({ rejectBody: () => "set-later", trafficStatus: () => 500, traffic: () => ZONE("set-later") });
 
   assert.equal((await refused).status, 503, "the held request was answered with the status set after it was sent");
   const late = await answered;
   assert.equal(late.status, 200, "the held request was answered with the status set after it was sent");
   assert.deepEqual(await late.json(), ZONE("sent-with"), "the held request was answered with the body set after it was sent");
+  assert.equal(await (await rejected).text(), "sent-with", "the held request was refused in words set after it was sent");
 });
 
 test("answers() with nothing puts the healthy answers back", async () => {

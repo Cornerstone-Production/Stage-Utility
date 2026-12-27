@@ -153,9 +153,9 @@ export function sensourceNetwork(healthy: StubOptions = {}): { net: FakeNetwork;
     [ROUTE.sensor]: vea((o) => listing(o.sensorStatus?.(), () => "sensor listing rejected", { results: [] })),
     [ROUTE.zone]: vea(() => json({ results: [] })),
     [ROUTE.site]: vea(() => json({ results: [] })),
-    [ROUTE.traffic]: vea(async (o) => {
-      if (o.trafficDelayMs) await wait(o.trafficDelayMs);
-      return listing(o.trafficStatus?.(), () => "traffic rejected", o.traffic?.() ?? TRAFFIC_TWO_ZONES);
+    [ROUTE.traffic]: vea((o) => {
+      const answer = (): Response => listing(o.trafficStatus?.(), () => "traffic rejected", o.traffic?.() ?? TRAFFIC_TWO_ZONES);
+      return o.trafficDelayMs ? wait(o.trafficDelayMs).then(answer) : answer();
     }, true),
     [ROUTE.occupancy]: vea((o, req) =>
       req.query.get("dateGroupings") === "minute" ? json(MINUTE) : listing(o.dayStatus?.(), () => o.rejectBody?.() ?? "day aggregates rejected", DAY),
