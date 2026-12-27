@@ -21,15 +21,16 @@
 // dialog and where it sits against the scrolling body. jsdom loads no stylesheet.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "../../../main/services/fixtures/capture-console.js";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
+import { recordConsole, type ConsoleRecord } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 tempDataDir("su-rename-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -67,11 +68,7 @@ const net = fakeNetwork({
   "POST /api/log/client": answerFrom(callRoute, clientLogRoutes),
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+const { render, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 const { consoleButtonDeps } = await import("../../lib/console-cue-buttons.js");
 const { resetClientLogLimits } = await import("../../../main/services/routes/client-log-routes.js");
@@ -135,17 +132,9 @@ function cuesIn(viewId: string): Record<string, string> {
 }
 
 const rules = (): Rule[] => automationEngine.listRules();
-let client: InstanceType<typeof QueryClient> | null = null;
 
 async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "commands" }), React.createElement(ConfirmHost, {})),
-    ),
-  );
+  render(<AutomationSection tab="commands" />);
   for (let i = 0; i < 4; i++) await settle();
 }
 async function press(el: Element | null | undefined, what: string) {
@@ -180,23 +169,18 @@ async function rename(to: string) {
  * in the browser, so counting console lines in this one process would count each
  * twice. The wire is the honest place to count.
  */
-let warned: string[] = [];
+let said: ConsoleRecord;
 const automationLines = (): string[] =>
   net.logs
     .filter((l) => l.tag === "automation")
     .map((l) => `[${l.tag}] ${l.message}`);
 /** The same line, as the server's own log received it. */
-const serverLogged = (): boolean => warned.some((l) => l.startsWith("[automation] renamed take_screens"));
+const serverLogged = (): boolean => said.text("warn").some((l) => l.startsWith("[automation] renamed take_screens"));
 
 before(async () => {
   await automationEngine.init();
 });
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async (t) => {
   for (const r of rules()) await automationEngine.removeRule(r.id);
   await automationLog.clear();
@@ -214,14 +198,10 @@ beforeEach(async (t) => {
   Object.assign(consoleButtonDeps, realDeps);
   resetClientLogLimits();
   net.requests.length = 0;
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
 });
-afterEach(async () => {
-  mock.restoreAll();
+afterEach(() => {
   Object.assign(consoleButtonDeps, realDeps);
-  cleanup();
-  client?.clear();
-  await settle();
 });
 
 describe("renaming a command", () => {
@@ -263,7 +243,7 @@ describe("renaming a command", () => {
     await rename("take_the_screens");
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
-    await eventually(() => assert.equal(automationLines().length, 1, `lines: ${JSON.stringify(warned)}`));
+    await eventually(() => assert.equal(automationLines().length, 1, `lines: ${JSON.stringify(said.text("warn"))}`));
     const line = automationLines()[0]!;
     assert.match(line, /renamed take_screens to take_the_screens; repointed 4 buttons on Booth, FOH, Home/);
     assert.doesNotMatch(line, /refused/);

@@ -15,24 +15,23 @@
 // element to build a failure message does not finish in any useful time.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, fireEvent, act } = await appProviders();
 const { TimerCard } = await import("./timer-card.js");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../../components/ui/index.js");
 const { baptismSessionId } = await import("@main/types/stage");
 const { rebuildButtonsIn: rebuildButtonsMatching, tooltipTextOf } = await import("./rebuild-button-test-helpers.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 /** What the server puts in a saveErrors entry's reason: never a path (see
  *  saveFailureReason). */
@@ -96,9 +95,7 @@ beforeEach(() => {
 });
 
 async function mount(state: BaptismState): Promise<HTMLElement> {
-  const view = render(
-    React.createElement(TooltipProvider, null, React.createElement(TimerCard, { state, onFinished: () => {}, onRebuilt: () => {} })),
-  );
+  const view = render(<TimerCard state={state} onFinished={() => {}} onRebuilt={() => {}} />);
   await settle();
   return view.container;
 }
@@ -210,19 +207,13 @@ async function mountWithRebuild(
   answers = opts;
   let rebuiltCount = 0;
   const view = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(TimerCard, {
-        state,
-        onFinished: () => {},
-        onRebuilt: () => {
-          rebuiltCount += 1;
-        },
-      }),
-      React.createElement(ConfirmHost),
-      React.createElement(Toaster),
-    ),
+    <TimerCard
+      state={state}
+      onFinished={() => {}}
+      onRebuilt={() => {
+        rebuiltCount += 1;
+      }}
+    />,
   );
   await settle();
   await settle(); // one more turn for the per-entry live-check's own fetch to resolve
@@ -441,39 +432,31 @@ test("a live 409 the recheck did not catch shows the same refusal the header sho
 
 // ── a Finish the server accepted is never reported as failed ───────────────
 
-test("a Finish that succeeded does not read as failed when the reload after it throws", async () => {
-  const warn = console.warn;
-  console.warn = () => {};
-  try {
-    const view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(TimerCard, {
-          state: baptismState({ phase: "testimony", segmentStartedAt: "2026-09-20T15:00:00.000Z", sessionStartedAt: "2026-09-20T15:00:00.000Z" }),
-          onFinished: () => {
-            throw new Error("reload exploded");
-          },
-          onRebuilt: () => {},
-        }),
-        React.createElement(Toaster),
-      ),
-    );
+test("a Finish that succeeded does not read as failed when the reload after it throws", async (t) => {
+  // The page says the reload failure on the console as well as to /log; this test is about the
+  // toast, so the console is recorded and printed only if the test fails.
+  recordConsole(t);
+  const view = render(
+    <TimerCard
+      state={baptismState({ phase: "testimony", segmentStartedAt: "2026-09-20T15:00:00.000Z", sessionStartedAt: "2026-09-20T15:00:00.000Z" })}
+      onFinished={() => {
+        throw new Error("reload exploded");
+      }}
+      onRebuilt={() => {}}
+    />,
+  );
+  await settle();
+  const finish = buttonNamed(view.container, "Finish");
+  assert.ok(finish, "expected a Finish button while a session runs");
+  fireEvent.click(finish!);
+  await act(async () => {
     await settle();
-    const finish = buttonNamed(view.container, "Finish");
-    assert.ok(finish, "expected a Finish button while a session runs");
-    fireEvent.click(finish!);
-    await act(async () => {
-      await settle();
-      await settle();
-    });
-    assert.ok(net.sent("POST /api/baptism/finish").length > 0, `sanity: the Finish POST went out, got ${JSON.stringify(net.requests.map((r) => r.url))}`);
-    assert.doesNotMatch(document.body.textContent ?? "", /Action failed/, "the server accepted the Finish, so no failure toast");
-    const [logged] = net.logs;
-    assert.ok(logged, "the reload failure still reaches /log");
-    assert.match(logged.message, /reload exploded/);
-    assert.equal(logged.tag, "baptism");
-  } finally {
-    console.warn = warn;
-  }
+    await settle();
+  });
+  assert.ok(net.sent("POST /api/baptism/finish").length > 0, `sanity: the Finish POST went out, got ${JSON.stringify(net.requests.map((r) => r.url))}`);
+  assert.doesNotMatch(document.body.textContent ?? "", /Action failed/, "the server accepted the Finish, so no failure toast");
+  const [logged] = net.logs;
+  assert.ok(logged, "the reload failure still reaches /log");
+  assert.match(logged.message, /reload exploded/);
+  assert.equal(logged.tag, "baptism");
 });
