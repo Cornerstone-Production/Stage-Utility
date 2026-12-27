@@ -22,7 +22,7 @@ import { recordConsole } from "@main/services/fixtures/console-record";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 import { FakeSocket } from "../test-fixtures/fake-socket.js";
 import { TICK_MARGIN_MS } from "../lib/use-now.js";
 

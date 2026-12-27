@@ -18,7 +18,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { alerts } from "../test-fixtures/fetch-log.js";
+import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";

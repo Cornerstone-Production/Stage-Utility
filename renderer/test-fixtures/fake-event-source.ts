@@ -13,7 +13,7 @@
 // TEST-ONLY: no `.test.` in the filename on purpose, so `npm test`'s glob does
 // not pick this up as a (zero-test) suite of its own. Imports nothing from
 // Testing Library or anything else that binds to `document` at import time —
-// see fetch-log.ts's own header comment for why that matters here too.
+// see alerts.ts's own header comment for why that matters here too.
 
 export class FakeEventSource {
   static last: FakeEventSource | null = null;

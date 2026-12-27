@@ -240,15 +240,8 @@ const BASES: Base[] = [
     name: "the network",
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
     word: "fetch",
-    // stubFetchWithLog is the older helper: a request it never thought of gets whatever
-    // the test's catch-all says.
-    byHandIn: (file, text) => replacesGlobal("fetch", file, text) || callsHelper("stubFetchWithLog", file, text),
-    byHand: [
-      "renderer/app/mic-slots/mic-slots-page.test.tsx",
-      "renderer/app/screens/screens-panel-wiring.test.tsx",
-      "renderer/app/video-feeds/video-feeds-route.test.tsx",
-      "renderer/settings/sections/stageplots-edit.test.tsx",
-    ],
+    byHandIn: (file, text) => replacesGlobal("fetch", file, text),
+    byHand: [],
     exceptions: {
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
       "renderer/lib/api-channels.test.ts": "calls every channel there is and answers all of their URLs alike: hundreds of paths, none of them the point",
@@ -262,12 +255,9 @@ const BASES: Base[] = [
     byHand: [
       "renderer/app/automation-tab-routes.test.tsx",
       "renderer/app/mic-slots/board-dialogs.test.tsx",
-      "renderer/app/mic-slots/mic-slots-page.test.tsx",
       "renderer/app/rail-host-names-count.test.tsx",
-      "renderer/app/screens/screens-panel-wiring.test.tsx",
       "renderer/app/shared-history-readonly.test.ts",
       "renderer/app/stage-state-reply-after-push.test.tsx",
-      "renderer/app/video-feeds/video-feeds-route.test.tsx",
       "renderer/components/connection-badge.test.tsx",
       "renderer/components/history-calendar-keys.test.tsx",
       "renderer/components/history-calendar-shade.test.tsx",
@@ -410,7 +400,6 @@ const BASES: Base[] = [
       "renderer/settings/sections/servicecue-layout-saves.test.tsx",
       "renderer/settings/sections/servicecue-section-preview.test.tsx",
       "renderer/settings/sections/servicecue-section-reads.test.tsx",
-      "renderer/settings/sections/stageplots-edit.test.tsx",
       "renderer/settings/sections/update-lock-affordance.test.tsx",
       "renderer/settings/sections/video-relay-ports.test.tsx",
       "renderer/settings/sections/whats-new.test.tsx",

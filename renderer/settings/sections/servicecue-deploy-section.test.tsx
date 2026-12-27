@@ -15,7 +15,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { idleReads } from "../../test-fixtures/idle-reads.js";
 import { DEPLOY_NOW_TIMEOUT_MS } from "../../../main/types/servicecue-deploy.js";
 import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servicecue-publish-status.js";

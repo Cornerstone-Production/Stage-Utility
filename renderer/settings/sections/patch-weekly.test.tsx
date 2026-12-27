@@ -20,7 +20,7 @@ import { after, afterEach, test, type TestContext } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();

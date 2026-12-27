@@ -13,7 +13,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts } from "../../test-fixtures/fetch-log.js";
+import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
