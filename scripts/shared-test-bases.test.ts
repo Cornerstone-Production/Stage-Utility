@@ -247,7 +247,6 @@ const BASES: Base[] = [
       "renderer/app/mic-slots/mic-slots-page.test.tsx",
       "renderer/app/screens/screens-panel-wiring.test.tsx",
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
-      "renderer/main/video/listen-control.test.tsx",
       "renderer/main/video/use-video-session.test.ts",
       "renderer/main/video/video-object.test.tsx",
       "renderer/settings/sections/stageplots-edit.test.tsx",
