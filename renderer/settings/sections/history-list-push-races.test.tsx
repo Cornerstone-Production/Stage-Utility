@@ -15,9 +15,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
@@ -33,7 +35,7 @@ const DAY = "2026-10-18";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
 function timeline(key: string, at: string): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -45,17 +47,15 @@ function timeline(key: string, at: string): ServiceTimeline {
     serviceTimeStartsAt: iso(at),
     startedAt: iso(at),
     endedAt: null,
-    items: [
-      { itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso(at), endedAt: null, actualDurationSec: null, counted: true },
-    ],
-  } as unknown as ServiceTimeline;
+    items: [timelineItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso(at), endedAt: null, actualDurationSec: null, counted: true })],
+  });
 }
 
 /** An attendance-only record: the arrival ramp, before any item went live. It
  *  is a row of its own ("arriving"), so whether it survived is visible on the
  *  list. */
 function arriving(key: string): ServiceAttendance {
-  return {
+  return attendanceRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -75,7 +75,7 @@ function arriving(key: string): ServiceAttendance {
     minOccupancy: null,
     lastAttendance: 0,
     lastOccupancy: 0,
-  } as unknown as ServiceAttendance;
+  });
 }
 
 type Held = "timeline" | "attendance";
@@ -109,30 +109,21 @@ function installFetch(next: typeof answers): Record<Held, () => void> {
   return { timeline: release("timeline"), attendance: release("attendance") };
 }
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
   // The route names its parameter and not its value: the list is read as a summary.
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
 });
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 async function renderPage(): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: false }),
-      ),
-    );
+    view = render(<ServiceHistorySection readOnly={false} />);
     await new Promise((r) => setTimeout(r, 0));
   });
   return view;

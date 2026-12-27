@@ -19,10 +19,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom(undefined, { intersectionObserver: true });
@@ -36,7 +38,7 @@ const KEY = "gathering:plan-1:2015";
 /** The second service's own record — still recording (`endedAt: null`), the
  *  state the row is in the whole time this test drives it. */
 function timeline(): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -49,13 +51,13 @@ function timeline(): ServiceTimeline {
     startedAt: iso("20:15:00"),
     endedAt: null,
     items: [
-      { itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:15:00"), endedAt: iso("20:20:00"), actualDurationSec: 300, counted: true },
+      timelineItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:15:00"), endedAt: iso("20:20:00"), actualDurationSec: 300, counted: true }),
     ],
-  } as unknown as ServiceTimeline;
+  });
 }
 
 function attendance(): ServiceAttendance {
-  return {
+  return attendanceRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -75,14 +77,14 @@ function attendance(): ServiceAttendance {
     minOccupancy: 10,
     lastAttendance: 400,
     lastOccupancy: 350,
-  } as unknown as ServiceAttendance;
+  });
 }
 
 /** The SPL record as it exists once the meter has been running a while — nine
  *  items, a real peak. Not present on disk when the page's per-month fetch
  *  ran; it only ever arrives as a live push. */
 function splRecording(): ServiceSplHistory {
-  return {
+  return splRecord({
     serviceKey: KEY,
     serviceTypeId: "gathering",
     planId: "plan-1",
@@ -96,7 +98,7 @@ function splRecording(): ServiceSplHistory {
     startedAt: iso("20:15:00"),
     endedAt: null,
     items: [
-      {
+      splItem({
         itemId: "a",
         title: "Doors",
         sequence: 0,
@@ -105,9 +107,9 @@ function splRecording(): ServiceSplHistory {
         sampleCount: 200,
         startedAt: iso("20:15:00"),
         endedAt: iso("20:20:00"),
-      },
+      }),
     ],
-  } as unknown as ServiceSplHistory;
+  });
 }
 
 const net = fakeNetwork({
@@ -122,15 +124,12 @@ const net = fakeNetwork({
   [`GET /api/spl/history/${encodeURIComponent(KEY)}`]: null,
 });
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { serviceKpis } = await import("./history-service-header.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 afterEach(() => {
-  cleanup();
   // Every one of the three channels this file pushes on is hydrated (see
   // sse-channels.ts) — a subscriber that mounts after a push replays the LAST
   // one on connect. Without this, a payload pushed in one case is replayed
@@ -142,20 +141,12 @@ afterEach(() => {
 afterEach(() => {
   for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
 });
-// Unmount, let React finish, THEN take the DOM away: the unmount's own effects
-// flush after a bare teardown, onto a window that is gone, and fail the file.
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 async function renderList(): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: false }),
-      ),
-    );
+    view = render(<ServiceHistorySection readOnly={false} />);
     await new Promise((r) => setTimeout(r, 0));
   });
   // The list is a read behind the first paint, and the row is what it comes to.
