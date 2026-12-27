@@ -249,7 +249,6 @@ const BASES: Base[] = [
       "renderer/app/video-feeds/video-feeds-route.test.tsx",
       "renderer/main/video/use-video-session.test.ts",
       "renderer/settings/sections/stageplots-edit.test.tsx",
-      "scripts/docs-screenshots/docs-screenshots.test.ts",
       "scripts/verified-tree.test.ts",
     ],
     exceptions: {
