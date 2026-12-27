@@ -15,7 +15,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-sensource-midpoll-", { home: true });
 
 const { sensourceService } = await import("./sensource-service.js");
-import { createClock, DAY, MINUTE, recordEmits, resetService, SPACES, stubSchedulers, TRAFFIC_TWO_ZONES } from "./fixtures/sensource-stub.js";
+import { createClock, DAY, MINUTE, recordEmits, resetService, ROUTE, SPACES, stubSchedulers, TRAFFIC_TWO_ZONES } from "./fixtures/sensource-stub.js";
 import type { PeopleCountDTO } from "../types/live.js";
 import type { SenSourceConfig } from "./sensource-service.js";
 
@@ -57,10 +57,6 @@ const emitted: PeopleCountDTO[] = [];
 let reports: string[] = [];
 let said: ConsoleRecord;
 
-const TOKEN = "POST https://auth.sensourceinc.com/oauth/token";
-const VEA = "https://vea.sensourceinc.com/api";
-const TRAFFIC = `GET ${VEA}/data/traffic?relativeDate&dateGroupings&entityType&metrics&excludeClosedHours`;
-
 /**
  * Vea held at the gate of the poll that asked: `old` for requests made while the
  * first config ran, `new` for those made once configure() replaced it. The token
@@ -73,7 +69,7 @@ function gatedVea(t: TestContext): { phase: { now: "old" | "new" }; open: Record
   const phase = { now: "old" as "old" | "new" };
   fakeNetwork(
     {
-      [TOKEN]: async () => {
+      [ROUTE.exchange]: async () => {
         await opened[phase.now];
         return reply(500, { error: "exchange refused" });
       },
@@ -157,21 +153,21 @@ function veaPerClient(t: TestContext, hold: string[] = []): { trafficAuth: () =>
   const clientOf = (req: FakeRequest): string => String((JSON.parse(String(req.init?.body)) as { client_id: string }).client_id);
   const net = fakeNetwork(
     {
-      [TOKEN]: async (req) => {
+      [ROUTE.exchange]: async (req) => {
         const client = clientOf(req);
         await gates.get(client)?.open;
         return { access_token: `tok-${client}`, expires_in: 3600 };
       },
-      [`GET ${VEA}/location`]: () => ({ results: [] }),
-      [`GET ${VEA}/space`]: () => SPACES,
-      [TRAFFIC]: () => TRAFFIC_TWO_ZONES,
-      [`GET ${VEA}/data/occupancy?relativeDate&dateGroupings&entityType&metrics`]: (req) => (req.url.includes("dateGroupings=minute") ? MINUTE : DAY),
+      [ROUTE.location]: () => ({ results: [] }),
+      [ROUTE.space]: () => SPACES,
+      [ROUTE.traffic]: () => TRAFFIC_TWO_ZONES,
+      [ROUTE.occupancy]: (req) => (req.url.includes("dateGroupings=minute") ? MINUTE : DAY),
     },
     t,
   );
   return {
-    trafficAuth: () => net.sent(TRAFFIC).map((req) => req.headers.get("authorization") ?? ""),
-    exchanges: () => net.sent(TOKEN).map(clientOf),
+    trafficAuth: () => net.sent(ROUTE.traffic).map((req) => req.headers.get("authorization") ?? ""),
+    exchanges: () => net.sent(ROUTE.exchange).map(clientOf),
     release: (client) => gates.get(client)?.release(),
   };
 }

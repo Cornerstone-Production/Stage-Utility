@@ -18,9 +18,6 @@
 //
 // The fixture also owns the canned bodies, the clock, and a reset that goes through
 // the service's own configure().
-//
-// `stubFetch` below is the older stand-in, kept only for
-// sensource-reconfigure-mid-poll.test.ts, which has not moved yet. It goes with it.
 
 import type { SuiteContext, TestContext } from "node:test";
 import type { PeopleCountDTO } from "../../types/live.js";
@@ -65,14 +62,9 @@ export const TRAFFIC_TWO_ZONES = {
   ],
 };
 
-export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers });
 }
-
-/** The token endpoint, matched on the exact host — not a substring, which CodeQL
- *  rightly flags: "auth.sensourceinc.com" can appear inside any URL. */
-export const isAuthHost = (url: string): boolean => new URL(url).hostname === "auth.sensourceinc.com";
-export const isSafeSpaceHost = (url: string): boolean => new URL(url).hostname === "app.safespace.io";
 
 export interface StubOptions {
   /** The /data/traffic body. Default: two zones. */
@@ -180,68 +172,6 @@ export function sensourceNetwork(healthy: StubOptions = {}): { net: FakeNetwork;
     },
   });
   return { net, answers: (opts = {}) => void (current = { ...healthy, ...opts }) };
-}
-
-/** What the stub records. The arrays are the suite's own, cleared with
- *  `length = 0` so a reference held across cases stays live. */
-export interface StubRecord {
-  /** Every request URL, in order. */
-  requests: string[];
-  /** The Authorization header each /data/traffic request carried, in order. */
-  trafficAuth?: string[];
-}
-
-/** Stand in for the whole Vea API (and SafeSpace). Assigns globalThis.fetch; the
- *  suite puts the real one back in its afterEach, because a case re-stubs. */
-export function stubFetch(record: StubRecord, opts: StubOptions = {}): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    record.requests.push(url);
-    if (record.trafficAuth && url.includes("/data/traffic")) {
-      record.trafficAuth.push(new Headers(init?.headers ?? {}).get("authorization") ?? "");
-    }
-    if (isSafeSpaceHost(url)) {
-      // `??` would fold the null case into the default, and null IS the case here.
-      const chosen = opts.safeSpace?.();
-      const body = chosen === undefined ? "1234" : chosen;
-      // A transport failure quotes the URL, which carries the space id — the
-      // exact way the credential escapes into an error message.
-      if (body === null) throw new TypeError(`fetch failed: ${url}`);
-      return new Response(body, { status: opts.safeSpaceStatus?.() ?? 200, headers: opts.safeSpaceHeaders?.() ?? {} });
-    }
-    if (isAuthHost(url)) {
-      const token = opts.token?.(record.requests.length) ?? `t${record.requests.length}`;
-      return opts.exchange?.() ?? json({ access_token: token, expires_in: 3600 });
-    }
-    const dataStatus = opts.dataStatus?.() ?? 200;
-    if (dataStatus !== 200) {
-      if (opts.trafficDelayMs && url.includes("/data/traffic")) {
-        await new Promise((r) => setTimeout(r, opts.trafficDelayMs));
-      }
-      return new Response(opts.rejectBody?.() ?? "token is invalid or expired", { status: dataStatus });
-    }
-    if (url.includes("/space")) {
-      const st = opts.spaceStatus?.() ?? 200;
-      if (st !== 200) return new Response("space listing rejected", { status: st });
-      return json(opts.noSpaces ? { results: [] } : SPACES);
-    }
-    if (url.includes("/sensor")) {
-      const st = opts.sensorStatus?.() ?? 200;
-      return st === 200 ? json({ results: [] }) : new Response("sensor listing rejected", { status: st });
-    }
-    if (url.includes("/zone") || url.includes("/site")) return json({ results: [] });
-    if (url.includes("/data/traffic")) {
-      if (opts.trafficDelayMs) await new Promise((r) => setTimeout(r, opts.trafficDelayMs));
-      const status = opts.trafficStatus?.() ?? 200;
-      return status === 200 ? json(opts.traffic?.() ?? TRAFFIC_TWO_ZONES) : new Response("traffic rejected", { status });
-    }
-    if (url.includes("/data/occupancy")) {
-      if (url.includes("dateGroupings=minute")) return json(MINUTE);
-      const status = opts.dayStatus?.() ?? 200;
-      return status === 200 ? json(DAY) : new Response(opts.rejectBody?.() ?? "day aggregates rejected", { status });
-    }
-    return json({ results: [] });
-  }) as typeof fetch;
 }
 
 /** The private surface the fixture touches on the service. Reaching in is
