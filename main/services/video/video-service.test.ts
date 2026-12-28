@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import * as path from "node:path";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { within, until } from "../fixtures/within.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -103,7 +103,7 @@ test("an add whose password and rollback both fail rejects with the password's e
     if (calls === 2) throw new Error("feeds disk full");
     return realUpdate(...args);
   });
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   try {
     await assert.rejects(
       videoService.addFeed({ name: "Choir cam", source: { kind: "pull", url: "rtsp://192.0.2.31/s", username: "" }, password: "pw" }),
@@ -113,8 +113,8 @@ test("an add whose password and rollback both fail rejects with the password's e
     delete (store as { setSecret?: unknown }).setSecret;
   }
   assert.ok(
-    lines.some((l) => l.startsWith("[video]") && l.includes("Choir cam") && l.includes("feeds disk full")),
-    `the feed left in the store with no password must be logged; saw ${JSON.stringify(lines)}`,
+    said.text("warn").some((l) => l.startsWith("[video]") && l.includes("Choir cam") && l.includes("feeds disk full")),
+    `the feed left in the store with no password must be logged; saw ${JSON.stringify(said.text("warn"))}`,
   );
   t.mock.restoreAll();
   const left = (await videoService.state()).feeds.find((f) => f.name === "Choir cam");
@@ -133,7 +133,8 @@ test("an edit whose save and password restore both fail rejects with the save's 
   t.mock.method(videoFeedsStore, "update", async () => {
     throw new Error("feeds disk full");
   });
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
+  let warned: string[];
   try {
     await assert.rejects(
       videoService.updateFeed(id, { name: "Organ cam", source: { kind: "pull", url: "rtsp://192.0.2.33/s", username: "" } }),
@@ -142,11 +143,13 @@ test("an edit whose save and password restore both fail rejects with the save's 
   } finally {
     delete (store as { setSecret?: unknown }).setSecret;
     t.mock.restoreAll();
+    // What the edit said ends here; removing the feed after it is not part of it.
+    warned = said.text("warn");
     await videoService.removeFeed(id);
   }
   assert.ok(
-    lines.some((l) => l.startsWith("[video]") && l.includes("Organ cam") && l.includes("secrets disk full")),
-    `the password the failed edit lost must be logged; saw ${JSON.stringify(lines)}`,
+    warned.some((l) => l.startsWith("[video]") && l.includes("Organ cam") && l.includes("secrets disk full")),
+    `the password the failed edit lost must be logged; saw ${JSON.stringify(warned)}`,
   );
 });
 
@@ -372,7 +375,7 @@ test("logs a feed's live/offline transitions on the poll, once each — never on
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
@@ -382,7 +385,7 @@ test("logs a feed's live/offline transitions on the poll, once each — never on
     await pollOnce(); // still offline — must not repeat the line
 
     assert.deepEqual(
-      lines.filter((l) => l.includes("Narthex cam")),
+      said.text("log").filter((l) => l.includes("Narthex cam")),
       ["[video] Narthex cam is live (1920×1080 H264)", "[video] Narthex cam went offline"],
     );
   } finally {
@@ -405,15 +408,15 @@ async function liveThenEdited(
   let answer: RelayPath[] = [readyPath({ name: id })];
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: async () => answer }), new FakeSupervisor());
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     await pollOnce();
-    assert.deepEqual(lines.filter((l) => l.includes(name)), [`[video] ${name} is live (1920×1080 H264)`]);
+    assert.deepEqual(said.text("log").filter((l) => l.includes(name)), [`[video] ${name} is live (1920×1080 H264)`]);
     answer = typeof afterEdit === "function" ? afterEdit(id) : afterEdit;
     assert.ok((await videoService.updateFeed(id, body)).ok);
     await pollsIdle(); // the poll the edit's reconcile started
     await pollOnce();
-    return lines.filter((l) => l.includes(name));
+    return said.text("log").filter((l) => l.includes(name));
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -442,7 +445,7 @@ test("an import that replaces a feed with one from another address forgets the o
   let answer: RelayPath[] = [readyPath({ name: id })];
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: async () => answer }), new FakeSupervisor());
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     await pollOnce();
     answer = [];
@@ -460,7 +463,7 @@ test("an import that replaces a feed with one from another address forgets the o
     await pollsIdle(); // the poll the import's reconcile started
     await pollOnce();
     assert.deepEqual(
-      lines.filter((l) => l.includes("Porch cam")),
+      said.text("log").filter((l) => l.includes("Porch cam")),
       ["[video] Porch cam is live (1920×1080 H264)"],
       "the old address's picture was reported gone as if the imported address had lost it",
     );
@@ -481,7 +484,7 @@ test("a relay restart logs a live feed going offline once, not again as the new 
   const supervisor = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: async () => answer }), supervisor);
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     await pollOnce(); // live
     supervisor.current = { state: "failing", reason: "exit code 1", retryAt: 1, neverStarted: false };
@@ -493,7 +496,7 @@ test("a relay restart logs a live feed going offline once, not again as the new 
     answer = [notReadyPath({ name: id })];
     await pollOnce(); // the new relay answers: the device has not reconnected yet
     assert.equal((await videoService.state()).feeds.find((f) => f.id === id)?.status.state, "offline");
-    assert.deepEqual(lines.filter((l) => l.includes("Restart cam went offline")), ["[video] Restart cam went offline"]);
+    assert.deepEqual(said.text("log").filter((l) => l.includes("Restart cam went offline")), ["[video] Restart cam went offline"]);
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -507,14 +510,15 @@ test("a push feed that was never live logs nothing when the relay exits", async 
   const supervisor = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: async () => [notReadyPath({ name: id })] }), supervisor);
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   try {
     await pollOnce(); // waiting
     supervisor.current = { state: "failing", reason: "exit code 1", retryAt: 1, neverStarted: false };
     supervisor.emit("status", supervisor.current);
     await backgroundIdle();
     assert.equal((await videoService.state()).feeds.find((f) => f.id === id)?.status.state, "offline");
-    assert.deepEqual(lines.filter((l) => l.includes("Never-live push")), [], "waiting to offline is not going offline");
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("Never-live push")), [], "waiting to offline is not going offline");
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -536,26 +540,26 @@ test("logs a feed's entry into delayed too, and never prints an unknown picture"
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     await pollOnce(); // still delayed — must not repeat
 
     assert.deepEqual(
-      lines.filter((l) => l.includes("Undercroft cam")),
+      said.text("log").filter((l) => l.includes("Undercroft cam")),
       ["[video] Undercroft cam is delayed (H265) — an unsupported codec"],
     );
 
     // A ready path reporting NO video track at all must never print
     // "undefined×undefined undefined" — the whole parenthetical is omitted.
-    lines.length = 0;
+    said.lines.length = 0;
     answer = [notReadyPath({ name: id })];
     await pollOnce(); // offline first, so the next ready poll is a transition
     answer = [readyPath({ name: id, video: null })];
     await pollOnce();
     assert.deepEqual(
-      lines.filter((l) => l.includes("Undercroft cam")),
+      said.text("log").filter((l) => l.includes("Undercroft cam")),
       ["[video] Undercroft cam went offline", "[video] Undercroft cam is live"],
     );
   } finally {
@@ -574,7 +578,7 @@ test("a B-frames close on an ALREADY-ready feed marks it delayed, and logs once 
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // populates lastPaths with a READY path — the immediate-bind branch
@@ -589,7 +593,7 @@ test("a B-frames close on an ALREADY-ready feed marks it delayed, and logs once 
       { state: "delayed", why: "b-frames" },
     );
     assert.deepEqual(
-      lines.filter((l) => l.includes("B-frames")),
+      said.text("log").filter((l) => l.includes("B-frames")),
       ["[video] Choir cam sends B-frames, so screens play it over HLS, 2 to 6 s behind. Turn B-frames off on the device for under a second."],
     );
 
@@ -598,7 +602,7 @@ test("a B-frames close on an ALREADY-ready feed marks it delayed, and logs once 
     supervisor.emit("line", `[WebRTC] [session ef567890] is reading from path '${id}'`);
     supervisor.emit("line", `[WebRTC] [session ef567890] closed: WebRTC doesn't support H264 streams with B-frames`);
     await backgroundIdle();
-    assert.equal(lines.filter((l) => l.includes("B-frames")).length, 1, "the line must not repeat for the same session");
+    assert.equal(said.text("log").filter((l) => l.includes("B-frames")).length, 1, "the line must not repeat for the same session");
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -650,7 +654,7 @@ test("a B-frames close on an on-demand pull feed that is not yet ready binds on 
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // sees the not-ready path first
@@ -661,14 +665,15 @@ test("a B-frames close on an on-demand pull feed that is not yet ready binds on 
 
     let feed = (await videoService.state()).feeds.find((f) => f.id === id);
     assert.notEqual(feed?.status.state, "delayed", "there is nothing to bind the mark to yet");
-    // Scoped to THIS feed, not a bare `lines.length === 0`: this file shares
+    // Scoped to THIS feed, not a bare `said.text("log").length === 0`: this file shares
     // one videoFeedsStore across every test (several deliberately leave
     // their own feed behind), and one of THOSE can log its
     // own standby<->offline flap as other tests attach and detach relays
     // around it — a fact about test isolation in a shared store, not about
     // whether Annex cam's own mark was announced early.
     assert.equal(
-      lines.some((l) => l.includes("Annex cam")),
+      // Said at no level, so every level is read.
+      said.text().some((l) => l.includes("Annex cam")),
       false,
       "nothing about Annex cam is announced until the mark is bound to a real readyTime",
     );
@@ -682,7 +687,7 @@ test("a B-frames close on an on-demand pull feed that is not yet ready binds on 
       { state: "delayed", why: "b-frames" },
     );
     assert.deepEqual(
-      lines.filter((l) => l.includes("B-frames")),
+      said.text("log").filter((l) => l.includes("B-frames")),
       ["[video] Annex cam sends B-frames, so screens play it over HLS, 2 to 6 s behind. Turn B-frames off on the device for under a second."],
     );
 
@@ -690,7 +695,7 @@ test("a B-frames close on an on-demand pull feed that is not yet ready binds on 
     supervisor.emit("line", `[WebRTC] [session cccc3333] is reading from path '${id}'`);
     supervisor.emit("line", `[WebRTC] [session cccc3333] closed: WebRTC doesn't support H264 streams with B-frames`);
     await backgroundIdle();
-    assert.equal(lines.filter((l) => l.includes("B-frames")).length, 1);
+    assert.equal(said.text("log").filter((l) => l.includes("B-frames")).length, 1);
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -706,7 +711,7 @@ test("a pending B-frames mark does not survive a detach — it cannot bind to a 
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: async () => [notReadyPath({ name: id })] }), supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
@@ -723,7 +728,8 @@ test("a pending B-frames mark does not survive a detach — it cannot bind to a 
 
     const feed = videoService.current().feeds.find((f) => f.id === id);
     assert.notEqual(feed?.status.state, "delayed", "an old pending mark must never bind to a session it never saw");
-    assert.equal(lines.filter((l) => l.includes("B-frames")).length, 0, "no announcement belongs to the new session either");
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("B-frames")).length, 0, "no announcement belongs to the new session either");
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -742,7 +748,7 @@ test("a pending B-frames mark expires after PENDING_MARK_TTL_MS without a ready 
 
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
@@ -758,7 +764,8 @@ test("a pending B-frames mark expires after PENDING_MARK_TTL_MS without a ready 
 
     const feed = videoService.current().feeds.find((f) => f.id === id);
     assert.notEqual(feed?.status.state, "delayed", "an expired pending mark must not bind once the feed eventually becomes ready");
-    assert.equal(lines.filter((l) => l.includes("B-frames")).length, 0);
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("B-frames")).length, 0);
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -775,7 +782,7 @@ test("a B-frames line for a path that is not a real feed is never logged, and ne
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // lastPaths now reports 'orphaned-path' ready
@@ -785,7 +792,7 @@ test("a B-frames line for a path that is not a real feed is never logged, and ne
     await backgroundIdle();
 
     assert.deepEqual(
-      lines.filter((l) => l.includes("B-frames") || l.includes("orphaned-path")),
+      said.text("log").filter((l) => l.includes("B-frames") || l.includes("orphaned-path")),
       [],
       "an id outside the feed list must never reach a log line, raw or scrubbed",
     );
@@ -808,14 +815,14 @@ test("a relay that stops answering warns once per outage; recovery logs once aft
   // so these failures read as the relay actually not answering.
   t.mock.timers.enable({ apis: ["Date"], now: RELAY_BOOT_GRACE_MS + 1000 });
 
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     await pollOnce();
     await pollOnce();
     assert.deepEqual(
-      lines.filter((l) => l.includes("not answering")),
+      said.text("warn", "log").filter((l) => l.includes("not answering")),
       ["[video] the relay is not answering: ECONNREFUSED"],
       "three failed polls of the same outage must warn once, not three times",
     );
@@ -826,12 +833,13 @@ test("a relay that stops answering warns once per outage; recovery logs once aft
     // used to end here with a comment claiming one more poll "closes the run
     // out"; it does not, which is exactly what the assertion below proves.)
     await pollOnce();
-    assert.equal(lines.filter((l) => l.includes("answering again")).length, 0, "a success inside the settle window is not a recovery yet");
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("answering again")).length, 0, "a success inside the settle window is not a recovery yet");
 
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
     await pollOnce();
     assert.deepEqual(
-      lines.filter((l) => l.includes("answering again")),
+      said.text("warn", "log").filter((l) => l.includes("answering again")),
       ["[video] the relay is answering again after 3 failed attempts (2 min)"],
       "a success held past the settle window is",
     );
@@ -972,8 +980,8 @@ test("a pull feed whose device never answers is one warning per outage, naming t
   videoPollDeps.inDemand = () => false;
   attach(relay, new FakeSupervisor());
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  const lines = captureConsole(t, "warn", "log");
-  const dial = () => lines.filter((l) => l.includes("Box cam:"));
+  const said = recordConsole(t);
+  const dial = () => said.text("warn", "log").filter((l) => l.includes("Box cam:"));
   try {
     await pollOnce();
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1009,8 +1017,8 @@ test("a pull feed removed mid-outage and added again under the same name logs it
   videoPollDeps.inDemand = () => false;
   attach(relay, new FakeSupervisor());
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-  const lines = captureConsole(t, "warn", "log");
-  const dial = () => lines.filter((l) => l.includes("Rerun cam:"));
+  const said = recordConsole(t);
+  const dial = () => said.text("warn", "log").filter((l) => l.includes("Rerun cam:"));
   const dialOnce = async (): Promise<void> => {
     await pollOnce();
     videoService.markRequested(current);
@@ -1327,7 +1335,7 @@ test("a reconcile that rejects one feed's path still hands the relay the others,
   const supervisor = new FakeSupervisor();
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
-  const lines = captureConsole(t, "warn"); // before the adds: the first failed reconcile is the one logged
+  const said = recordConsole(t); // before the adds: the first failed reconcile is the one logged
   const first = await videoService.addFeed({ name: "Narthex", source: { kind: "pull", url: "rtsp://192.0.2.66/s", username: "" } });
   const second = await videoService.addFeed({ name: "Foyer", source: { kind: "pull", url: "rtsp://192.0.2.67/s", username: "" } });
   assert.ok(first.ok && second.ok);
@@ -1340,8 +1348,8 @@ test("a reconcile that rejects one feed's path still hands the relay the others,
     assert.deepEqual(videoService.relayTarget(firstId, "hls"), { host: "127.0.0.1", port: 8888, owner: firstId, path: `/${firstId}` }, "the feed whose path was set up must play");
     assert.deepEqual(videoService.relayTarget(secondId, "hls"), NOT_GIVEN, "the feed whose path was rejected stays refused");
     assert.ok(
-      lines.some((line) => line.includes("[video] could not reconcile the relay") && line.includes(secondId)),
-      `the failure must be logged on a [video] line: ${JSON.stringify(lines)}`,
+      said.text("warn").some((line) => line.includes("[video] could not reconcile the relay") && line.includes(secondId)),
+      `the failure must be logged on a [video] line: ${JSON.stringify(said.text("warn"))}`,
     );
 
     failId = null;
@@ -1478,13 +1486,13 @@ test("detachRelay settles feeds — flushes the seen store, not just a bare publ
 
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // t=0 — the first-ever write always lands
     t.mock.timers.tick(SEEN_WRITE_INTERVAL_MS - 1000); // t=59_000 — still inside the throttle window
     await pollOnce(); // still live — this write would be throttled away by noteSeen() alone
-    const beforeDetach = lines.length; // the earlier "is live" poll also names "Sanctum cam"
+    const beforeDetach = said.text("log").length; // the earlier "is live" poll also names "Sanctum cam"
 
     await videoService.detachRelay(); // t=59_000 — must settle, not just publish
 
@@ -1495,7 +1503,7 @@ test("detachRelay settles feeds — flushes the seen store, not just a bare publ
     // part of "settle" that still must happen regardless of what state the
     // transition lands on.
     assert.equal(
-      lines.slice(beforeDetach).some((l) => l.includes("Sanctum cam")),
+      said.text("log").slice(beforeDetach).some((l) => l.includes("Sanctum cam")),
       false,
       "a deliberate detach must not log a per-feed \"went offline\" — nothing about the SOURCE changed",
     );
@@ -1564,12 +1572,13 @@ test("a poll that fails within the supervisor's own boot grace window does not f
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   t.mock.timers.tick(RELAY_BOOT_GRACE_MS - 1000);
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     assert.equal(videoService.current().relay.state, "running", "still within the boot grace window");
-    assert.equal(warns.length, 0, "nothing worth logging while the relay is still starting up");
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text(), [], "nothing worth logging while the relay is still starting up");
   } finally {
     await videoService.detachRelay();
   }
@@ -1587,12 +1596,12 @@ test("a poll that fails after the supervisor's own boot grace window flips the r
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   t.mock.timers.tick(RELAY_BOOT_GRACE_MS + 1000); // 1 s past the grace
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     assert.deepEqual(videoService.current().relay, { state: "failing", reason: "The relay is not answering", kind: "not-answering", retryAt: null });
-    assert.equal(warns.filter((l) => l.includes("not answering")).length, 1);
+    assert.equal(said.text("warn").filter((l) => l.includes("not answering")).length, 1);
   } finally {
     await videoService.detachRelay();
   }
@@ -1609,13 +1618,14 @@ test("the service does not poll while the supervisor is off, so a relay switched
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     assert.equal(calls, 0, "an off supervisor must never even be asked — the poll loop checks it first, before any relay.status() call");
     assert.deepEqual(videoService.current().relay, { state: "off" });
-    assert.equal(warns.filter((l) => l.includes("not answering")).length, 0, "an off relay must never log as not answering");
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("not answering")).length, 0, "an off relay must never log as not answering");
   } finally {
     await videoService.detachRelay();
   }
@@ -1630,13 +1640,13 @@ test("a relay the supervisor already reports failing keeps its own reason, and l
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // also fails to answer — the supervisor's own diagnosis still wins
     assert.deepEqual(videoService.current().relay, { state: "failing", reason: "Port 1935 is in use by OBS.", kind: "crash-loop", retryAt: 55555 });
     assert.deepEqual(
-      warns.filter((l) => l.includes("not answering")),
+      said.text("warn").filter((l) => l.includes("not answering")),
       [],
       "the supervisor has already logged why it is failing; a poll must not add a second line",
     );
@@ -1770,7 +1780,7 @@ test("between the supervisor reaching running and the first successful poll, a r
   assert.ok(made.ok);
   const id = (made as { feed: { id: string } }).feed.id;
 
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   try {
     supervisor.current = { state: "starting" };
@@ -1785,7 +1795,7 @@ test("between the supervisor reaching running and the first successful poll, a r
     feed = videoService.current().feeds.find((f) => f.id === id);
     assert.equal(feed?.status.state, "standby", "just reached running — no poll has answered for THIS process yet");
     assert.equal(
-      lines.filter((l) => l.includes("Boot window push")).length,
+      said.text("log").filter((l) => l.includes("Boot window push")).length,
       0,
       "reaching running with no poll yet must log nothing about this feed",
     );
@@ -1794,7 +1804,7 @@ test("between the supervisor reaching running and the first successful poll, a r
     feed = videoService.current().feeds.find((f) => f.id === id);
     assert.equal(feed?.status.state, "offline", "the relay has now genuinely answered, and has no path for this feed");
     assert.equal(
-      lines.filter((l) => l.includes("Boot window push went offline")).length,
+      said.text("log").filter((l) => l.includes("Boot window push went offline")).length,
       0,
       "a feed that was never live did not go offline",
     );
@@ -1814,7 +1824,7 @@ test("the \"not answering\" override never applies while starting, even with a v
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await pollOnce(); // fails to answer — there is no live child yet to BE "not answering"
@@ -1823,7 +1833,8 @@ test("the \"not answering\" override never applies while starting, even with a v
       { state: "starting", version: "v1.21.1" },
       "starting must never read as failing, however long ago the leftover version was logged",
     );
-    assert.deepEqual(warns.filter((l) => l.includes("not answering")), [], "a relay still starting has nothing to answer with yet");
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("not answering")), [], "a relay still starting has nothing to answer with yet");
   } finally {
     await videoService.detachRelay();
   }
@@ -1912,7 +1923,7 @@ test("an in-flight REJECTION against the old process, landing after a respawn, d
   videoPollDeps.inDemand = () => false;
   attach(fakeRelay({ status: () => new Promise<RelayPath[]>((_resolve, reject) => { rejectA = reject; }) }), supervisor);
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     const inFlight = pollOnce(); // against the old (hung) process
@@ -1932,7 +1943,8 @@ test("an in-flight REJECTION against the old process, landing after a respawn, d
       "running",
       "a stale rejection from the old process must not mark the NEW one not answering",
     );
-    assert.equal(warns.filter((l) => l.includes("not answering")).length, 0);
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("not answering")).length, 0);
   } finally {
     await videoService.detachRelay();
   }
@@ -2115,18 +2127,18 @@ test("against a real supervisor: a poll failing during its crash backoff logs no
     sup,
   );
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await sup.start("/bin/mediamtx", "/tmp/cfg.yml");
     children[0].emit("exit", 1); // the process crashes; the supervisor backs off 1 s before respawning
     await backgroundIdle();
     assert.equal(sup.status().state, "failing", "the supervisor must be in its backoff, or this proves nothing");
-    assert.equal(warns.filter((l) => l.includes("relay exited")).length, 1, "the supervisor reports the crash itself");
+    assert.equal(said.text("warn").filter((l) => l.includes("relay exited")).length, 1, "the supervisor reports the crash itself");
 
     await pollOnce(); // fails: nothing is listening until the respawn
     assert.deepEqual(
-      warns.filter((l) => l.includes("not answering")),
+      said.text("warn").filter((l) => l.includes("not answering")),
       [],
       "a poll during the supervisor's own backoff must not repeat the crash as a second line",
     );
@@ -2237,7 +2249,7 @@ test("a stale in-flight REJECTION from an already-detached relay does not mark t
   );
   const inFlight = pollOnce(); // A's status() is now pending, unawaited
 
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     await videoService.detachRelay();
@@ -2252,7 +2264,8 @@ test("a stale in-flight REJECTION from an already-detached relay does not mark t
     const snap = videoService.current();
     assert.equal(snap.relay.state, "running", "a stale rejection must not mark the NEW relay not answering");
     assert.equal(snap.feeds.find((f) => f.id === id)?.status.state, "live", "a stale rejection must not wipe the NEW relay's paths");
-    assert.equal(warns.filter((l) => l.includes("not answering")).length, 0);
+    // Said at no level, so every level is read.
+    assert.equal(said.text().filter((l) => l.includes("not answering")).length, 0);
   } finally {
     await videoService.detachRelay();
     await videoService.removeFeed(id);
@@ -2279,22 +2292,22 @@ test("a seen-store write that rejects still lets the poll publish its transition
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
 
   try {
     await pollOnce();
     // The transition reached the wire even though its seen-store write
     // rejected underneath it — the poll's critical path was never aborted.
     assert.equal(videoService.current().feeds.find((f) => f.id === id)?.status.state, "live");
-    assert.deepEqual(lines.filter((l) => l.includes("could not save the last-seen time")), ["[video] could not save the last-seen time: disk full"]);
+    assert.deepEqual(said.text("warn", "log").filter((l) => l.includes("could not save the last-seen time")), ["[video] could not save the last-seen time: disk full"]);
 
     await pollOnce(); // same outage, retried — must not warn a second time
-    assert.equal(lines.filter((l) => l.includes("could not save the last-seen time")).length, 1);
+    assert.equal(said.text("warn", "log").filter((l) => l.includes("could not save the last-seen time")).length, 1);
 
     failWrites = false;
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000);
     await pollOnce();
-    assert.deepEqual(lines.filter((l) => l.includes("saving the last-seen time is working again")), [
+    assert.deepEqual(said.text("warn", "log").filter((l) => l.includes("saving the last-seen time is working again")), [
       "[video] saving the last-seen time is working again after 2 failed attempts (2 min)",
     ]);
   } finally {
@@ -2315,13 +2328,13 @@ test("a rejected forgetSeen write still lets removeFeed succeed and publish, and
     throw new Error("disk full");
   };
 
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     const removed = await videoService.removeFeed(id);
     assert.equal(removed, true, "removeFeed must still succeed despite the seen-store write rejecting");
     assert.equal((await videoService.state()).feeds.some((f) => f.id === id), false, "the feed must actually be gone");
-    assert.equal(lines.filter((l) => l.includes("could not save the last-seen time")).length, 1, "the write failure must still reach the operator once");
+    assert.equal(said.text("warn").filter((l) => l.includes("could not save the last-seen time")).length, 1, "the write failure must still reach the operator once");
   } finally {
     store.update = realUpdate;
   }
@@ -2502,13 +2515,14 @@ test("a reconcile failing before this relay's API has ever answered, inside the 
   supervisor.current = { state: "running", since: 50_000 - 1000 };
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
-  const lines = captureConsole(t, "warn", "log");
+  const said = recordConsole(t);
   try {
     assert.equal(await videoService.reconcileRelay(), false);
     fail = false;
     assert.equal(await videoService.reconcileRelay(), true);
     assert.deepEqual(
-      lines.filter((l) => l.includes("reconcil")),
+      // Said at no level, so every level is read.
+      said.text().filter((l) => l.includes("reconcil")),
       [],
       "a relay still opening its API is not news, and nothing was reported to recover from",
     );
@@ -2528,9 +2542,9 @@ test("once the relay's API has answered, a reconcile failure is news, and the ne
   supervisor.current = { state: "running", since: 50_000 - 1000 };
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
-  const lines = captureConsole(t, "warn", "log");
-  const failures = () => lines.filter((l) => l.includes("could not reconcile")).length;
-  const recoveries = () => lines.filter((l) => l.includes("reconciling the relay is working again")).length;
+  const said = recordConsole(t);
+  const failures = () => said.text("warn", "log").filter((l) => l.includes("could not reconcile")).length;
+  const recoveries = () => said.text("warn", "log").filter((l) => l.includes("reconciling the relay is working again")).length;
   try {
     assert.equal(await videoService.reconcileRelay(), true); // the API has answered
     fail = true;
@@ -2543,7 +2557,7 @@ test("once the relay's API has answered, a reconcile failure is news, and the ne
     fail = true;
     await videoService.reconcileRelay();
     assert.equal(failures(), 2, "a failure after the run closed is a new outage, and news again");
-    assert.deepEqual(lines.filter((l) => l.includes("could not reconcile") || l.includes("reconciling the relay is working again")), [
+    assert.deepEqual(said.text("warn", "log").filter((l) => l.includes("could not reconcile") || l.includes("reconciling the relay is working again")), [
       "[video] could not reconcile the relay: relay unreachable",
       "[video] reconciling the relay is working again after 1 failed attempt (under a minute)",
       "[video] could not reconcile the relay: relay unreachable",
@@ -2564,7 +2578,7 @@ test("a reconcile failure is logged once per outage and never rejects addFeed/up
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     const made = await videoService.addFeed({ name: "Narthex box", source: { kind: "push", protocol: "rtmp" } });
@@ -2573,7 +2587,7 @@ test("a reconcile failure is logged once per outage and never rejects addFeed/up
     const updated = await videoService.updateFeed(id, { name: "Narthex" });
     assert.ok(updated.ok, "a reconcile failure must not fail the update either");
     assert.equal(
-      lines.filter((l) => l.includes("could not reconcile")).length,
+      said.text("warn").filter((l) => l.includes("could not reconcile")).length,
       1,
       "expected one line for the whole outage, not one per call",
     );
@@ -2598,7 +2612,7 @@ test("newPushPassword writes a fresh secret, reconciles, then kicks the current 
   videoPollDeps.inDemand = () => false;
   attach(relay, supervisor);
 
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     const made = await videoService.addFeed({ name: "ProPresenter output", source: { kind: "push", protocol: "srt" } });
@@ -2610,7 +2624,7 @@ test("newPushPassword writes a fresh secret, reconciles, then kicks the current 
     assert.ok(result, "expected newPushPassword to still answer even though the kick failed");
     assert.notEqual(result!.password, before, "expected a genuinely new password");
     assert.deepEqual(kicked, [id], "expected kickPublisher to be called with the feed's own id");
-    assert.equal(lines.filter((l) => l.includes("could not kick")).length, 1);
+    assert.equal(said.text("warn").filter((l) => l.includes("could not kick")).length, 1);
     assert.equal(result!.kicked, "failed", "a publisher WAS there and dropping it threw — kicked must read \"failed\", never \"none\"");
   } finally {
     await videoService.detachRelay();
@@ -2836,7 +2850,7 @@ test("a push feed with no stored secret (a restored snapshot, a wiped secrets fi
     await secretsStore.clearSecrets(feedSecretSlot(id));
     assert.deepEqual(await secretsStore.getSecrets(feedSecretSlot(id)), {});
 
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const address = await videoService.pushAddress(id);
 
     assert.ok(address);
@@ -2847,7 +2861,7 @@ test("a push feed with no stored secret (a restored snapshot, a wiped secrets fi
       "expected the minted password to actually be stored, not just handed out once",
     );
     assert.ok(
-      lines.some((l) => l.includes("made a new publish password")),
+      said.text("warn").some((l) => l.includes("made a new publish password")),
       "expected the one-time \"made a new publish password\" log line",
     );
   } finally {
@@ -2938,7 +2952,7 @@ test("pushPassword mints single-flight — two concurrent callers on a wiped sec
     return result;
   };
 
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   try {
     const first = videoService.pushAddress(id);
@@ -2955,7 +2969,7 @@ test("pushPassword mints single-flight — two concurrent callers on a wiped sec
       "expected the shared mint to actually be the one stored, not overwritten by a second write",
     );
     assert.equal(
-      lines.filter((l) => l.includes("made a new publish password")).length,
+      said.text("warn").filter((l) => l.includes("made a new publish password")).length,
       1,
       "expected exactly one mint line, not one per racing caller",
     );
@@ -3065,13 +3079,14 @@ test("kickPublisher runs only while the supervisor is running, and its own outag
     assert.equal(kickCalls, 0, "the kick must not even be attempted while the supervisor is not running");
 
     supervisor.current = { state: "running", since: 0 };
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const result = await videoService.newPushPassword(id);
     assert.ok(result);
     assert.equal(kickCalls, 1, "expected the kick to be attempted now that the supervisor is running");
     assert.equal(result!.kicked, "dropped");
     assert.ok(
-      lines.some((l) => l.includes("kicking a publisher is working again")) === false,
+      // Said at no level, so every level is read.
+      said.text().some((l) => l.includes("kicking a publisher is working again")) === false,
       "no PRIOR failure was open, so ok() must settle silently — nothing to announce recovering from",
     );
   } finally {
@@ -3103,12 +3118,12 @@ test("a kick failure opens the push-kick outage, and a kick succeeding past the 
   const id = (made as { feed: { id: string } }).feed.id;
 
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   try {
     await videoService.newPushPassword(id); // the kick throws — opens the run
     assert.deepEqual(
-      lines.filter((l) => l.includes("could not kick the previous publisher")),
+      said.text("log", "warn").filter((l) => l.includes("could not kick the previous publisher")),
       ["[video] could not kick the previous publisher: relay unreachable"],
       "expected the failure itself to open the outage",
     );
@@ -3117,7 +3132,7 @@ test("a kick failure opens the push-kick outage, and a kick succeeding past the 
     t.mock.timers.tick(DEFAULT_SETTLE_MS + 1000); // past the settle window
     await videoService.newPushPassword(id); // the kick succeeds now
     assert.deepEqual(
-      lines.filter((l) => l.includes("kicking a publisher is working again")),
+      said.text("log", "warn").filter((l) => l.includes("kicking a publisher is working again")),
       ["[video] kicking a publisher is working again after 1 failed attempt (2 min)"],
       "a kick succeeding past the settle window must announce the recovery — deleting the ok() call leaves this at 0",
     );
@@ -3159,7 +3174,7 @@ test("newPushPassword reconciles BEFORE it kicks — the new password must alrea
 });
 
 test("newPushPassword logs one summary line per rotation, without the password, naming what happened to the current publisher", async (t) => {
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
 
   // No relay: "nothing was publishing".
   const made = await videoService.addFeed({ name: "Summary line push", source: { kind: "push", protocol: "srt" } });
@@ -3167,10 +3182,10 @@ test("newPushPassword logs one summary line per rotation, without the password, 
   const id = (made as { feed: { id: string } }).feed.id;
   try {
     const before = (await secretsStore.getSecrets(feedSecretSlot(id))).password;
-    lines.length = 0;
+    said.lines.length = 0;
     await videoService.newPushPassword(id);
-    const summary = lines.find((l) => l.startsWith("[video] Summary line push: new publish password"));
-    assert.ok(summary, `expected a rotation summary line; got: ${JSON.stringify(lines)}`);
+    const summary = said.text("log").find((l) => l.startsWith("[video] Summary line push: new publish password"));
+    assert.ok(summary, `expected a rotation summary line; got: ${JSON.stringify(said.text("log"))}`);
     assert.equal(summary, "[video] Summary line push: new publish password; nothing was publishing");
     assert.equal(summary!.includes(before!), false, "the summary line must never carry the password");
   } finally {
