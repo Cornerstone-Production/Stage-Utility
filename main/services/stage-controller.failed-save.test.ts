@@ -20,7 +20,7 @@ import * as path from "node:path";
 import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-// Every test fails a save on purpose, and the controller says so. None reads what it said.
+// Nearly every test fails a save on purpose, and the controller says so. None reads what it said.
 recordConsole();
 
 const TMP = tempDataDir("stage-failed-save-", { home: true });
