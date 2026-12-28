@@ -110,11 +110,11 @@ async function row(
   const after = await stored(id);
   const writes = writesOf();
   t.mock.restoreAll();
-  // What the row said ends here. A password is checked absent from every level; the log
-  // the row reports is the lines at log, warn and error.
-  const everyLine = said.text();
+  // What the row said ends here. A password is checked absent from every level and every
+  // Error's stack; the log the row reports is the lines at log, warn and error.
+  const everything = said.everything();
   const reported = said.text("log", "warn", "error");
-  const text = JSON.stringify(result) + "\n" + everyLine.join("\n") + "\n" + JSON.stringify(await videoService.state());
+  const text = JSON.stringify(result) + "\n" + everything + "\n" + JSON.stringify(await videoService.state());
   for (const fake of FAKES) assert.equal(text.includes(fake), false, `${op} put a password in its result, the log or the state`);
   if (after !== undefined && !FAKES.includes(after)) assert.equal(text.includes(after), false, `${op} put a minted password in its result, the log or the state`);
   const lines = reported
@@ -514,7 +514,7 @@ test("an import names the new feeds whose leftover password it cleared, apart fr
   t.mock.restoreAll();
   // What the import said ends here, as the old capture did.
   const lines = said.text("log", "warn");
-  const everyLine = said.text();
+  const everything = said.everything();
   assert.ok(result.ok, JSON.stringify(result));
   assert.deepEqual([...result.report.passwordsLeftBehind].sort(), Object.values(leftover).sort());
   assert.deepEqual(result.report.passwordsCleared, ["Moved cam"], "a leftover clear counted as an address change");
@@ -523,8 +523,8 @@ test("an import names the new feeds whose leftover password it cleared, apart fr
     assert.ok(lines.includes(`[video] ${name}: needs a password entered again: a password was stored under the same id, and a stored password is never reused for a newly imported feed`), `no line for ${name}: ${JSON.stringify(lines)}`);
   }
   assert.ok(lines.some((l) => l.startsWith("[video-import] ") && l.includes("cleared 4 passwords left under a new feed's id")), JSON.stringify(lines));
-  // A password is absent at every level, so every level is read.
-  for (const l of everyLine) assert.equal(FAKES.some((f) => l.includes(f)), false, "a password reached the log");
+  // A password is absent at every level and from every Error's stack: everything() is read.
+  assert.equal(FAKES.some((f) => everything.includes(f)), false, "a password reached the log");
   for (const id of [moved, "fresh-cam", ...Object.values(leftover).map(idOf)]) await videoService.removeFeed(id);
 });
 

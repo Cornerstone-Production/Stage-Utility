@@ -1513,7 +1513,7 @@ describe("the page's own words", () => {
     const lines = [...heard.text("log", "warn", "error"), reply];
     assert.ok(lines.some((l) => l.includes("PUT /_publish/v1/stageplots/<secret>/index")), `the path was not repeated at all: ${lines.join(" / ")}`);
     // The check that no line names a secret reads every level, not only the three above.
-    const everything = [...heard.text(), reply];
+    const everything = [heard.everything(), reply];
     for (const s of secrets) for (const l of everything) assert.equal(l.includes(s), false, `a line names the secret: ${l}`);
   });
 });
@@ -2081,10 +2081,9 @@ describe("the secret", () => {
     assert.ok(heard.text("log", "info", "warn", "error").some((l) => l.includes("[stageplots]")), "nothing was logged on [stageplots]");
     // Every line at every level, debug included, and the stack of any error among them: the
     // console prints it, and cleaning an error's message does not clean its stack.
-    const stacks = heard.lines.flatMap((l) => l.args).map((a) => (a instanceof Error ? (a.stack ?? "") : ""));
-    const lines = [...heard.text(), ...stacks];
+    const everything = heard.everything();
     for (const s of secrets) {
-      for (const l of lines) assert.equal(l.includes(s), false, `a log line names a secret: ${l}`);
+      assert.equal(everything.includes(s), false, `a log line names a secret: ${everything.split("\n").filter((l) => l.includes(s)).join("\n")}`);
       for (const e of errors) assert.equal(e.includes(s), false, `an error names a secret: ${e}`);
     }
   });
