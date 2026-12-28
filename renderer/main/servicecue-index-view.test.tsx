@@ -151,6 +151,8 @@ async function mountListed(standalone = true): Promise<void> {
 const logoHtml = (): string | null => document.querySelector("[data-landing-logo]")?.outerHTML ?? null;
 const headingClass = (): string => screen.getByRole("heading", { name: "ServiceCue" }).className;
 const ledeShown = (): boolean => (page.textContent ?? "").includes(LEDE);
+/** Anywhere at all, for where the line must not be. */
+const ledeAnywhere = (): boolean => (document.body.textContent ?? "").includes(LEDE);
 
 test("the empty slot image is drawn above the list, recoloured to the theme, and the heading is only for screen readers", async (t) => {
   images.set(EMPTY, { w: 300, h: 100 });
@@ -164,7 +166,7 @@ test("the empty slot image is drawn above the list, recoloured to the theme, and
   assert.doesNotMatch(html, /fedcba9876543210/);
   assert.match(html, /aspect-ratio: 3/);
   assert.match(headingClass(), /\bsr-only\b/);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   // The list still works under it.
   assert.equal(screen.getByRole("link", { name: "Open Weekend" }).getAttribute("href")?.startsWith("/servicecue/weekend/"), true);
 });
@@ -223,7 +225,7 @@ test("until the state answers, a branded page draws neither the heading nor an i
     t,
   );
   await mount(true);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   assert.match(headingClass(), /\bsr-only\b/);
   assert.equal(logoHtml(), null);
 });
@@ -233,7 +235,7 @@ test("while the image is still loading, neither it nor the heading is drawn", as
   brand(t, { emptySlotLogo: EMPTY, appLogo: null });
   await mountListed();
   assert.equal(logoHtml(), null);
-  assert.equal(ledeShown(), false);
+  assert.equal(ledeAnywhere(), false);
   assert.match(headingClass(), /\bsr-only\b/);
 });
 

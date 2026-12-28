@@ -24,7 +24,7 @@ import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, within } = await appProviders();
+const { render, screen, within } = await appProviders();
 const { BaptismOperator } = await import("./baptism-operator.js");
 
 after(teardown);
@@ -60,7 +60,7 @@ fakeNetwork({
   "GET /api/baptism/sessions": (req) => counted(req.url, []),
 });
 
-/** The page's own element: what the panel says is in it, and a toast is not. */
+/** The page's own element, for what the panel says: a toast is outside it. What must not be shown is looked for everywhere. */
 async function mount(answer: BaptismState = ARMED_STATE): Promise<HTMLElement> {
   state = answer;
   reads.reset();
@@ -82,8 +82,8 @@ test("armed offers the arming press, not Resume", async () => {
 
   // Nothing here may read as a paused clock. There is nothing banked to resume —
   // offering "Resume" is the regression this test exists to catch.
-  assert.equal(!!within(page).queryByText("Resume"), false, "armed must not offer Resume — nothing has been paused");
-  assert.equal(!!within(page).queryByText("Pause"), false, "armed must not offer Pause either — no clock is running to stop");
+  assert.equal(!!screen.queryByText("Resume"), false, "armed must not offer Resume — nothing has been paused");
+  assert.equal(!!screen.queryByText("Pause"), false, "armed must not offer Pause either — no clock is running to stop");
 });
 
 test("once the first press starts a real clock, Pause is offered again", async () => {
@@ -93,7 +93,7 @@ test("once the first press starts a real clock, Pause is offered again", async (
     segmentStartedAt: "2026-09-20T15:10:00.000Z",
   });
 
-  assert.equal(!!within(page).queryByText("First person in"), false, "the arming press must not linger once armed clears");
+  assert.equal(!!screen.queryByText("First person in"), false, "the arming press must not linger once armed clears");
   assert.equal(!!within(page).queryByText("Pause"), true, "a running clock must offer Pause");
 });
 
@@ -113,15 +113,15 @@ test("armed readout says armed and tells the operator what it's waiting for", as
 });
 
 test("a non-armed baptism phase shows neither the armed readout nor its sub-line", async () => {
-  const page = await mount({
+  await mount({
     ...ARMED_STATE,
     armed: false,
     segmentStartedAt: "2026-09-20T15:10:00.000Z",
   });
 
-  assert.equal(!!within(page).queryByText(/armed/i), false, "a running baptism must not say armed");
+  assert.equal(!!screen.queryByText(/armed/i), false, "a running baptism must not say armed");
   assert.equal(
-    !!within(page).queryByText("waiting for the first person to step in"),
+    !!screen.queryByText("waiting for the first person to step in"),
     false,
     "a running baptism has nothing to wait for",
   );
@@ -138,7 +138,7 @@ test("grouped baptism phase, once armed clears, reads Next person in / Last pers
   });
 
   assert.equal(!!within(page).queryByText("Last person out"), true, "expected the final person's press to read Last person out");
-  assert.equal(!!within(page).queryByText("Next person in"), false, "must not also show the non-final label");
+  assert.equal(!!screen.queryByText("Next person in"), false, "must not also show the non-final label");
 });
 
 test("grouped baptism phase, mid-list, reads Next person in — not the old 'Next baptism'/'Baptize' wording", async () => {
@@ -155,6 +155,6 @@ test("grouped baptism phase, mid-list, reads Next person in — not the old 'Nex
   });
 
   assert.equal(!!within(page).queryByText("Next person in"), true, "expected the boundary-press wording for a non-final person");
-  assert.equal(!!within(page).queryByText("Next baptism"), false, "old wording must not linger");
-  assert.equal(!!within(page).queryByText("Last person out"), false, "must not show the final-person label mid-list");
+  assert.equal(!!screen.queryByText("Next baptism"), false, "old wording must not linger");
+  assert.equal(!!screen.queryByText("Last person out"), false, "must not show the final-person label mid-list");
 });

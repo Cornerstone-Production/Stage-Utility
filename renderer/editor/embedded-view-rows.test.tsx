@@ -109,8 +109,8 @@ test("a read that never answers shows no failure text, only the answer once it l
   layouts = "held";
   await mount({ type: "view-embed", viewId: "stage-left" });
   for (let i = 0; i < 5; i++) await settle();
-  assert.doesNotMatch(rowsText(), /Couldn't read/);
-  assert.doesNotMatch(rowsText(), /Shows /);
+  assert.doesNotMatch(document.body.textContent ?? "", /Couldn't read/);
+  assert.doesNotMatch(document.body.textContent ?? "", /Shows /);
   assert.equal(!!screen.queryByRole("link", { name: "Change" }), true, "Change is there while it loads");
 });
 
