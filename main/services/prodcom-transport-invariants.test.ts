@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { eventually, startProdComStub, type StubEntry } from "./fixtures/prodcom-stub.js";
 import type { ConnState } from "./integration-base.js";
 
@@ -79,21 +80,6 @@ const spoken = (id: string): StubEntry => ({
   date: new Date(NOW).toISOString(),
 });
 
-async function withLogs<T>(fn: () => Promise<T>): Promise<{ lines: string[]; value: T }> {
-  const lines: string[] = [];
-  const log = console.log;
-  const warn = console.warn;
-  console.log = (...a: unknown[]) => lines.push(String(a[0]));
-  console.warn = (...a: unknown[]) => lines.push(String(a[0]));
-  try {
-    const value = await fn();
-    return { lines, value };
-  } finally {
-    console.log = log;
-    console.warn = warn;
-  }
-}
-
 describe("promotion actually closes the SSE connection", () => {
   it("drops the SSE stream to the box, not just the onWebSocket flag", async (t: TestContext) => {
     const stub = await startProdComStub({ channels: CHANNELS });
@@ -116,31 +102,31 @@ describe("promotion actually closes the SSE connection", () => {
 
 describe("a demoted socket reopens SSE", () => {
   it("a promoted socket's heartbeat timeout demotes to SSE rather than giving up on it", async (t: TestContext) => {
-    const { lines } = await withLogs(async () => {
-      const stub = await startProdComStub({ channels: CHANNELS });
-      const svc = new TestProdCom();
-      t.after(async () => {
-        svc.stop();
-        await stub.close();
-      });
-      svc.configure("127.0.0.1", stub.port, null);
-
-      await eventually(() => svc.wsOpenNow, "the websocket to open");
-      stub.wsTranscript(spoken("promote-me"));
-      await eventually(() => svc.onWebSocketNow, "promotion");
-
-      // No further frames: the heartbeat watchdog (150ms here) times out on a
-      // socket that was the live transport.
-      await eventually(() => svc.onWebSocketNow === false, "the heartbeat timeout to demote it");
-      await eventually(() => stub.openSseStreams >= 1, "SSE to reopen after demotion");
+    const said = recordConsole(t);
+    const stub = await startProdComStub({ channels: CHANNELS });
+    const svc = new TestProdCom();
+    t.after(async () => {
+      svc.stop();
+      await stub.close();
     });
+    svc.configure("127.0.0.1", stub.port, null);
+
+    await eventually(() => svc.wsOpenNow, "the websocket to open");
+    stub.wsTranscript(spoken("promote-me"));
+    await eventually(() => svc.onWebSocketNow, "promotion");
+
+    // No further frames: the heartbeat watchdog (150ms here) times out on a
+    // socket that was the live transport.
+    await eventually(() => svc.onWebSocketNow === false, "the heartbeat timeout to demote it");
+    await eventually(() => stub.openSseStreams >= 1, "SSE to reopen after demotion");
     assert.ok(
-      lines.some((l) => l.includes("falling back to the transcript SSE stream")),
-      `expected demoteToSse's wording, got: ${JSON.stringify(lines)}`,
+      said.text("log", "warn").some((l) => l.includes("falling back to the transcript SSE stream")),
+      `expected demoteToSse's wording, got: ${JSON.stringify(said.text("log", "warn"))}`,
     );
     assert.ok(
-      !lines.some((l) => l.includes("captions have no live transport until SSE reconnects")),
-      `a promoted socket's heartbeat timeout gave up instead of demoting: ${JSON.stringify(lines)}`,
+      // Every level: the check is that this was never said, wherever it went out.
+      !said.text().some((l) => l.includes("captions have no live transport until SSE reconnects")),
+      `a promoted socket's heartbeat timeout gave up instead of demoting: ${JSON.stringify(said.text())}`,
     );
   });
 });
