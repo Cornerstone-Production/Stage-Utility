@@ -5,22 +5,21 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as runner from "node:test";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
 import { recordConsole, type WatchingMethod } from "./console-record.js";
+import { scratchDir } from "./scratch-dir.js";
 
 const LEVELS = ["log", "info", "warn", "error", "debug"] as const;
 const real = LEVELS.map((level) => console[level]);
 const now = () => LEVELS.map((level) => console[level]);
 
-const dir = mkdtempSync(path.join(tmpdir(), "su-console-record-"));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = scratchDir();
 
 /** Run `body` as a test file of its own. `said` is each printout, a heading and its lines. */
 function runFile(body: string): { failed: boolean; output: string; said: string[] } {
