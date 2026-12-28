@@ -431,7 +431,12 @@ export class DataStore<T> {
         // Gone already: a read and a save both found it, and the other moved it.
         if (isNotFound(err)) return null;
         unmoved = errorMessage(err);
-        await atomicWrite(aside, await fs.readFile(filePath));
+        // The last start may have copied it already: one that keeps failing must not fill the disk.
+        const bytes = await fs.readFile(filePath);
+        const last = (await setAsideCopies(this.filename)).at(-1);
+        const lastPath = last && path.join(path.dirname(filePath), last);
+        if (lastPath && bytes.equals(await fs.readFile(lastPath))) aside = lastPath;
+        else await atomicWrite(aside, bytes);
       }
     } catch (err) {
       failure = unmoved === null ? errorMessage(err) : `${unmoved}; nor copied: ${errorMessage(err)}`;

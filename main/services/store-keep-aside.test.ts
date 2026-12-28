@@ -306,6 +306,21 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     });
   }
 
+  test("a damaged file that will not move is copied once, however often it is read, and again when its bytes change", async (t) => {
+    recordConsole(t);
+    const { file, store } = damaged(false);
+    const full = path.join(DIR, file);
+    await withRenameRefused(t, (from) => from === full, async () => {
+      await store.load();
+      await store.reload();
+      await new DataStore<{ id: string }[]>(file, [], "runtime").load();
+      assert.deepEqual(setAside(file), ["{ not json"]);
+      fs.writeFileSync(full, "{ other");
+      await store.reload();
+    });
+    assert.deepEqual(setAside(file).sort(), ["{ not json", "{ other"]);
+  });
+
   test("the save after one that could neither move nor copy the file aside keeps a copy of it before replacing it", async (t) => {
     recordConsole(t);
     const { file, store } = damaged(true);
