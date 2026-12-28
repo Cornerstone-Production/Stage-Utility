@@ -334,9 +334,7 @@ after(async () => {
 // ── Log capture ──────────────────────────────────────────────────────────────
 //
 // Three of the log lines below are the deliverable, not decoration: an operator
-// debugging a blank stage display on a Sunday reads exactly these. Captured for
-// the whole file rather than per case, both to assert on them and to keep a
-// reconnect case from writing forty lines into the run.
+// debugging a blank stage display on a Sunday reads exactly these.
 
 /** What was said at log and warn since the last case ended. */
 const logged = (): string[] => said.text("log", "warn");
