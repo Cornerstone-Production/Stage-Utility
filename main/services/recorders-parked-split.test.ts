@@ -13,7 +13,8 @@
 // Driven through the three real recorders' onLiveTick, in live-poller.ts order.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
+import { describe, it, beforeEach, afterEach, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-parked-split-", { home: true });
@@ -27,7 +28,6 @@ const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { feedLiveTick, loadLiveConsumers, makeLive } = await import("./fixtures/live-dto.js");
 await loadLiveConsumers();
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
@@ -98,7 +98,7 @@ describe("a service parked past SERVICE END, then the next one", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     planId = `plan-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
@@ -152,7 +152,7 @@ describe("leaving the service", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     planId = `close-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",

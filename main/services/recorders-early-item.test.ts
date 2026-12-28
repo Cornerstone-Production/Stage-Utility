@@ -23,6 +23,7 @@ import * as path from "node:path";
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
 import { attendanceRecord, older } from "./fixtures/history-records.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -35,7 +36,6 @@ const { stageController } = await import("./stage-controller.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Rec = { serviceKey: string; endedAt: string | null };
 type Held = {
@@ -130,12 +130,13 @@ const rolling = (atMs: number) => (atMs < NINE + 60 * MIN ? "occ-a" : "occ-b");
 describe("after a service ends, before the next one", () => {
   let planId = "";
   let n = 0;
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
+  const lines = () => said.text("log", "warn", "error");
   const keyFor = (occ: string) => `75953:${planId}:${occ}`;
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+    said = recordConsole(t);
     planId = `early-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
@@ -183,8 +184,8 @@ describe("after a service ends, before the next one", () => {
       assert.equal(first?.endedAt, iso(end), `${name}: the 9am's record was reopened`);
     }
     assert.ok(
-      lines.some((l) => l.includes("[service-recorder]") && l.includes("walk-in") && l.includes(keyFor("occ-a"))),
-      `no [service-recorder] line says why the early item opened a new record:\n${lines.join("\n")}`,
+      lines().some((l) => l.includes("[service-recorder]") && l.includes("walk-in") && l.includes(keyFor("occ-a"))),
+      `no [service-recorder] line says why the early item opened a new record:\n${lines().join("\n")}`,
     );
   });
 
@@ -363,8 +364,8 @@ describe("after a service ends, before the next one", () => {
     assert.equal(await RECORDERS[1]![1].getRecord(keyFor("occ-b")), null, "an emptied ramp record was kept");
     assert.deepEqual(pushes.filter((p) => p.serviceKey === keyFor("occ-b") && (p.samples?.length ?? 0) === 0), [], "History was shown an empty 11am");
     // /log says the counts went back, not that the 11am stopped.
-    assert.ok(lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`went back to it from ${keyFor("occ-b")}`)), lines.join("\n"));
-    assert.ok(!lines.some((l) => l.includes(`after ${keyFor("occ-b")} stopped`)), lines.join("\n"));
+    assert.ok(lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`went back to it from ${keyFor("occ-b")}`)), lines().join("\n"));
+    assert.ok(!lines().some((l) => l.includes(`after ${keyFor("occ-b")} stopped`)), lines().join("\n"));
   });
 
   // A record joined without aligning (attendanceUnaligned: an archive import or
@@ -422,8 +423,8 @@ describe("after a service ends, before the next one", () => {
     // The lull's counts stayed, so the end and the day's total they set stay too.
     assert.deepEqual([left.endedAt, left.totalAttendance], [iso(NINE + 90 * MIN), 1080], "the unaligned record kept the lull's counts but not their end and day's total");
     assert.ok(
-      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`left in ${keyFor("occ-b")}`) && l.includes(keyFor("occ-a")) && l.includes("without aligning")),
-      lines.join("\n"),
+      lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`left in ${keyFor("occ-b")}`) && l.includes(keyFor("occ-a")) && l.includes("without aligning")),
+      lines().join("\n"),
     );
   });
 
@@ -536,8 +537,8 @@ describe("after a service ends, before the next one", () => {
     assert.deepEqual(kept.samples.map((x) => [x.t, x.attendance, x.phase]), own.map((x) => [x.t, x.attendance, x.phase]), "the 11am's own counts changed");
     assert.equal(kept.attendanceBaseline, 1500, "the 11am's baseline changed");
     assert.ok(
-      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held from before ${keyFor("occ-a")} was stopped stay there`)),
-      lines.join("\n"),
+      lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held from before ${keyFor("occ-a")} was stopped stay there`)),
+      lines().join("\n"),
     );
   });
 
@@ -676,15 +677,15 @@ describe("after a service ends, before the next one", () => {
       const lull = [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN));
       assert.deepEqual(eleven?.samples.map((x) => x.t), [...(stored.includes("occ-b") ? own.map((x) => x.t) : []), ...lull], "the 11am's ramp record's counts moved");
       assert.ok(
-        lines.some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
-        lines.join("\n"),
+        lines().some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
+        lines().join("\n"),
       );
-      assert.ok(lines.some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines.join("\n"));
+      assert.ok(lines().some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines().join("\n"));
       // The announcement of the second split names the service that stopped, not the 11am's ramp record.
-      assert.ok(!lines.some((l) => l.includes(`the service in ${keyFor("occ-b")} stopped`)), lines.join("\n"));
+      assert.ok(!lines().some((l) => l.includes(`the service in ${keyFor("occ-b")} stopped`)), lines().join("\n"));
       assert.ok(
-        lines.some((l) => l.includes(`the service in ${keyFor("occ-a")} stopped`) && l.includes(`closing ${keyFor("occ-b")} and opening`)),
-        lines.join("\n"),
+        lines().some((l) => l.includes(`the service in ${keyFor("occ-a")} stopped`) && l.includes(`closing ${keyFor("occ-b")} and opening`)),
+        lines().join("\n"),
       );
     });
   }
@@ -704,8 +705,8 @@ describe("after a service ends, before the next one", () => {
     const eleven = (await RECORDERS[1]![1].getRecord(keyFor("occ-b"))) as unknown as { samples: { t: string }[] } | null;
     assert.deepEqual(eleven?.samples.map((x) => x.t), [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN)), "the 11am's ramp record's counts moved");
     assert.ok(
-      lines.some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
-      lines.join("\n"),
+      lines().some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
+      lines().join("\n"),
     );
   });
 
@@ -802,7 +803,7 @@ describe("after a service ends, before the next one", () => {
     const { whileMerging } = await import("./service-recorder.js");
     await whileMerging([keyFor("occ-a")], () => tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive }));
     assert.notEqual(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "went back to a record a merge was working on");
-    assert.ok(lines.some((l) => l.includes(keyFor("occ-a")) && l.includes("read again on the next tick")), lines.join("\n"));
+    assert.ok(lines().some((l) => l.includes(keyFor("occ-a")) && l.includes("read again on the next tick")), lines().join("\n"));
   });
 
   it("does not make up the stopped service's record when it is gone by the time it is resumed", async (t) => {
@@ -959,7 +960,7 @@ describe("silence is not an end", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     planId = `silent-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",

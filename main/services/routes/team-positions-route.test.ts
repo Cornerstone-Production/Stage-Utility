@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
 import type { ServiceTypeDTO, TeamPositionDTO } from "../../types/stage.js";
@@ -43,7 +43,7 @@ const POSITIONS: Record<string, TeamPositionDTO[]> = {
 
 let asked: string[] = [];
 let failing = new Set<string>();
-let warned: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 
 const realTypes = pco.listServiceTypes;
 const realPositions = pco.listTeamPositions;
@@ -51,7 +51,7 @@ const realPositions = pco.listTeamPositions;
 beforeEach((t) => {
   asked = [];
   failing = new Set();
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
   setPcoAccount(pcoHttp, "app", "secret");
   ctl.state = { ...ctl.state, serviceTypeId: "101" };
   pco.listServiceTypes = async () => TYPES;
@@ -144,8 +144,8 @@ describe("GET /api/team-positions", () => {
     const body = out.json as { positions: { serviceTypeName: string }[]; failed: string[] };
     assert.deepEqual(body.failed, ["Wednesday", "Kickoff"]);
     assert.deepEqual(body.positions.map((p) => p.serviceTypeName), ["Sunday"]);
-    const lines = warned.filter((l) => l.includes("[pco]"));
-    assert.equal(lines.length, 1, `two failing types are one line per call: ${warned.join(" | ")}`);
+    const lines = said.text("warn").filter((l) => l.includes("[pco]"));
+    assert.equal(lines.length, 1, `two failing types are one line per call: ${said.text("warn").join(" | ")}`);
     assert.match(lines[0], /2 of 3/);
   });
 });

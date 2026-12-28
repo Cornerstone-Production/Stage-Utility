@@ -17,7 +17,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, type TestContext } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { advance, fakeTime, settle } from "./fixtures/live-poller-clock.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -137,7 +137,7 @@ describe("live-poller: one poll chain", () => {
 
   it("an overtaken read that FAILS says nothing about credentials the operator just replaced", async (t) => {
     fakeTime(t);
-    const errors = captureConsole(t, "error");
+    const said = recordConsole(t);
     await interruptInFlightTick(() => livePoller.start());
 
     // The old credentials' 401 lands after the save that fixed them.
@@ -145,7 +145,7 @@ describe("live-poller: one poll chain", () => {
     await settle();
 
     assert.deepEqual(
-      errors.filter((l) => l.includes("PCO auth")),
+      said.text("error").filter((l) => l.includes("PCO auth")),
       [],
       "an auth failure from before the credential save was logged as if it were current",
     );
@@ -155,7 +155,7 @@ describe("live-poller: one poll chain", () => {
 
   it("a throw from what a live read feeds keeps the 1 s chain, and logs once", async (t) => {
     fakeTime(t);
-    const errors = captureConsole(t, "error");
+    const said = recordConsole(t);
     (stageController as unknown as Controller).maybeAutoAdvance = () => {
       advances++;
       throw new Error("auto-advance exploded");
@@ -168,15 +168,15 @@ describe("live-poller: one poll chain", () => {
 
     assert.equal(fetches, 1 + 12, "a live item must keep its 1 s cadence through the throw (once: polling ended for good)");
     assert.equal(
-      errors.filter((l) => l.includes("[live-poller] tick failed after the read: auto-advance exploded")).length,
+      said.text("error").filter((l) => l.includes("[live-poller] tick failed after the read: auto-advance exploded")).length,
       1,
-      `one line per run, not one per tick: ${errors.join(" | ")}`,
+      `one line per run, not one per tick: ${said.text("error").join(" | ")}`,
     );
   });
 
   it("a recorder that rejects on every tick is said once with its cause, no stack, then once recovered", async (t) => {
     fakeTime(t);
-    const lines = captureConsole(t, "error", "log");
+    const said = recordConsole(t);
     const c = stageController as unknown as Controller;
     let broken = true;
     c.maybeAutoAdvance = () => (broken ? Promise.reject(new Error("disk full")) : Promise.resolve());
@@ -184,15 +184,15 @@ describe("live-poller: one poll chain", () => {
     await settle();
     await advanceSeconds(t, 12);
 
-    const failures = lines.filter((l) => l.includes("[live-poller] auto-advance tick failed:"));
+    const failures = said.text("error", "log").filter((l) => l.includes("[live-poller] auto-advance tick failed:"));
     assert.equal(failures.length, 1, `one line per outage, not one per tick: ${failures.join(" | ")}`);
     assert.match(failures[0]!, /auto-advance tick failed: disk full$/, "the first failure names its cause");
     assert.doesNotMatch(failures[0]!, /\bat .*\(|\\n\s+at /, "no stack per failure");
 
     broken = false;
     await advanceSeconds(t, 130); // past the 2 min the success must hold
-    const recovered = lines.filter((l) => l.includes("[live-poller] auto-advance tick failed: recovered"));
-    assert.equal(recovered.length, 1, `one recovery line: ${lines.join(" | ")}`);
+    const recovered = said.text("error", "log").filter((l) => l.includes("[live-poller] auto-advance tick failed: recovered"));
+    assert.equal(recovered.length, 1, `one recovery line: ${said.text("error", "log").join(" | ")}`);
   });
 
   it("stop() while a tick awaits fetchLiveReading leaves no chain, and the late read acts on nothing", async (t) => {

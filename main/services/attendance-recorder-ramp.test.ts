@@ -13,9 +13,10 @@
 // Driven through the real recorder's onLiveTick with the clock mocked.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -28,7 +29,6 @@ const { stageController } = await import("./stage-controller.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { attendanceStore } = await import("./attendance-store.js");
 const { sensourceService } = await import("./sensource-service.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { isServiceLive } = await import("./history-edit.js");
 
 type Held = { current: ServiceAttendance | null; currentKey: string | null; lastLiveAt: number; forget(key: string): boolean };
@@ -66,7 +66,7 @@ async function tick(atMs: number, itemId: string | null) {
 
 beforeEach((t) => {
   mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  captureConsole(t as TestContext, "log", "warn", "error");
+  recordConsole(t);
   (stageController as unknown as { getState(): unknown }).getState = () => ({
     serviceTypeId: "st1",
     serviceTypeName: "Service",

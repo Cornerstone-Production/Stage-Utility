@@ -21,6 +21,7 @@ import { describe, it, beforeEach, afterEach, mock, type TestContext } from "nod
 
 import type { ServiceAttendance } from "../types/stage.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-attendance-taper-", { home: true });
@@ -31,7 +32,6 @@ await settingsStore.patch({ timezone: "America/Chicago" });
 const { stageController } = await import("./stage-controller.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { sensourceService } = await import("./sensource-service.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Held = {
   current: ServiceAttendance | null;
@@ -103,7 +103,7 @@ describe("attendance parked past SERVICE END", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     (t as TestContext).mock.method(sensourceService, "getLatest", () => ({
       connected: true,
       total: { attendance: 300, occupancy: 250 },

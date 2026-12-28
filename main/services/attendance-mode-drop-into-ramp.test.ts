@@ -28,6 +28,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 
 import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -42,7 +43,6 @@ const { splRecorder } = await import("./spl-recorder.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { attendanceStore } = await import("./attendance-store.js");
 const { sensourceService } = await import("./sensource-service.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Held = { current: ServiceAttendance | null; currentKey: string | null; lastLiveAt: number; forget(key: string): boolean };
 const rec = attendanceRecorder as unknown as Held;
@@ -106,7 +106,7 @@ describe("a mode drop straight into the next occurrence's arrival ramp", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "st1",
       serviceTypeName: "Service",

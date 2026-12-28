@@ -9,9 +9,10 @@
 // mocked and the store's upsert stubbed.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import type { ServiceTimeline } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -19,7 +20,6 @@ tempDataDir("stage-persist-retry-", { home: true });
 
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Held = {
   current: ServiceTimeline | null;
@@ -34,10 +34,10 @@ const KEY = "st1:plan-retry:11am";
 /** Let the stubbed write's promise settle. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-let lines: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 beforeEach((t) => {
   mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-22T17:05:00.000Z") });
-  lines = captureConsole(t as TestContext, "log", "error");
+  said = recordConsole(t);
   rec.current = timelineRecord({ serviceKey: KEY, endedAt: null });
   rec.currentKey = KEY;
 });
@@ -60,8 +60,8 @@ describe("a failed save of the open record", () => {
       await settle();
     }
     assert.equal(calls, 3, "the save was not tried again after it failed");
-    assert.equal(lines.filter((l) => l.includes("persist failed")).length, 1, lines.join("\n"));
-    assert.equal(lines.filter((l) => l.includes("saved") && l.includes(KEY)).length, 1, lines.join("\n"));
+    assert.equal(said.text("log", "error").filter((l) => l.includes("persist failed")).length, 1, said.text("log", "error").join("\n"));
+    assert.equal(said.text("log", "error").filter((l) => l.includes("saved") && l.includes(KEY)).length, 1, said.text("log", "error").join("\n"));
     mock.timers.tick(rec.persistDebounceMs * 3);
     await settle();
     assert.equal(calls, 3, "a save that landed is not repeated");

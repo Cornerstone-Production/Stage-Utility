@@ -21,7 +21,7 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-opening-item-split-", { home: true });
@@ -90,7 +90,7 @@ function tick(
 }
 
 describe("a held record splits when the next service's OPENING item goes live", () => {
-  let logs: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   let planId = "";
   let n = 0;
 
@@ -112,7 +112,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).lastAiring = null;
       (rec as unknown as { lastAiring: unknown; inheritedAiring: unknown }).inheritedAiring = null;
     }
-    logs = captureConsole(t, "log");
+    said = recordConsole(t);
   });
 
   afterEach(() => {
@@ -124,9 +124,10 @@ describe("a held record splits when the next service's OPENING item goes live", 
     mock.timers.reset();
   });
 
-  const openingItemLogs = () => logs.filter((l) => l.includes("went live again during the hold"));
-  const holdLogs = () => logs.filter((l) => l.includes("holding the open record"));
-  const skippedOpeningItemLogs = () => logs.filter((l) => l.includes("was already on air before this record opened"));
+  const logs = () => said.text("log");
+  const openingItemLogs = () => logs().filter((l) => l.includes("went live again during the hold"));
+  const holdLogs = () => logs().filter((l) => l.includes("holding the open record"));
+  const skippedOpeningItemLogs = () => logs().filter((l) => l.includes("was already on air before this record opened"));
 
   it("closes record 1 and opens record 2 the instant Doors goes live — tonight's replay", async () => {
     const occ1 = { id: OCC_1, startsAt: OCC_1_STARTS };
@@ -136,7 +137,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     await tick("2026-09-24T23:40:00.000Z", occ1, { id: "hosting", title: "HOSTING/BENNY" });
     // Service time flips 35 min ahead of occ2's start — the overrun hold.
     await tick("2026-09-25T00:40:25.000Z", occ2, { id: "hosting", title: "HOSTING/BENNY" });
-    assert.equal(holdLogs().length, 3, `expected all three recorders to log the hold: ${logs.join(" | ")}`);
+    assert.equal(holdLogs().length, 3, `expected all three recorders to log the hold: ${logs().join(" | ")}`);
 
     // Doors — occurrence 1's OWN opening item — goes live on occ2, 32 min
     // before the ten-minute rule would have released the hold on its own.
@@ -161,12 +162,12 @@ describe("a held record splits when the next service's OPENING item goes live", 
     assert.equal(
       openingItemLogs().length,
       3,
-      `expected all three recorders to log the opening-item split: ${logs.join(" | ")}`,
+      `expected all three recorders to log the opening-item split: ${logs().join(" | ")}`,
     );
     for (const { name } of RECORDERS) {
       assert.ok(
         openingItemLogs().some((l) => l.includes(name) && l.includes(`closing ${key1}`)),
-        `${name} did not log the opening-item split closing ${key1}: ${logs.join(" | ")}`,
+        `${name} did not log the opening-item split closing ${key1}: ${logs().join(" | ")}`,
       );
     }
   });
@@ -185,7 +186,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     for (const { name, rec } of RECORDERS) {
       assert.equal(rec.getCurrent()?.serviceKey, key1, `${name}: split on a reprise of a non-opening item`);
     }
-    assert.equal(openingItemLogs().length, 0, `no split should have been logged: ${logs.join(" | ")}`);
+    assert.equal(openingItemLogs().length, 0, `no split should have been logged: ${logs().join(" | ")}`);
   });
 
   it("still holds through an overrun that rolls pickServiceTime on to the next occurrence — #548", async () => {
@@ -261,7 +262,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
 
     // Now the occurrence flips — the hold, freshly decided post-restart.
     await tick("2026-09-25T00:40:25.000Z", occ2, { id: "hosting", title: "HOSTING/BENNY" });
-    assert.equal(holdLogs().length, 3, `expected the post-restart hold to be logged: ${logs.join(" | ")}`);
+    assert.equal(holdLogs().length, 3, `expected the post-restart hold to be logged: ${logs().join(" | ")}`);
 
     // Doors — the opening item — goes live. All three still split together.
     await tick("2026-09-25T00:42:51.000Z", occ2, { id: "doors", title: "Doors" });
@@ -273,7 +274,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     assert.equal(
       openingItemLogs().length,
       3,
-      `expected all three recorders to log the post-restart split: ${logs.join(" | ")}`,
+      `expected all three recorders to log the post-restart split: ${logs().join(" | ")}`,
     );
   });
 
@@ -315,7 +316,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     assert.equal(
       skippedOpeningItemLogs().length,
       3,
-      `expected all three recorders to log skipping the inherited item: ${logs.join(" | ")}`,
+      `expected all three recorders to log skipping the inherited item: ${logs().join(" | ")}`,
     );
 
     // The 9:30's OWN opening item, Doors, goes live for real.
@@ -365,7 +366,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     assert.equal(
       skippedOpeningItemLogs().length,
       3,
-      `expected all three recorders to log skipping the leftover: ${logs.join(" | ")}`,
+      `expected all three recorders to log skipping the leftover: ${logs().join(" | ")}`,
     );
     // Still live on the next tick: announced once per record, not on every
     // tick for as long as nobody advances Planning Center.
@@ -377,7 +378,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     assert.equal(
       skippedOpeningItemLogs().length,
       3,
-      `the skip was logged again on a later tick: ${logs.join(" | ")}`,
+      `the skip was logged again on a later tick: ${logs().join(" | ")}`,
     );
 
     await tick("2026-09-27T13:30:00.000Z", occ9, { id: "doors", title: "Doors" });
@@ -420,7 +421,7 @@ describe("a held record splits when the next service's OPENING item goes live", 
     for (const { name, rec } of RECORDERS) {
       assert.equal(rec.getCurrent()?.openingItemId, "doors", `${name}: skipped the real opener because the first tick came 90 s after it went live`);
     }
-    assert.equal(skippedOpeningItemLogs().length, 0, `nothing should have been skipped: ${logs.join(" | ")}`);
+    assert.equal(skippedOpeningItemLogs().length, 0, `nothing should have been skipped: ${logs().join(" | ")}`);
   });
 
   it("does not inherit the previous service's closing item even when it went live just before the split", async () => {

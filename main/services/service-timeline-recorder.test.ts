@@ -12,7 +12,8 @@
 // transition machinery around it, which recorder-forget.test.ts already covers.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, beforeEach } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -63,25 +64,16 @@ function baseLive(overrides: Record<string, unknown>): Record<string, unknown> {
 describe("service-timeline-recorder: leftover PCO item does not backdate the record", () => {
   const rec = serviceTimelineRecorder as unknown as Held;
   const RECORD_STARTED_AT = "2026-09-06T12:57:57.000Z"; // today's record opened
-  let logs: unknown[][] = [];
-  let originalLog: typeof console.log;
+  let said: ReturnType<typeof recordConsole>;
 
-  beforeEach(() => {
+  beforeEach((t) => {
+    said = recordConsole(t);
     rec.current = {
       serviceKey: "st1:plan:11am",
       startedAt: RECORD_STARTED_AT,
       endedAt: null,
       items: [],
     };
-    logs = [];
-    originalLog = console.log;
-    console.log = (...args: unknown[]) => {
-      logs.push(args);
-    };
-  });
-
-  afterEach(() => {
-    console.log = originalLog;
   });
 
   it("clamps a leftover item's start to the record's own and marks it not counted", () => {
@@ -97,9 +89,9 @@ describe("service-timeline-recorder: leftover PCO item does not backdate the rec
     assert.equal(item.startedAt, RECORD_STARTED_AT, "adopted the leftover PCO start instead of the record's own");
     assert.equal(item.counted, false, "a carried-over item must not count toward pacing");
 
-    const carryoverLogs = logs.filter((a) => String(a[0]).includes("[service-timeline]") && String(a[0]).includes("carried over"));
+    const carryoverLogs = said.text("log").filter((l) => l.includes("[service-timeline]") && l.includes("carried over"));
     assert.equal(carryoverLogs.length, 1, "expected exactly one carry-over log line");
-    const msg = String(carryoverLogs[0]![0]);
+    const msg = carryoverLogs[0]!;
     assert.match(msg, /"BENEDICTION"/);
     assert.match(msg, /2d \d+h/, `expected a day-scale duration in: ${msg}`);
     assert.match(msg, /carried over from an earlier session, not counted/);
@@ -112,7 +104,7 @@ describe("service-timeline-recorder: leftover PCO item does not backdate the rec
     const item = rec.current!.items[0]!;
     assert.equal(item.startedAt, thirtySecondsEarlier, "PCO's own start should be kept");
     assert.equal(item.counted, undefined, "an ordinary item must not be forced counted=false");
-    assert.equal(logs.filter((a) => String(a[0]).includes("carried over")).length, 0);
+    assert.equal(said.text("log").filter((l) => l.includes("carried over")).length, 0);
   });
 });
 

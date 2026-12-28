@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-spl-archive-close-", { home: true });
@@ -68,14 +69,13 @@ describe("the SPL archive close", () => {
     t.mock.method(sampleArchive, "writeManifest", async () => {
       throw new Error("disk full");
     });
-    const errors = t.mock.method(console, "error", () => {});
+    const said = recordConsole(t);
     sampleArchive.recordEvent(CTX, "pco", "item", "Welcome");
     openRecord(rec);
     rec.finalizeRecord();
     await rec.archiveClosing;
     assert.equal(archive.services.has(KEY), false, "a failed manifest kept the writers");
-    const lines = errors.mock.calls.map((c) => String(c.arguments[0]));
-    assert.equal(lines.filter((l) => l.startsWith("[spl-recorder] could not write the archive manifest")).length, 1);
+    assert.equal(said.text("error").filter((l) => l.startsWith("[spl-recorder] could not write the archive manifest")).length, 1);
     rec.forget(KEY);
   });
 

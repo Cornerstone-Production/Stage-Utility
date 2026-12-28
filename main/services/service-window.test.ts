@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { test, describe, it, beforeEach } from "node:test";
 
+import { recordConsole } from "./fixtures/console-record.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 
 const MIN = 60_000;
@@ -232,7 +233,7 @@ describe("a window longer than four days", () => {
   beforeEach(() => serviceWindow.setWindows([]));
 
   it("keeps a Tuesday-rehearsal plan's Sunday: the 09:00 before a 10:00 service is still inside", (t) => {
-    t.mock.method(console, "warn", () => {});
+    recordConsole(t);
     // Tuesday 17:00 (a 19:00 rehearsal, less the 120-minute lead) to Sunday 14:00: 117 h.
     const tuesday = Date.UTC(2026, 10, 24, 23, 0);
     const close = tuesday + 117 * HOUR;
@@ -242,19 +243,18 @@ describe("a window longer than four days", () => {
   });
 
   it("drops the early part, keeps the last four days, and says which part, once however often it is set", (t) => {
-    const lines: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => lines.push(a.map(String).join(" ")));
+    const said = recordConsole(t);
     const now = Date.now();
     const bad = [{ open: now - DAY, close: now + 30 * DAY }];
     serviceWindow.setWindows(bad);
     serviceWindow.setWindows(bad);
     assert.equal(serviceWindow.activeUntil(now), null, "the dropped early part still held");
     assert.equal(serviceWindow.activeUntil(now + 29 * DAY), now + 30 * DAY);
-    assert.equal(lines.filter((l) => /^\[reconnect\] a service window from .* runs \d+ h, longer than 96 h: its first \d+ h, to .*, are dropped and its last 96 h kept/.test(l)).length, 1, lines.join("\n"));
+    assert.equal(said.text("warn").filter((l) => /^\[reconnect\] a service window from .* runs \d+ h, longer than 96 h: its first \d+ h, to .*, are dropped and its last 96 h kept/.test(l)).length, 1, said.text("warn").join("\n"));
   });
 
   it("holds a run of overlapping windows to its final four days", (t) => {
-    t.mock.method(console, "warn", () => {});
+    recordConsole(t);
     const now = Date.now();
     // Three-day windows, each opening before the last closes: chained, they would run seven days, to now + 6 days.
     serviceWindow.setWindows([

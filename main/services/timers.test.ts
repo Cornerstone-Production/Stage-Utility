@@ -6,7 +6,7 @@ import ts from "typescript";
 
 import { REPO, scanSource } from "./fixtures/ast-scan.js";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { MAX_TIMER_MS, armInterval, armTimeout, cleared, clearedInterval, trailing } from "./timers.js";
 
 describe("trailing", () => {
@@ -121,7 +121,7 @@ describe("armTimeout and armInterval", () => {
   });
 
   test("a negative delay runs on the next turn, and Infinity and NaN never, each with an error naming the caller", (t) => {
-    const errors = captureConsole(t, "error");
+    const said = recordConsole(t);
     let past = 0;
     let never = 0;
     armTimeout(() => (past += 1), -5_000);
@@ -138,13 +138,14 @@ describe("armTimeout and armInterval", () => {
       cleared(broken);
     }
     // File and line only, so a long install path cannot push them past scrub()'s cap.
+    const errors = said.text("error");
     assert.equal(errors.length, 2);
     assert.match(errors[0], /^\[timers\] a timeout was asked to wait Infinity ms; it will never fire \(timers\.test\.ts:\d+\)$/);
     assert.match(errors[1], /^\[timers\] a timeout was asked to wait NaN ms; it will never fire \(timers\.test\.ts:\d+\)$/);
   });
 
   test("the handle of an Infinity or NaN wait does not keep the process alive", (t) => {
-    captureConsole(t, "error");
+    recordConsole(t);
     // Real timers: a mocked handle's unref() changes nothing a test can read.
     mock.timers.reset();
     const handles = [Infinity, NaN].map((ms) => armTimeout(() => {}, ms));
@@ -166,7 +167,7 @@ describe("armTimeout and armInterval", () => {
   });
 
   test("an interval outside its range runs at the nearer end, and says so", (t) => {
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     let ticks = 0;
     const slow = armInterval(() => (ticks += 1), 3e9, { min: 100, max: 60_000, what: "test poll" });
     mock.timers.tick(1000);
@@ -178,18 +179,18 @@ describe("armTimeout and armInterval", () => {
     mock.timers.tick(1000);
     assert.equal(ticks, 11);
     clearedInterval(fast);
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("warn"), [
       "[timers] test poll: every 3000000000 ms is outside 100..60000 ms; running every 60000 ms",
       "[timers] test poll: every -1 ms is outside 100..60000 ms; running every 100 ms",
     ]);
-    lines.length = 0;
+    said.lines.length = 0;
     for (const odd of [Infinity, NaN]) {
       const slowest = armInterval(() => (ticks += 1), odd, { min: 100, max: 5_000, what: "odd poll" });
       mock.timers.tick(5_000);
       clearedInterval(slowest);
     }
     assert.equal(ticks, 13, "Infinity and NaN each ran once in 5 s, at the slowest allowed");
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("warn"), [
       "[timers] odd poll: every Infinity ms is outside 100..5000 ms; running every 5000 ms",
       "[timers] odd poll: every NaN ms is outside 100..5000 ms; running every 5000 ms",
     ]);
