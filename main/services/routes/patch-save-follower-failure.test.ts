@@ -3,9 +3,11 @@
 // and announced all the same, and the view import keeps its outcomes and says so.
 
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 tempDataDir("patch-follower-");
 
 const { callRoute } = await import("./route-harness.js");
@@ -13,13 +15,6 @@ const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { patchStore, PatchLinksNotUpdated } = await import("../patch-store.js");
 const { addBroadcastListener } = await import("../broadcaster.js");
 type PatchFile = import("../../types/patch.js").PatchFile;
-
-const quiet = { error: console.error };
-const lines: string[] = [];
-console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
-after(async () => {
-  console.error = quiet.error;
-});
 
 const file = (name: string): PatchFile => ({
   updatedAt: "",
@@ -39,6 +34,7 @@ test("a follower that fails: the patch is saved and announced, POST /api/patch s
   assert.match((r.json as { error: string }).error, /patch was saved/i);
   assert.equal((await patchStore.load()).sheets[0]!.name, "Saved anyway", "the patch stands");
   assert.equal(announced.length, 1, "patch:updated still went out");
+  const lines = said.text("error");
   assert.ok(lines.some((l) => l.startsWith("[patch]") && l.includes("stageplots.json is damaged")), lines.join(" / "));
   await assert.rejects(patchStore.save(file("Again")), PatchLinksNotUpdated);
 });

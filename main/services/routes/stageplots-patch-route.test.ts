@@ -8,22 +8,18 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+recordConsole();
 const TMP = tempDataDir("stageplots-patch-route-");
 await fs.writeFile(path.join(TMP, "patch.json"), "{ not json");
-const quiet = console.error;
-console.error = () => undefined;
 
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
 const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { patchStore } = await import("../patch-store.js");
-
-after(async () => {
-  console.error = quiet;
-});
 
 test("a damaged patch.json is a 503, not the seed sheets, until a patch is saved over it", async () => {
   const before = await callRoute(stageplotsRoutes, "/api/stageplots/patch", { method: "GET" }).catch((err: { status?: number }) => ({ status: err.status }));
