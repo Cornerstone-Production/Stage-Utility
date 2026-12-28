@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { before, describe, it, mock } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import { until } from "./fixtures/within.js";
 
 // The log lines are part of the behaviour, and several tests read them: this one is never emptied.
 const said = recordConsole();
@@ -25,6 +26,9 @@ type HomeSnoozesState = import("../types/home-snoozes.js").HomeSnoozesState;
 
 const FILE = path.join(TMP, "home-snoozes.json");
 const onDisk = async () => (JSON.parse(await fs.readFile(FILE, "utf8")) as { snoozes: { key: string }[] }).snoozes.map((s) => s.key);
+/** Log lines since `from`, an earlier `said.lines.length`: other tests say the same ones. */
+const loggedSince = (from: number) => said.lines.slice(from).filter((l) => l.level === "log").map((l) => l.text);
+const PAID = "[home] saved snoozes: the earlier failed save is now on disk";
 const keys = (s: HomeSnoozesState) => s.snoozes.map((x) => x.key);
 
 const frames: HomeSnoozesState[] = [];
@@ -223,9 +227,10 @@ describe("home snoozes", () => {
     await drained();
     await fs.rmdir(FILE);
     assert.deepEqual(keys(homeSnoozes.state()), []);
+    const from = said.lines.length;
     await homeSnoozes.snooze("owed:b", "warn", true);
     assert.deepEqual(await onDisk(), ["owed:b"], "the file no longer holds the cleared snooze");
-    assert.ok(said.text("log").includes("[home] saved snoozes: the earlier failed save is now on disk"), said.text("log").join("\n"));
+    assert.ok(loggedSince(from).includes(PAID), loggedSince(from).join("\n"));
     await homeSnoozes.unsnooze("owed:b");
   });
 
@@ -250,6 +255,7 @@ describe("home snoozes", () => {
     await homeSnoozes.snooze("owed3:a", "warn", true);
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
+    let from = 0;
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       live("item");
@@ -260,6 +266,7 @@ describe("home snoozes", () => {
       while (!inner.retry && Date.now() < deadline) await new Promise<void>((r) => setImmediate(r));
       assert.ok(inner.retry, "the failed save never armed its retry");
       await fs.rmdir(FILE);
+      from = said.lines.length;
       mock.timers.tick(SAVE_RETRY_MS + 10);
     } finally {
       mock.timers.reset();
@@ -269,6 +276,7 @@ describe("home snoozes", () => {
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.deepEqual(await onDisk(), [], "the timer wrote the owed clear");
-    assert.ok(said.text("log").includes("[home] saved snoozes: the earlier failed save is now on disk"), said.text("log").join("\n"));
+    // The file reaches the disk before the line is written.
+    await until(() => loggedSince(from).includes(PAID), () => `the timer's save was not logged:\n${loggedSince(from).join("\n")}`);
   });
 });
