@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("companion-reconcile-health-");
@@ -149,15 +149,15 @@ describe("runCompanionReconcile and the connection health", () => {
  * two things at once and pass if either wrote.
  */
 describe("the hourly health line", () => {
-  const health = (warnings: string[]) => warnings.filter((w) => w.includes("connection(s)"));
+  const health = (said: ReturnType<typeof recordConsole>) => said.text("warn").filter((w) => w.includes("connection(s)"));
 
   test("an unchanged fault is written ONCE, not once an hour", async (t) => {
     serve(() => Response.json(CONNECTIONS));
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await runCompanionReconcile();
     await runCompanionReconcile();
     await runCompanionReconcile();
-    assert.deepEqual(health(warnings), [
+    assert.deepEqual(health(said), [
       "[companion] 2 of 5 connection(s) in error: Bulb-1, Bulb-2 (Connecting)",
     ]);
   });
@@ -176,13 +176,13 @@ describe("the hourly health line", () => {
           : CONNECTIONS,
       );
     };
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await runCompanionReconcile();
     worse = true;
     companionApi.invalidate();
     await runCompanionReconcile();
-    assert.equal(health(warnings).length, 2, `expected two lines, got ${JSON.stringify(health(warnings))}`);
-    assert.match(health(warnings)[1]!, /3 of 5 connection\(s\) in error/);
+    assert.equal(health(said).length, 2, `expected two lines, got ${JSON.stringify(health(said))}`);
+    assert.match(health(said)[1]!, /3 of 5 connection\(s\) in error/);
   });
 
   // Otherwise a fault that is fixed and then returns is silent forever, matched
@@ -199,7 +199,7 @@ describe("the hourly health line", () => {
       if (!url.includes("/api/connections")) return Response.json(companionExportFixture());
       return Response.json(broken ? CONNECTIONS : clean);
     };
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await runCompanionReconcile();
     broken = false;
     companionApi.invalidate();
@@ -207,7 +207,7 @@ describe("the hourly health line", () => {
     broken = true;
     companionApi.invalidate();
     await runCompanionReconcile();
-    assert.equal(health(warnings).length, 2, `expected two lines, got ${JSON.stringify(health(warnings))}`);
+    assert.equal(health(said).length, 2, `expected two lines, got ${JSON.stringify(health(said))}`);
   });
 
   test("a clean read writes nothing at all, however many passes", async (t) => {
@@ -216,10 +216,10 @@ describe("the hourly health line", () => {
       status: c.enabled ? { category: "good", level: "ok", message: null } : c.status,
     }));
     serve(() => Response.json(clean));
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await runCompanionReconcile();
     await runCompanionReconcile();
-    assert.deepEqual(health(warnings), []);
+    assert.deepEqual(health(said), []);
   });
 });
 

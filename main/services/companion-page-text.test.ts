@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("companion-page-text-");
@@ -157,12 +157,13 @@ describe("withLiveText", () => {
 
   test("a variable Companion does not have stays as written, and says so once on a tagged line", async (t) => {
     serve({});
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const v = view(key(0, 0, "Gone $(Nope:missing)"));
     assert.deepEqual(textsOf(await companionApi.withLiveText(v)), ["Gone $(Nope:missing)"]);
     // A second view of the same page, past the cache: still failing, still one line.
     (companionApi as unknown as { pageVariables: Map<string, unknown> }).pageVariables.clear();
     await companionApi.withLiveText(v);
+    const warned = said.text("warn");
     assert.equal(warned.filter((l) => l.startsWith("[companion]") && l.includes("$(Nope:missing)")).length, 1, warned.join("\n"));
   });
 
@@ -287,7 +288,7 @@ describe("withLiveText", () => {
     companionDeps.getTarget = async () => {
       throw new Error("config store gone");
     };
-    captureConsole(t, "warn");
+    recordConsole(t);
     const out = await companionApi.withLiveText(view(key(0, 0, "$(A:x)")));
     assert.deepEqual(textsOf(out), ["$(A:x)"]);
   });

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import type { DuplicateCheck } from "../types/kiosk.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const { startDuplicateCheck, stopDuplicateCheck, heardDuplicate, recheckFromScratch, duplicateCheckState } = await import(
   "./kiosk-duplicate-check.js"
@@ -21,7 +21,7 @@ const WINDOW = 3_000;
 /** Every send, in order, each resolved by the test. */
 let sends: { resolve: (failure: string | null) => void }[] = [];
 const reports: DuplicateCheck[] = [];
-let logged: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 
 /** Let the promise continuations run. */
 const flush = async () => {
@@ -33,7 +33,7 @@ beforeEach((t) => {
   mock.timers.enable({ apis: ["setTimeout"] });
   sends = [];
   reports.length = 0;
-  logged = captureConsole(t, "log", "warn");
+  said = recordConsole(t);
   startDuplicateCheck({
     send: () => new Promise((resolve) => sends.push({ resolve })),
     serverId: () => "srv",
@@ -90,7 +90,7 @@ describe("the schedule", () => {
     assert.deepEqual(flagged(), ["192.0.2.60"], "cleared after one silent round: one lost datagram flickers the flag");
     await nextRound();
     assert.deepEqual(flagged(), []);
-    assert.equal(logged.filter((l) => l.includes("192.0.2.60 no longer answers as this server")).length, 1);
+    assert.equal(said.text("log", "warn").filter((l) => l.includes("192.0.2.60 no longer answers as this server")).length, 1);
   });
 
   test("a failed send while flagged retries on the same schedule, logged once", async () => {
@@ -99,7 +99,7 @@ describe("the schedule", () => {
     assert.equal(duplicateCheckState().check.state, "failed");
     await nextRound("192.0.2.255: EHOSTUNREACH");
     await nextRound("192.0.2.255: EHOSTUNREACH");
-    assert.equal(logged.filter((l) => l.includes("could not send the duplicate-id check on udp/8789")).length, 1);
+    assert.equal(said.text("log", "warn").filter((l) => l.includes("could not send the duplicate-id check on udp/8789")).length, 1);
   });
 
   test("OVERLAPPING ROUNDS COUNT ONCE: a send that resolves after a newer round began is ignored", async () => {

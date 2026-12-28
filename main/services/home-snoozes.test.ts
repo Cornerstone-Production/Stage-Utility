@@ -9,7 +9,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { before, describe, it, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// The log lines are part of the behaviour, and several tests read them: this one is never emptied.
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-home-snoozes-");
 
@@ -27,10 +31,6 @@ const frames: HomeSnoozesState[] = [];
 addBroadcastListener((channel, payload) => {
   if (channel === "home:snoozes") frames.push(payload as HomeSnoozesState);
 });
-
-// The log lines are part of the behaviour.
-const logged: string[] = [];
-mock.method(console, "log", (...a: unknown[]) => void logged.push(a.map(String).join(" ")));
 
 // Item mode always carries the live item's id (pco-live.ts getLive).
 const live = (mode: "item" | "preservice" | "none", over: { currentItemId?: string; serviceEnded?: boolean } = {}) =>
@@ -63,7 +63,7 @@ describe("home snoozes", () => {
     assert.deepEqual(await onDisk(), ["wireless-battery:ch3"]);
     assert.equal(homeSnoozes.state().rev, rev + 1);
     assert.equal(frames.at(-1)?.rev, rev + 1, "the channel carries the new rev");
-    assert.ok(logged.includes("[home] snoozed wireless-battery:ch3 (critical) until next service (7 days at most)"), logged.join("\n"));
+    assert.ok(said.text("log").includes("[home] snoozed wireless-battery:ch3 (critical) until next service (7 days at most)"), said.text("log").join("\n"));
   });
 
   it("outside Planning Center a snooze lapses after 12 hours", async () => {
@@ -107,7 +107,7 @@ describe("home snoozes", () => {
     await drained();
     assert.deepEqual(keys(homeSnoozes.state()), []);
     assert.deepEqual(await onDisk(), []);
-    assert.ok(logged.includes(`[home] cleared ${n} snoozes: service started`), logged.join("\n"));
+    assert.ok(said.text("log").includes(`[home] cleared ${n} snoozes: service started`), said.text("log").join("\n"));
 
     // Snoozed DURING the service, it stays: item after item is not a new start.
     await homeSnoozes.snooze("screen:b", "warn", true);
@@ -146,9 +146,7 @@ describe("home snoozes", () => {
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
     const before = homeSnoozes.state();
-    const errors = mock.method(console, "error", () => {});
     await assert.rejects(homeSnoozes.snooze("screen:d", "warn", true));
-    errors.mock.restore();
     assert.deepEqual(homeSnoozes.state(), before, "memory did not move ahead of the disk");
     await fs.rmdir(FILE);
   });
@@ -195,7 +193,7 @@ describe("home snoozes", () => {
       mock.timers.reset();
       await drained();
       assert.deepEqual(keys(homeSnoozes.state()), ["lapse:pco"]);
-      assert.ok(logged.includes("[home] cleared 1 snooze: lapsed"), logged.join("\n"));
+      assert.ok(said.text("log").includes("[home] cleared 1 snooze: lapsed"), said.text("log").join("\n"));
     } finally {
       mock.timers.reset();
     }
@@ -207,11 +205,10 @@ describe("home snoozes", () => {
     await homeSnoozes.snooze("fail:a", "warn", true);
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
-    const errs: string[] = [];
-    const errors = mock.method(console, "error", (...a: unknown[]) => void errs.push(a.map(String).join(" ")));
+    const from = said.lines.length;
     live("item");
     await drained();
-    errors.mock.restore();
+    const errs = said.lines.slice(from).filter((l) => l.level === "error").map((l) => l.text);
     await fs.rmdir(FILE);
     assert.deepEqual(keys(homeSnoozes.state()), [], "the service has started: the snoozes are over");
     assert.ok(errs.some((e) => e.includes("[home] could not save snoozes after clearing them")), errs.join("\n"));
@@ -222,15 +219,13 @@ describe("home snoozes", () => {
     await homeSnoozes.snooze("owed:a", "warn", true);
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
-    const errors = mock.method(console, "error", () => {});
     live("item");
     await drained();
-    errors.mock.restore();
     await fs.rmdir(FILE);
     assert.deepEqual(keys(homeSnoozes.state()), []);
     await homeSnoozes.snooze("owed:b", "warn", true);
     assert.deepEqual(await onDisk(), ["owed:b"], "the file no longer holds the cleared snooze");
-    assert.ok(logged.includes("[home] saved snoozes: the earlier failed save is now on disk"), logged.join("\n"));
+    assert.ok(said.text("log").includes("[home] saved snoozes: the earlier failed save is now on disk"), said.text("log").join("\n"));
     await homeSnoozes.unsnooze("owed:b");
   });
 
@@ -239,12 +234,10 @@ describe("home snoozes", () => {
     await homeSnoozes.snooze("owed2:a", "warn", true);
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
-    const errors = mock.method(console, "error", () => {});
     live("item");
     await drained();
     await fs.rmdir(FILE);
     await (homeSnoozes as unknown as { lapse: () => Promise<void> }).lapse();
-    errors.mock.restore();
     assert.deepEqual(await onDisk(), [], "the owed clear reached the disk");
   });
 
@@ -257,7 +250,6 @@ describe("home snoozes", () => {
     await homeSnoozes.snooze("owed3:a", "warn", true);
     await fs.rm(FILE, { force: true });
     await fs.mkdir(FILE);
-    const errors = mock.method(console, "error", () => {});
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       live("item");
@@ -271,13 +263,12 @@ describe("home snoozes", () => {
       mock.timers.tick(SAVE_RETRY_MS + 10);
     } finally {
       mock.timers.reset();
-      errors.mock.restore();
     }
     for (let i = 0; i < 50; i++) {
       try { if ((await onDisk()).length === 0) break; } catch { /* not written yet */ }
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.deepEqual(await onDisk(), [], "the timer wrote the owed clear");
-    assert.ok(logged.includes("[home] saved snoozes: the earlier failed save is now on disk"), logged.join("\n"));
+    assert.ok(said.text("log").includes("[home] saved snoozes: the earlier failed save is now on disk"), said.text("log").join("\n"));
   });
 });
