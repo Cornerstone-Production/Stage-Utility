@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { describe, mock, test } from "node:test";
 
 import type { View } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("action-button-migration-", { home: true });
@@ -18,7 +19,6 @@ const { automationEngine } = await import("./automation-engine.js");
 const { applyViewBundle } = await import("./view-import.js");
 const { planActionButtonMigration, runActionButtonMigration, liveRulesDeps } = await import("./action-button-migration.js");
 const { stageController } = await import("./stage-controller.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const actionButton = (config: Record<string, unknown>) => ({ id: "o-1", x: 0.1, y: 0.1, w: 0.2, h: 0.1, z: 1, config: { type: "action-button", ...config } });
 const view = (objects: unknown[]): View =>
@@ -70,9 +70,10 @@ describe("a stored Run an action Button that cannot be converted", () => {
 
   test("the run says so on the log", async (t) => {
     const { runActionButtonMigration } = await import("./action-button-migration.js");
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const run = await runActionButtonMigration([view([actionButton({ actionId: "", params: {}, label: "Action" })])]);
     assert.equal(run.failure, null);
+    const lines = said.text("warn");
     assert.ok(lines.some((l) => l.startsWith("[automation]") && l.includes("no action chosen")), JSON.stringify(lines));
   });
 });
@@ -99,9 +100,9 @@ describe("deleting a command that Buttons still press", () => {
     const button = (id: string) => ({ id, x: 0, y: 0, w: 0.1, h: 0.1, z: 1, config: { type: "cue-button", cue: "btn_record", label: "Rec" } });
     const held = stageController as unknown as { state: { views: View[] } };
     held.state = { ...held.state, views: [view([button("a"), button("b")])] };
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await automationEngine.removeRule(rule.id);
-    assert.deepEqual(lines.filter((l) => l.includes("rule removed")), [
+    assert.deepEqual(said.text("log").filter((l) => l.includes("rule removed")), [
       `[automation] rule removed "Record" (${rule.id}) as cue "btn_record", 2 Buttons still name it`,
     ]);
   });
