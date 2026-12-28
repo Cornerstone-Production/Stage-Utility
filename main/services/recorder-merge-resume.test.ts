@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { feedLiveTickSettled, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -25,7 +26,6 @@ const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 await loadLiveConsumers();
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { sampleArchive } = await import("./archive/sample-archive.js");
 const { mergeServiceRecords } = await import("./history-edit.js");
 const { mergingKeys } = await import("./service-recorder.js");
@@ -70,12 +70,11 @@ const settle = () => new Promise((r) => setImmediate(r));
 describe("a recorder tick while a History merge is running", () => {
   let planId = "";
   let n = 0;
-  let logs: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    logs = captureConsole(t as TestContext, "log");
-    captureConsole(t as TestContext, "warn");
+    said = recordConsole(t);
     planId = `plan-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
@@ -266,7 +265,7 @@ describe("a recorder tick while a History merge is running", () => {
       assert.equal(rec.getCurrent(), null, `${name}: established the source while the merge held it`);
       await finish();
       assert.equal(await rec.store.get(keyA), null, `${name}: the merged-away source is still stored`);
-      assert.ok(logs.some((l) => l.includes(keyA) && l.includes("read again on the next tick")), `${name}: the drop was not logged`);
+      assert.ok(said.text("log").some((l) => l.includes(keyA) && l.includes("read again on the next tick")), `${name}: the drop was not logged`);
 
       // The next tick, the merge done: a new recording of that occurrence, not the merged-away one.
       await tick("2026-10-18T22:00:05.000Z", "occ-a", "doors");
@@ -282,7 +281,6 @@ describe("a recorder tick while a History merge is running", () => {
     // nothing. Past the merge's deadline a recording goes ahead, and the merge
     // stops before it changes or deletes that service's records.
     it(`${name}: a recording starts on a key a stuck merge holds past its deadline, and the merge leaves its records alone`, { timeout: 20_000 }, async (t) => {
-      const warns = captureConsole(t, "warn");
       const { keyA, keyB, open, done } = await mergeStuckWriting(t, rec);
       const before = JSON.stringify(await rec.store.get(keyB));
       // Before the deadline the establish is dropped, as in the open phase.
@@ -292,7 +290,7 @@ describe("a recorder tick while a History merge is running", () => {
       await tick("2026-10-18T22:00:10.000Z", "occ-a", "doors");
       assert.deepEqual(mergingKeys(), [keyA, keyB].sort(), "setup: the merge was no longer marking its keys");
       assert.equal(rec.getCurrent()?.serviceKey, keyA, `${name}: a stuck merge kept a live service from recording`);
-      assert.ok(warns.some((l) => l.includes("[archive] a recording started on") && l.includes(keyA)), "the give-way was not logged");
+      assert.ok(said.text("warn").some((l) => l.includes("[archive] a recording started on") && l.includes(keyA)), "the give-way was not logged");
       open();
       const ended = await done;
       assert.ok(ended instanceof Error && /recording right now/.test(ended.message), `the merge went on over a recording: ${String(ended)}`);
@@ -302,7 +300,6 @@ describe("a recorder tick while a History merge is running", () => {
     });
 
     it(`${name}: a recording that starts while a merge past its deadline writes this record keeps the source's record`, { timeout: 20_000 }, async (t) => {
-      captureConsole(t, "warn");
       const keyA = `75953:${planId}:occ-a`;
       const keyB = `75953:${planId}:occ-b`;
       await tick("2026-10-18T14:00:00.000Z", "occ-a", "doors");
