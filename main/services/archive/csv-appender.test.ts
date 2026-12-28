@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 
 import { CsvAppender } from "./csv-appender.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { scratchDir } from "../fixtures/scratch-dir.js";
 import { parseRows } from "../csv.js";
 
@@ -126,7 +126,8 @@ test("settled resolves once queued appends have landed", async () => {
 const asRoot = process.getuid?.() === 0;
 
 test("a directory where spl.csv should be is passed over, and the rows go to spl.2.csv", async (t) => {
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("error");
   const dir = scratchDir();
   await fs.mkdir(path.join(dir, "spl.csv"));
   const a = new CsvAppender(dir, "spl");
@@ -138,12 +139,12 @@ test("a directory where spl.csv should be is passed over, and the rows go to spl
     ["t1", "90"],
     ["t2", "91"],
   ]);
-  assert.equal(lines.length, 1, `logged ${lines.length} times, not once:\n${lines.join("\n")}`);
-  assert.match(lines[0], /^\[archive\] \S+\/spl\.csv could not be read \(EISDIR\)\. Recording spl into the next file/);
+  assert.equal(lines().length, 1, `logged ${lines().length} times, not once:\n${lines().join("\n")}`);
+  assert.match(lines()[0], /^\[archive\] \S+\/spl\.csv could not be read \(EISDIR\)\. Recording spl into the next file/);
 });
 
 test("an spl.csv that can be written but not read is left as it was", { skip: asRoot }, async (t) => {
-  captureConsole(t, "error");
+  recordConsole(t);
   const dir = scratchDir();
   const file = path.join(dir, "spl.csv");
   const before = "at,db\nt0,80\n";
@@ -162,7 +163,8 @@ test("an spl.csv that can be written but not read is left as it was", { skip: as
 });
 
 test("a file that stops taking appends mid-service hands the same row to the next file", { skip: asRoot }, async (t) => {
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("error");
   const dir = scratchDir();
   const file = path.join(dir, "spl.csv");
   const a = new CsvAppender(dir, "spl");
@@ -174,8 +176,8 @@ test("a file that stops taking appends mid-service hands the same row to the nex
   } finally {
     await fs.chmod(file, 0o644);
   }
-  assert.equal(lines.length, 1, `logged ${lines.length} times, not once:\n${lines.join("\n")}`);
-  assert.match(lines[0], /spl\.csv could not be appended to \(EACCES\)/);
+  assert.equal(lines().length, 1, `logged ${lines().length} times, not once:\n${lines().join("\n")}`);
+  assert.match(lines()[0], /spl\.csv could not be appended to \(EACCES\)/);
   assert.deepEqual(await rows(dir, "spl.csv"), [
     ["at", "db"],
     ["t1", "90"],
@@ -197,7 +199,8 @@ test("a read failure that is not about the file passes nothing over, and the app
   // EMFILE or an EIO across the disk), including names with no file. Passing
   // those over walked all of them to the roll limit, logged each, and ended
   // this appender's archive until a restart.
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("error");
   const dir = scratchDir();
   const a = new CsvAppender(dir, "spl");
   await fs.chmod(dir, 0o200);
@@ -206,7 +209,7 @@ test("a read failure that is not about the file passes nothing over, and the app
   } finally {
     await fs.chmod(dir, 0o755);
   }
-  assert.equal(lines.length, 1, `logged ${lines.length} lines for one row`);
+  assert.equal(lines().length, 1, `logged ${lines().length} lines for one row`);
   await a.append(["at", "db"], ["t2", 91]);
   assert.deepEqual(await rows(dir, "spl.csv"), [
     ["at", "db"],
@@ -218,7 +221,7 @@ test("running out of file handles passes no file over, on a read or an append", 
   // EMFILE is the machine, not the file: lstat still finds the file, and
   // passing it over rolled it to a new one on every blip. That row is lost
   // and the next one goes on in the same file.
-  captureConsole(t, "error");
+  recordConsole(t);
   const { syncBuiltinESMExports } = await import("node:module");
   const fsp = (await import("node:fs/promises")).default;
   const dir = scratchDir();
@@ -263,45 +266,48 @@ test("running out of file handles passes no file over, on a read or an append", 
 // cells. The partial line is cut off before the file is appended to.
 
 test("a file holding only a torn first write gets its header, not the torn bytes glued to it", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const dir = scratchDir();
   await fs.writeFile(path.join(dir, "spl.csv"), "at,d");
   const a = new CsvAppender(dir, "spl");
   await a.append(["at", "db"], ["t1", 90]);
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\n");
-  assert.deepEqual(lines, [
+  assert.deepEqual(said.text("warn"), [
     `[archive] ${path.basename(dir)}/spl.csv: dropped 4 byte(s) of a line an interrupted write left incomplete, before appending to it.`,
   ]);
 });
 
 test("a torn last row is cut off before the next row lands, and the rows before it kept", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
+  const lines = () => said.text("warn");
   const dir = scratchDir();
   await fs.writeFile(path.join(dir, "spl.csv"), 'at,db\nt1,90\nt2,"9');
   const a = new CsvAppender(dir, "spl");
   await a.append(["at", "db"], ["t3", 92]);
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\nt3,92\n");
-  assert.equal(lines.length, 1, lines.join("\n"));
-  assert.match(lines[0], /spl\.csv: dropped 5 byte\(s\)/);
+  assert.equal(lines().length, 1, lines().join("\n"));
+  assert.match(lines()[0], /spl\.csv: dropped 5 byte\(s\)/);
 });
 
 test("a torn file with a different column set is passed over untouched", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const dir = scratchDir();
   await fs.writeFile(path.join(dir, "spl.csv"), "at,lceq\nt1,9");
   const a = new CsvAppender(dir, "spl");
   await a.append(["at", "db"], ["t2", 91]);
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,lceq\nt1,9");
   assert.equal(await fs.readFile(path.join(dir, "spl.2.csv"), "utf8"), "at,db\nt2,91\n");
-  assert.deepEqual(lines, []);
+  // Nothing said at any level, which takes in the warn this test was written for.
+  assert.deepEqual(said.text(), []);
 });
 
 test("an empty file gets its header and says nothing", async (t) => {
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const dir = scratchDir();
   await fs.writeFile(path.join(dir, "spl.csv"), "");
   const a = new CsvAppender(dir, "spl");
   await a.append(["at", "db"], ["t1", 90]);
   assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), "at,db\nt1,90\n");
-  assert.deepEqual(lines, []);
+  // Says nothing at any level, which takes in the warn this test was written for.
+  assert.deepEqual(said.text(), []);
 });

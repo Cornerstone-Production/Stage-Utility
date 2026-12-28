@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { attendanceRecord, splRecord, older } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("archive-import-refuses-edits-", { home: true });
 
@@ -47,7 +47,7 @@ function att(serviceKey: string, startMin: number) {
 }
 
 test("a History edit, or a second import, sent while an import runs is refused at once and never applied", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const K = "st1:pI:t1";
   await splHistoryStore.upsert(spl(K, "Plan"));
   sampleArchive.recordSpl({ serviceKey: K, serviceDate: DATE }, "i1", "Song", { dbA: 70 });
@@ -127,7 +127,7 @@ test("a History edit, or a second import, sent while an import runs is refused a
 // (a refused or corrupt archive) left every History edit and import refused
 // until the server restarted.
 test("an import that is refused leaves History edits and imports accepted", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
+  recordConsole(t);
   const refused = await callRoute(archiveRoutes, "/api/archive/import", {
     method: "POST",
     raw: new TextEncoder().encode("this is not a zip"),
