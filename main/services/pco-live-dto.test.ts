@@ -58,7 +58,7 @@ const net = fakeNetwork({
       {
         id: ITEM_TIME_ID,
         type: "ItemTime",
-        attributes: { live_start_at: LIVE_START, length_offset: 60 },
+        attributes: { live_start_at: LIVE_START, length_offset: 60_000 },
         relationships: { item: { data: { id: liveItemId, type: "Item" } } },
       },
     ],
@@ -138,7 +138,7 @@ describe("the live DTO keeps its title and length without include=items", () => 
     assert.equal(
       live.lengthSec,
       itemLengthSec + 60,
-      "lengthSec is the rundown's lengthSec (PCO's `length`) plus the ItemTime length_offset. A null " +
+      "lengthSec is the rundown's lengthSec (PCO's `length`) plus the ItemTime length_offset, which PCO sends in milliseconds. A null " +
         "or a bare offset here means the rundown lookup stopped supplying the plan length, and the " +
         "green timer counts down from the wrong number.",
     );

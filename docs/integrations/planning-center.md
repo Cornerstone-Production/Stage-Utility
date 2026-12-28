@@ -45,7 +45,8 @@ both cost a request's worth of payload every second and let `label` (fresh) and
 `currentItemTitle` (cached) disagree after a rename.
 
 The live item's length is its plan length plus Live's `length_offset`, the time
-an operator adds or takes off an item while it runs. The countdown runs down from
+an operator adds or takes off an item while it runs. Planning Center sends that
+offset in milliseconds and every other length in seconds. The countdown runs down from
 it and past zero into over, red with a minus, as Planning Center's own timer does.
 That includes an offset that takes the item to 0:00 or below: it reads as over
 at once. Only an item with no length at all, and no offset, counts up the time
