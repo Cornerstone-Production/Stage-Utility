@@ -25,12 +25,10 @@ fs.writeFileSync(
   }),
 );
 
-let loaded!: typeof import("./messaging-store.js");
 said.lines.length = 0;
-loaded = await import("./messaging-store.js");
-await loaded.messagingStore.init();
+const { messagingStore } = await import("./messaging-store.js");
+await messagingStore.init();
 const warned = said.text("warn");
-const { messagingStore } = loaded;
 const { MessageRefused, checkedText } = await import("./message-rules.js");
 const { checkSend } = await import("./messages-service.js");
 

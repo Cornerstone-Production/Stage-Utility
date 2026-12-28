@@ -22,12 +22,10 @@ const SEED = {
 };
 fs.writeFileSync(FILE, JSON.stringify(SEED));
 
-let loaded!: typeof import("./messaging-store.js");
 said.lines.length = 0;
-loaded = await import("./messaging-store.js");
-await loaded.messagingStore.init();
+const { messagingStore } = await import("./messaging-store.js");
+await messagingStore.init();
 const warned = said.text("warn");
-const { messagingStore } = loaded;
 
 test("reads the first 20 groups, 24 quick messages and 12 quick replies, and says why the rest are kept aside", () => {
   const config = messagingStore.get();

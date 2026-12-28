@@ -33,12 +33,10 @@ fs.writeFileSync(
   }),
 );
 
-let loaded!: typeof import("./messaging-store.js");
 said.lines.length = 0;
-loaded = await import("./messaging-store.js");
-await loaded.messagingStore.init();
+const { messagingStore } = await import("./messaging-store.js");
+await messagingStore.init();
 const warned = said.text("warn");
-const { messagingStore } = loaded;
 
 describe("reading a hand-edited file", () => {
   test("keeps the groups that satisfy the limits, and only those", () => {

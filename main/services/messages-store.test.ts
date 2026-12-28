@@ -70,11 +70,9 @@ const FIXTURE = [
 
 fs.writeFileSync(path.join(DATA, "messages.json"), JSON.stringify({ lastClearedDate: "2026-10-07", messages: FIXTURE }));
 
-let loaded!: typeof import("./messages-store.js");
-let file!: Awaited<ReturnType<typeof import("./messages-store.js").messagesStore.load>>;
 said.lines.length = 0;
-loaded = await import("./messages-store.js");
-file = await loaded.messagesStore.load();
+const { messagesStore } = await import("./messages-store.js");
+const file = await messagesStore.load();
 const warned = said.text("warn");
 
 const byId = new Map(file.messages.map((m) => [m.id, m]));
