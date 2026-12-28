@@ -13,7 +13,7 @@ import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await appProviders();
+const { render, screen, cleanup, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { PvpNowInspector } = await import("./inspector.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
@@ -28,8 +28,9 @@ const base = (over: Record<string, unknown> = {}): Cfg =>
   ({ ...LAYOUT_OBJECTS["pvp-now"].config(), ...over }) as Cfg;
 
 async function mount(c: Cfg, onConfig: (c: LayoutObjectConfig) => void = () => {}) {
-  await mountInAct(render, React.createElement(PvpNowInspector, { c, pvp: null, onConfig }));
+  const page = await mountInAct(render, React.createElement(PvpNowInspector, { c, pvp: null, onConfig }));
   await settle();
+  return page;
 }
 
 /** The row a label sits in — the switch, select or field beside it. */
@@ -78,13 +79,14 @@ describe("which rows a layout does not draw", () => {
 
 describe("the Layout choice", () => {
   test("three choices, the one in force pressed; the hint follows it", async () => {
-    await mount(base({ layout: "countdown" }));
+    const { container } = await mount(base({ layout: "countdown" }));
     const group = screen.getByRole("group", { name: "Layout" });
     const buttons = [...group.querySelectorAll("button")];
     assert.deepEqual(buttons.map((b) => [b.textContent, b.getAttribute("aria-pressed")]), [
       ["Full", "false"], ["Compact", "false"], ["Countdown only", "true"],
     ]);
-    assert.ok(screen.getByText(/Only the time left, as large as the widget allows/));
+    // Within the page: `screen` also finds a toast, which does not stay.
+    assert.ok(within(container).getByText(/Only the time left, as large as the widget allows/));
   });
 
   test("a legacy compact: true widget shows Compact pressed", async () => {

@@ -22,7 +22,7 @@ import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, fireEvent } = await appProviders();
+const { render, screen, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { SavedGroupsLibrary, useSavedGroups } = await import("./saved-groups.js");
 
@@ -54,8 +54,10 @@ function Library() {
   );
 }
 
+let page: ReturnType<typeof render>;
+
 async function mount(): Promise<void> {
-  await mountInAct(render, React.createElement(Library));
+  page = await mountInAct(render, React.createElement(Library));
   await settle();
   await settle();
 }
@@ -86,7 +88,8 @@ test("a save after a failed read shows the list it answered with, and stops aler
 test("control: an empty library shows the first-run hint, with no alert", async (t) => {
   const f = stubFetch(t, []);
   await mount();
-  await eventually(() => assert.equal(!!screen.queryByText(FIRST_RUN_HINT), true));
+  // Within the page: `screen` also finds a toast, which does not stay.
+  await eventually(() => assert.equal(within(page.container).queryByText(FIRST_RUN_HINT) !== null, true));
   assert.equal(alerts(), "");
   assert.deepEqual(f.logs, []);
 });

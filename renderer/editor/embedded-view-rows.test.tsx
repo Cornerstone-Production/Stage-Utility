@@ -51,9 +51,13 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
+let page: ReturnType<typeof render>;
+/** What the rows themselves say: the body also holds the toasts, which do not stay. */
+const rowsText = () => page.container.textContent ?? "";
+
 /** Mounted inside act, so the layouts read it starts has its answer land inside act too. */
 async function mount(c: Config, onConfig: (c: Config) => void = () => {}): Promise<void> {
-  await mountInAct(render, <EmbeddedViewRows c={c} onConfig={onConfig as never} hostViewId="overview" views={VIEWS} />);
+  page = await mountInAct(render, <EmbeddedViewRows c={c} onConfig={onConfig as never} hostViewId="overview" views={VIEWS} />);
 }
 const picker = () => screen.getByRole("combobox", { name: "View" });
 const optionTexts = () => [...picker().querySelectorAll("option")].map((o) => o.textContent);
@@ -105,20 +109,20 @@ test("a read that never answers shows no failure text, only the answer once it l
   layouts = "held";
   await mount({ type: "view-embed", viewId: "stage-left" });
   for (let i = 0; i < 5; i++) await settle();
-  assert.doesNotMatch(document.body.textContent ?? "", /Couldn't read/);
-  assert.doesNotMatch(document.body.textContent ?? "", /Shows /);
+  assert.doesNotMatch(rowsText(), /Couldn't read/);
+  assert.doesNotMatch(rowsText(), /Shows /);
   assert.equal(!!screen.queryByRole("link", { name: "Change" }), true, "Change is there while it loads");
 });
 
 test("a ServiceCue view's layout is named under the picker, with Change to its edit page", async () => {
   await mount({ type: "view-embed", viewId: "stage-left" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Shows the Band layout/));
+  await eventually(() => assert.match(rowsText(), /Shows the Band layout/));
   assert.equal(screen.getByRole("link", { name: "Change" }).getAttribute("href"), "/screens/stage-left/edit");
   const { INLINE_LINK } = await import("../lib/link-classes.js");
   for (const cls of INLINE_LINK.split(" ")) assert.equal(screen.getByRole("link", { name: "Change" }).classList.contains(cls), true, cls);
   cleanup();
   await mount({ type: "view-embed", viewId: "everything" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Shows All columns/));
+  await eventually(() => assert.match(rowsText(), /Shows All columns/));
   assert.equal(screen.getByRole("link", { name: "Change" }).getAttribute("href"), "/screens/everything/edit");
   cleanup();
   await mount({ type: "view-embed", viewId: "mic-wall" });
@@ -129,7 +133,7 @@ test("a ServiceCue view's layout is named under the picker, with Change to its e
 test("layouts that cannot be read say so and reach the log, and Change is still there", async () => {
   layouts = "failed";
   await mount({ type: "view-embed", viewId: "stage-left" });
-  await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't read this view's layout/));
+  await eventually(() => assert.match(rowsText(), /Couldn't read this view's layout/));
   assert.equal(!!screen.queryByRole("link", { name: "Change" }), true);
   await eventually(() => assert.ok(net.logs.some((l) => l.tag === "layout-editor" && /ServiceCue layouts/.test(l.message)), JSON.stringify(net.logs)));
 });

@@ -26,7 +26,7 @@ import { appProviders } from "../test-fixtures/app-providers.js";
 const teardown = installRenderDom();
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { render, screen, act, fireEvent } = await appProviders();
+const { render, screen, act, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { PeopleGraphInspector, PlanAttachmentConfig, RossTalkButtonConfig } = await import("./inspector.js");
 const { formatCommand } = await import("@main/services/rosstalk-commands.js");
@@ -53,8 +53,12 @@ function stubFetch(t: TestContext, route: string, answer: Answer, more: Record<s
   );
 }
 
+let page: ReturnType<typeof render>;
+/** Text in the page itself: `screen` also finds a toast, which does not stay. */
+const onPage = (text: RegExp) => within(page.container).queryByText(text) !== null;
+
 async function mount(el: React.ReactElement): Promise<void> {
-  await mountInAct(render, el);
+  page = await mountInAct(render, el);
   await settle();
   await settle();
 }
@@ -283,7 +287,7 @@ describe("the plan attachment's file picker", () => {
   test("Planning Center not connected says to connect it: no read, no alert, and no claim about the plan", async (t) => {
     const f = fakeNetwork({ [ROUTE]: [], ...stateSays(false) }, t);
     await mount(attachment());
-    await eventually(() => assert.equal(!!screen.queryByText(/Connect Planning Center to pick from the current plan/i), true));
+    await eventually(() => assert.equal(onPage(/Connect Planning Center to pick from the current plan/i), true));
     assert.equal(!!screen.queryByText(NO_DOCUMENTS), false, "there is no plan to have no documents");
     assert.equal(alerts(), "");
     assert.deepEqual(f.logs, []);
@@ -293,7 +297,7 @@ describe("the plan attachment's file picker", () => {
   test("control: a plan with no documents still says so, with no alert", async (t) => {
     const f = stubFetch(t, ROUTE, { status: 200, body: [] }, stateSays(true));
     await mount(attachment());
-    await eventually(() => assert.equal(!!screen.queryByText(NO_DOCUMENTS), true));
+    await eventually(() => assert.equal(onPage(NO_DOCUMENTS), true));
     assert.equal(alerts(), "");
     assert.deepEqual(f.logs, []);
   });
