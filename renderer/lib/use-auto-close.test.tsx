@@ -88,7 +88,35 @@ describe("useAutoClose", () => {
   });
 
   test("a pointer that is already there and has not moved does not hold it", (t) => {
+    // What a browser sends when the panel opens under a resting pointer.
     const h = setup(t);
+    act(() => {
+      fireEvent.pointerOver(h.panel, { clientX: 10, clientY: 10 });
+      fireEvent.pointerEnter(h.panel, { clientX: 10, clientY: 10 });
+    });
+    h.move(10, 10);
+    h.tick(10000);
+    assert.equal(h.closed(), 1);
+  });
+
+  test("a position from before the pointer left is not compared with", (t) => {
+    const h = setup(t);
+    h.move(10, 10);
+    act(() => { fireEvent.pointerLeave(h.panel); });
+    h.move(90, 40);
+    h.tick(10000);
+    assert.equal(h.closed(), 1);
+  });
+
+  test("a tap inside holds it after the finger lifts, until a tap outside", (t) => {
+    const h = setup(t);
+    act(() => {
+      fireEvent.pointerDown(h.panel, { pointerType: "touch" });
+      fireEvent.pointerLeave(h.panel, { pointerType: "touch" });
+    });
+    h.tick(30000);
+    assert.equal(h.closed(), 0);
+    act(() => { fireEvent.pointerDown(document.body, { pointerType: "touch" }); });
     h.tick(10000);
     assert.equal(h.closed(), 1);
   });

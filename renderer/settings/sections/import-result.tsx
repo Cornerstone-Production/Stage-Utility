@@ -215,7 +215,7 @@ export function ImportResult({ report, nameOfType, onClose }: {
 
         {report.skipped.length > 0 && (
           <Group title="Skipped">
-            {report.skipped.map((k) => <Row key={k} label={k} sub="the file used a name that cannot be stored" warn />)}
+            {report.skipped.map((k, i) => <Row key={i} label={k} warn />)}
           </Group>
         )}
 

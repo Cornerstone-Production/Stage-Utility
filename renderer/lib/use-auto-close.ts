@@ -1,7 +1,8 @@
 // use-auto-close.ts: a panel that closes itself after `seconds`, unless somebody is on it.
 //
 // Somebody is on it while keyboard focus is inside the element, or once the pointer has
-// MOVED on it, until the pointer leaves. A report opens under the pointer that pressed the
+// MOVED on it, until the pointer leaves. A finger leaves with every tap, so on touch a tap
+// inside holds it until a tap outside. A report opens under the pointer that pressed the
 // button that made it, and that must not hold it; nor may a pointermove whose coordinates
 // did not change, which a browser sends when the page moves under a still pointer. A press
 // inside counts as moving on it. A hold keeps the time left; it never restarts the count.
@@ -40,14 +41,19 @@ export function useAutoClose({ seconds, onClose }: { seconds: number | null; onC
     const onPointer = (e: PointerEvent): void => {
       const here = `${e.clientX},${e.clientY}`;
       // The first position seen is not a move: there is nothing to compare it with.
-      if (e.type === "pointerdown" || (at !== null && here !== at)) over = true;
+      if (at !== null && here !== at) over = true;
       at = here;
     };
-    const onLeave = (): void => {
-      over = false;
+    const onPress = (e: PointerEvent): void => {
+      over = e.target instanceof Node && el.contains(e.target);
+    };
+    const onLeave = (e: PointerEvent): void => {
+      // Forgotten: the page may next bring the panel under a pointer resting elsewhere.
+      at = null;
+      if (e.pointerType !== "touch") over = false;
     };
     el.addEventListener("pointermove", onPointer);
-    el.addEventListener("pointerdown", onPointer);
+    document.addEventListener("pointerdown", onPress);
     el.addEventListener("pointerleave", onLeave);
 
     setLeftMs(left);
@@ -66,7 +72,7 @@ export function useAutoClose({ seconds, onClose }: { seconds: number | null; onC
     return () => {
       clearInterval(timer);
       el.removeEventListener("pointermove", onPointer);
-      el.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("pointerdown", onPress);
       el.removeEventListener("pointerleave", onLeave);
       setHeld(false);
     };

@@ -454,7 +454,7 @@ describe("the report closes by itself", () => {
     m.unmount();
   });
 
-  test("Last import is gone when the page is left, and does not come back with it", async () => {
+  test("leaving the page closes the report, and Last import still has it", async () => {
     answer = withRebind();
     const m = mountKept();
     await m.take(plainFile());
@@ -462,11 +462,11 @@ describe("the report closes by itself", () => {
     for (let i = 0; i < 100 && !screen.queryByRole("status"); i++) {
       await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
     }
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); });
-    assert.ok(!!screen.queryByRole("button", { name: "Last import" }));
+    // Left with the report open, as Open editor on one of its rows leaves it.
     await m.show("hidden");
     await m.show("visible");
-    assert.ok(!screen.queryByRole("button", { name: "Last import" }), "a kept page held a report from before it was left");
+    assert.ok(!screen.queryByRole("status"), "the report was still open after the page was left");
+    assert.ok(!!screen.queryByRole("button", { name: "Last import" }), "the rows after the first were lost with the page");
     m.unmount();
   });
 });

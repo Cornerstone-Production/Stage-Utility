@@ -442,7 +442,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
       // refuse the whole import over one row list. Dropped and named instead,
       // which is what safe-key.ts prescribes for a bundle.
       if (!isSafeKey(landing)) {
-        skipped.push(`slot rows for service type "${landing}"`);
+        skipped.push(`slot rows for service type "${landing}": that id cannot be stored`);
         continue;
       }
       // Fresh slot ids: two boards must never share a slot row identity.
@@ -694,7 +694,7 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
           continue;
         }
         if (!isSafeKey(targetType)) {
-          skipped.push(`the patch assignment for service type "${targetType}"`);
+          skipped.push(`the patch assignment for service type "${targetType}": that id cannot be stored`);
           continue;
         }
         sheet.assignments ??= { byServiceType: {}, byPlan: {} };

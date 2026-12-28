@@ -111,9 +111,10 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   const canClash = !!pending && (pending.patchVariants.length > 0 || pending.presets > 0);
 
   // Screens is a KEPT page: this state outlives a trip to Home, and leaving destroys the
-  // Effects. So this cleanup IS the leave, as in screens-route.tsx: the report is dropped,
-  // as an unmount used to drop it.
-  useEffect(() => () => setLast(null), []);
+  // Effects. So this cleanup IS the leave, as in screens-route.tsx. The report closes and is
+  // not dropped: "Open editor" on one of its rows leaves the page, and the rows after it are
+  // still to do.
+  useEffect(() => () => setLast((l) => l && { ...l, open: false }), []);
 
   async function take(file: File): Promise<void> {
     setError(null);
@@ -142,7 +143,6 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   async function confirm(): Promise<void> {
     if (!pending) return;
     setBusy(true);
-    setLast(null);
     try {
       const report = await invoke<ImportReport>("views:import", {
         bundle: pending.bundle,
