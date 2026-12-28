@@ -10,6 +10,7 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
@@ -21,7 +22,6 @@ const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
 const { settingsStore } = await import("./settings-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { OutageLog } = await import("./repeat-log.js");
 
 const ctl = stageController as unknown as {
@@ -73,7 +73,7 @@ after(() => {
 
 describe("Planning Center answering with no plan", () => {
   it("clears every field of the plan, in memory and in settings.json", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     pco.listUpcomingPlans = async () => [];
     await stageController.selectNextPlan();
     const s = ctl.state;
@@ -86,7 +86,7 @@ describe("Planning Center answering with no plan", () => {
 
 describe("switching the service type", () => {
   it("clears every field of the plan, in memory and in settings.json", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await stageController.setServiceType("2");
     const noPlan = { planId: null, planTitle: null, planSeriesTitle: null, planDates: null };
     const s = ctl.state;
@@ -105,7 +105,7 @@ describe("switching the service type", () => {
   });
 
   it("never shows no plan beside the old plan's dates while auto mode moves to another type", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     ctl.state = { ...ctl.state, planMode: "auto" };
     pco.listUpcomingPlans = async (typeId: string) => (typeId === "2" ? [WED] : []);
     // What a broadcast during the switch would publish: the state as the boards reload.
@@ -130,7 +130,7 @@ describe("finding a plan by id", () => {
   const PAST = { id: "p-past", title: "Last week", seriesTitle: null, sortDate: "2026-11-09T00:00:00Z", dates: "Nov 9" };
 
   it("lets the manual picker choose a past plan it offers", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     pco.listRecentPlans = async (typeId: string) => (typeId === "1" ? [PAST] : []);
     const offered = await stageController.listPlans("1");
     assert.ok(offered.some((p) => p.id === PAST.id && p.past), "the picker does not offer the past plan, so the test below proves nothing");
@@ -141,7 +141,7 @@ describe("finding a plan by id", () => {
   });
 
   it("does not read the last 30 days for an upcoming plan", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     pco.listRecentPlans = async () => {
       throw new Error("Planning Center returned 503");
     };
@@ -150,7 +150,7 @@ describe("finding a plan by id", () => {
   });
 
   it("says Planning Center could not answer, not that a past plan does not exist", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     pco.listRecentPlans = async () => {
       throw new Error("Planning Center returned 503");
     };
@@ -158,7 +158,7 @@ describe("finding a plan by id", () => {
   });
 
   it("still refuses an id Planning Center does not have", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await assert.rejects(stageController.setPlan("p-nowhere"), /Plan p-nowhere not found/);
     assert.equal(ctl.state.planId, HELD.id);
   });
@@ -167,20 +167,20 @@ describe("finding a plan by id", () => {
   // it cannot say, the save is allowed and the reason logged; a failed read of the
   // last 30 days was read as "no such plan" and the save refused.
   it("allows a board saved against a past plan when the last 30 days cannot be read", async (t) => {
-    const warns = captureConsole(t, "warn");
+    const heard = recordConsole(t);
     pco.listRecentPlans = async () => {
       throw new Error("Planning Center returned 503");
     };
     const check = (ctl as unknown as { assertTargetPlanBelongs: (target: unknown) => Promise<void> }).assertTargetPlanBelongs;
     await check.call(stageController, { kind: "plan", planId: PAST.id, serviceTypeId: "1" });
     assert.ok(
-      warns.some((l) => l.includes("[slots] could not check which service type a plan belongs to")),
+      heard.text("warn").some((l) => l.includes("[slots] could not check which service type a plan belongs to")),
       "the allowed save said nothing about why it was not checked",
     );
   });
 
   it("refuses a board saved against a plan of another type", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const check = (ctl as unknown as { assertTargetPlanBelongs: (target: unknown) => Promise<void> }).assertTargetPlanBelongs;
     await assert.rejects(check.call(stageController, { kind: "plan", planId: WED.id, serviceTypeId: "1" }), /Planning Center has no plan p-wed in service type 1/);
   });
@@ -192,7 +192,8 @@ describe("finding a plan by id", () => {
 // the list and the log had no line to explain it.
 describe("the last 30 days failing to read", () => {
   it("still lists the upcoming plans, and says so once per outage and once when it reads again", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = (): string[] => heard.text("log", "warn", "error");
     // Settles at once, so the recovery is said on the first good read.
     ctl.reads.outages = new OutageLog(0);
     pco.listRecentPlans = async () => {
@@ -201,14 +202,14 @@ describe("the last 30 days failing to read", () => {
     for (let i = 0; i < 3; i++) {
       assert.deepEqual((await stageController.listPlans("1")).map((p) => p.id), [HELD.id], "a failed read of the last 30 days lost the upcoming plans too");
     }
-    const said = lines.filter((l) => l.includes("[plans] the last 30 days of plans could not be read"));
+    const said = lines().filter((l) => l.includes("[plans] the last 30 days of plans could not be read"));
     assert.equal(said.length, 1, `said ${said.length} times over three reads in one outage: ${JSON.stringify(said)}`);
     assert.match(said[0]!, /service type 1.*503/);
 
     pco.listRecentPlans = async () => [];
     await stageController.listPlans("1");
     await stageController.listPlans("1");
-    const back = lines.filter((l) => l.includes("[plans] the last 30 days of plans for service type 1 can be read again"));
+    const back = lines().filter((l) => l.includes("[plans] the last 30 days of plans for service type 1 can be read again"));
     assert.equal(back.length, 1, `the recovery was said ${back.length} times`);
   });
 });
