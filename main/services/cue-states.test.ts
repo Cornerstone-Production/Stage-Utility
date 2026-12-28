@@ -719,7 +719,7 @@ describe("the settle window", () => {
       await tickSettle();
       assert.deepEqual(reads, ["lag_state"]);
       assert.equal(timers.length, 1, "the re-read gave up while the value was still stale");
-      assert.deepEqual(logged, []);
+      assert.deepEqual(heard.text("warn", "log"), [], "said it had settled while the value was still stale");
 
       values.lag_state = { value: "on" };
       await tickSettle();
