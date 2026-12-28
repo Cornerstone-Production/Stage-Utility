@@ -37,7 +37,8 @@ export interface ParamDef {
     | "plan-items"
     | "propresenter-instances"
     | "propresenter-macros"
-    | "message-groups";
+    | "message-groups"
+    | "resi-encoders";
   optional?: boolean;
   /** What a blank "enum" stands for. The field shows it and has no blank choice,
    *  and the action reads a blank as it. Declare the param `optional` too: a

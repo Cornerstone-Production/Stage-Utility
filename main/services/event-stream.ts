@@ -23,6 +23,7 @@ import type { VideoPlaybackReport } from "../types/video.js";
 import { hostNames } from "./host-names.js";
 import { integrationManager } from "./integration-manager.js";
 import { obsService } from "./obs-service.js";
+import { resiDevices } from "./resi-devices.js";
 import { resiService } from "./resi-service.js";
 import { youtubeService } from "./youtube-service.js";
 import { pvpService } from "./pvp-service.js";
@@ -407,6 +408,7 @@ export function writeHelloBurst(res: EventSink): void {
   // that loads mid-service must show the truth immediately, not wait for
   // the next poll to notice nothing has changed.
   sseWrite(res, "resi:status", resiService.getLatest());
+  sseWrite(res, "resi:devices", resiDevices.getLatest());
   sseWrite(res, "youtube:status", youtubeService.getLatest());
   // Update status must hydrate on (re)connect: every update ends by restarting
   // the server, which drops+reconnects this socket. Without this, the settings

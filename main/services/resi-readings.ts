@@ -98,6 +98,13 @@ function inputFormat(description: string | null): string | null {
   return m && fps !== null ? `${m[1]}${m[3]![0]}${fps}` : description;
 }
 
+/** One row of the account's encoder list. */
+export function readEncoder(raw: unknown): { id: string; name: string } | null {
+  const r = record(raw);
+  const id = text(r.uuid);
+  return id ? { id, name: text(r.name) ?? "" } : null;
+}
+
 export type ResiDecoderReading = Omit<ResiDecoderDevice, "kind" | "name" | "site" | "stream" | "problems"> & { name: string | null };
 
 /** One row of the venue list, or null when it names no venue. */

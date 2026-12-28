@@ -108,7 +108,6 @@ const net = fakeNetwork({
 /** The private state one poll needs, and the private poll itself. */
 type Inner = {
   client: InstanceType<typeof ResiClient> | null;
-  encoderIds: string[];
   running: boolean;
   sawOffAir: boolean;
   last: StreamStatusDTO;
@@ -132,7 +131,6 @@ beforeEach(() => {
   net.requests.length = 0;
   eventsStatus = 200;
   inner.client = new ResiClient("operator@example.invalid", "secret");
-  inner.encoderIds = [];
   inner.sawOffAir = false;
 });
 

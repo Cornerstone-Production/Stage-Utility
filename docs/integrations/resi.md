@@ -1,7 +1,9 @@
 # Resi
 
 Shows whether Resi is streaming — in the context bar, on Home, and as a layout
-object on any screen, the same places the recording widgets appear.
+object on any screen, the same places the recording widgets appear. Watches each
+encoder and decoder on the account, so a rule can fire when an encoder loses its
+input or its audio channels.
 
 ## What it needs
 
@@ -76,6 +78,39 @@ A broadcast is only matched while now is inside its scheduled window, plus 15
 minutes for a broadcast that runs past its scheduled end, so last week's service
 cannot supply today's clock.
 
+### Device readings
+
+While a rule uses one of the two [device triggers](#automation), or a client has
+[named the `resi:devices` channel](../reference/api.md#channels), each watched device is
+read as well:
+
+| | Read | |
+|---|---|---|
+| Encoder | input and its format, upload, CPU, temperature, memory, network link, version | every 15 seconds while live, once a minute off air |
+| Decoder | what it is playing, position, buffer, download, player version, LAN mode | every 15 seconds |
+| Stream | video and audio format, and the number of audio channels | every 15 seconds while it runs |
+
+Nothing else asks for these: with no such rule or client, Resi gets the same requests
+as for the live state alone. A reading Resi did not give is blank, and one that fails
+does not affect the live state. Network addresses, serial numbers and stream
+addresses in Resi's answers are dropped as they are read.
+
+`GET /api/resi/devices` answers with the latest.
+
+### Problems
+
+| Problem | Said when |
+|---|---|
+| No input signal | a live encoder reports no signal on any capture input, in a report less than 10 minutes old |
+| Audio channels missing | the running stream has carried fewer audio channels than earlier in the same broadcast, for two reads in a row |
+| Stopped reporting | an encoder still says it started, and has not reported for more than 10 minutes and less than 12 hours |
+
+An outage neither starts nor ends a problem. What these do not catch:
+
+- one of two inputs lost while the other still has a signal
+- silence: the channels are counted, not listened to
+- channels already missing when the broadcast started
+
 ## On a screen
 
 **Streaming status**, with its **Platform** set to Resi, is a layout object and the
@@ -109,7 +144,8 @@ status beside it. The surface decides, not which of the two objects you picked.
 
 ## Automation
 
-- **Triggers:** Resi goes live · Resi stops streaming
+- **Triggers:** Resi goes live · Resi stops streaming · Resi loses its input · Resi
+  loses audio channels. The last two take one encoder, or any when left blank
 - **Condition:** Resi is streaming
 - **Command pair state:** `app:resi.live`
 
@@ -137,7 +173,14 @@ Under `[resi]` on `/log`:
 - `[resi] broadcast list unavailable (…) — encoder names fall back to ids and the elapsed
   clock to what we observed`, and `[resi] broadcast list readable again — …` when it
   returns
-- Test connection reports how many encoders it found and how many are live
+- `[resi] encoder readings unavailable (…)`, once per outage, and the same for
+  `encoder inputs`, `decoder list` and `stream details`, each with a `readable again`
+  line when it returns
+- `[resi] Slate Encoder: no input signal`, `audio channels missing, 2 of 8` or
+  `stopped reporting` when a [problem](#problems) starts, and a line when it ends
+
+**Test connection** reports how many encoders it found, how many are live, and how many
+decoders there are.
 
 `RESI_DEBUG=1` logs one encoder record in full, scrubbed, as `[resi] encoder payload shape:`
 each time the poll connects (at start, and again after an outage); leave it off outside a

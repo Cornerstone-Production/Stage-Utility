@@ -8,7 +8,7 @@
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
-import { encoderIsLive, selectedEncoders, startedAtFrom } from "./resi-broadcasts.js";
+import { encoderIsLive, startedAtFrom } from "./resi-broadcasts.js";
 import {
   broadcastIsLive,
   configComplete,
@@ -44,15 +44,6 @@ describe("Resi encoders", () => {
       startedAtFrom({ uuid: "a", startTime: "2026-08-20T14:00:00Z" }),
       "2026-08-20T14:00:00.000Z",
     );
-  });
-
-  test("no selection means every encoder, not none", () => {
-    // The opposite reading would show an operator who has not chosen yet a
-    // confident "not streaming" while the service went out.
-    const all = [{ uuid: "a" }, { uuid: "b" }];
-    assert.deepEqual(selectedEncoders(all, []), all);
-    assert.deepEqual(selectedEncoders(all, ["b"]), [{ uuid: "b" }]);
-    assert.deepEqual(selectedEncoders(all, ["gone"]), []);
   });
 });
 

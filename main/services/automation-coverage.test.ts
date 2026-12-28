@@ -83,6 +83,7 @@ const EXPECTED_CHANNELS = [
   "propresenter:status",
   "pvp:status",
   "reaper:status",
+  "resi:devices",
   "resi:status",
   "rosstalk:simulated",
   "rosstalk:targets-changed",

@@ -1,0 +1,345 @@
+// The per-device readings, driven through the real poll against a fake Resi: what is
+// asked for and when, and what a failed answer leaves on the page.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
+import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { tempDataDir } from "./fixtures/temp-data-dir.js";
+import type { ResiDevicesDTO, ResiEncoderDevice, ResiWatch } from "../types/resi.js";
+
+tempDataDir("stage-utility-resi-devices-");
+
+const broadcaster = await import("./broadcaster.js");
+const { resiService } = await import("./resi-service.js");
+const { resiDevices } = await import("./resi-devices.js");
+
+const inner = resiService as unknown as { connect(): Promise<void>; clearReconnect(): void };
+
+const V3 = "https://central.resi.io/api/v3";
+const CUSTOMER = `${V3}/customers/c1`;
+const STATUS = `GET ${CUSTOMER}/encoders/status?wide`;
+const EVENTS = `GET ${CUSTOMER}/events`;
+const DECODERS = `GET ${CUSTOMER}/venuedecoders`;
+const TELEMETRY = "GET https://status.resi.io/api/v1/customers/c1/encoders/:id";
+const INPUTS = "GET https://status.resi.io/api/v1/customers/c1/encoders/:id/minimum/option";
+const MANIFEST = "GET https://resi.media/bucket/:stream/Manifest.mpd";
+
+const WATCH: ResiWatch = {
+  encoderMode: "selected",
+  devices: [
+    { kind: "encoder", id: "slate", name: "Slate Encoder", site: "Larkspur Hall" },
+    { kind: "encoder", id: "basalt", name: "", site: "" },
+    { kind: "decoder", id: "juniper", name: "Quill Decoder", site: "Juniper Room" },
+    { kind: "decoder", id: "alder", name: "", site: "" },
+  ],
+};
+
+const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+const MIN = 60_000;
+
+/** What the fake Resi says. Each test changes what it is about. */
+let resi: ReturnType<typeof calm>;
+function calm() {
+  return {
+    status: (): unknown => [
+      { uuid: "slate", status: "started", operationalState: "start", lastUpdate: iso(5_000) },
+      { uuid: "basalt", status: "stopped", operationalState: "stop", lastUpdate: iso(5_000) },
+      { uuid: "unwatched", status: "started", operationalState: "start", lastUpdate: iso(5_000) },
+    ],
+    events: (): unknown => [
+      { uuid: "event-1", name: "Morning service", encoderId: "slate", encoderName: "slate", startTime: iso(20 * MIN), stopAfter: iso(-60 * MIN), cloudUrl: "//resi.media/bucket/wide/Manifest.mpd" },
+      { uuid: "event-0", name: "Last week", encoderId: "basalt", encoderName: "Basalt Encoder", startTime: iso(7 * 24 * 60 * MIN), stopAfter: iso(7 * 23 * 60 * MIN), cloudUrl: "//resi.media/bucket/old/Manifest.mpd" },
+    ],
+    telemetry: (): unknown => ({ currentEventId: "event-1", averageBandwidth: 19, videoInputSource: "SDI", encoderVersion: "6.14.2", nics: [{ up: true, mac: "02:00:00:00:00:01" }] }),
+    inputs: (): unknown => ({ lastUpdate: iso(5_000), captureCardList: [{ formats: [{ available: true, description: "1920x1080 at 60000/1001 fps (progressive)" }] }] }),
+    decoders: (): unknown => [
+      { venue: { uuid: "juniper", userName: "Juniper" }, decoderStatus: { status: "playing", eventName: "Morning service", position: "00:10:00", buffer: "00:10:25", averageBandwidth: 7.9 } },
+      { venue: { uuid: "alder", userName: "Alder Room" }, decoderStatus: { status: "playing", eventName: "Something else" } },
+    ],
+    manifest: (): unknown => new Response(manifest(8)),
+  };
+}
+
+function manifest(channels: number): string {
+  return `<MPD><Period><AdaptationSet mimeType="video/mp4" codecs="hev1.1" width="1920" height="1080" frameRate="60000/1001"><Representation bandwidth="6000000"/></AdaptationSet>${
+    channels ? `<AdaptationSet mimeType="audio/mp4" codecs="mp4a.40.2"><AudioChannelConfiguration value="${channels}"/><Representation bandwidth="1024000"/></AdaptationSet>` : ""
+  }</Period></MPD>`;
+}
+
+function fakeResi(t: TestContext, more: Record<string, unknown> = {}): FakeNetwork {
+  return fakeNetwork(
+    {
+      [`POST ${V3}/auth/token`]: { access_token: "t", expires_in: 86_400 },
+      "GET https://central.resi.io/api_v2.svc/users/me": { customerId: "c1" },
+      [STATUS]: () => resi.status(),
+      [EVENTS]: () => resi.events(),
+      [DECODERS]: () => resi.decoders(),
+      [TELEMETRY]: () => resi.telemetry(),
+      [INPUTS]: () => resi.inputs(),
+      [MANIFEST]: () => resi.manifest(),
+      ...more,
+    },
+    t,
+  );
+}
+
+let named = true;
+let account = 0;
+
+beforeEach(() => {
+  resi = calm();
+  named = true;
+  broadcaster.setSubscriberCheck(() => false);
+  broadcaster.setNamedSubscriberCheck((channel) => named && channel === "resi:devices");
+});
+afterEach(() => resiService.stop());
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
+}
+async function start(watch: ResiWatch = WATCH): Promise<ResiDevicesDTO> {
+  resiService.configure(`user${++account}@example.invalid`, "pw", watch);
+  await settle();
+  return resiDevices.getLatest();
+}
+async function again(): Promise<ResiDevicesDTO> {
+  inner.clearReconnect();
+  await inner.connect();
+  await settle();
+  return resiDevices.getLatest();
+}
+const encoder = (dto: ResiDevicesDTO, id = "slate") => dto.devices!.find((d): d is ResiEncoderDevice => d.kind === "encoder" && d.id === id)!;
+const device = (dto: ResiDevicesDTO, id: string) => dto.devices!.find((d) => d.id === id)!;
+
+describe("what is asked for", () => {
+  test("nobody reading details: exactly the requests the live readout makes", async (t) => {
+    const net = fakeResi(t);
+    named = false;
+    await start();
+    await again();
+    const dto = await again();
+    assert.deepEqual(net.requests.map((r) => r.route), [`POST ${V3}/auth/token`, "GET https://central.resi.io/api_v2.svc/users/me", STATUS, EVENTS, STATUS, STATUS]);
+    assert.equal(dto.devices, null);
+  });
+
+  test("a client with no filter, which counts as wanting every channel, starts no detail reads", async (t) => {
+    const net = fakeResi(t);
+    named = false;
+    broadcaster.setSubscriberCheck(() => true);
+    await start();
+    assert.equal(net.sent(TELEMETRY).length + net.sent(DECODERS).length + net.sent(MANIFEST).length, 0);
+  });
+
+  test("each watched encoder once, the decoder list once, a shared stream once, and nothing unwatched", async (t) => {
+    const net = fakeResi(t);
+    await start();
+    assert.deepEqual(net.sent(TELEMETRY).map((r) => r.path.split("/").at(-1)), ["slate", "basalt"]);
+    assert.equal(net.sent(INPUTS).length, 2);
+    assert.equal(net.sent(DECODERS).length, 1);
+    assert.equal(net.sent(MANIFEST).length, 1, "the encoder's stream and the decoder playing it are one manifest");
+    assert.equal(net.sent(MANIFEST)[0]!.headers.get("Authorization"), null, "Resi's token went to its media host");
+  });
+
+  test("an encoder that is off air is read once a minute, a live one on every poll", async (t) => {
+    const net = fakeResi(t);
+    await start();
+    await again();
+    assert.deepEqual(net.sent(TELEMETRY).map((r) => r.path.split("/").at(-1)), ["slate", "basalt", "slate"]);
+  });
+
+  test("no watched decoder: the decoder list is not read", async (t) => {
+    const net = fakeResi(t);
+    await start({ encoderMode: "all", devices: [] });
+    assert.equal(net.sent(DECODERS).length, 0);
+  });
+
+  test("a manifest is read only from Resi's own media host, and no redirect is followed", async (t) => {
+    const net = fakeResi(t);
+    await start();
+    assert.equal(net.sent(MANIFEST)[0]!.init?.redirect, "error");
+    net.requests.length = 0;
+    resi.events = () => [{ uuid: "event-1", encoderId: "slate", startTime: iso(MIN), stopAfter: iso(-MIN), cloudUrl: "//elsewhere.example/Manifest.mpd" }];
+    (resiService as unknown as { client: { eventsFetchedAt: number } }).client.eventsFetchedAt = 0;
+    const dto = await again();
+    assert.deepEqual(net.requests.filter((r) => !r.url.includes("resi.io")), []);
+    assert.equal(encoder(dto).stream, null);
+  });
+});
+
+describe("opening the page", () => {
+  test("a poll waiting out its slow interval reads at once", async (t) => {
+    const net = fakeResi(t);
+    named = false;
+    await start();
+    named = true;
+    broadcaster.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 5));
+    await settle();
+    assert.equal(net.sent(TELEMETRY).length, 2);
+    broadcaster.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 5));
+    await settle();
+    assert.equal(net.sent(STATUS).length, 2, "a second page opening read again");
+  });
+
+  test("a poll backing off from an outage keeps its interval", async (t) => {
+    const net = fakeResi(t);
+    recordConsole(t);
+    named = false;
+    resi.status = () => reply(500, {});
+    await start();
+    named = true;
+    broadcaster.subscriptionsChanged();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(net.sent(STATUS).length, 1);
+  });
+});
+
+describe("what the page is given", () => {
+  test("every device in the order it was chosen, with its readings", async (t) => {
+    fakeResi(t);
+    const dto = await start();
+    assert.equal(dto.connected, true);
+    assert.deepEqual(dto.devices!.map((d) => [d.kind, d.name, d.site, d.state]), [
+      ["encoder", "Slate Encoder", "Larkspur Hall", "live"],
+      ["encoder", "Basalt Encoder", "", "off-air"],
+      ["decoder", "Quill Decoder", "Juniper Room", "playing"],
+      ["decoder", "Alder Room", "", "playing"],
+    ]);
+    const slate = encoder(dto);
+    assert.equal(slate.mbps, 19);
+    assert.equal(slate.inputFormat, "1080p59.94");
+    assert.equal(slate.stream?.audio?.channels, 8);
+    assert.ok(slate.startedAt);
+    assert.equal(encoder(dto, "basalt").startedAt, null);
+    assert.equal(encoder(dto, "basalt").stream, null);
+    assert.equal(device(dto, "juniper").stream?.audio?.channels, 8, "a decoder's stream is the event it names");
+    assert.equal(device(dto, "alder").stream, null, "no running event has that name");
+  });
+
+  test("nothing in it is an address, a MAC or a manifest", async (t) => {
+    fakeResi(t);
+    assert.doesNotMatch(JSON.stringify(await start()), /02:00|resi\.media|https?:/);
+  });
+
+  test("an event name two streams share matches neither", async (t) => {
+    fakeResi(t);
+    const rows = resi.events() as object[];
+    resi.events = () => [...rows, { ...rows[0], uuid: "event-2", encoderId: "unwatched" }];
+    assert.equal(device(await start(), "juniper").stream, null);
+  });
+
+  test("a watched device Resi does not list, or that has no name, is still there", async (t) => {
+    fakeResi(t);
+    resi.events = () => [];
+    resi.decoders = () => [];
+    resi.status = () => [{ uuid: "slate" }];
+    const dto = await start();
+    assert.deepEqual(dto.devices!.map((d) => [d.name, d.state]), [["Slate Encoder", "off-air"], ["Encoder 2", "unknown"], ["Quill Decoder", "unknown"], ["Decoder 2", "unknown"]]);
+  });
+});
+
+describe("when a read fails", () => {
+  test("telemetry: the encoder is still live, its readings are dashes, and it is said once", async (t) => {
+    fakeResi(t);
+    const said = recordConsole(t);
+    resi.telemetry = () => reply(500, {});
+    const slate = encoder(await start());
+    await again();
+    assert.equal(slate.state, "live");
+    assert.equal(slate.mbps, null);
+    assert.equal(slate.inputPresent, true, "the read that worked is kept");
+    assert.deepEqual(said.text("warn"), ["[resi] encoder readings unavailable (Resi returned HTTP 500)"]);
+  });
+
+  test("the decoder list: decoders are unknown, encoders and the live readout are not", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    resi.decoders = () => ({ message: "moved" });
+    const dto = await start();
+    assert.equal(device(dto, "juniper").state, "unknown");
+    assert.equal(encoder(dto).state, "live");
+    assert.equal(resiService.getLatest().live, true);
+  });
+
+  test("a manifest too large to be one is not read to the end", async (t) => {
+    fakeResi(t);
+    const said = recordConsole(t);
+    resi.manifest = () => new Response("x".repeat(3 * 1024 * 1024));
+    assert.equal(encoder(await start()).stream, null);
+    assert.deepEqual(said.text("warn"), ["[resi] stream details unavailable (Resi's stream manifest was too large to read)"]);
+  });
+
+  test("Resi out of reach: the devices stay, every reading goes", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    await start();
+    resi.status = () => reply(503, {});
+    const dto = await again();
+    assert.equal(dto.connected, false);
+    assert.deepEqual(dto.devices!.map((d) => [d.name, d.state, d.mbps, d.stream]), [
+      ["Slate Encoder", "unknown", null, null],
+      ["Basalt Encoder", "unknown", null, null],
+      ["Quill Decoder", "unknown", null, null],
+      ["Alder Room", "unknown", null, null],
+    ]);
+    assert.equal(encoder(dto).startedAt, null);
+  });
+
+  test("an account replaced while its read is out shows nothing of the old one", async (t) => {
+    fakeResi(t);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    resi.telemetry = () => held.then(() => ({ averageBandwidth: 99 }));
+    await start();
+    resi.telemetry = () => ({ averageBandwidth: 1 });
+    resi.status = () => [];
+    await start({ encoderMode: "all", devices: [] });
+    release();
+    await settle();
+    assert.deepEqual(resiDevices.getLatest().devices, []);
+  });
+});
+
+describe("the account's devices, for Settings", () => {
+  const ENCODERS = "GET https://central.resi.io/api_v2.svc/encoders";
+
+  test("every one by name, with Resi switched off", async (t) => {
+    const net = fakeResi(t, { [ENCODERS]: [{ uuid: "slate", name: "Slate" }, { uuid: "basalt" }, {}] });
+    assert.deepEqual(await resiService.inventory("off@example.invalid", "pw"), {
+      encoders: [{ id: "slate", name: "Slate" }, { id: "basalt", name: "" }],
+      decoders: [{ id: "juniper", name: "Juniper" }, { id: "alder", name: "Alder Room" }],
+    });
+    assert.equal(net.sent(STATUS).length, 0);
+  });
+
+  test("while it runs, the sign-in it already has is used", async (t) => {
+    const net = fakeResi(t, { [ENCODERS]: [] });
+    await start();
+    await resiService.inventory(`user${account}@example.invalid`, "pw");
+    assert.equal(net.sent(`POST ${V3}/auth/token`).length, 1);
+  });
+
+  test("Test connection counts decoders, and still passes when only that list fails", async (t) => {
+    fakeResi(t);
+    assert.deepEqual(await resiService.test("a@example.invalid", "pw"), { ok: true, message: "Connected to Resi — 3 encoders, 2 streaming, 2 decoders" });
+    resi.decoders = () => reply(500, {});
+    assert.deepEqual(await resiService.test("a@example.invalid", "pw"), { ok: true, message: "Connected to Resi — 3 encoders, 2 streaming, the decoder list could not be read (Resi returned HTTP 500)" });
+  });
+});
+
+test("when nothing reads details any more, the readings are let go", async (t) => {
+  fakeResi(t);
+  await start();
+  named = false;
+  assert.equal((await again()).devices, null);
+});
+
+test("switched off: not connected, and no devices", async (t) => {
+  fakeResi(t);
+  await start();
+  resiService.stop();
+  const { connected, devices } = resiDevices.getLatest();
+  assert.deepEqual({ connected, devices }, { connected: false, devices: null });
+});

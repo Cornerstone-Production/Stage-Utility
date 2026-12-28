@@ -183,6 +183,8 @@ stage message's groups are required, so a blank one needs setup.
 | REAPER starts / stops recording | REAPER's own transport, read from its web interface. Same rule about offline |
 | *X* connects / disconnects | any integration's link comes up or drops. One pair per integration, named for it — "OBS connects", "Smaart disconnects" |
 | Resi goes live / stops streaming | a watched Resi encoder starts or stops. Unreachable does not count |
+| Resi loses its input | a live Resi encoder has no input signal, for one encoder or any. Unreachable does not count, and a signal already missing when the server starts does not fire it. See [Problems](integrations/resi.md#problems) |
+| Resi loses audio channels | a live Resi stream carries fewer audio channels than earlier in the same broadcast, for one encoder or any. Silence does not count |
 | YouTube goes live / stops streaming | a broadcast on your channel reaches `live`, or leaves it |
 | OBS starts / stops streaming | the stream output starts or stops |
 | OBS starts / stops the virtual camera | the virtual camera output starts or stops |

@@ -138,8 +138,12 @@ export function channelDemandSourceCount(channel: string): number {
   return demandSources.get(channel)?.length ?? 0;
 }
 
+/** Is an in-process consumer (an enabled rule, say) using this? */
+export function channelWantedInProcess(channel: string): boolean {
+  return (demandSources.get(channel) ?? []).some((wants) => wants());
+}
+
 /** Is anything — a browser or an in-process consumer — actually using this? */
 export function channelInDemand(channel: string): boolean {
-  if (channelHasSubscribers(channel)) return true;
-  return (demandSources.get(channel) ?? []).some((wants) => wants());
+  return channelHasSubscribers(channel) || channelWantedInProcess(channel);
 }

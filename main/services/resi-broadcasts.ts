@@ -30,6 +30,8 @@ export interface ResiEvent {
   startTime?: string | null;
   /** ISO. Resi's own scheduled auto-stop for it. */
   stopAfter?: string | null;
+  /** Its DASH manifest, with no scheme. Read only through manifestUrl(). */
+  cloudUrl?: string | null;
 }
 
 /**
@@ -54,26 +56,23 @@ export function encoderNamesFrom(events: readonly ResiEvent[]): Map<string, stri
   return new Map([...best].map(([id, v]) => [id, v.name]));
 }
 
+/** Is now inside this broadcast's window? Strict: it needs a passed start and an unpassed stop (plus grace). */
+export function isRunning(row: ResiEvent, now: number): boolean {
+  const stop = Date.parse(row.stopAfter ?? "");
+  return Date.parse(row.startTime ?? "") <= now && now <= stop + EVENT_OVERRUN_GRACE_MS;
+}
+
 /**
- * The event row describing what this encoder is broadcasting right now, or null.
- * Strict: needs a passed start and an unpassed stop (plus grace); the caller
- * falls back to the observed start. Unconfirmed whether Resi adds a row mid-stream.
+ * The event row describing what this encoder is broadcasting right now, or null;
+ * the caller falls back to the observed start.
  */
 export function currentEventFor(
   events: readonly ResiEvent[],
   encoderId: string,
   now: number,
 ): ResiEvent | null {
-  let best: { row: ResiEvent; start: number } | null = null;
-  for (const row of events) {
-    if (row.encoderId?.trim() !== encoderId) continue;
-    const start = Date.parse(row.startTime ?? "");
-    if (!Number.isFinite(start) || start > now) continue;
-    const stop = Date.parse(row.stopAfter ?? "");
-    if (!Number.isFinite(stop) || now > stop + EVENT_OVERRUN_GRACE_MS) continue;
-    if (!best || start > best.start) best = { row, start };
-  }
-  return best?.row ?? null;
+  const start = (row: ResiEvent): number => Date.parse(row.startTime ?? "");
+  return events.filter((row) => row.encoderId?.trim() === encoderId && isRunning(row, now)).sort((a, b) => start(b) - start(a))[0] ?? null;
 }
 
 /** How long an encoder record may go unrefreshed before it stops being evidence. */
@@ -86,16 +85,27 @@ const ENCODER_STALE_AFTER_MS = 10 * 60_000;
  * `status` is compared case-insensitively (undocumented API).
  */
 export function encoderIsLive(e: ResiEncoder, now: number = Date.now()): boolean {
+  return claimsToRun(e) && !(silentFor(e, now) > ENCODER_STALE_AFTER_MS);
+}
+
+/** How long a silent encoder is news. Past it, one that was switched off without a stop reads as off air rather than as a fault all week. */
+const SILENCE_IS_NEWS_MS = 12 * 60 * 60_000;
+
+/** It still says it is running, and has stopped reporting. */
+export function encoderIsSilent(e: ResiEncoder, now: number): boolean {
+  const silent = silentFor(e, now);
+  return claimsToRun(e) && silent > ENCODER_STALE_AFTER_MS && silent <= SILENCE_IS_NEWS_MS;
+}
+
+function claimsToRun(e: ResiEncoder): boolean {
   if ((e.status ?? "").trim().toLowerCase() !== "started") return false;
-
   // Only a stop-ish value disqualifies; an unknown word proves nothing either way.
-  const op = (e.operationalState ?? "").trim().toLowerCase();
-  if (op.startsWith("stop")) return false;
+  return !(e.operationalState ?? "").trim().toLowerCase().startsWith("stop");
+}
 
-  const seen = Date.parse(e.lastUpdate ?? "");
-  if (Number.isFinite(seen) && now - seen > ENCODER_STALE_AFTER_MS) return false;
-
-  return true;
+/** NaN when it gives no time it last reported, which is evidence of nothing. */
+function silentFor(e: ResiEncoder, now: number): number {
+  return now - Date.parse(e.lastUpdate ?? "");
 }
 
 /**
@@ -115,11 +125,4 @@ export function startedAtFrom(
     if (Number.isFinite(t)) return new Date(t).toISOString();
   }
   return null;
-}
-
-/** Pick the encoders this integration reports on; an empty selection means all of them. */
-export function selectedEncoders(all: ResiEncoder[], wanted: readonly string[]): ResiEncoder[] {
-  if (!wanted.length) return all;
-  const want = new Set(wanted);
-  return all.filter((e) => want.has(e.uuid));
 }

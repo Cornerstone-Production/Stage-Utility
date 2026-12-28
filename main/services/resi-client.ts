@@ -7,14 +7,20 @@
 // central.resi.io is undocumented: the Go Live API cannot list active schedules.
 // X-Bearer with the password_cookie grant is what Resi's own web app uses.
 
+import type { ResiInventoryDTO } from "../types/resi.js";
+import { readCapped } from "./capped-download.js";
 import { CredentialsRejectedError, errorMessage } from "./errors.js";
 import { parseJsonResponse } from "./parse-json.js";
 import { encoderNamesFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
+import { readDecoder, readEncoder } from "./resi-readings.js";
 
 const API = "https://central.resi.io/api/v3";
-export const RESI_API_V2 = "https://central.resi.io/api_v2.svc";
+const API_V2 = "https://central.resi.io/api_v2.svc";
+const STATUS_API = "https://status.resi.io/api/v1";
 
 const REQUEST_TIMEOUT_MS = 10_000;
+/** Far above a long service's manifest. */
+const MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
 
 /** How long the /events join is reused: names rarely change, so a minute costs a quarter of a 15s poll's requests. */
 const EVENTS_CACHE_MS = 60_000;
@@ -64,6 +70,41 @@ export class ResiClient {
     return this.list("encoders/status?wide=true", "encoder status");
   }
 
+  decoders(): Promise<unknown[]> {
+    return this.list("venuedecoders", "decoder list");
+  }
+
+  telemetry(encoderId: string): Promise<unknown> {
+    return this.unit(encoderId, "");
+  }
+
+  inputs(encoderId: string): Promise<unknown> {
+    return this.unit(encoderId, "/minimum/option");
+  }
+
+  private async unit(encoderId: string, path: string): Promise<unknown> {
+    return this.get(`${STATUS_API}/customers/${encodeURIComponent(await this.ensureCustomerId())}/encoders/${encodeURIComponent(encoderId)}${path}`);
+  }
+
+  /** A stream's manifest, from an address manifestUrl() passed. It is public: the sign-in is not sent with it, and a redirect could lead off Resi's host. */
+  async manifest(url: string): Promise<string> {
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`Resi's media host returned HTTP ${res.status}`);
+    const body = await readCapped(res, MANIFEST_MAX_BYTES);
+    if (!body) throw new Error("Resi's stream manifest was too large to read");
+    return body.toString("utf8");
+  }
+
+  /** Every encoder and decoder on the account, by name. */
+  async inventory(): Promise<ResiInventoryDTO> {
+    const [encoders, decoders] = await Promise.all([this.get(`${API_V2}/encoders`), this.decoders()]);
+    if (!Array.isArray(encoders)) throw new Error("Resi's encoder list was not a list");
+    return {
+      encoders: encoders.map(readEncoder).filter((e) => e !== null),
+      decoders: decoders.map(readDecoder).filter((d) => d !== null).map((d) => ({ id: d.id, name: d.name ?? "" })),
+    };
+  }
+
   /**
    * Refresh the cached /events join if due. Returns the failure (null on
    * success) rather than throwing, so a missing name does not put the
@@ -111,7 +152,7 @@ export class ResiClient {
 
   private async ensureCustomerId(): Promise<string> {
     if (this.customerId) return this.customerId;
-    const me = (await this.get(`${RESI_API_V2}/users/me`)) as { customerId?: string };
+    const me = (await this.get(`${API_V2}/users/me`)) as { customerId?: string };
     if (!me.customerId) throw new Error("Resi did not return a customer id");
     this.customerId = me.customerId;
     return this.customerId;

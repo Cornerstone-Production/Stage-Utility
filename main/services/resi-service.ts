@@ -3,10 +3,14 @@
 
 import { CredentialsRejectedError, errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
+import type { ResiInventoryDTO, ResiWatch } from "../types/resi.js";
 import type { StreamStatusDTO } from "../types/stage.js";
+import { addSubscriptionListener, channelNamedByClient, channelWantedInProcess } from "./broadcaster.js";
 import { StatusIntegration } from "./integration-base.js";
-import { encoderIsLive, selectedEncoders, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
+import { encoderIsLive, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
 import { ResiClient } from "./resi-client.js";
+import { resiDevices } from "./resi-devices.js";
+import { WATCH_ALL, watchedEncoders } from "./resi-watch.js";
 import { streamStartStore } from "./stream-start-store.js";
 import { plural } from "./plural.js";
 
@@ -32,7 +36,11 @@ function nameList(client: ResiClient, encoders: readonly ResiEncoder[]): string 
 class ResiService extends StatusIntegration<StreamStatusDTO> {
   /** The configured account, or null. Replaced whole when the credentials change. */
   private client: ResiClient | null = null;
-  private encoderIds: string[] = [];
+  private watch: ResiWatch = WATCH_ALL;
+  /** Resi's encoders at the last good poll. */
+  private listed: ResiEncoder[] = [];
+  /** The last poll was good and read no device details, so its timer may be cut short when something asks for them. */
+  private resting = false;
 
   constructor() {
     super("resi", "resi:status", OFFLINE);
@@ -42,17 +50,44 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     return this.client !== null;
   }
 
+  /**
+   * Is something showing or acting on the devices' own readings? A client that has
+   * NAMED the channel, not one with no filter: each of these reads goes to Resi per
+   * encoder, and curl or a Home Assistant client asked for none of them.
+   */
+  private get detailsWanted(): boolean {
+    return channelNamedByClient("resi:devices") || channelWantedInProcess("resi:devices");
+  }
+
+  /** A page that shows the devices has opened: read now rather than up to two minutes from now. */
+  subscriptionsChanged(): void {
+    if (this.resting && this.detailsWanted) this.scheduleIn(0);
+  }
+
+  /** The watched encoders by name, from what is already known: a rule editor opening asks Resi nothing. */
+  encoderOptions(): { value: string; label: string }[] {
+    return watchedEncoders(this.listed, this.watch).map((w, i) => ({ value: w.id, label: w.name || this.client?.names.get(w.id) || `Encoder ${i + 1}` }));
+  }
+
+  /** Every encoder and decoder on the account, for the settings to offer. */
+  inventory(username: string, password: string): Promise<ResiInventoryDTO> {
+    return (this.client?.isFor(username, password) ? this.client : new ResiClient(username, password)).inventory();
+  }
+
   /** Outlasts the idle poll, so a box failing on alternate polls is one outage. */
   protected override get outageSettleMs(): number {
     return 2 * IDLE_POLL_MS;
   }
 
-  configure(username: string, password: string, encoderIds: string[] = []): void {
+  configure(username: string, password: string, watch: ResiWatch = WATCH_ALL): void {
     const user = username.trim();
     // Another account's stream is not this one's: its stored start goes. Not at boot, when there was no account before.
     if (this.client && user !== this.client.username) streamStartStore.clear("resi");
-    if (!this.client?.isFor(user, password)) this.client = user && password ? new ResiClient(user, password) : null;
-    this.encoderIds = encoderIds.filter(Boolean);
+    if (!this.client?.isFor(user, password)) {
+      this.client = user && password ? new ResiClient(user, password) : null;
+      this.listed = [];
+    }
+    this.watch = watch;
     this.reconfigure();
   }
 
@@ -68,11 +103,14 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   /** One-shot check for the Integrations "Test connection" button. */
   async test(username: string, password: string): Promise<{ ok: boolean; message?: string }> {
     try {
-      const encoders = await new ResiClient(username, password).encoderStatus();
+      const client = new ResiClient(username, password);
+      const encoders = await client.encoderStatus();
       const live = encoders.filter(encoderIsLive).length;
+      // An account without decoders, or one whose list will not read, still streams.
+      const decoders = await client.decoders().then((d) => plural(d.length, "decoder"), (err) => `the decoder list could not be read (${errorMessage(err)})`);
       return {
         ok: true,
-        message: `Connected to Resi — ${plural(encoders.length, "encoder")}, ${live} streaming`,
+        message: `Connected to Resi — ${plural(encoders.length, "encoder")}, ${live} streaming, ${decoders}`,
       };
     } catch (err) {
       return { ok: false, message: errorMessage(err) };
@@ -82,11 +120,14 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   protected async connect(): Promise<void> {
     const { client } = this;
     if (!this.running || !client) return;
+    this.resting = false;
     const run = this.run;
     try {
       const all = await client.encoderStatus();
       // The run, not `running`: a reconfigure restarts inside these awaits, and the old account's data must not be published or cached as the new one's.
       if (!this.current(run)) return;
+
+      this.listed = all;
 
       // After the status call and not fatal: it supplies names and a start, and the readout survives without it.
       const eventsError = await client.refreshEvents();
@@ -103,11 +144,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       }
 
       for (const e of all) if (e.name) client.names.set(e.uuid, e.name);
-      const watched = selectedEncoders(all, this.encoderIds);
+      const watched = watchedEncoders(all, this.watch).flatMap((w) => w.row ?? []);
       const live = watched.filter(encoderIsLive);
 
       if (!this.last.connected) {
-        this.reachable(`Connected to Resi — watching ${watched.length || "all"} encoder(s)`);
+        this.reachable(`Connected to Resi — watching ${plural(watched.length, "encoder")}`);
         // One encoder, once per connection: for identifying a field, not watching one.
         if (RESI_DEBUG && all[0]) console.log(`[resi] encoder payload shape: ${scrub(JSON.stringify(all[0]))}`);
       }
@@ -119,7 +160,14 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
         detail: nameList(client, live.length ? live : watched),
       });
 
-      this.scheduleIn(this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
+      const details = this.detailsWanted;
+      if (details) {
+        await resiDevices.refresh({ client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) });
+        if (!this.current(run)) return;
+      } else resiDevices.rest();
+      this.resting = !details;
+
+      this.scheduleIn(details || this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
     } catch (err) {
       // A replaced run's failure keeps the new run's state.
       if (this.current(run)) {
@@ -127,6 +175,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
         if (err instanceof CredentialsRejectedError) client.forgetToken();
         // What happened while it could not see is unknown: a stream that starts now was not watched starting.
         this.sawOffAir = false;
+        resiDevices.unreachable();
       }
       const msg = errorMessage(err);
       this.failAttempt(run, `status unavailable (${msg}) — backing off quietly`, `Can't reach Resi — ${msg}`);
@@ -174,7 +223,11 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     super.stop();
     this.client?.forgetToken();
     this.sawOffAir = false;
+    this.resting = false;
+    resiDevices.stop();
   }
 }
 
 export const resiService = new ResiService();
+
+addSubscriptionListener(() => resiService.subscriptionsChanged());

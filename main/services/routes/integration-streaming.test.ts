@@ -18,6 +18,7 @@ const net = fakeNetwork({
   "GET https://central.resi.io/api_v2.svc/users/me": () => ({ customerId: "c" }),
   "GET https://central.resi.io/api/v3/customers/c/encoders/status?wide": () => [],
   "GET https://central.resi.io/api/v3/customers/c/events": () => [],
+  "GET https://central.resi.io/api/v3/customers/c/venuedecoders": () => [],
   [CHANNELS]: () => ({ items: [] }),
   "POST https://oauth2.googleapis.com/token": () => ({ access_token: "t", expires_in: 3600 }),
   "GET https://www.googleapis.com/youtube/v3/liveBroadcasts?broadcastStatus&maxResults&part": () => ({ items: [] }),
