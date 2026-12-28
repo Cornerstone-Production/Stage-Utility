@@ -76,7 +76,8 @@ describe("every console line is one record, whatever file logs it", () => {
     flushLogQueue();
     return {
       buffer: getLogLines().slice(fromBuffer).map((l) => l.msg),
-      stdout: said.lines.slice(fromStdout).map((l) => l.args),
+      // Not debug: initLogCapture leaves it alone, so a line written there would never have been captured.
+      stdout: said.lines.slice(fromStdout).filter((l) => l.level !== "debug").map((l) => l.args),
       disk: readServerLogTail().slice(fromDisk).map((l) => l.msg),
     };
   }

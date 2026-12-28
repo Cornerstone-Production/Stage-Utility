@@ -229,6 +229,7 @@ describe("event-poll client registry", () => {
     assert.equal(hub.clientCount(), 1);
     // Said as a count by event-stream.ts, at most once per 10 s. A line per
     // client starting, with the cid a caller chose, was a flood a loop could write.
+    // Not said at any level, not only at log.
     assert.deepEqual(said.text(), []);
     hub.stopSweep();
   });
@@ -242,6 +243,7 @@ describe("event-poll client registry", () => {
     hub.sweep();
     assert.deepEqual(expired, ["panel-1"]);
     assert.equal(changes.length, 2, "a producer must be allowed to stand down when the last poll client goes");
+    // Not said at any level, not only at log.
     assert.deepEqual(said.text(), [], "the count is event-stream.ts's to say");
     assert.deepEqual([...hub.clientIds()], []);
     assert.equal(hub.clientCount(), 0);
