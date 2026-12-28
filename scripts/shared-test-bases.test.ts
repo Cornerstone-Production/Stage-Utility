@@ -406,7 +406,6 @@ const BASES: Base[] = [
       "main/services/routes/video-transfer-routes.test.ts",
       "main/services/smaart-lifecycle.test.ts",
       "main/services/smaart-protocol.test.ts",
-      "main/services/stageplots-publish.test.ts",
       "main/services/update-log.test.ts",
       "main/services/update/git-strategy.test.ts",
       "main/services/update/running-notes.test.ts",
