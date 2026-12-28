@@ -287,6 +287,6 @@ describe("the Worker's own log", () => {
     const errors = said.text("error");
     assert.equal(errors.length, 2, `each failure was not logged once: ${errors.join(" / ")}`);
     // The secret is looked for at every level, not only at error.
-    for (const line of said.text()) assert.equal(line.includes(sec), false, line);
+    assert.equal(said.everything().includes(sec), false, "the log names the secret");
   });
 });
