@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { attendanceRecord, baptismSession, splItem, splRecord, timelineItem, timelineRecord, older, without } from "../fixtures/history-records.js";
@@ -613,7 +613,7 @@ describe("POST /api/history/rebuild", () => {
       baptismStore.mergeRebuilt = async () => {
         throw new Error("EACCES (test double)");
       };
-      const warnings = captureConsole(t, "warn");
+      const said = recordConsole(t);
       let out: Awaited<ReturnType<typeof callRoute>>;
       try {
         out = await callRoute(historyRoutes, "/api/history/rebuild", { method: "POST", body: { serviceKey: KEY } });
@@ -640,6 +640,7 @@ describe("POST /api/history/rebuild", () => {
       // the RESPONSE this route answers with, never on the server's own log,
       // where an operator debugging this at 9am on a Sunday needs the actual
       // reason, not a second copy of what the UI already told them.
+      const warnings = said.text("warn");
       const legLine = warnings.find((w) => w.includes("[history]") && w.includes("could not write the baptism record"));
       assert.ok(legLine, `expected a [history] line naming the baptism leg's own failure; got: ${JSON.stringify(warnings)}`);
       assert.match(legLine!, /EACCES \(test double\)/, `the leg's own log line must name the real reason, not a generic sentence: ${legLine}`);
