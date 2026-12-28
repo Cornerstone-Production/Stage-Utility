@@ -22,7 +22,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
-  GAP_SCALE, CAPTION_LEADING, VALUE_LEADING, SUB_LEADING, PAD_SCALE, fitComposition,
+  GAP_SCALE, CAPTION_LEADING, VALUE_LEADING, SUB_LEADING, PAD_SCALE, MIN_VALUE_PX, fitComposition,
 } from "./readout-size";
 import { MeterFill } from "./readout-meter";
 import { DEFAULT_READOUT_ALIGN } from "@main/types/readout-types";
@@ -75,7 +75,7 @@ export function useBoxSize(): [React.RefObject<HTMLDivElement | null>, number, n
  * in a 1x1 tile). Letting it grow as well would put the width back in charge and
  * undo the whole point of sizing from the box.
  */
-function useShrinkToWidth(deps: unknown[]): {
+function useShrinkToWidth(fullPx: number, deps: unknown[]): {
   wrapRef: React.RefObject<HTMLDivElement | null>;
   elRef: React.RefObject<HTMLSpanElement | null>;
   scale: number;
@@ -88,6 +88,7 @@ function useShrinkToWidth(deps: unknown[]): {
   // effect, never during render — the same rule that caught the first attempt at
   // Home's pending-edit ref.
   const scaleRef = useLatestRef(scale);
+  const fullPxRef = useLatestRef(fullPx);
   const measure = useCallback(() => {
     const wrap = wrapRef.current;
     const el = elRef.current;
@@ -97,11 +98,12 @@ function useShrinkToWidth(deps: unknown[]): {
     const cur = scaleRef.current;
     const natural = el.scrollWidth / cur;
     if (natural <= 0) return;
-    // Floor at 0.35 so a pathological string degrades to "small" rather than
-    // to "invisible" — an unreadable value is the same as no value.
-    const want = Math.max(0.35, Math.min(1, avail / natural));
-    if (Math.abs(want - cur) > 0.01) setScale(want);
-  }, [scaleRef]);
+    // The floor is a SIZE as well as a share: a tall narrow tile starts from a huge
+    // value, and stopping at a share of it alone cut "08:45" to "08:4".
+    const floor = Math.min(0.35, MIN_VALUE_PX / fullPxRef.current);
+    const want = Math.min(1, Math.max(floor, avail / natural));
+    if (Math.abs(want - cur) > 0.01 * cur) setScale(want);
+  }, [scaleRef, fullPxRef]);
   // Measured again when the value changes (the clock ticks every second)...
   useLayoutEffect(() => {
     measure();
@@ -296,7 +298,7 @@ export function Readout({
     uniform,
     { meter: meter != null, footer: !!footer },
   );
-  const { wrapRef, elRef, scale } = useShrinkToWidth([value, valuePx, mono]);
+  const { wrapRef, elRef, scale } = useShrinkToWidth(valuePx, [value, valuePx, mono]);
 
   const filled = !!fill;
   const captionStyle: CSSProperties = {

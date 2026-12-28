@@ -5,7 +5,7 @@
 // allocation a second per widget, on a Raspberry Pi, for a box that had not moved.
 
 import { strict as assert } from "node:assert";
-import { after, describe, test } from "node:test";
+import { after, describe, test, type TestContext } from "node:test";
 
 import { installDom } from "../test-dom.js";
 
@@ -24,6 +24,30 @@ after(() => {
   teardown();
 });
 
+/** A `w` by `h` box whose text is 0.6 of its font size a character, as the numerals are. */
+function fakeBox(t: TestContext, { w, h }: { w: number; h: number }): void {
+  const proto = g.HTMLElement.prototype;
+  const props: Record<string, (this: HTMLElement) => number> = {
+    clientWidth: () => w,
+    offsetWidth: () => w,
+    offsetHeight: () => h,
+    scrollWidth() {
+      return (this.textContent ?? "").length * 0.6 * parseFloat(this.style.fontSize);
+    },
+  };
+  const saved = Object.keys(props).map((n) => [n, Object.getOwnPropertyDescriptor(proto, n)] as const);
+  for (const [n, get] of Object.entries(props)) Object.defineProperty(proto, n, { configurable: true, get });
+  t.after(() => {
+    g.ResizeObserver = RealRO;
+    for (const [n, d] of saved) {
+      if (d) Object.defineProperty(proto, n, d);
+      else delete (proto as Record<string, unknown>)[n];
+    }
+  });
+}
+
+const px = (c: HTMLElement) => parseFloat(c.querySelector<HTMLElement>("span[style*='inline-block']")!.style.fontSize);
+
 describe("the readout's observers", () => {
   test("are created once across value changes, and the width fit still follows the value", (t) => {
     made = 0;
@@ -34,29 +58,8 @@ describe("the readout's observers", () => {
       observe() {}
       disconnect() {}
     };
-    // A box 100px wide whose text is 20px a character: a longer value must shrink.
-    const proto = g.HTMLElement.prototype;
-    const saved = ["clientWidth", "scrollWidth", "offsetHeight", "offsetWidth"].map(
-      (n) => [n, Object.getOwnPropertyDescriptor(proto, n)] as const,
-    );
-    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 100 });
-    Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 120 });
-    Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => 100 });
-    Object.defineProperty(proto, "scrollWidth", {
-      configurable: true,
-      get() {
-        return ((this as HTMLElement).textContent ?? "").length * 20;
-      },
-    });
-    t.after(() => {
-      g.ResizeObserver = RealRO;
-      for (const [n, d] of saved) {
-        if (d) Object.defineProperty(proto, n, d);
-        else delete (proto as Record<string, unknown>)[n];
-      }
-    });
+    fakeBox(t, { w: 100, h: 120 });
 
-    const px = (c: HTMLElement) => parseFloat(c.querySelector<HTMLElement>("span[style*='inline-block']")!.style.fontSize);
     const view = render(<Readout value="0:01" />);
     const first = made;
     assert.ok(first > 0, "the readout observed nothing");
@@ -66,5 +69,27 @@ describe("the readout's observers", () => {
     act(() => view.rerender(<Readout value="11:59:59 PM" />));
     assert.equal(made, first, "a changed value made a new observer");
     assert.ok(px(view.container) < wide, "a longer value did not shrink to fit: the width fit stopped following the value");
+  });
+});
+
+describe("the width fit", () => {
+  test("a tall narrow tile shrinks its value until it fits, not to a share of the height's size", (t) => {
+    // The height gives 145px; five characters 140px wide are 46.7px, 0.32 of that.
+    fakeBox(t, { w: 140, h: 252 });
+    const { container } = render(<Readout value="08:45" />);
+    assert.equal(px(container).toFixed(1), "46.7", "wider than its tile, so cut off");
+  });
+
+  test("and stops at 8px, below which nothing can be read", (t) => {
+    fakeBox(t, { w: 20, h: 252 });
+    const { container } = render(<Readout value="11:59:59 PM" />);
+    assert.equal(px(container), 8);
+  });
+
+  test("a value already small still shrinks past 8px", (t) => {
+    // The height gives 11.5px; fourteen characters 50px wide are 6px.
+    fakeBox(t, { w: 50, h: 20 });
+    const { container } = render(<Readout value="01234567890123" />);
+    assert.equal(px(container).toFixed(1), "6.0", "wider than its tile, so cut off");
   });
 });
