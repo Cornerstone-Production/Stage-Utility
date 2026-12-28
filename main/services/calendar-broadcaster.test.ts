@@ -23,6 +23,7 @@ import { before, beforeEach, describe, it } from "node:test";
 
 import type { CalendarGrid } from "../types/calendar.js";
 import type { View } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 
@@ -34,7 +35,6 @@ const { pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { addBroadcastListener, setSubscriberCheck } = await import("./broadcaster.js");
 const { settingsStore } = await import("./settings-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 /** Every frame that actually went out, in order. */
 let frames: { channel: string; payload: unknown }[] = [];
@@ -260,7 +260,7 @@ describe("a view that keeps failing", () => {
   }
 
   it("says so once per outage and again when it reads, not on every tick", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     // Its own view id: the broadcaster is a singleton and earlier tests failed v-cal.
     (stageController as unknown as { state: { views: View[] } }).state = {
       ...stageController.getState(),
@@ -270,7 +270,7 @@ describe("a view that keeps failing", () => {
       throw new Error("planning center unreachable");
     };
     for (let i = 0; i < 5; i++) await tick();
-    const said = lines.filter((l) => l.includes("could not be refreshed"));
+    const said = heard.text("log", "warn").filter((l) => l.includes("could not be refreshed"));
     assert.equal(said.length, 1, `five failing ticks wrote ${said.length} lines: ${JSON.stringify(said)}`);
 
     // The outage settles over two ticks, so move the clock past that before the view reads again.
@@ -280,7 +280,7 @@ describe("a view that keeps failing", () => {
       return () => real + 10 * 60_000;
     })());
     await tick();
-    const back = lines.filter((l) => l.includes("refreshes again"));
+    const back = heard.text("log", "warn").filter((l) => l.includes("refreshes again"));
     assert.equal(back.length, 1, `recovery lines: ${JSON.stringify(back)}`);
     assert.match(back[0], /after 5 failed attempts/);
   });
@@ -297,7 +297,7 @@ describe("a view's outage record", () => {
   };
 
   it("is dropped with the view, so one switched back to a calendar starts a new outage", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     const calendar = { id: "v-switched", name: "Switched", kind: "calendar", createdAt: "" } as View;
     answer = () => {
       throw new Error("planning center unreachable");
@@ -308,13 +308,13 @@ describe("a view's outage record", () => {
     await tick();
     setViews([calendar]);
     await tick();
-    const said = lines.filter((l) => l.includes("v-switched") && l.includes("could not be refreshed"));
+    const said = heard.text("log", "warn").filter((l) => l.includes("v-switched") && l.includes("could not be refreshed"));
     assert.equal(said.length, 2, `a returning view's first failure was hidden by its old outage: ${JSON.stringify(said)}`);
     assert.ok(!said.some((l) => l.includes("still failing")), `a returning view read as a continuing outage: ${JSON.stringify(said)}`);
   });
 
   it("is written once when two refreshes fold into one pass", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     setViews([{ id: "v-folded", name: "Folded", kind: "calendar", createdAt: "" } as View]);
     // The first pass reads, the folded one fails: both callers get that pass's failures.
     let pass = 0;
@@ -326,14 +326,14 @@ describe("a view's outage record", () => {
     calendarBroadcaster.refreshInBackground("two");
     await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
     await new Promise((resolve) => setImmediate(resolve));
-    const said = lines.filter((l) => l.includes("v-folded") && l.includes("could not be refreshed"));
+    const said = heard.text("log", "warn").filter((l) => l.includes("v-folded") && l.includes("could not be refreshed"));
     assert.equal(said.length, 1, `folded callers wrote ${said.length} lines: ${JSON.stringify(said)}`);
   });
 });
 
 describe("an outage that spans folded passes", () => {
   it("is written at least once, not swallowed by the pass that is not returned", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     (stageController as unknown as { state: { views: View[] } }).state = {
       ...stageController.getState(),
       views: [{ id: "v-always", name: "Always", kind: "calendar", createdAt: "" }] as View[],
@@ -345,7 +345,7 @@ describe("an outage that spans folded passes", () => {
     calendarBroadcaster.refreshInBackground("two");
     await (calendarBroadcaster as unknown as { inFlight: Promise<unknown> | null }).inFlight;
     await new Promise((resolve) => setImmediate(resolve));
-    const said = lines.filter((l) => l.includes("v-always") && l.includes("could not be refreshed"));
+    const said = heard.text("log", "warn").filter((l) => l.includes("v-always") && l.includes("could not be refreshed"));
     assert.ok(said.length >= 1, "a view failing on both folded passes wrote nothing");
   });
 });
@@ -554,7 +554,7 @@ describe("what the grid is built from changing", () => {
   });
 
   it("Refresh now refreshes the grid; the unattended tick does not", async (t) => {
-    captureConsole(t, "log");
+    recordConsole(t);
     (stageController as unknown as { state: Record<string, unknown> }).state = {
       ...stageController.getState(),
       planMode: "manual",
@@ -570,7 +570,7 @@ describe("what the grid is built from changing", () => {
   });
 
   it("Refresh now's wall refresh reads after the calendar cache was cleared", async (t) => {
-    captureConsole(t, "log");
+    recordConsole(t);
     (stageController as unknown as { state: Record<string, unknown> }).state = {
       ...stageController.getState(),
       planMode: "manual",
