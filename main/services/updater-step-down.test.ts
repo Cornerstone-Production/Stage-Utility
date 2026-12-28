@@ -25,9 +25,12 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 
 import { APP_ROOT } from "./app-root.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
+
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-step-down-", { home: true });
 
@@ -90,7 +93,7 @@ async function ended(u: InstanceType<typeof Updater>): Promise<void> {
 
 /** A checkout installed at INSTALLED, for the gate to read HEAD:package.json from. */
 const installedTree = (() => {
-  const dir = fs.mkdtempSync(path.join(TMP, "installed-"));
+  const dir = scratchDir();
   const g = (...a: string[]) => assert.equal(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: dir }).status, 0, a.join(" "));
   g("init", "-q");
   fs.writeFileSync(path.join(dir, "package.json"), `{"version":"${INSTALLED}"}\n`);
@@ -126,6 +129,7 @@ function refusesOlder(env: Env): void {
 const KEYS = ["STAGE_UTILITY_INSTALL_KIND", "STAGE_UPDATE_STEP_DOWN", "STAGE_UPDATE_ALLOW_UNSIGNED", "STAGE_UPDATE_CHECKOUT"];
 let saved: Env = {};
 beforeEach(() => {
+  said.lines.length = 0;
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   process.env.STAGE_UTILITY_INSTALL_KIND = "git";
   for (const f of ["update-track", "update-result.json", "update-progress.json", "update-live.log", "update-restart-pending", "update-script.json"]) {
@@ -140,8 +144,7 @@ afterEach(() => {
 });
 
 describe("a track switch to a track with no signed release", () => {
-  it("is refused before anything runs, saying there is no signed release on this track yet, and logged", async (t: TestContext) => {
-    const logs = captureConsole(t, "log", "warn");
+  it("is refused before anything runs, saying there is no signed release on this track yet, and logged", async () => {
     const spawned: Env[] = [];
     const u = updater(spawned, UNSIGNED_STABLE);
     await u.checkForUpdate();
@@ -152,15 +155,14 @@ describe("a track switch to a track with no signed release", () => {
     });
     assert.deepEqual(spawned, [], "no update script was started");
     assert.equal(u.getStatus().phase, "idle");
-    assert.ok(logs.some((l) => /\[updater\] refused the switch to main: no signed release on this track yet/.test(l)), "a line /log shows");
+    assert.ok(said.text("log", "warn").some((l) => /\[updater\] refused the switch to main: no signed release on this track yet/.test(l)), "a line /log shows");
   });
 });
 
 describe("a packaged install's track switch to a track with no signed release", () => {
   // A packaged install is not git: it installs from release archives checked by their
   // own SHA256 and never runs the git gate, so the signed-manifest refusal is not its.
-  it("is not refused for want of a signed release, and runs", async (t: TestContext) => {
-    const logs = captureConsole(t, "log", "warn");
+  it("is not refused for want of a signed release, and runs", async () => {
     process.env.STAGE_UTILITY_INSTALL_KIND = "tarball";
     const spawned: Env[] = [];
     const u = new Updater({
@@ -182,14 +184,13 @@ describe("a packaged install's track switch to a track with no signed release", 
     assert.equal(spawned.length, 1, "the switch ran its installer");
     assert.equal(spawned[0].STAGE_TRACK, "main");
     assert.equal(spawned[0].STAGE_VERSION, UNSIGNED_STABLE, "to the newest release on main, signed manifest or not");
-    assert.ok(!logs.some((l) => /no signed release on this track yet/.test(l)), "no refusal is logged");
+    assert.ok(!said.text().some((l) => /no signed release on this track yet/.test(l)), "no refusal is logged");
     await ended(u);
   });
 });
 
 describe("the track-switch permission", () => {
-  it("is carried by the track switch alone, and lets that run step down to the newest release on the chosen track", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("is carried by the track switch alone, and lets that run step down to the newest release on the chosen track", async () => {
     const spawned: Env[] = [];
     const u = updater(spawned);
     await u.checkForUpdate();
@@ -203,8 +204,7 @@ describe("the track-switch permission", () => {
     await ended(u);
   });
 
-  it("never rides the scheduled update, even the one right after a failed switch", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("never rides the scheduled update, even the one right after a failed switch", async () => {
     const spawned: Env[] = [];
     const u = updater(spawned);
     await u.checkForUpdate();
@@ -223,7 +223,6 @@ describe("the track-switch permission", () => {
   // The git strategy drops stepDown unless checkout is set, so the env checks above stay
   // green if applyUpdate hands it the tag. Asked of the strategy's own input instead.
   it("is never handed to the strategy by applyUpdate, only by the track switch", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
     const u = updater([]);
     const strategy = (u as unknown as { strategy: { plan: (o: { stepDown: string | null; checkout: boolean }) => unknown } }).strategy;
     const asked = t.mock.method(strategy, "plan");
@@ -237,8 +236,7 @@ describe("the track-switch permission", () => {
     assert.deepEqual(asked.mock.calls.map((c) => [c.arguments[0].checkout, c.arguments[0].stepDown]), [[false, null], [false, null], [true, STABLE]]);
   });
 
-  it("never rides a retry of the failed switch", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("never rides a retry of the failed switch", async () => {
     const spawned: Env[] = [];
     const u = updater(spawned);
     await u.checkForUpdate();
@@ -254,8 +252,7 @@ describe("the track-switch permission", () => {
     refusesOlder(spawned[2]);
   });
 
-  it("never rides an update while a restart is pending", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("never rides an update while a restart is pending", async () => {
     const spawned: Env[] = [];
     const u = updater(spawned);
     await u.checkForUpdate();
@@ -270,8 +267,7 @@ describe("the track-switch permission", () => {
     refusesOlder(spawned[1]);
   });
 
-  it("never rides a relaunch after a crash, whatever environment the new process inherited", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("never rides a relaunch after a crash, whatever environment the new process inherited", async () => {
     // The crashed run's script left its record, and the relaunched server's
     // environment carries a switch's permission and the hand-set override.
     fs.writeFileSync(path.join(TMP, "update-script.json"), JSON.stringify({ pid: 2_147_483_000, bootAt: 1 }));
