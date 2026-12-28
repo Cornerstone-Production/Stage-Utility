@@ -7,13 +7,14 @@
 // layout, and the rundown would say so and show All columns.
 //
 // Driven through the app's real route table, as servicecue-back.test.tsx is (see there
-// for why each hop is a fresh router). NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
+// for why each hop is a fresh router).
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -21,20 +22,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, cleanup, client, act, fireEvent } = await appProviders();
 const { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } = await import(
   "@tanstack/react-router"
 );
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { ALL_DESTINATIONS, NESTED_ROUTES } = await import("../app/destinations.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 // Both renamed since they were made: neither name slugifies to its address.
 const RENAMED = [
@@ -55,9 +50,10 @@ fakeNetwork({
   "GET /api/spl/history/current": null,
 });
 
-/** A page load at `href`: a new router over the app's own ServiceCue pages. */
+/** A page load at `href`: a new router over the app's own ServiceCue pages, and nothing read by the last one. */
 async function loadPage(href: string) {
   cleanup();
+  client().clear();
   const root = createRootRoute({ component: Outlet });
   const pages = [...ALL_DESTINATIONS, ...NESTED_ROUTES].filter((r) => r.path.startsWith("/servicecue"));
   const router = createRouter({
@@ -66,14 +62,7 @@ async function loadPage(href: string) {
     ),
     history: createMemoryHistory({ initialEntries: [href] }),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router })),
-    ),
-  );
+  render(<RouterProvider router={router} />);
   for (let i = 0; i < 3; i++) await settle();
   return router;
 }

@@ -12,23 +12,20 @@
 // The built bundle runs the React Compiler, which already caches an inline ref
 // callback that captures nothing; this suite runs uncompiled, so it holds the
 // component to the behaviour without relying on the compiler.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
+import type { ReactElement } from "react";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, fireEvent, act } = await appProviders();
 const { ServiceCuePlanNav } = await import("./servicecue-plan-nav.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 function plans(): UpcomingPlan[] {
   return Array.from({ length: 30 }, (_, i) => ({
@@ -43,23 +40,25 @@ function plans(): UpcomingPlan[] {
 }
 
 function nav(currentPlanId: string) {
-  return React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlanNav, {
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    plans: plans(),
-    plansLoaded: true,
-    currentPlanId,
-    followedPlanId: "310",
-    following: currentPlanId === "310",
-    fallbackLabel: null,
-    timeZone: "America/Chicago",
-    onSelect: () => {},
-    onOpenElsewhere: () => {},
-  }));
+  return (
+    <ServiceCuePlanNav
+      serviceTypeId="st1"
+      serviceTypeName="Weekend"
+      plans={plans()}
+      plansLoaded
+      currentPlanId={currentPlanId}
+      followedPlanId="310"
+      following={currentPlanId === "310"}
+      fallbackLabel={null}
+      timeZone="America/Chicago"
+      onSelect={() => {}}
+      onOpenElsewhere={() => {}}
+    />
+  );
 }
 
 /** Open the list and count every write to its scrollTop from here on. */
-async function openAndWatch(rerender: (el: React.ReactElement) => void): Promise<{ writes: () => number; rerender: typeof rerender }> {
+async function openAndWatch(rerender: (el: ReactElement) => void): Promise<{ writes: () => number; rerender: typeof rerender }> {
   const trigger = screen.queryByLabelText("Choose a plan");
   assert.ok(trigger, "the plan button never rendered");
   await act(async () => void fireEvent.click(trigger!));
