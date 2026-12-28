@@ -517,7 +517,6 @@ const BASES: Base[] = [
       "main/services/video/video-service-probe.test.ts",
       "main/services/video/video-service-screens-cache.test.ts",
       "main/services/video/video-service.test.ts",
-      "main/services/view-import.test.ts",
       "main/services/wireless-test-connection.test.ts",
       "main/services/youtube-connect.test.ts",
       "main/services/youtube-poll.test.ts",
