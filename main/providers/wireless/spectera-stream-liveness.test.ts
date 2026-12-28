@@ -26,7 +26,7 @@ import type * as http from "node:http";
 
 import type { CertificateEvent, DeviceStatus, Failure, TlsPin } from "../../types/devices.js";
 import type { ConnectionState } from "../../types/integrations.js";
-import { captureConsoleDuringAsync } from "../../services/fixtures/capture-console.js";
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { makeCertificate, startSelfSignedServer, type CertificatePair, type SelfSignedServer } from "../../services/fixtures/self-signed-page.js";
 import { SennheiserSpectera } from "./sennheiser-spectera.js";
 import { certificateFromPem } from "./tls-certificate.js";
@@ -265,17 +265,16 @@ describe("a Spectera base station's certificate", () => {
     await waitUntil(async () => (await server.openConnections()) === 0, "the last case's connections to close");
   });
 
-  it("is remembered on the first connection, before the stream opens", async () => {
-    let w: Watch | undefined;
-    const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000);
-      await waitUntil(() => w!.states.includes("connected"), "the first connection to stream");
-    });
+  it("is remembered on the first connection, before the stream opens", async (t) => {
+    const heard = recordConsole(t);
+    const w = await watch("quiet", 1_000);
+    await waitUntil(() => w.states.includes("connected"), "the first connection to stream");
+    const lines = heard.text("log", "warn");
     try {
-      assert.deepEqual(pinned(w!.certs).map((p) => p.certSha256), [sha(original)], "the first connection remembered no certificate, or another one");
+      assert.deepEqual(pinned(w.certs).map((p) => p.certSha256), [sha(original)], "the first connection remembered no certificate, or another one");
       assert.equal(said(lines, "certificate remembered (SHA-256 ").length, 1, JSON.stringify(lines));
     } finally {
-      await w!.p.disconnect();
+      await w.p.disconnect();
     }
   });
 
@@ -289,50 +288,48 @@ describe("a Spectera base station's certificate", () => {
     }
   });
 
-  it("refuses a certificate for another key before a request is sent, and says so once", async () => {
+  it("refuses a certificate for another key before a request is sent, and says so once", async (t) => {
     server.present(other);
     const from = server.requests.length;
-    let w: Watch | undefined;
-    const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000, { opens: false, tlsPin: pinOf(original) });
-      // Either way: a request arriving is the failure this case is for, and must say so.
-      await waitUntil(() => w!.states.includes("error") || since(from).length > 0, "the refused connection to read error");
-      assert.deepEqual(since(from), [], "a request reached a base station presenting a certificate for another key");
-      // Retries carry on, on the usual backoff: wait for one more refusal.
-      await waitUntil(() => w!.states.filter((s) => s === "error").length >= 2, "a retry to be refused too", 5_000);
-    });
+    const heard = recordConsole(t);
+    const w = await watch("quiet", 1_000, { opens: false, tlsPin: pinOf(original) });
+    // Either way: a request arriving is the failure this case is for, and must say so.
+    await waitUntil(() => w.states.includes("error") || since(from).length > 0, "the refused connection to read error");
+    assert.deepEqual(since(from), [], "a request reached a base station presenting a certificate for another key");
+    // Retries carry on, on the usual backoff: wait for one more refusal.
+    await waitUntil(() => w.states.filter((s) => s === "error").length >= 2, "a retry to be refused too", 5_000);
+    const lines = heard.text("log", "warn");
     try {
       assert.deepEqual(since(from), [], "a retry reached a base station presenting a certificate for another key");
       assert.deepEqual(
-        changes(w!.certs)[0],
+        changes(w.certs)[0],
         { presentedSha256: sha(other), presentedValidFrom: certificateFromPem(other.cert).validFrom, rememberedSha256: sha(original), rememberedAt: TRUSTED_AT },
         "the change was not reported, or not as presented",
       );
-      assert.deepEqual(pinned(w!.certs), [], "a certificate for another key was remembered without the operator");
+      assert.deepEqual(pinned(w.certs), [], "a certificate for another key was remembered without the operator");
       const line = said(lines, "presented a different certificate");
       assert.equal(line.length, 1, `expected one line for the change across its retries. Saw: ${JSON.stringify(lines)}`);
       assert.ok(line[0]!.endsWith("refused before sending the password"), line[0]);
     } finally {
-      await w!.p.disconnect();
+      await w.p.disconnect();
     }
   });
 
-  it("takes a certificate re-issued for the same key in its place, keeps when it was trusted, and connects", async () => {
+  it("takes a certificate re-issued for the same key in its place, keeps when it was trusted, and connects", async (t) => {
     const reissued = makeCertificate({ key: original.key });
     server.present(reissued);
-    let w: Watch | undefined;
-    const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
-      await waitUntil(() => w!.states.includes("connected"), "the re-issued certificate to connect");
-      await waitUntil(() => pinned(w!.certs).length > 0, "the re-issued certificate to be remembered");
-    });
+    const heard = recordConsole(t);
+    const w = await watch("quiet", 1_000, { tlsPin: pinOf(original) });
+    await waitUntil(() => w.states.includes("connected"), "the re-issued certificate to connect");
+    await waitUntil(() => pinned(w.certs).length > 0, "the re-issued certificate to be remembered");
+    const lines = heard.text("log", "warn");
     try {
-      assert.deepEqual(w!.states, ["connecting", "connected"], "a re-issue for the same key should connect at once, with no refusal and no reconnect");
-      assert.deepEqual(pinned(w!.certs).map((p) => [p.certSha256, p.trustedAt]), [[sha(reissued), TRUSTED_AT]]);
-      assert.deepEqual(changes(w!.certs).filter((c) => c !== null), [], "a re-issue for the same key was reported as a change");
+      assert.deepEqual(w.states, ["connecting", "connected"], "a re-issue for the same key should connect at once, with no refusal and no reconnect");
+      assert.deepEqual(pinned(w.certs).map((p) => [p.certSha256, p.trustedAt]), [[sha(reissued), TRUSTED_AT]]);
+      assert.deepEqual(changes(w.certs).filter((c) => c !== null), [], "a re-issue for the same key was reported as a change");
       assert.equal(said(lines, "certificate re-issued with the same key (now ").length, 1, JSON.stringify(lines));
     } finally {
-      await w!.p.disconnect();
+      await w.p.disconnect();
     }
   });
 
@@ -442,30 +439,29 @@ describe("trusting a Spectera certificate", () => {
 });
 
 describe("a Spectera connection with no API password", () => {
-  it("remembers the certificate but sends nothing, says so once, and does not retry", async () => {
+  it("remembers the certificate but sends nothing, says so once, and does not retry", async (t) => {
     // The base station keeps its API off until a password is set, so a request
     // without one can only be refused: a moved address, which clears the
     // password, sent one with nothing in it before the operator's save landed.
     const from = server.requests.length;
-    let w: Watch | undefined;
-    const lines = await captureConsoleDuringAsync(["log", "warn"], async () => {
-      w = await watch("quiet", 1_000, { opens: false, password: "" });
-      // Either way: a request arriving is the failure this case is for, and must say so.
-      await waitUntil(() => w!.states.includes("error") || server.requests.length > from, "the connection to stop");
-      await new Promise((r) => setTimeout(r, 1_500)); // past the shortest retry
-    });
+    const heard = recordConsole(t);
+    const w = await watch("quiet", 1_000, { opens: false, password: "" });
+    // Either way: a request arriving is the failure this case is for, and must say so.
+    await waitUntil(() => w.states.includes("error") || server.requests.length > from, "the connection to stop");
+    await new Promise((r) => setTimeout(r, 1_500)); // past the shortest retry
+    const lines = heard.text("log", "warn");
     try {
       assert.deepEqual(server.requests.slice(from), [], "a request went out with no password");
-      assert.deepEqual(pinned(w!.certs).map((p) => p.certSha256), [sha(original)], "the certificate was not remembered");
-      assert.equal(w!.states.filter((s) => s === "connecting").length, 1, `it retried: ${w!.states.join(" → ")}`);
+      assert.deepEqual(pinned(w.certs).map((p) => p.certSha256), [sha(original)], "the certificate was not remembered");
+      assert.equal(w.states.filter((s) => s === "connecting").length, 1, `it retried: ${w.states.join(" → ")}`);
       assert.equal(said(lines, "has no API password; not connecting until one is set").length, 1, JSON.stringify(lines));
       assert.deepEqual(
-        w!.messages[w!.states.lastIndexOf("error")],
+        w.messages[w.states.lastIndexOf("error")],
         { cause: "No API password", detail: "No API password is set · add it under Wireless Gear" },
         "the card would say a bare Error",
       );
     } finally {
-      await w!.p.disconnect();
+      await w.p.disconnect();
     }
   });
 });
