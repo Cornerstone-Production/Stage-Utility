@@ -14,7 +14,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import type { DeviceChannel, DeviceProvider, DeviceStatus, Failure, WirelessConnection } from "../types/devices.js";
 import type { ConnectionState } from "../types/integrations.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("device-manager-lifecycle-");
@@ -69,7 +69,7 @@ function conn(host: string): WirelessConnection {
 
 /** A manager whose registry hands out `providers` in turn, recording what reaches the stage. */
 function harness(t: TestContext, providers: FakeProvider[]) {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
   t.mock.method(providerRegistry, "hasDriver", () => true);
   t.mock.method(providerRegistry, "createProvider", () => providers.shift() ?? null);
   const applied: string[] = [];
@@ -77,7 +77,7 @@ function harness(t: TestContext, providers: FakeProvider[]) {
   const dm = new DeviceManager();
   const states: string[] = [];
   dm.setConnectionStateListener((id, s) => states.push(`${id} ${s}`));
-  return { dm, lines, applied, states };
+  return { dm, said, applied, states };
 }
 
 describe("a provider whose connect() fails", () => {
@@ -109,7 +109,7 @@ describe("a replaced provider", () => {
   it("is ignored once replaced, and says so once", async (t) => {
     const first = new FakeProvider();
     const second = new FakeProvider();
-    const { dm, applied, states, lines } = harness(t, [first, second]);
+    const { dm, applied, states, said } = harness(t, [first, second]);
     await dm.applyConnections([conn("192.0.2.10")]);
     await dm.applyConnections([conn("192.0.2.11")]);
     applied.length = 0;
@@ -123,7 +123,7 @@ describe("a replaced provider", () => {
     assert.deepEqual(applied, ["w1::1 online"], "a replaced provider's late frames reached the stage");
     assert.deepEqual(states, [], "a replaced provider's late state reached the connection");
     assert.deepEqual(
-      lines.filter((l) => l.includes("ignoring updates")),
+      said.text("log", "warn", "error").filter((l) => l.includes("ignoring updates")),
       ["[device-manager] w1: ignoring updates from a driver that was replaced or stopped"],
     );
     await dm.stop();
