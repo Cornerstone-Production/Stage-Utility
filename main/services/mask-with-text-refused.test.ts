@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-mask-with-text-", { home: true });
@@ -25,9 +25,9 @@ const { replyStatus } = await import("./reply-error.js");
 const SECRET = "entered-secret";
 const MIXED = `${FORM_MASK}typed`;
 
-let warned: string[] = [];
+let said: ReturnType<typeof recordConsole>;
 beforeEach((t) => {
-  warned = captureConsole(t, "warn");
+  said = recordConsole(t);
 });
 
 /** The refusal a route answers: 400, in words naming the field and what to do. */
@@ -51,9 +51,10 @@ describe("an integration save", () => {
 
     assert.equal((await secretsStore.getSecrets("obs")).password, SECRET, "the stored password changed");
     assert.equal((await settingsStore.load()).integrationConfigs?.obs?.host, "obs-a.example", "the rest of a refused save was written");
-    const line = warned.find((l) => l.startsWith("[integration-manager] refused a save on obs: password"));
-    assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(warned)}`);
-    assert.ok(!line.includes("typed") && !line.includes(SECRET), "the log line carried the value");
+    const line = said.text("warn").find((l) => l.startsWith("[integration-manager] refused a save on obs: password"));
+    assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(said.text("warn"))}`);
+    // The value is kept out of every level, not only out of the warning.
+    assert.ok(!said.text().join("\n").includes("typed") && !said.text().join("\n").includes(SECRET), "the log carried the value");
   });
 });
 
@@ -70,8 +71,9 @@ describe("a wireless save", () => {
 
     assert.equal((await secretsStore.getSecrets(wirelessSecretSlot(id))).password, SECRET, "the stored password changed");
     assert.equal(wirelessManager.listConnections().find((c) => c.id === id)?.config.host, "spectera-a.example", "the rest of a refused save was written");
-    const line = warned.find((l) => l.startsWith("[wireless] refused a save on Refused base: password"));
-    assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(warned)}`);
-    assert.ok(!line.includes("typed") && !line.includes(SECRET), "the log line carried the value");
+    const line = said.text("warn").find((l) => l.startsWith("[wireless] refused a save on Refused base: password"));
+    assert.ok(line, `nothing in /log says the save was refused. Saw: ${JSON.stringify(said.text("warn"))}`);
+    // The value is kept out of every level, not only out of the warning.
+    assert.ok(!said.text().join("\n").includes("typed") && !said.text().join("\n").includes(SECRET), "the log carried the value");
   });
 });
