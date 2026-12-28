@@ -431,7 +431,6 @@ const BASES: Base[] = [
       "main/services/remote-server-host-names.test.ts",
       "main/services/resi-poll.test.ts",
       "main/services/routes/caption-channel-route.test.ts",
-      "main/services/routes/cue-routes.test.ts",
       "main/services/routes/home-routes.test.ts",
       "main/services/routes/kiosk-device-routes-unreadable.test.ts",
       "main/services/routes/output-claim-route.test.ts",
