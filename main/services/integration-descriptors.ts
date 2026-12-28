@@ -306,12 +306,6 @@ const RESI_DESCRIPTOR: IntegrationDescriptor = {
   configSchema: [
     { key: "username", label: "Resi Email", type: "text", placeholder: "you@example.org" },
     secretField("password", "Resi Password"),
-    {
-      key: "encoderIds",
-      label: "Encoders to watch",
-      type: "text",
-      placeholder: "leave blank for all",
-    },
   ],
 };
 

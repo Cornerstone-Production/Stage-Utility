@@ -13,7 +13,24 @@ input or its audio channels.
 |---|---|
 | Resi Email | your Resi account sign-in |
 | Resi Password | stored encrypted, like every other credential here |
-| Encoders to watch | optional encoder ids, separated by commas or spaces; blank watches all of them |
+| Devices to watch | which encoders and decoders to watch, and what to call them |
+
+### Devices to watch
+
+The list is read from the account once the sign-in is saved, whether or not Resi is
+switched on.
+
+- **All encoders** counts every encoder on the account, ones added later included.
+  **Selected encoders** counts only the ones ticked. An encoder that is not watched
+  does not make Resi read Live.
+- **Decoders** are watched only when ticked.
+- **Friendly name** and **Site label** are optional. A device with no friendly name
+  uses Resi's.
+
+A ticked device that Resi stops listing stays in the list, marked *Resi no longer
+lists this*, until it is unticked and saved. An encoder choice saved as ids in the
+older **Encoders to watch** field is read as **Selected encoders** until a new one is
+saved.
 
 ## Why it wants an account login
 

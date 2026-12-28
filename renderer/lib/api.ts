@@ -721,6 +721,7 @@ export type IpcChannel =
   | "pvp:getStatus"
   | "reaper:getStatus"
   | "resi:getStatus"
+  | "resi:inventory"
   | "automation:resi-encoders"
   | "rosstalk:addTarget"
   | "rosstalk:commands"
@@ -1166,6 +1167,8 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "resi:getStatus":
       return apiFetch<T>("/api/resi/status");
+    case "resi:inventory":
+      return apiFetch<T>("/api/resi/inventory");
     case "automation:resi-encoders":
       return apiFetch<T>("/api/automation/resi-encoders");
     case "youtube:getStatus":

@@ -18,6 +18,7 @@ import { TestResult, useConnectionTest, type TestOutcome } from "./test-result";
 import { CaptionColorsPanel } from "./caption-colors-panel";
 import { YouTubeConnectRow } from "./youtube-connect-row";
 import { SenSourceScopePicker } from "./sensource-scope-picker";
+import { ResiDevicesPanel } from "./resi-devices-panel";
 import { RossTslFeedsPanel } from "./ross-tsl-feeds-panel";
 import { ProPresenterInstancesPanel } from "./propresenter-instances-panel";
 import { ConnectionBadge } from "./connection-badge";
@@ -756,6 +757,9 @@ export function IntegrationDialog({
 
       {descriptor.id === "sensource" && (
         <SenSourceScopePicker state={state} onStateChange={onStateChange} />
+      )}
+      {descriptor.id === "resi" && (
+        <ResiDevicesPanel state={state} onStateChange={onStateChange} />
       )}
       {descriptor.id === "ross-tsl" && (
         <RossTslFeedsPanel state={state} onStateChange={onStateChange} />
