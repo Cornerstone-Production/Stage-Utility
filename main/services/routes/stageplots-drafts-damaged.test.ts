@@ -30,13 +30,14 @@ const { stageplotsStore } = await import("../stageplots-store.js");
 test("a damaged stageplots.json leaves every draft where it is: the read leaves them out and deletes none", async (t) => {
   const heard = recordConsole(t);
   const r = await callRoute(stageplotsRoutes, "/api/stageplots/drafts", { method: "GET" });
+  const warned = heard.text("warn");
   assert.ok(stageplotsStore.loadedFromCorrupt, "the plots file was read; the test is not testing a damaged one");
   assert.equal(r.status, 200, r.body);
   assert.deepEqual((r.json as { drafts: unknown[] }).drafts, [], "a draft of a plot the damaged file does not show was answered");
   const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "stageplot-drafts.json"), "utf8")) as { drafts: unknown[] };
   assert.deepEqual(onDisk.drafts, [DRAFT], "the read deleted the drafts of every plot it could not see");
   assert.deepEqual(
-    heard.text("warn").filter((w) => w.startsWith("[stageplots]")),
+    warned.filter((w) => w.startsWith("[stageplots]")),
     ["[stageplots] 1 unsaved drafts left out: their plots are not in stageplots.json (p-1); they stay in stageplot-drafts.json"],
   );
 });

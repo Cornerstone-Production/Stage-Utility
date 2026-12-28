@@ -431,7 +431,7 @@ const BASES: Base[] = [
       "main/services/fixtures/console-record.ts": "the base itself",
       "main/services/fixtures/shutdown-child.ts": "a process of its own, with no test in it",
       "main/services/fixtures/xlsx-probe.ts": "a process of its own, with no test in it",
-      "renderer/test-dom.test.ts": "the test of that watcher: its stand-in keeps an act warning from the file's own watcher, and the recorder passes every line on",
+      "renderer/test-dom.test.ts": "the test of installDom's own watcher: its stand-in keeps an act warning from the file's own watcher, and the recorder passes every line on",
       "renderer/test-dom.ts": "watches for React's act warnings and passes every line on",
     },
   },

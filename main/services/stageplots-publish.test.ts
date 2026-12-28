@@ -1940,6 +1940,7 @@ describe("pending removals: a secret is never forgotten while it may be live", (
     };
     return f;
   };
+
   test("Remove now with the queue unreadable answers why, never that the links went", async () => {
     const h = await harness();
     const store = flaky();

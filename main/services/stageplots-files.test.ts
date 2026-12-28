@@ -357,12 +357,13 @@ describe("stage-plot files", () => {
     const big = Array.from({ length: 5 }, (_, i) => path.join(dir, `${"b".repeat(15)}${i}.jpg`));
     for (const f of big) await fs.writeFile(f, Buffer.alloc(10 * 1024 * 1024, 7));
     const heard = recordConsole(t);
+    let warned: string[];
     try {
       await configSnapshot.build();
+      warned = heard.text("warn");
     } finally {
       for (const f of big) await fs.rm(f);
     }
-    const warned = heard.text("warn");
     assert.equal(warned.filter((w) => w.startsWith("[config-snapshot] this backup carries")).length, 1, warned.join("\n"));
     assert.match(warned.find((w) => w.includes("this backup carries"))!, /6\d\.\d MB of uploaded images and originals/);
     // A small backup says nothing.
