@@ -133,8 +133,8 @@ test("export logs one line with the count and flags, never a password", async (t
   const said = recordConsole(t);
   await exportFile("?passwords=1&ports=1");
   assert.deepEqual(said.text("log").filter((l) => l.startsWith("[video-export]")), ["[video-export] exported 2 feeds, with passwords, with relay ports"]);
-  // The password is absent at every level, so every level is read.
-  assert.equal(said.text().some((l) => l.includes("cam-pass-1")), false);
+  // The password is absent at every level and from every Error's stack: everything() is read.
+  assert.equal(said.everything().includes("cam-pass-1"), false);
   said.lines.length = 0;
   await exportFile("?feeds=resi");
   assert.deepEqual(said.text("log"), ["[video-export] exported 1 feed"]);
@@ -395,8 +395,8 @@ test("apply logs one line with counts, scrubbed names and no password", async (t
   const mine = said.text("log").filter((l) => l.startsWith("[video-import]"));
   assert.equal(mine.length, 1);
   assert.match(mine[0]!, /^\[video-import\] added 1, replaced 0, kept 0, same 0, skipped 1, wrote 1 password/);
-  // The password is absent at every level, so every level is read.
-  assert.equal(said.text().some((l) => l.includes("from-the-file-1")), false);
+  // The password is absent at every level and from every Error's stack: everything() is read.
+  assert.equal(said.everything().includes("from-the-file-1"), false);
   assert.equal(mine[0]!.includes("\n"), false, "a newline in a feed name forged a log line");
 });
 

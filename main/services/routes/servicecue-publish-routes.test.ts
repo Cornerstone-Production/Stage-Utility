@@ -183,7 +183,7 @@ describe("POST /api/servicecue/publish", () => {
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(other.requests.length, 0, "the other address was sent something");
     // Every level: the token must not reach the log at any of them.
-    assert.equal(said.text().some((l) => l.includes(TOKEN)), false, "the token reached the log");
+    assert.equal(said.everything().includes(TOKEN), false, "the token reached the log");
 
     // With its own token, the new address is fine.
     const on = await post({ url: other.origin, token: "tok-for-the-other-".padEnd(40, "0"), enabled: true });

@@ -265,7 +265,7 @@ describe("the token gate on a call", () => {
     assert.match(refusals[0]!, /no Authorization header/);
     assert.match(refusals[1]!, /not "Bearer <token>"/);
     assert.match(refusals[2]!, /not recognised/);
-    assert.equal(refusals.some((w) => w.includes("su_wrong") || w.includes("su_bare")), false, "a refusal line carried the token");
+    assert.doesNotMatch(said.everything(), /su_wrong|su_bare/, "the log carried a presented token");
   });
 
   test("a same-origin browser calls a cue as the console, no token", async () => {

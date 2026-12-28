@@ -195,7 +195,7 @@ describe("a changed page address", () => {
     const said = heard.text("log", "warn");
     assert.ok(said.some((l) => /^\[servicecue-deploy\] the page address changed from .* to .*, so the Cloudflare account ID and API token saved for the old address were removed/.test(l)), said.join("\n"));
     // Every level: the token must not reach the log at any of them.
-    assert.ok(!heard.text().some((l) => l.includes(CF_TOKEN)), "the token reached the log");
+    assert.ok(!heard.everything().includes(CF_TOKEN), "the token reached the log");
     assert.equal(await readDeployCredentials(page.origin), null);
     assert.equal(await readDeployCredentials(other.origin), null);
     assert.equal((moved.json as Dto).deploy.token, "", "the card still shows a token stored");
@@ -608,8 +608,8 @@ describe("POST /api/servicecue/publish/generate-token", () => {
     for (const token of tokens) {
       assert.equal(seen.some((text) => text.includes(token)), false, "a token is in an answer, a settings read or a backup");
       // Every level: the token must not reach the log at any of them.
-      const logged = heard.text();
-      assert.equal(logged.some((l) => l.includes(token)), false, `a token is in the log:\n${logged.filter((l) => l.includes(token)).join("\n")}`);
+      const logged = heard.everything();
+      assert.equal(logged.includes(token), false, `a token is in the log:\n${logged.split("\n").filter((l) => l.includes(token)).join("\n")}`);
     }
   });
 });
