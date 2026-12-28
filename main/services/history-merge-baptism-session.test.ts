@@ -11,9 +11,12 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// Every test here keeps the console quiet; one reads what the merge said.
+const said = recordConsole();
 
 tempDataDir("history-merge-baptism-", { home: true });
 
@@ -92,7 +95,6 @@ async function merge(sourceKey: string, targetKey: string): Promise<void> {
 const sessionsOf = async (key: string) => (await baptismTimerService.listSessions()).filter((s) => s.serviceKey === key).map((s) => s.people.length);
 
 test("a session running across a merge of its service finishes under the target, with the target's sessions", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   assert.equal(baptismTimerService.getState().serviceKey, source);
 
@@ -106,7 +108,6 @@ test("a session running across a merge of its service finishes under the target,
 });
 
 test("a failed save naming the merged-away service follows it, so Rebuild from raw is offered for the target", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   const failing = interceptAddSession(baptismStore, () => Promise.reject(new Error("disk full")));
   try {
@@ -123,7 +124,6 @@ test("a failed save naming the merged-away service follows it, so Rebuild from r
 });
 
 test("a session on another service is left where it is", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   baptismTimerService.reset();
   // The next service is recording, and a session runs on it.
@@ -146,7 +146,6 @@ test("a session on another service is left where it is", async (t) => {
 // the source's if the re-key came first and the move after, which the re-key had
 // already passed by. The timer moves first, so a Finish between ends under the target.
 test("a Finish between the merge's two baptism steps saves the session under the target", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   const saves = interceptAddSession(baptismStore);
   const realRekey = baptismStore.rekeyServiceKey.bind(baptismStore);
@@ -171,7 +170,7 @@ test("a Finish between the merge's two baptism steps saves the session under the
 // moveService's save is tried at once; when it fails, the merge says it stopped
 // there and the timer's own delayed save must still write the moved state.
 test("a failed save of the moved timer state is reported by the merge and written by the retry", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error", "info");
+  said.lines.length = 0;
   const { source, target } = await sessionOutlivesItsService(t);
   const realSave = baptismStore.saveCurrent.bind(baptismStore);
   let failed = 0;
@@ -190,14 +189,13 @@ test("a failed save of the moved timer state is reported by the merge and writte
   while ((await baptismStore.loadCurrent())?.serviceKey !== target && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
   }
-  assert.equal((await baptismStore.loadCurrent())?.serviceKey, target, `the retry never wrote the moved state\n${lines.join("\n")}`);
+  assert.equal((await baptismStore.loadCurrent())?.serviceKey, target, `the retry never wrote the moved state\n${said.text("log", "warn", "error", "info").join("\n")}`);
 });
 
 // The timer's session moves to the target before the saved sessions are re-keyed.
 // A merge that stops after that move still says the sessions moved: the caller's
 // message to the operator reads the list, and the timer is on the target now.
 test("a merge that stops after the timer moved lists the baptism sessions among what moved: the timer's own save failed", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   const realSave = baptismStore.saveCurrent.bind(baptismStore);
   let failed = 0;
@@ -216,7 +214,6 @@ test("a merge that stops after the timer moved lists the baptism sessions among 
 });
 
 test("a merge that stops after the timer moved lists the baptism sessions among what moved: the re-key failed", async (t) => {
-  captureConsole(t, "log", "warn", "error", "info");
   const { source, target } = await sessionOutlivesItsService(t);
   t.mock.method(baptismStore, "rekeyServiceKey", async () => {
     throw new Error("disk full");
