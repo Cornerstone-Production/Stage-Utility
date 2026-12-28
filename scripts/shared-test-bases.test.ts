@@ -237,8 +237,6 @@ const BASES: Base[] = [
       "renderer/components/ui/split-view-pinned.test.tsx",
       "renderer/components/ui/state-attribute-styling.test.tsx",
       "renderer/components/ui/use-saved-colors.test.tsx",
-      "renderer/main/servicecue-view-reads.test.tsx",
-      "renderer/main/servicecue-view-text-size.test.tsx",
       "renderer/settings/panels/scores-favourites-load.test.tsx",
       "renderer/settings/sections/advanced-backup-panels.test.tsx",
       "renderer/settings/sections/advanced-lock-reads.test.tsx",
