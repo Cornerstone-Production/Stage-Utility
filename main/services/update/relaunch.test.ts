@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { spawn, spawnSync } from "node:child_process";
@@ -23,6 +22,8 @@ import { DAEMON_LABEL, KNOWN_DAEMON_LABELS, LEGACY_DAEMON_LABELS, type DaemonLab
 import type { InstallKind } from "./install-kind.js";
 import type { SpawnPlan } from "./strategy.js";
 import { FORMULA } from "./homebrew-strategy.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { launchctlStub, readCalls, recordingLaunchctl } from "../fixtures/launchctl-stub.js";
 import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../exit-bound.js";
@@ -271,7 +272,7 @@ describe("a crash loop at boot backs off", () => {
   const T0 = 1_800_000_000_000;
   const quiet = { warn: () => {} };
   const streakFile = () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "crash-streak-")), "crash-streak.json");
+    const file = path.join(scratchDir(), "crash-streak.json");
     return () => file;
   };
 
@@ -294,12 +295,12 @@ describe("a crash loop at boot backs off", () => {
     assert.equal(crashKickStep(file, 3, T0 + 30_000 + CRASH_STREAK_GAP_MS + 1, quiet), 0);
   });
 
-  it("never throws on the crash path: an unreadable or unwritable streak is a first crash, and says so", () => {
+  it("never throws on the crash path: an unreadable or unwritable streak is a first crash, and says so", (t) => {
     const corrupt = streakFile();
     fs.writeFileSync(corrupt(), "{not json");
     assert.equal(crashKickStep(corrupt, 3, T0, quiet), 0);
     const warned: string[] = [];
-    const nowhere = path.join(os.tmpdir(), "no-such-dir-for-crash-streak", "crash-streak.json");
+    const nowhere = path.join(scratchDir(t), "no-such-dir-for-crash-streak", "crash-streak.json");
     assert.equal(crashKickStep(() => nowhere, 3, T0, { warn: (m: string) => void warned.push(m) }), 0);
     assert.match(warned[0] ?? "", /^\[relaunch\] could not keep the crash count/);
     // The data dir itself failing to resolve still leaves a kick to schedule.
@@ -384,8 +385,7 @@ describe("a crash loop at boot backs off", () => {
   // Before shutdown.js is loaded (the next test loads it): nothing has
   // registered the way out. The exit still happens, and a line says what it skipped.
   it("exitForRestart with no way out registered still exits, and says so", async (t) => {
-    const said: string[] = [];
-    t.mock.method(console, "error", (...a: unknown[]) => void said.push(a.join(" ")));
+    const said = recordConsole(t);
     const exited: number[] = [];
     exitForRestart(0, 1, {
       kind: "git",
@@ -397,7 +397,7 @@ describe("a crash loop at boot backs off", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(exited, [1], "the exit was not armed");
-    assert.match(said.join("\n"), /^\[relaunch\] exiting without the way out: shutdown\.ts never registered it/m);
+    assert.match(said.text("error").join("\n"), /^\[relaunch\] exiting without the way out: shutdown\.ts never registered it/m);
   });
 
   // The updater's restart, a config restore and the crash path all leave through
@@ -495,7 +495,7 @@ describe("the kick waits for the process to exit, not for a clock", { concurrenc
    * names the job it runs as in XPC_SERVICE_NAME; "0" is a login shell.
    */
   const kick = (t: TestContext, seconds: number, opts: { waitSec?: number; xpc?: string; jobPid?: (server: number) => number; extraEnv?: NodeJS.ProcessEnv } = {}) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-"));
+    const dir = scratchDir(t);
     const stub = launchctlStub(dir);
     t.after(() => stub.dispose());
     const server = fakeServer(seconds);
@@ -588,8 +588,7 @@ describe("the kick waits for the process to exit, not for a clock", { concurrenc
   // launchctl. The failing test runs as its own process (fixtures/kick-canary-child.ts)
   // with a canary launchctl on PATH right behind the stand-in: no call may reach it.
   it("a test that fails part-way never lets the kick fall through to another launchctl", async (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-canary-"));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const dir = scratchDir(t);
     const canaryLog = path.join(dir, "canary-calls");
     const canary = path.join(dir, "canary-bin");
     recordingLaunchctl(canary, canaryLog);

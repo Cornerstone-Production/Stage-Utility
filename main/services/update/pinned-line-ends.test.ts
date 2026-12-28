@@ -14,13 +14,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps } from "./pinned-line-ends.js";
 import { Updater } from "../updater.js";
 import { APP_ROOT } from "../app-root.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // A real data directory is never resolved by a test: see app-paths.ts.
@@ -33,8 +34,8 @@ const git = (cwd: string, args: string[]) =>
 const LF = "Write-Output 'one'\nWrite-Output 'two'\n";
 const FILES = ["launcher.ps1", "second.ps1"];
 
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-pinned-"));
+beforeEach((t) => {
+  dir = scratchDir(t);
   const origin = path.join(dir, "origin");
   fs.mkdirSync(origin);
   git(origin, ["init", "-q", "-b", "main"]);
@@ -57,7 +58,6 @@ beforeEach(() => {
   const later = new Date(Date.now() + 5000);
   for (const f of FILES) fs.utimesSync(path.join(clone, f), later, later);
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const real = (): PinnedDeps => pinnedDepsFor(clone);
 const status = () => git(clone, ["status", "--porcelain"]).trim();
@@ -149,8 +149,7 @@ describe("the updater", () => {
     ["a track switch", (u: Updater) => u.switchTrack("beta"), /before switching tracks/],
   ] as const) {
     it(`restores pinned line ends, says what it did and what failed, then refuses ${label} on a tree still dirty`, async (t) => {
-      const lines: string[] = [];
-      t.mock.method(console, "log", (...a: unknown[]) => lines.push(a.map(String).join(" ")));
+      const said = recordConsole(t);
       const calls: string[] = [];
       const pinnedCalls: string[] = [];
       const pinned: PinnedDeps = {
@@ -170,8 +169,8 @@ describe("the updater", () => {
       assert.equal((await u.checkForUpdate()).isGitRepo, true, "the fixture is a checkout");
       await assert.rejects(act(u), refusal);
       assert.ok(pinnedCalls.includes("checkout -- scripts/kiosk/kiosk-windows.ps1"), pinnedCalls.join("\n"));
-      assert.ok(lines.some((l) => l.startsWith("[updater] checked out scripts/kiosk/kiosk-windows.ps1 again")), lines.join("\n"));
-      assert.ok(lines.includes("[updater] could not check broken.ps1 for line ends .gitattributes pins: check-attr broke"), lines.join("\n"));
+      assert.ok(said.text("log").some((l) => l.startsWith("[updater] checked out scripts/kiosk/kiosk-windows.ps1 again")), said.text().join("\n"));
+      assert.ok(said.text("log").includes("[updater] could not check broken.ps1 for line ends .gitattributes pins: check-attr broke"), said.text().join("\n"));
       assert.ok(calls.includes("status --porcelain"), "the dirty check still ran");
     });
   }

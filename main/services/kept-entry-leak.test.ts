@@ -24,9 +24,10 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { bootServer } from "./fixtures/boot-server.js";
 
 const DIR = tempDataDir("kept-entry-leak-", { home: true });
@@ -217,8 +218,7 @@ const listIn = (contents: unknown, field: string | null): unknown[] => {
   return Array.isArray(l) ? l : [];
 };
 
-const settledDir = fs.mkdtempSync(path.join(path.dirname(DIR), "kept-entry-leak-settled-"));
-after(() => fs.rmSync(settledDir, { recursive: true, force: true }));
+const settledDir = scratchDir();
 
 describe("an entry no reader can use, in the covered stores", () => {
   it("is never shown, and each is kept, dropped or refused as the lists say", { timeout: 600_000 }, async (t) => {
@@ -231,8 +231,7 @@ describe("an entry no reader can use, in the covered stores", () => {
     assert.deepEqual([...covered, ...NOT_YET_COVERED.map((l) => l.split(":")[0]!)].sort(), allStores().map((s) => s.filename).sort(), "every registered store is covered or on NOT_YET_COVERED");
 
     // A start of server.ts on the covered files.
-    const bootDir = fs.mkdtempSync(path.join(path.dirname(DIR), "kept-entry-leak-boot-"));
-    after(() => fs.rmSync(bootDir, { recursive: true, force: true }));
+    const bootDir = scratchDir(t);
     for (const f of fs.readdirSync(settledDir)) if (f.endsWith(".json")) fs.copyFileSync(path.join(settledDir, f), path.join(bootDir, f));
     for (const [file, field] of COVERED) fs.writeFileSync(path.join(bootDir, file), JSON.stringify(seeded(file, field, settledDir)));
     const booted = await bootServer(bootDir, 120_000);
@@ -240,7 +239,7 @@ describe("an entry no reader can use, in the covered stores", () => {
     assert.deepEqual(markersIn(booted.output), [], `an entry's content reached the server's output:\n${booted.output.split("\n").filter((l) => markersIn(l).length > 0).join("\n")}`);
 
     // Each store's real save, a backup, and a restore of each file.
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+    const said = recordConsole(t);
     const thrown: string[] = [];
     for (const [file, field] of COVERED) fs.writeFileSync(path.join(DIR, file), JSON.stringify(seeded(file, field, settledDir)));
     const notKept: string[] = [];
@@ -290,7 +289,7 @@ describe("an entry no reader can use, in the covered stores", () => {
     }
     assert.deepEqual(markersIn(replies.join("\n")), [], `an entry's content reached a restore's reply:\n${replies.filter((r) => markersIn(r).length > 0).join("\n")}`);
     assert.deepEqual(markersIn(thrown.join("\n")), [], `an entry's content reached a thrown message:\n${thrown.filter((m) => markersIn(m).length > 0).join("\n")}`);
-    assert.deepEqual(markersIn(lines.join("\n")), [], `an entry's content reached a log line:\n${lines.filter((l) => markersIn(l).length > 0).join("\n")}`);
+    assert.deepEqual(markersIn(said.text().join("\n")), [], `an entry's content reached a log line:\n${said.text().filter((l) => markersIn(l).length > 0).join("\n")}`);
     assert.deepEqual(notWritten, [], "a covered store's save never wrote its file, so what it keeps is not shown");
     assert.deepEqual(notKept.sort(), DOES_NOT_KEEP, "what the covered stores' real saves keep changed");
     assert.deepEqual(refused.sort(), EXPECTED_REFUSED, "which restores are refused, or why, changed");

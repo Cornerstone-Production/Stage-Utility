@@ -11,15 +11,19 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { exitLimits, sampleArchive } from "./archive/sample-archive.js";
 import { EXIT_BOUND_MS, wayLimits } from "./shutdown.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { launchctlStub } from "./fixtures/launchctl-stub.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { DAEMON_LABEL } from "./update/launchd-label.js";
+
+// The tests below run side by side, so one recorder stands for the file; the test that reads it empties it first.
+const said = recordConsole();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TSX = path.resolve(HERE, "..", "..", "node_modules", "tsx", "dist", "loader.mjs");
@@ -31,7 +35,7 @@ interface Exited {
   ms: number;
   /** The attendance values on disk after the exit, sorted. */
   values: string[];
-  /** The child's data dir, removed when the test ends. */
+  /** The child's data dir, removed after the test ends. */
   data: string;
   /** Lines in the file the way out keeps unwritten rows in (archive-exit-rows.jsonl). */
   kept: number;
@@ -39,8 +43,7 @@ interface Exited {
 
 /** Run the child with `env`, send it `signal` once it is READY (and each of `then` that many ms after), and read the disk after it exits. */
 async function sigterm(t: TestContext, env: Record<string, string>, signal: NodeJS.Signals = "SIGTERM", then: [NodeJS.Signals, number][] = []): Promise<Exited> {
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), "shutdown-"));
-  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const data = scratchDir(t);
   const child = spawn(process.execPath, ["--import", TSX, path.join(HERE, "fixtures", "shutdown-child.ts")], {
     // A git install: no launchd job to kick when the restart path exits.
     env: { ...process.env, STAGE_UTILITY_DATA: data, HOME: path.join(data, "home"), STAGE_UTILITY_INSTALL_KIND: "git", ...env },
@@ -128,8 +131,7 @@ describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
     assert.match(r.out, /\[archive\] on the way out: keeping the 3 row\(s\) not confirmed written in archive-exit-rows\.jsonl, to be written on the next start\./, r.out);
     const kept = path.join(r.data, "archive-exit-rows.jsonl");
     assert.equal(fs.readFileSync(kept, "utf8").trim().split("\n").length, 3, `the rows were not kept:\n${r.out}`);
-    const lines: string[] = [];
-    const log = t.mock.method(console, "log", (...a: unknown[]) => void lines.push(a.join(" ")));
+    said.lines.length = 0;
     const savedData = process.env.STAGE_UTILITY_DATA;
     process.env.STAGE_UTILITY_DATA = r.data;
     try {
@@ -139,11 +141,10 @@ describe("SIGTERM", { concurrency: true, timeout: 120_000 }, () => {
     } finally {
       if (savedData === undefined) delete process.env.STAGE_UTILITY_DATA;
       else process.env.STAGE_UTILITY_DATA = savedData;
-      log.mock.restore();
     }
     assert.deepEqual(attendanceOnDisk(r.data), ["1", "2", "3", "4"], "the kept rows were not written on the next start");
     assert.ok(!fs.existsSync(kept), "the file was left after its rows were written");
-    assert.match(lines.join("\n"), /\[archive\] recovered 3 row\(s\) left from the last shutdown\./);
+    assert.match(said.text("log").join("\n"), /\[archive\] recovered 3 row\(s\) left from the last shutdown\./);
   });
 });
 
@@ -189,7 +190,7 @@ describe("the way out", { concurrency: true, timeout: 120_000 }, () => {
   // `kickstart -p` leaves a running job alone: the respawn fell to KeepAlive,
   // which launchd can park. A one-line macOS install, with a stand-in launchctl.
   test("a restart on launchd is kicked once, after its slow way out has ended", { skip: process.platform === "darwin" ? false : "launchd is macOS's" }, async (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kick-after-exit-"));
+    const dir = scratchDir(t);
     const stub = launchctlStub(dir);
     const helperPid = path.join(dir, "helper-pid");
     // Registered first, so it runs first: it waits for the kick before it removes the stand-in.

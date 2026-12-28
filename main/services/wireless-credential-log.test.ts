@@ -42,7 +42,7 @@ describe("a Spectera password", () => {
     const id = await connection("Base station clear");
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: "" } } });
     assert.equal(await stored(id), undefined, "precondition: the password was cleared");
-    const cleared = said.matching(/^\[wireless\] cleared the stored password on Base station clear/);
+    const cleared = said.text("log", "warn").filter((l) => l.startsWith("[wireless] cleared the stored password on Base station clear"));
     assert.equal(cleared.length, 1, `the password was cleared and /log has no line saying so. Saw: ${JSON.stringify(said.text())}`);
     assert.ok(!said.text().join("\n").includes(SECRET), "the log carried the password itself");
   });
@@ -59,7 +59,7 @@ describe("a Spectera password", () => {
     await wirelessManager.updateConnection({ id, patch: { config: { host: "spectera.example", password: 42 } } });
     assert.equal(await stored(id), SECRET, "a non-string replaced or deleted the stored password");
     assert.ok(
-      said.text().some((l) => l.startsWith("[wireless] ignoring a non-string credential on Base station junk") && l.includes("number")),
+      said.text("log", "warn").some((l) => l.startsWith("[wireless] ignoring a non-string credential on Base station junk") && l.includes("number")),
       `a junk password value was dropped in silence. Saw: ${JSON.stringify(said.text())}`,
     );
     assert.ok(!said.text().join("\n").includes(SECRET));
