@@ -223,8 +223,6 @@ const BASES: Base[] = [
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/settings/sections/messages-section.test.tsx",
-      "renderer/settings/sections/rule-editor-forced-off.test.tsx",
-      "renderer/settings/sections/update-lock-affordance.test.tsx",
     ],
     exceptions: {
       "renderer/components/ui/confirm-dialog.test.tsx": "the test of ConfirmHost itself",

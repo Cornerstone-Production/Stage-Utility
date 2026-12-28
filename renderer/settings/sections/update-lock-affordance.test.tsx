@@ -32,10 +32,11 @@
 // Every version, tag and reason below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
-import { eventually, installDom, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, readLedger, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import type { UpdateStatus } from "@main/types/state";
 
 const teardown = installDom();
@@ -91,15 +92,20 @@ const dismissals = () => net.sent("POST /api/update/failed/dismiss").length;
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, within } = await appProviders();
 const React = (await import("react")).default;
 const { UpdatesPanel } = await import("./advanced-section.js");
-const { ConfirmHost, TooltipProvider } = await import("../../components/ui/index.js");
 const { setDisplayHourCycle } = await import("../../lib/clock-format.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-beforeEach(() => { cleanup(); reads.reset(); net.requests.length = 0; lockReply = { active: false, reasons: [] }; restartReplies = []; trackReplies = []; applyReplies = []; });
-afterEach(async () => { cleanup(); await settle(); });
+after(teardown);
+beforeEach(() => { reads.reset(); net.requests.length = 0; lockReply = { active: false, reasons: [] }; restartReplies = []; trackReplies = []; applyReplies = []; });
+
+/** The panel as last drawn. What it shows is looked for inside it, since a toast can say the same;
+ *  what it must not show is looked for on the whole document. */
+let page: ReturnType<typeof render>;
+const here = () => within(page.container);
+const pageText = () => page.container.textContent ?? "";
+const bodyText = () => document.body.textContent ?? "";
 
 /** Every apply the panel asked for, with the override flag it passed. */
 let applied: (boolean | undefined)[] = [];
@@ -141,25 +147,19 @@ async function mount(over: Partial<UpdateStatus> = {}, panel: Partial<Parameters
     handleApplyUpdate: async (override?: boolean) => { applied.push(override); return applyReplies.shift() ?? null; },
     handleSetAutoUpdate: async () => {},
   };
-  // The operator app wraps everything in a TooltipProvider (renderer/app/index.tsx);
-  // a guarded button carries a tooltip and Radix throws without one.
-  const view = render(
-    React.createElement(TooltipProvider, null,
-      React.createElement(UpdatesPanel, {
-        updateStatus: status(over),
-        autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
-        // Only the three update handlers are reached from this panel.
-        handlers: handlers as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
-        ...panel,
-      }),
-      React.createElement(ConfirmHost, null),
-    ),
+  page = render(
+    React.createElement(UpdatesPanel, {
+      updateStatus: status(over),
+      autoUpdate: { mode: "manual", dayOfWeek: null, hour: 3 },
+      // Only the three update handlers are reached from this panel.
+      handlers: handlers as unknown as Parameters<typeof UpdatesPanel>[0]["handlers"],
+      ...panel,
+    }),
   );
   // The lock is fetched on mount; let that request land before asserting.
   await settle();
   await eventually(reads.landed);
   await settle();
-  return view;
 }
 
 /**
@@ -181,7 +181,7 @@ const CONTROLS = [
 
 /** Strict: throws rather than silently taking the first of several matches. */
 function button(name: string): HTMLButtonElement {
-  return screen.getByRole("button", { name }) as HTMLButtonElement;
+  return here().getByRole("button", { name }) as HTMLButtonElement;
 }
 
 /**
@@ -198,7 +198,7 @@ function button(name: string): HTMLButtonElement {
  * with `guarded ||` added to Switch's `disabled`.
  */
 function pickOtherTrack() {
-  fireEvent.click(screen.getByRole("button", { name: "main" }));
+  fireEvent.click(here().getByRole("button", { name: "main" }));
 }
 
 describe("update lock affordance", () => {
@@ -209,7 +209,7 @@ describe("update lock affordance", () => {
 
     // "Restart anyway" appears twice — the row button and the restart-pending
     // banner — and both must stay live.
-    const restarts = screen.getAllByRole("button", { name: "Restart anyway" }) as HTMLButtonElement[];
+    const restarts = here().getAllByRole("button", { name: "Restart anyway" }) as HTMLButtonElement[];
     assert.equal(restarts.length, 2, "both restart controls should be guarded");
 
     for (const el of [button("Update anyway"), button("Switch anyway"), ...restarts]) {
@@ -235,7 +235,7 @@ describe("update lock affordance", () => {
     // Every locked label is on screen, and not one unlocked label survives —
     // "Restart now" included, which is the one an earlier version let through.
     for (const c of CONTROLS) {
-      assert.ok(screen.getAllByRole("button", { name: c.shut }).length > c.nth, c.shut);
+      assert.ok(here().getAllByRole("button", { name: c.shut }).length > c.nth, c.shut);
       assert.equal(screen.queryAllByRole("button", { name: c.open }).length, 0, `"${c.open}" should have been replaced`);
     }
   });
@@ -251,7 +251,7 @@ describe("update lock affordance", () => {
     assert.ok(!update.innerHTML.includes("lucide-lock"), "no lock glyph when nothing is locked");
 
     for (const c of CONTROLS) {
-      assert.ok(screen.getAllByRole("button", { name: c.open }).length > 0, c.open);
+      assert.ok(here().getAllByRole("button", { name: c.open }).length > 0, c.open);
       assert.equal(screen.queryAllByRole("button", { name: c.shut }).length, 0, `"${c.shut}" should not be shown`);
     }
   });
@@ -315,8 +315,9 @@ describe("update lock affordance", () => {
     fireEvent.click(button("Update anyway"));
     await settle();
 
-    assert.ok(screen.getByText("Service in progress"), "the override dialog should have opened");
-    const override = screen.getByRole("button", { name: "Override & update anyway" });
+    const dialog = await screen.findByRole("alertdialog");
+    assert.ok(within(dialog).getByText("Service in progress"), "the override dialog should have opened");
+    const override = within(dialog).getByRole("button", { name: "Override & update anyway" });
     fireEvent.click(override);
     await settle();
 
@@ -330,7 +331,9 @@ describe("a schedule inside a service window", () => {
   const SUNDAY_3AM = Date.parse("2026-11-29T09:00:00Z");
   const CLOSES = Date.parse("2026-11-29T19:15:00Z");
   const auto = { mode: "auto-full" as const, dayOfWeek: 0, hour: 3 };
-  const line = () => document.querySelector("[data-auto-update-window]")?.textContent ?? null;
+  const line = () => page.container.querySelector("[data-auto-update-window]")?.textContent ?? null;
+  /** The same line anywhere on the document, for "it says nothing". */
+  const lineAnywhere = () => document.querySelector("[data-auto-update-window]")?.textContent ?? null;
 
   test("says the scheduled time is inside the window and when the update goes instead, in the app's zone", async () => {
     setDisplayHourCycle("24h");
@@ -340,7 +343,7 @@ describe("a schedule inside a service window", () => {
 
   test("says nothing when no scheduled time falls in a window", async () => {
     await mount({}, { autoUpdate: auto, autoUpdateWindow: null, timeZone: "America/Chicago" });
-    assert.equal(line(), null);
+    assert.equal(lineAnywhere(), null);
   });
 });
 
@@ -357,7 +360,7 @@ describe("Restart and the server's lock", () => {
   test("locked: the override confirm comes first, and override is sent only after yes", async () => {
     lockReply = { active: true, reasons: ["A PCO service is live"] };
     await mount();
-    fireEvent.click(screen.getAllByRole("button", { name: "Restart anyway" })[0]);
+    fireEvent.click(here().getAllByRole("button", { name: "Restart anyway" })[0]);
     await settle();
     assert.ok(((await dialog()).textContent ?? "").includes("would interrupt: A PCO service is live"));
     assert.deepEqual(restarts(), [], "a restart went before the operator said yes");
@@ -451,7 +454,7 @@ describe("after a failed update", () => {
     lastResult: { ok: false, finishedAt: "2020-01-02T03:00:00.000Z", log: "[update] npm run build\n[update] npm run build failed" },
     failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false },
   } satisfies Partial<UpdateStatus>;
-  const notice = () => screen.getByText((_, el) => el?.tagName === "SPAN" && /^The update to v9\.9\.10 failed/.test(el.textContent ?? ""));
+  const notice = () => here().getByText((_, el) => el?.tagName === "SPAN" && /^The update to v9\.9\.10 failed/.test(el.textContent ?? ""));
 
   test("names the release that failed, what still runs and why, and Try again runs it", async () => {
     await mount(failed);
@@ -482,17 +485,17 @@ describe("after a failed update", () => {
     for (const dismissed of [false, true]) {
       cleanup();
       await mount({ ...half, failedUpdate: { ...failed.failedUpdate, dismissed, halfInstalled: { pagesFrom: "v9.9.9" } } });
-      const text = document.body.textContent ?? "";
+      const text = pageText();
       assert.ok(text.includes(said), `dismissed=${dismissed}: ${text}`);
       assert.match(text, /v9\.9\.10 did not finish installing/);
-      assert.doesNotMatch(text, /v9\.9\.10 available/);
+      assert.doesNotMatch(bodyText(), /v9\.9\.10 available/);
       assert.equal(button("Try again").disabled, false);
     }
   });
 
   test("with the build record unreadable, says the pages may still be the earlier release's", async () => {
     await mount({ ...failed, version: "9.9.10", currentTag: "v9.9.10", releasesBehind: 0, behind: 0, failedUpdate: { ...failed.failedUpdate, halfInstalled: { pagesFrom: "v9.9.9", unsure: true } } });
-    assert.ok((document.body.textContent ?? "").includes("The server restarted on v9.9.10 but its build record could not be read, so these pages may still be v9.9.9's. Try again to rebuild."), document.body.textContent ?? "");
+    assert.ok(pageText().includes("The server restarted on v9.9.10 but its build record could not be read, so these pages may still be v9.9.9's. Try again to rebuild."), pageText());
   });
 
   test("Dismiss hides the notice; the release stays offered", async () => {
@@ -501,7 +504,7 @@ describe("after a failed update", () => {
     await eventually(() => assert.equal(dismissals(), 1));
     cleanup();
     await mount({ ...failed, failedUpdate: { ...failed.failedUpdate, dismissed: true } });
-    assert.doesNotMatch(document.body.textContent ?? "", /The update to v9\.9\.10 failed/, "a dismissed notice is still drawn");
+    assert.doesNotMatch(bodyText(), /The update to v9\.9\.10 failed/, "a dismissed notice is still drawn");
     assert.equal(button("Try again").disabled, false);
   });
 
@@ -509,7 +512,7 @@ describe("after a failed update", () => {
   // what is on file, and the panel says it did not finish, with no reason it lacks.
   test("an update that did not finish says so, and offers Try again", async () => {
     await mount({ ...failed, lastResult: null, failedUpdate: { tag: "v9.9.10", failedAt: "2020-01-02T03:00:00.000Z", dismissed: false, unfinished: true } });
-    const text = document.body.textContent ?? "";
+    const text = pageText();
     assert.match(text, /The update to v9\.9\.10 did not finish \(started .+\); still running v9\.9\.9\./);
     assert.equal(button("Try again").disabled, false);
   });
@@ -529,10 +532,10 @@ describe("while GitHub's releases cannot be read", () => {
 
   test("says updates cannot be checked, and when GitHub last answered, instead of Up to date", async () => {
     await mount({ ...unread, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
-    const text = document.body.textContent ?? "";
+    const text = pageText();
     assert.match(text, /Can't check for updates/);
     assert.match(text, /Updates can't be checked right now: GitHub did not answer\. The last complete check was .+\./);
-    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+    assert.doesNotMatch(bodyText(), /Up to date|You're on the latest release/);
     assert.equal(button("Update now").disabled, true, "offered an update nothing confirmed");
   });
 
@@ -549,21 +552,21 @@ describe("while GitHub's releases cannot be read", () => {
     for (const [why, said] of causes) {
       cleanup();
       await mount({ ...unread, checkIncomplete: { ...unread.checkIncomplete, ...why } });
-      assert.ok((document.body.textContent ?? "").includes(`Updates can't be checked right now: ${said}`), `${why.cause}: ${document.body.textContent}`);
+      assert.ok(pageText().includes(`Updates can't be checked right now: ${said}`), `${why.cause}: ${pageText()}`);
     }
   });
 
   test("an update confirmed before stays offered", async () => {
     await mount(unread);
-    assert.match(document.body.textContent ?? "", /v9\.9\.10 available/);
+    assert.match(pageText(), /v9\.9\.10 available/);
     assert.equal(button("Update now").disabled, false);
   });
 
   test("after a restart with GitHub unreadable, says no check has completed since", async () => {
     // Tags past the running release are not "merged and not yet released": they may be released; nothing can tell.
     await mount({ ...unread, checkIncomplete: { since: "2020-01-02T04:00:00.000Z", lastCompleteAt: null, cause: "no-answer" }, releasesBehind: 0, behind: 0, unreleasedCommits: 2 });
-    assert.match(document.body.textContent ?? "", /No check has completed since the server started\./);
-    assert.doesNotMatch(document.body.textContent ?? "", /not yet released/, "unconfirmed releases read as unreleased commits");
+    assert.match(pageText(), /No check has completed since the server started\./);
+    assert.doesNotMatch(bodyText(), /not yet released/, "unconfirmed releases read as unreleased commits");
   });
 });
 
@@ -572,14 +575,13 @@ describe("while GitHub's releases cannot be read", () => {
 describe("a newer tag with no published release", () => {
   test("says so plainly instead of Up to date", async () => {
     await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9", unpublishedTag: "v9.9.10" });
-    const text = document.body.textContent ?? "";
-    assert.match(text, /v9\.9\.10 is tagged but GitHub lists no published release for it yet; nothing to install\./);
-    assert.doesNotMatch(text, /Up to date|You're on the latest release/);
+    assert.match(pageText(), /v9\.9\.10 is tagged but GitHub lists no published release for it yet; nothing to install\./);
+    assert.doesNotMatch(bodyText(), /Up to date|You're on the latest release/);
   });
 
   test("a checkout on the newest release still reads Up to date", async () => {
     await mount({ restartPending: false, releasesBehind: 0, behind: 0, targetTag: "v9.9.9" });
-    assert.match(document.body.textContent ?? "", /Up to date/);
+    assert.match(pageText(), /Up to date/);
   });
 });
 
@@ -591,15 +593,15 @@ describe("automatic updates that wait", () => {
   test("say why and what clears it, in an automatic mode only", async () => {
     const blocked = { why: "record" } as const;
     await mount({ restartPending: false, autoApplyBlocked: blocked }, { autoUpdate: { mode: "auto-full", dayOfWeek: null, hour: 3 } });
-    assert.ok((document.body.textContent ?? "").includes("Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."), document.body.textContent ?? "");
+    assert.ok(pageText().includes("Automatic updates wait: the record of past updates was found corrupt and set aside. The next update you start here resumes them."), pageText());
     assert.equal(button("Update now").disabled, false, "the operator's own update is held by it");
     cleanup();
     await mount({ restartPending: false, autoApplyBlocked: blocked });
-    assert.doesNotMatch(document.body.textContent ?? "", /Automatic updates wait/, "said with automatic updates off");
+    assert.doesNotMatch(bodyText(), /Automatic updates wait/, "said with automatic updates off");
   });
 
   test("an update record that cannot be written is said with automatic updates off too, since Update now is refused", async () => {
     await mount({ restartPending: false, autoApplyBlocked: { why: "unwritable", file: "update-notices.json", error: "EACCES: permission denied" } });
-    assert.ok((document.body.textContent ?? "").includes("Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be."), document.body.textContent ?? "");
+    assert.ok(pageText().includes("Updates cannot start: update-notices.json in the data folder cannot be written (EACCES: permission denied). They start again once it can be."), pageText());
   });
 });
