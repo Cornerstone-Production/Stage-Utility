@@ -605,9 +605,10 @@ export async function viewRoutes(c: RouteCtx): Promise<void> {
         ...("textSize" in body ? { textSize: body.textSize } : {}),
         ...("rotation" in body ? { rotation: body.rotation } : {}),
         ...("videoMode" in body ? { videoMode: body.videoMode } : {}),
+        ...("videoQuality" in body ? { videoQuality: body.videoQuality } : {}),
       };
       if (Object.keys(fields).length === 0) {
-        error(res, "body.name (string), body.viewId (string|null), body.blackout (boolean), body.locked (boolean), body.hideTopBar (boolean), body.allowHls (boolean), body.groups (string[]), body.textSize (number, 50 to 300), body.rotation (0, 90, 180 or 270), body.videoMode (string), or body.slug (string) required");
+        error(res, "body.name (string), body.viewId (string|null), body.blackout (boolean), body.locked (boolean), body.hideTopBar (boolean), body.allowHls (boolean), body.groups (string[]), body.textSize (number, 50 to 300), body.rotation (0, 90, 180 or 270), body.videoMode (string), body.videoQuality (auto, full or 720p), or body.slug (string) required");
         return;
       }
       let state;

@@ -174,6 +174,9 @@ export type FeedStream = "full" | "720p";
 /** A screen's Video quality. "auto" plays 720p on small tiles and where the screen dropped too many frames. */
 export const VIDEO_QUALITIES = ["auto", "full", "720p"] as const;
 export type VideoQuality = (typeof VIDEO_QUALITIES)[number];
+export function isVideoQuality(v: unknown): v is VideoQuality {
+  return (VIDEO_QUALITIES as readonly unknown[]).includes(v);
+}
 
 /** Which stream a screen is on and why, for a feed with a 720p address. All
  *  absent for any other feed, and from a page older than the fields. */

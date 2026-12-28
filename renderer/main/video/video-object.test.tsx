@@ -19,12 +19,15 @@ import { act } from "react";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 import { FAKE_SDP, FakePeerConnection, installFakePeerConnection } from "../../test-fixtures/fake-peer-connection.js";
+import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { installFakeHls } from "../../test-fixtures/fake-hls.js";
 import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
-import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
+import { DEFAULT_VIDEO_PORTS, type VideoQuality } from "@main/types/video";
 
 const teardown = installRenderDom();
+// The page opens one stream and keeps it, so it is stood in for before the first test.
+(globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 const { render, screen, cleanup } = await import("@testing-library/react");
 const React = await import("react");
@@ -39,6 +42,8 @@ function tellHidden(hidden: boolean): void {
   window.dispatchEvent(event);
 }
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
+const { RECOVERED_AFTER_PLAYING_MS } = await import("./use-video-session.js");
+const { __resetMovesForTests, HEAD_START_MS, SUBSTREAM_RETRY_MS } = await import("./use-feed-picture.js");
 const { __resetPlaybackRegistryForTests, anyPlaying, drainReports } = await import("./playback-reports.js");
 
 // VideoState/VideoFeedView are NOT ambient globals (unlike LayoutObject and
@@ -174,6 +179,7 @@ beforeEach(() => {
   cleanup();
   __resetReplayCacheForTests();
   __resetPlaybackRegistryForTests();
+  __resetMovesForTests();
   StubObserver.last = null;
   StubObserver.instances = [];
   FakePeerConnection.reset();
@@ -187,7 +193,7 @@ test("preview route: paused, and nothing is requested until Play is pressed", as
   history.pushState({}, "", "/preview-abc");
   const g = stubGlobals(makeState([makeFeed()]));
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
     await settle();
     await settle();
 
@@ -223,7 +229,7 @@ test("preview hidden with the kept Screens page: a playing feed lets go, and pic
   history.pushState({}, "", "/preview-abc");
   const g = stubGlobals(makeState([makeFeed()]));
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
     await settle();
     act(() => StubObserver.last?.cb([{ isIntersecting: true }]));
     await settle();
@@ -254,7 +260,7 @@ test("off screen: no request; on screen: one POST; off again past the teardown: 
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
     await settleFake();
     await settleFake();
 
@@ -288,7 +294,7 @@ test("a hidden document behaves like off screen", async () => {
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
     await settleFake();
     await settleFake();
 
@@ -331,7 +337,7 @@ test("an embed feed renders an iframe with mute=1 and no <video>; off screen rem
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const { container } = render(
-      React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }),
+      React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
     );
     await settleFake();
     await settleFake();
@@ -378,7 +384,7 @@ test("a render error inside the player shows the can't-play state, and a sibling
         "div",
         null,
         React.createElement("span", null, "sibling-marker"),
-        React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }),
+        React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
       ),
     );
     await settle();
@@ -401,6 +407,7 @@ test("whenOffline: logo with no app logo configured shows the message state", as
         appLogo: null,
         appLogoMonochrome: false,
         allowHls: true,
+        quality: "auto",
       }),
     );
     await settle();
@@ -418,17 +425,22 @@ test("whenOffline: logo with no app logo configured shows the message state", as
 // prototype that hands each registration back, so a test can deliver "a
 // frame" to whichever attempt is watching.
 
-function captureFrames(): { fire: () => void; restore: () => void } {
+/** `fire("720p")` delivers it to that stream's element alone. */
+function captureFrames(): { fire: (stream?: "full" | "720p") => void; restore: () => void } {
   const proto = window.HTMLVideoElement.prototype as unknown as {
-    requestVideoFrameCallback?: (cb: () => void) => number;
+    requestVideoFrameCallback?: (this: HTMLVideoElement, cb: () => void) => number;
     cancelVideoFrameCallback?: (h: number) => void;
   };
-  const pending: (() => void)[] = [];
-  proto.requestVideoFrameCallback = (cb) => pending.push(cb);
+  let pending: { stream: string | undefined; cb: () => void }[] = [];
+  proto.requestVideoFrameCallback = function (cb) {
+    return pending.push({ stream: this.dataset.stream, cb });
+  };
   proto.cancelVideoFrameCallback = () => {};
   return {
-    fire: () => {
-      for (const cb of pending.splice(0)) cb();
+    fire: (stream) => {
+      const due = pending.filter((p) => !stream || p.stream === stream);
+      pending = pending.filter((p) => !due.includes(p));
+      for (const { cb } of due) cb();
     },
     restore: () => {
       delete proto.requestVideoFrameCallback;
@@ -467,7 +479,7 @@ async function renderOnScreen(
   allowHls = true,
 ) {
   const g = stubGlobals(makeState([feed], relay));
-  const utils = render(React.createElement(VideoObject, { ...makeObject(config), appLogo: null, appLogoMonochrome: false, allowHls }));
+  const utils = render(React.createElement(VideoObject, { ...makeObject(config), appLogo: null, appLogoMonochrome: false, allowHls, quality: "auto" }));
   await settle();
   await settle();
   act(() => StubObserver.last?.cb([{ isIntersecting: true }]));
@@ -696,7 +708,7 @@ test("a live relay picture registers with the presence heartbeat; going off scre
   const g = stubGlobals(makeState([makeFeed()]));
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true }));
+    render(React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }));
     await settleFake();
     await settleFake();
     assert.equal(anyPlaying(), false, "expected nothing registered before the widget is even on screen");
@@ -748,7 +760,7 @@ test("two instances of one layout object each report, and unmounting one leaves 
   const g = stubGlobals(makeState([makeFeed()]));
   try {
     const obj = makeObject();
-    const copy = (key: string) => React.createElement(VideoObject, { key, ...obj, appLogo: null, appLogoMonochrome: false, allowHls: true });
+    const copy = (key: string) => React.createElement(VideoObject, { key, ...obj, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" });
     const { rerender } = render(React.createElement("div", null, copy("tile"), copy("expanded")));
     await settle();
     await settle();
@@ -782,8 +794,8 @@ test("two widget instances playing the same feed register under two separate key
       React.createElement(
         "div",
         null,
-        React.createElement(VideoObject, { ...objA, appLogo: null, appLogoMonochrome: false, allowHls: true }),
-        React.createElement(VideoObject, { ...objB, appLogo: null, appLogoMonochrome: false, allowHls: true }),
+        React.createElement(VideoObject, { ...objA, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
+        React.createElement(VideoObject, { ...objB, appLogo: null, appLogoMonochrome: false, allowHls: true, quality: "auto" }),
       ),
     );
     await settle();
@@ -808,4 +820,165 @@ test("two widget instances playing the same feed register under two separate key
     frames.restore();
     g.restore();
   }
+});
+
+// ── A feed with a 720p address ───────────────────────────────────────────────
+
+const SUB = { play: { via: "relay" as const, whep: "/video/feed-1_720p/whep", hls: "/video/feed-1_720p/index.m3u8" }, status: { state: "live" as const } };
+const WITH_SUB = makeFeed({ substream: SUB });
+
+/** The widget drawn `height` device pixels tall on a screen set to `quality`, on fake
+ *  timers, and what it is playing: the sessions open now, and the <video> in front. */
+async function playing(t: import("node:test").TestContext, opts: { height: number; quality?: VideoQuality; feed?: VideoFeedView }) {
+  const frames = captureFrames();
+  const g = stubGlobals(makeState([opts.feed ?? WITH_SUB]));
+  const said = recordConsole(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(Math, "random", () => 0.5);
+  let height = opts.height;
+  t.mock.method(window.HTMLElement.prototype, "getBoundingClientRect", () => ({ height }) as DOMRect);
+  t.after(() => {
+    frames.restore();
+    g.restore();
+  });
+  const draw = (quality: VideoQuality) =>
+    React.createElement(VideoObject, { ...makeObject(), appLogo: null, appLogoMonochrome: false, allowHls: true, quality });
+  const { container, rerender } = render(draw(opts.quality ?? "auto"));
+  const run = async () => {
+    for (let i = 0; i < 4; i++) await settleFake();
+  };
+  await run();
+  act(() => StubObserver.last?.cb([{ isIntersecting: true }]));
+  await run();
+  const streamOf = (url: string) => (url.includes("_720p") ? "720p" : "full");
+  return {
+    said,
+    container,
+    /** The server's next word on the feed. */
+    push: async (feed: VideoFeedView) => {
+      act(() => FakeEventSource.last!.push("video:state", { ...makeState([feed]), rev: ++served.rev }));
+      await run();
+    },
+    reports: async () => {
+      const reports = await act(() => drainReports());
+      await run();
+      return reports;
+    },
+    frame: async (stream: "full" | "720p") => {
+      act(() => frames.fire(stream));
+      await run();
+    },
+    tick: async (ms: number) => {
+      act(() => t.mock.timers.tick(ms));
+      await run();
+    },
+    resize: async (to: number) => {
+      height = to;
+      act(() => void window.dispatchEvent(new window.Event("resize")));
+      act(() => t.mock.timers.tick(300));
+      await run();
+    },
+    setQuality: async (q: VideoQuality) => {
+      rerender(draw(q));
+      await run();
+    },
+    /** Every stream asked for so far, in order. */
+    asked: () => feedCalls(g.calls).filter((c) => c.method === "POST").map((c) => streamOf(c.url)),
+    /** Every stream let go so far, in order. */
+    closed: () => feedCalls(g.calls).filter((c) => c.method === "DELETE").map((c) => streamOf(c.url)),
+    front: () => [...container.querySelectorAll("video")].filter((v) => v.style.zIndex !== "-1").map((v) => v.dataset.stream),
+    covered: () => !!screen.queryByText(/^Connecting to /),
+  };
+}
+
+test("a feed with no 720p address has one <video> and one session, however small the tile", async (t) => {
+  const p = await playing(t, { height: 200, feed: makeFeed(), quality: "720p" });
+  await p.tick(HEAD_START_MS * 2);
+  assert.equal(p.container.querySelectorAll("video").length, 1);
+  assert.deepEqual(p.asked(), ["full"]);
+});
+
+for (const [quality, height, stream] of [
+  ["auto", 720, "720p"],
+  ["auto", 721, "full"],
+  ["auto", 0, "full"],
+  ["full", 200, "full"],
+  ["720p", 1080, "720p"],
+] as const) {
+  test(`${quality} on a tile ${height} px tall asks for ${stream} alone`, async (t) => {
+    // 0 is a box nothing has measured: the full feed, as before there was a choice.
+    const p = await playing(t, { height, quality });
+    await p.frame(stream);
+    await p.tick(HEAD_START_MS * 2);
+    assert.deepEqual(p.asked(), [stream], "the other stream was pulled with nothing showing it");
+    assert.deepEqual(p.front(), [stream]);
+    assert.equal(p.covered(), false);
+  });
+}
+
+test("a tile that grows keeps its 720p picture up until the full one plays, then lets 720p go", async (t) => {
+  const p = await playing(t, { height: 400 });
+  await p.frame("720p");
+  await p.resize(1080);
+  assert.deepEqual(p.asked(), ["720p", "full"]);
+  assert.deepEqual([p.front(), p.covered(), p.closed()], [["720p"], false, []], "the picture went before the next one was there");
+  await p.frame("full");
+  assert.deepEqual([p.front(), p.covered(), p.closed()], [["full"], false, ["720p"]]);
+});
+
+test("a 720p address with no picture yet gets a head start, then the full feed starts and shows until it has one", async (t) => {
+  const p = await playing(t, { height: 400 });
+  await p.tick(HEAD_START_MS - 1);
+  assert.deepEqual(p.asked(), ["720p"]);
+  await p.tick(1);
+  assert.deepEqual(p.asked(), ["720p", "full"]);
+  await p.frame("full");
+  assert.deepEqual([p.front(), p.covered()], [["full"], false]);
+  await p.frame("720p");
+  assert.deepEqual([p.front(), p.closed()], [["720p"], ["full"]]);
+});
+
+test("a 720p address that is not answering plays the full feed, says so once, and is tried again behind it", async (t) => {
+  const p = await playing(t, { height: 400, feed: makeFeed({ substream: { ...SUB, status: { state: "offline" } } }) });
+  assert.deepEqual(p.asked(), ["full"]);
+  await p.frame("full");
+  assert.deepEqual([p.front(), p.covered()], [["full"], false]);
+  assert.deepEqual((await p.reports()).map((r) => [r.stream, r.substreamDown]), [["full", true]], "the card cannot say why");
+  await p.tick(SUBSTREAM_RETRY_MS);
+  await p.tick(SUBSTREAM_RETRY_MS);
+  assert.equal(p.said.matching("does not play at 720p on this screen").length, 1, "one line per change, not one per try");
+  assert.deepEqual(p.closed(), [], "a retry took the picture down");
+  // It answers: the third retry finds it, so a retry that failed left another one due.
+  await p.push(WITH_SUB);
+  assert.deepEqual(p.asked(), ["full"]);
+  await p.tick(SUBSTREAM_RETRY_MS);
+  assert.deepEqual(p.asked(), ["full", "720p"]);
+  await p.frame("720p");
+  assert.deepEqual([p.front(), p.closed()], [["720p"], ["full"]]);
+  await p.tick(RECOVERED_AFTER_PLAYING_MS);
+  assert.equal(p.said.matching("plays at 720p on this screen again").length, 1);
+});
+
+test("a full feed dropping too many frames on this screen moves to 720p with no gap, for as long as the page is up", async (t) => {
+  const p = await playing(t, { height: 1080 });
+  await p.frame("full");
+  const pc = FakePeerConnection.instances[0]!;
+  await p.reports();
+  pc.framesDecoded += 90;
+  pc.framesDropped += 9;
+  await p.reports();
+  assert.deepEqual(p.asked(), ["full"], "99 frames are too few to move on");
+  pc.framesDecoded += 210;
+  pc.framesDropped += 21;
+  await p.reports();
+  assert.deepEqual(p.asked(), ["full", "720p"]);
+  assert.deepEqual([p.front(), p.covered()], [["full"], false]);
+  await p.frame("720p");
+  assert.deepEqual([p.front(), p.closed()], [["720p"], ["full"]]);
+  assert.deepEqual((await p.reports()).map((r) => [r.stream, r.moved]), [["720p", true]]);
+  assert.equal(p.said.matching("playing it at 720p until the page reloads").length, 1);
+  // Full wins over the move.
+  await p.setQuality("full");
+  await p.frame("full");
+  assert.deepEqual(p.front(), ["full"]);
 });

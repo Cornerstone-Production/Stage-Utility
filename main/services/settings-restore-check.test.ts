@@ -108,6 +108,7 @@ const MORE_BAD: { settings: Record<string, unknown>; says: string }[] = [
 
 /** Further screen rules. */
 const SCREEN_CASES: { screens: unknown[]; says: string }[] = [
+  { screens: [{ ...SCREEN, videoQuality: "1080p" }], says: "video quality" },
   { screens: [{ ...SCREEN, slug: "Bad Slug!" }], says: "lowercase" },
   { screens: [{ ...SCREEN, slug: "preview-<b>/../x" }], says: "lowercase" },
   { screens: [{ ...SCREEN, slug: "settings" }, { id: "2", name: "Two", slug: "settings" }], says: "built-in page" },

@@ -1295,7 +1295,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
     case "video":
       // Listen goes by Home alone, not `interactive`: it commands nothing, and a feed
       // somebody is listening to must not go quiet because they arrange the page.
-      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} listen={ctx.home} />;
+      return <VideoObject o={o} config={c} appLogo={ctx.state.appLogo} appLogoMonochrome={ctx.state.appLogoMonochrome} allowHls={ctx.allowHls} quality={ctx.screen?.videoQuality ?? "auto"} listen={ctx.home} />;
     case "slots-grid": {
       // Resolved BY OBJECT, from the board the widget points at. A widget is a
       // free-dragged box on a custom layout, so its photos are cropped for an
@@ -2910,7 +2910,7 @@ function ScreenEmbedObject({
           ...ctx,
           H: childH,
           insideEmbedTile: where === "tile",
-          screen: { outputId: output.id, groups: output.groups ?? [], monitor: true },
+          screen: { outputId: output.id, groups: output.groups ?? [], videoQuality: ctx.screen?.videoQuality ?? "auto", monitor: true },
         }}
         displayId={output.id}
       />

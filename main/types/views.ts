@@ -14,6 +14,7 @@ import { isOneLine, isRecord, storedOr } from "./is-record.js";
 import { isWalkable } from "./layout-object.js";
 import type { Rotation, VideoMode } from "./output-format.js";
 import type { OscArg, OscFeedbackBind } from "./osc.js";
+import type { VideoQuality } from "./video.js";
 
 /**
  * Every view kind, once. The union below is read off this list, so a kind has one
@@ -1468,6 +1469,9 @@ export interface Output {
    *  this existed: a Pi 4 can freeze decoding HLS, and this is the per-screen
    *  escape hatch rather than turning HLS off everywhere. */
   allowHls?: boolean;
+  /** Which stream of a feed with a 720p address this screen's Video widgets play.
+   *  Absent means "auto". See VideoQuality in main/types/video.ts. */
+  videoQuality?: VideoQuality;
   /** The message groups this screen belongs to (ids from messaging.json, in that
    *  file's order). Absent means none; a message to Everyone still reaches it.
    *  Set from the Screens card, never by the kiosk, and read through
@@ -1507,6 +1511,8 @@ export interface ResolvedOutput {
    *  reason `hideTopBar` does: the kiosk reads this descriptor, never the Output
    *  list, to decide what a Video widget on it may attempt. */
   allowHls: boolean;
+  /** Resolved {@link Output.videoQuality}, "auto" when absent, for the reason `allowHls` rides here. */
+  videoQuality: VideoQuality;
   /** {@link Output.groups}, `[]` when absent. Rides here for the same reason
    *  `allowHls` does: the kiosk reads this descriptor, never the Output list, to
    *  learn which messages are for it. */

@@ -4,6 +4,7 @@ import type { useSensors } from "@dnd-kit/core";
 import type { DeviceChannel } from "@main/types/devices";
 import type { CreateScreenInput, ViewSurface } from "@main/types/views";
 import type { Rotation, VideoMode } from "@main/types/output-format";
+import type { VideoQuality } from "@main/types/video";
 import type { BrandingPatch } from "../app/set-branding";
 
 /**
@@ -88,6 +89,7 @@ export interface SectionHandlers {
   handleSetOutputLocked: (id: string, locked: boolean) => Promise<void>;
   handleSetOutputHideTopBar: (id: string, hideTopBar: boolean) => Promise<void>;
   handleSetOutputAllowHls: (id: string, allowHls: boolean) => Promise<void>;
+  handleSetOutputVideoQuality: (id: string, videoQuality: VideoQuality) => Promise<void>;
   handleSetOutputGroups: (id: string, groups: string[]) => Promise<void>;
   handleSetOutputTextSize: (id: string, textSize: number) => Promise<void>;
   /** Turn a Mac output helper screen's picture by quarter turns. */
