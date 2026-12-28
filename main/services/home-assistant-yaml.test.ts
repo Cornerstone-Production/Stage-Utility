@@ -11,12 +11,12 @@
 //    toss found out during a service.
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 
 import { homeAssistantYaml } from "./home-assistant-yaml.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
 import type { Rule } from "../types/automation.js";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 const BASE = "http://192.168.1.50:8788";
 
@@ -846,16 +846,14 @@ describe("a pair whose two halves press the SAME button", () => {
   const OTHER = { page: 1, row: 2, col: 2 };
 
   /** Generate, and collect the `[cues]` warnings it wrote. */
-  function generate(rules: Rule[]): { yaml: string; warnings: string[] } {
-    let yaml = "";
-    const warnings = captureConsoleDuring(["warn"], () => {
-      yaml = homeAssistantYaml(rules, BASE);
-    });
-    return { yaml, warnings };
+  function generate(t: TestContext, rules: Rule[]): { yaml: string; warnings: string[] } {
+    const said = recordConsole(t);
+    const yaml = homeAssistantYaml(rules, BASE);
+    return { yaml, warnings: said.text("warn") };
   }
 
-  test("a BOUND toggle pair is an ordinary state switch, with the comment that says why", () => {
-    const { yaml, warnings } = generate([
+  test("a BOUND toggle pair is an ordinary state switch, with the comment that says why", (t) => {
+    const { yaml, warnings } = generate(t, [
       press("house_lights_on", "House lights on", SAME, { stateVariable: "house_lights_state" }),
       press("house_lights_off", "House lights off", SAME),
     ]);
@@ -876,12 +874,12 @@ describe("a pair whose two halves press the SAME button", () => {
     assert.deepEqual(warnings, [], "a bound toggle is not a warning — it is the supported shape");
   });
 
-  test("an UNBOUND one is emitted anyway, with a WARNING comment and one log line", () => {
+  test("an UNBOUND one is emitted anyway, with a WARNING comment and one log line", (t) => {
     // The import cannot make this — a single button with no variable stays a
     // single cue — so it is two rules somebody wrote by hand, pointed at one
     // key. Dropping it would be a switch that vanished from Home Assistant with
     // nothing saying why; it is emitted, and it says what is wrong with it.
-    const { yaml, warnings } = generate([
+    const { yaml, warnings } = generate(t, [
       press("house_lights_on", "House lights on", SAME),
       press("house_lights_off", "House lights off", SAME),
     ]);
@@ -895,8 +893,8 @@ describe("a pair whose two halves press the SAME button", () => {
     assert.deepEqual(warnings, ["[cues] pair house_lights presses one button with no state variable"]);
   });
 
-  test("an ordinary pair on two different buttons gets NEITHER comment", () => {
-    const { yaml, warnings } = generate([
+  test("an ordinary pair on two different buttons gets NEITHER comment", (t) => {
+    const { yaml, warnings } = generate(t, [
       press("projectors_on", "Projectors on", SAME),
       press("projectors_off", "Projectors off", OTHER),
     ]);

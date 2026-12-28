@@ -372,10 +372,7 @@ const BASES: Base[] = [
     byHandIn: recordsConsole,
     byHand: [
       "main/services/baptism-save-harness.ts",
-      "main/services/companion-api.test.ts",
-      "main/services/companion-state-probe.test.ts",
       "main/services/fixtures/capture-console.ts",
-      "main/services/home-assistant-yaml.test.ts",
       "main/services/integration-base.test.ts",
       "main/services/integration-reconnect-sequence.test.ts",
       "main/services/integration-settle.test.ts",
