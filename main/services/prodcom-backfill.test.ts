@@ -168,13 +168,14 @@ describe("backfill asks ProdCom for the window it actually wants", () => {
     assert.equal(pageParams(stub, "offset").length, 1, "a single short page must not trigger a second request");
   });
 
-  it("keeps the client-side age filter as a backstop and logs what it skipped", (t) => {
+  it("keeps the client-side age filter as a backstop and logs what it skipped", async (t) => {
     // Driven directly with rows a broken or clock-skewed box could return
     // despite `since`: the filter that stops Thursday's sermon reaching a Sunday
     // display must not depend on the server having honoured the parameter.
     const svc = new TestProdCom();
     const said = recordConsole(t);
     svc.backfillRows([row("thursday", 64 * 60), row("this-morning", 2)]);
+    await new Promise((r) => setImmediate(r)); // a second line a moment later counts too
     const lines = said.text("log", "warn");
     assert.deepEqual(svc.captions().map((c) => c.text), ["this-morning"]);
     assert.deepEqual(
@@ -232,7 +233,7 @@ describe("an operator's clear holds across a reconnect", () => {
     );
   });
 
-  it("skips everything up to the newest cleared line in ProdCom's order, and says so", (t) => {
+  it("skips everything up to the newest cleared line in ProdCom's order, and says so", async (t) => {
     // Position, not time: rows arrive oldest first, and a ProdCom's clock is
     // its own, so "dated before the clear" would be decided by two clocks.
     const svc = new TestProdCom();
@@ -240,6 +241,7 @@ describe("an operator's clear holds across a reconnect", () => {
     svc.clearTranscript();
     const said = recordConsole(t);
     svc.backfillRows([row("scrolled-off-earlier", 4), row("before", 3), row("on-screen", 2), row("after", 1)]);
+    await new Promise((r) => setImmediate(r)); // a second line a moment later counts too
     const lines = said.text("log", "warn");
     assert.deepEqual(svc.captions().map((c) => c.text), ["after"]);
     assert.deepEqual(
