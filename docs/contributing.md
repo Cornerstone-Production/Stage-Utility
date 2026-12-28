@@ -879,6 +879,11 @@ A page that opens many live reads and is about none answers them with `idleReads
 each read it makes; `layoutEditorReads()` is the layout editor's set and
 `settingsHookReads()` the one `useStageSettings` makes.
 
+With a DOM, a failing `assert.equal`, `deepEqual` or the like on a page element says which
+element, `<p data-also-on>…`, so hand it the element itself: there is no need for `!!` or
+`=== null`. Node alone would print the whole page, which takes gigabytes
+(`renderer/test-fixtures/element-asserts.ts`).
+
 `appProviders` is called once at the top of the file, after `installDom`. It returns
 Testing Library, with a `render` that draws a page inside the app's own providers, and
 `client()`, the running test's query client, to seed, read or invalidate. Each test gets
