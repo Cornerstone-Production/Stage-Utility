@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("stage-scores-load-", { home: true });
@@ -35,10 +36,10 @@ describe("the followed-teams list", () => {
   });
 
   it("a file whose favourites is not a list reads as none, and warns", async (t) => {
-    const warned: string[] = [];
-    t.mock.method(console, "warn", (...a: unknown[]) => warned.push(a.join(" ")));
+    const said = recordConsole(t);
     const s = await boot({ favourites: "Cubs" });
     assert.deepEqual((await s.read()).favourites, []);
+    const warned = said.text("warn");
     assert.ok(warned.some((w) => /no list of followed teams/.test(w)), warned.join("|"));
   });
 

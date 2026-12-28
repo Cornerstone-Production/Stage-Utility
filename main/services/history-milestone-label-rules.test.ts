@@ -4,7 +4,7 @@
 
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("history-milestone-labels-");
@@ -51,16 +51,16 @@ describe("a file from before the rule", () => {
     assert.equal(valid[0]!.label, label, "an ordinary label was changed on read");
   });
 
-  test("restores around: not refused, each fit said once on a [config-snapshot] line, the rest kept", async () => {
+  test("restores around: not refused, each fit said once on a [config-snapshot] line, the rest kept", async (t) => {
     const rows = [
       { id: "a", date: "2026-01-04", label: "line1\nline2", serviceTypeId: null },
       { id: "i".repeat(200), date: "2026-02-01", label: "Fine", serviceTypeId: null },
       { id: "c", date: "2026-03-01", label: "Fine too", serviceTypeId: null },
     ];
     let result: Awaited<ReturnType<NonNullable<ReturnType<typeof restoreCheckFor>>>> | undefined;
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      result = await restoreCheckFor("history-milestones.json")!(rows);
-    });
+    const said = recordConsole(t);
+    result = await restoreCheckFor("history-milestones.json")!(rows);
+    const lines = said.text("warn");
     assert.ok(result?.ok, "a backup with a two-line label was refused");
     const out = (result as { ok: true; value: Record<string, unknown>[] }).value;
     assert.equal(out.length, 3, "a row was dropped");
