@@ -159,7 +159,7 @@ describe("the encryption key", () => {
     assert.equal(said.length, 1, lines.join("\n"));
     assert.match(said[0]!, /EPERM/);
     // No key material in any line at any level.
-    const everything = heard.text().join("\n");
+    const everything = heard.everything();
     // As hex, as base64, and as the console writes a Buffer: spaced hex.
     const hex = key.toString("hex");
     for (const form of [hex, key.toString("base64"), hex.replace(/..(?!$)/g, "$& ")]) assert.ok(!everything.includes(form), "no key material in the log");

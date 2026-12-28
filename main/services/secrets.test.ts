@@ -176,7 +176,7 @@ describe("secrets store", () => {
       await reload({ ...WRONG, obs: { password: 5 }, "wireless:rack-1": { pin: 9 } });
       await secretsStore.getSecrets("good");
       await secretsStore.getSecrets("good");
-      const text = said.text().join("\n");
+      const text = said.everything();
       assert.deepEqual(said.text("error").sort(), [
         "[secrets] a slot this version does not use in secrets.bin has 3 field(s) that are not text (null, number, object), so it reads as absent. The file has been left untouched.",
         "[secrets] a slot this version does not use in secrets.bin is not a slot (it holds null), so it reads as absent. The file has been left untouched.",
@@ -224,7 +224,7 @@ describe("secrets store", () => {
         const text = said.text("error").filter((l) => /replaced/.test(l)).join("\n");
         assert.match(text, /a slot this version does not use, which has 3 field\(s\) that are not text \(null, number, object\)/, `${name}: ${text}`);
         // Every line at every level, from before the reload on: none carries a name or value from the file.
-        assert.doesNotMatch(said.text().join("\n"), /1234|leak-1|new|pin|nested|gone/, `${name}: a name or value from the file reached the log`);
+        assert.doesNotMatch(said.everything(), /1234|leak-1|new|pin|nested|gone/, `${name}: a name or value from the file reached the log`);
       }
     });
 
