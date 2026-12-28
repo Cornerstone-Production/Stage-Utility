@@ -1264,6 +1264,20 @@ describe("what the card and the log never carry", () => {
     assert.doesNotMatch(text, /\.sig\b/, "an upload or completion token (JWT-shaped) reached a log line or a status");
     assert.equal(e.status().token, "••••", "the card is told a token is stored, not what it is");
   });
+
+  it("cleans an address's password out of a failed read of the credentials, on the card and in the log", async (t) => {
+    const heard = recordConsole(t);
+    const d = makeDeployer();
+    Object.defineProperty(world, "creds", {
+      get: () => {
+        throw new Error(`EIO: https://user:${API_TOKEN}@host.invalid/x`);
+      },
+    });
+    await d.refresh();
+    assert.deepEqual(heard.text("warn"), ["[servicecue-deploy] the Cloudflare credentials could not be read: EIO: https://host.invalid/x"]);
+    // Every level, and the card.
+    assert.ok(![...heard.text(), JSON.stringify(d.status())].join("\n").includes(API_TOKEN), "the password reached a log line or a status");
+  });
 });
 
 describe("the version rule", () => {

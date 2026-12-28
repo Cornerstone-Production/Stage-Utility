@@ -54,17 +54,21 @@ describe("a restored servicecue-config.json", () => {
 });
 
 const FAKE = "FAKE-SECRET-not-real-7c2e";
+/** The invented secret reached no line at all, whatever its level. */
+const neverShown = () => assert.ok(heard.text().every((l) => !l.includes(FAKE)), JSON.stringify(heard.text()));
 
 describe("a restored servicecue-publish.json, bar-config.json or history-milestones.json", () => {
   it("names a publishing address that is not text, never shows it", async () => {
     const { value, said } = await restore("servicecue-publish.json", { enabled: true, url: { k: FAKE } });
     assert.deepEqual(value, { enabled: false, url: "" });
     assert.deepEqual(said, ["[config-snapshot] restore: servicecue-publish.json url (content not shown); restored as publishing off with no page address"]);
+    neverShown();
   });
 
   it("names a bar set that is not a list, never shows it", async () => {
     const { said } = await restore("bar-config.json", { items: { k: FAKE }, mobileItems: [] });
     assert.deepEqual(said, ["[config-snapshot] restore: the bar's items (content not shown); not a list; kept as it is and read as no items, until the bar is next saved"]);
+    neverShown();
   });
 
   it("names a milestone's label that is not text, and shows a text one without an address's password", async () => {
@@ -73,8 +77,7 @@ describe("a restored servicecue-publish.json, bar-config.json or history-milesto
       { label: `see https://user:${FAKE}@host.invalid/x` },
     ]);
     assert.equal(said.length, 2, JSON.stringify(said));
-    // Every level: a line the restore wrote anywhere else must not show it either.
-    assert.ok(heard.text().every((l) => !l.includes(FAKE)), JSON.stringify(heard.text()));
+    neverShown();
     assert.match(said[0]!, /^\[config-snapshot\] restore: milestone 1 \(content not shown\); /);
     assert.match(said[1]!, /^\[config-snapshot\] restore: milestone 2 was "see https:\/\/host\.invalid\/x"; /);
   });
