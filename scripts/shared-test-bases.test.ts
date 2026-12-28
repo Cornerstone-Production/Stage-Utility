@@ -251,12 +251,9 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "main/services/archive/archive-unreadable.test.ts",
       "main/services/boot-stored-shapes.test.ts",
       "main/services/fixtures/console-record.test.ts",
-      "main/services/fixtures/deploy-bundle.ts",
       "main/services/fixtures/fake-network.test.ts",
-      "main/services/fixtures/kick-canary-child.ts",
       "main/services/fixtures/self-signed-page.ts",
       "main/services/fixtures/test-signing-key.ts",
       "main/services/integration-start-failure.test.ts",
