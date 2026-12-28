@@ -424,7 +424,6 @@ const BASES: Base[] = [
       "main/services/video/video-service.test.ts",
       "main/services/youtube-connect.test.ts",
       "main/services/youtube-poll.test.ts",
-      "renderer/test-dom.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
@@ -432,6 +431,7 @@ const BASES: Base[] = [
       "main/services/fixtures/console-record.ts": "the base itself",
       "main/services/fixtures/shutdown-child.ts": "a process of its own, with no test in it",
       "main/services/fixtures/xlsx-probe.ts": "a process of its own, with no test in it",
+      "renderer/test-dom.test.ts": "the test of that watcher: its stand-in keeps an act warning from the file's own watcher, and the recorder passes every line on",
       "renderer/test-dom.ts": "watches for React's act warnings and passes every line on",
     },
   },
