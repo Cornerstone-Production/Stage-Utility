@@ -6,7 +6,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("su-maint-");
@@ -16,7 +16,7 @@ const { pkgVersion } = await import("./updater.js");
 
 describe("cache maintenance", () => {
   it("removes the output helper's old versions shortly after startup, and keeps the running one", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const root = path.join(dataDir, "cache", "output-helper");
     await fs.mkdir(path.join(root, pkgVersion()), { recursive: true });
     await fs.writeFile(path.join(root, pkgVersion(), "keep"), "x");
