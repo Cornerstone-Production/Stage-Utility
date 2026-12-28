@@ -505,7 +505,7 @@ describe("the apply after a check, per install kind and per checkout answer", ()
     assert.match(said, /the update script asked the server to stop for its restart/);
     assert.match(said, /refused a request to stop the server for an update: its token is missing, not this update's, or already used/);
     // The token is absent at every level, so the console is read at every level.
-    const everything = [...heard.text(), logFile, status].join("\n");
+    const everything = [heard.everything(), logFile, status].join("\n");
     assert.ok(!everything.includes(token), "the token appeared in a log line, update.log or the status");
   });
 

@@ -95,12 +95,9 @@ function replacesGlobal(name: string, file: string, text: string, anyMember = fa
   );
 }
 
-/** The capture helpers older than recordConsole, each of which sees only the levels it is given. */
-const CAPTURES = ["captureConsole", "captureConsoleDuring", "captureConsoleDuringAsync", "captureLeveledConsole"];
-
-/** Does the file replace the console, or a method of it, or call an older capture of it? */
+/** Does the file replace the console, or a method of it? */
 function recordsConsole(file: string, text: string): boolean {
-  return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text) || CAPTURES.some((name) => callsHelper(name, file, text));
+  return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text);
 }
 
 const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "serviceDate"];
@@ -124,11 +121,6 @@ function writesRecord(file: string, text: string): boolean {
       text,
     ).length > 0
   );
-}
-
-/** Does the file call the helper `name`? */
-function callsHelper(name: string, file: string, text: string): boolean {
-  return text.includes(name) && scanSource(file, (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name, text).length > 0;
 }
 
 const PROVIDERS = new Set(["ConfirmHost", "HistoryShownProvider", "QueryClientProvider", "Toaster", "TooltipProvider"]);
@@ -370,12 +362,8 @@ const BASES: Base[] = [
     use: "recordConsole in main/services/fixtures/console-record.ts",
     word: "console",
     byHandIn: recordsConsole,
-    byHand: [
-      "main/services/baptism-save-harness.ts",
-      "main/services/fixtures/capture-console.ts",
-    ],
+    byHand: [],
     exceptions: {
-      "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
       "main/services/fixtures/console-record.test.ts": "the base's own test: it puts a console of its own under the recorder",
       "main/services/fixtures/console-record.ts": "the base itself",
       "main/services/fixtures/shutdown-child.ts": "a process of its own, with no test in it",
@@ -562,17 +550,13 @@ describe("recording the console by hand", () => {
     'mock.method(console, "warn", () => {});',
     't.mock.method(console, level, stub);',
     't.mock.property(console, "warn", stub);',
-    'const lines = captureConsole(t, "warn");',
-    "captureLeveledConsole(t);",
-    'captureConsoleDuring(["warn"], () => run());',
-    'await captureConsoleDuringAsync(["log"], run);',
   ]) {
     it(`is: ${text}`, () => assert.ok(records(text)));
   }
 
   for (const text of [
     "// console.warn = () => {};",
-    "const child = 'console.log = stub; mock.method(console, \"log\", stub); captureConsole(t)';",
+    "const child = 'console.log = stub; mock.method(console, \"log\", stub);';",
     'console.warn("x"); console[level](line);',
     "const { warn } = console; const real = console.log;",
     "if (console.log === real) {}",
@@ -580,7 +564,6 @@ describe("recording the console by hand", () => {
     'mock.method(logger, "warn", stub);',
     "holder.console.log = stub;",
     "const said = recordConsole(t); said.lines.length = 0;",
-    'import { captureConsole } from "./capture-console.js";',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!records(text)));
   }

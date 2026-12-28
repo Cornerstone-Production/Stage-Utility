@@ -321,7 +321,7 @@ describe("stage plot links on a restore", () => {
     assert.equal(await restoredPublish(), undefined, "a second server came back publishing the first one's link");
     assert.ok(logged().some((l) => l.includes("[config-snapshot] restore: 1 stage plots venue comes back unpublished")), JSON.stringify(logged()));
     // Every line at every level, not only log: the secret is in none.
-    assert.equal(heard.text().some((l) => l.includes(SECRET)), false, "the restore logged a secret");
+    assert.equal(heard.everything().includes(SECRET), false, "the restore logged a secret");
   });
 
   it("TAKING THE CONFIG'S ID keeps the links: this box replaces the one that published them", async () => {

@@ -102,8 +102,6 @@ async function connected(
   return { stub, svc };
 }
 
-/** Poll until `ready()` or give up — for the handful of assertions that observe
- *  the SERVICE rather than the stub and so have nothing to await on. */
 describe("the transcript comes over the websocket", () => {
   it("upgrades, subscribes to the transcript stream, and carries the pre-shared key in the documented header", async (t) => {
     const { stub } = await connected(t, { requireBearer: "s3cret" }, "s3cret");

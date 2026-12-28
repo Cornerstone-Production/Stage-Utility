@@ -56,8 +56,8 @@ said.lines.length = 0;
 const { messagingStore } = await import("./messaging-store.js");
 await messagingStore.init();
 const warned = said.text("warn");
-// Every level, for the checks that no entry's content reached the log.
-const initLines = said.text();
+// Every level, and every Error's stack, for the check that no entry's content reached the log.
+const initEverything = said.everything();
 const { MessageRefused } = await import("./message-rules.js");
 
 type Lists = { groups: unknown[]; quickMessages: unknown[]; quickReplies: unknown[] };
@@ -76,7 +76,7 @@ describe("reading the file", () => {
     const lines = warned.filter((l) => l.startsWith("[messages]"));
     assert.ok(lines.length > 0, JSON.stringify(warned));
     const all = lines.join("\n");
-    assert.deepEqual(marksIn(initLines.join("\n")), [], `an entry's content reached the log:\n${initLines.join("\n")}`);
+    assert.deepEqual(marksIn(initEverything), [], `an entry's content reached the log:\n${initEverything}`);
     assert.match(all, /messaging\.json's groups: .*entry 2: /);
     assert.match(all, /entry 3 \("Booth"\)/);
     assert.match(all, /entry 4 \(id "x-not-issued", "Lobby"\)/);
@@ -156,8 +156,8 @@ describe("the route's save (MessagesService.updateConfig)", () => {
     const config = messagingStore.get();
     await new MessagesService().updateConfig({ ...config, quickReplies: [...config.quickReplies, "Ready"] });
     assertKeptInPlace(onDisk(), { ...SEED, quickReplies: [...SEED.quickReplies, "Ready"] });
-    // Every level: that no content was said is the point.
-    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
+    // Every level, and every Error's stack: that no content was said is the point.
+    assert.deepEqual(marksIn(said.everything()), [], `an entry's content reached the log:\n${said.everything()}`);
     // A group kept aside is not unknown: the screen keeps it, for when the entry is fixed.
     assert.deepEqual(ctl.state.outputs.map((o) => o.groups), [["g-0a0a0a0a", "g-0b0b0b0b"]], "a save took a kept group off a screen");
     const lines = said.text("log", "warn", "error", "info");
@@ -176,8 +176,8 @@ describe("a backup and a restore", () => {
     assertKeptInPlace(snapshot.files["messaging.json"] as Lists);
     const lines = said.text("log", "warn", "error", "info");
     assert.ok(lines.some((l) => l.includes("this backup carries entries nothing reads") && l.includes("messaging.json's groups")), lines.join("\n"));
-    // Every level: that no content was said is the point.
-    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
+    // Every level, and every Error's stack: that no content was said is the point.
+    assert.deepEqual(marksIn(said.everything()), [], `an entry's content reached the log:\n${said.everything()}`);
   });
 
   test("a restore of a backup holding them lands, keeps each in its place, and names each on its kept notice", async () => {
@@ -193,8 +193,8 @@ describe("a backup and a restore", () => {
     assert.match(kept, /entry 3 \("Booth"\)/);
     assert.deepEqual(report.leftOut, []);
     assert.deepEqual(marksIn(JSON.stringify(report)), [], `an entry's content reached the restore's reply: ${JSON.stringify(report)}`);
-    // Every level: that no content was said is the point.
-    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
+    // Every level, and every Error's stack: that no content was said is the point.
+    assert.deepEqual(marksIn(said.everything()), [], `an entry's content reached the log:\n${said.everything()}`);
     // And the store reads what was restored as it read the original.
     await messagingStore.reload();
     assert.deepEqual(messagingStore.get().groups.map((g) => g.name), ["Green room", "Stage"]);

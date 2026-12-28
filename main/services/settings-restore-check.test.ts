@@ -255,7 +255,7 @@ describe("settings.json restore check", () => {
     const lines = warnings.filter((w) => w.includes("[config-snapshot]") && w.includes("publicUrl"));
     assert.equal(lines.length, bad.length, warnings.join("\n"));
     // Every line at every level, not only the warnings about publicUrl: no part of the password is in any of them.
-    for (const line of heard.text()) assert.doesNotMatch(line, /hunter22|ter22|admin/, line);
+    assert.doesNotMatch(heard.everything(), /hunter22|ter22|admin/);
   });
 
   // A timer setting in a backup is never a reason to refuse the restore: beta

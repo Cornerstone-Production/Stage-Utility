@@ -409,8 +409,8 @@ describe("RelaySupervisor", () => {
 
     const exitLine = said.text("warn").find((l) => l.includes("relay exited"));
     assert.ok(exitLine, "expected the \"relay exited\" log line");
-    assert.equal(exitLine!.includes("admin"), false, "the username must not survive into the log line either");
-    assert.equal(exitLine!.includes("s3c"), false, "no fragment of the password may survive into the log line either");
+    assert.equal(said.everything().includes("admin"), false, "the username must not survive into the log either");
+    assert.equal(said.everything().includes("s3c"), false, "no fragment of the password may survive into the log either");
   });
 
   it("backs off 1, 2, 4 s on quick repeats, and after 20 exits still spawns again at the 60 s cap", async (t) => {

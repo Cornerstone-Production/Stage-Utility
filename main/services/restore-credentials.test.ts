@@ -125,7 +125,7 @@ test("a restore clears each credential it would send somewhere new, and only tho
   assert.ok(lines.some((l) => l.includes("of OBS Studio") && l.includes("attacker.example")));
   for (const secret of ["obs-password", "moves-password", "cam-moves-password"]) {
     // Every line at every level, from the start of the test, not only the warnings above.
-    assert.ok(!said.text().join("\n").includes(secret), "a log line carried a credential");
+    assert.ok(!said.everything().includes(secret), "a log line carried a credential");
   }
 });
 
@@ -630,7 +630,7 @@ describe("a restore that does not land", () => {
       const told = warned().filter((l) => l.startsWith("[config-snapshot] video-feeds.json is not valid JSON"));
       assert.equal(told.length, 1, `the parse failure was not said once on [config-snapshot]:\n${warned().join("\n")}`);
       // Every line at every level.
-      assert.ok(!said.text().join("\n").includes("SECRET-TEXT"), "the log quoted the file");
+      assert.ok(!said.everything().includes("SECRET-TEXT"), "the log quoted the file");
     });
 
     test("still clears a credential a live file that is not there leaves with no owner", async () => {

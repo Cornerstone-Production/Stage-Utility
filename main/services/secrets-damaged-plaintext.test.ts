@@ -72,7 +72,8 @@ for (const [name, plaintext] of CASES) {
       const said = await replies();
       // Every line at every level.
       const text = heard.text().join("\n");
-      assert.deepEqual(leaked(text), [], `the decrypted text reached the log:\n${text}`);
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], `the decrypted text reached the log:\n${all}`);
       assert.deepEqual(leaked(said), [], `the decrypted text reached a reply:\n${said}`);
       assert.match(text, /^\[secrets\] secrets\.bin decrypts but is not/m, text);
       assert.match(text, /damaged/, text);
@@ -93,7 +94,8 @@ for (const [name, plaintext] of CASES) {
       const where = heard.text("log", "warn", "error").filter((l) => l.startsWith("[encryption]"));
       assert.equal(where.length, 1, lines.join("\n"));
       assert.ok(where[0]!.includes(aside[0]!), `the line does not say where it went:\n${where[0]}`);
-      assert.deepEqual(leaked(lines.join("\n")), [], lines.join("\n"));
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], all);
       fresh();
       assert.deepEqual(await secretsStore.getSecrets("obs"), { password: "fresh" }, "the new file does not read back");
     });
@@ -108,8 +110,8 @@ for (const [name, plaintext] of CASES) {
       try {
         refusal = await secretsStore.setSecrets("obs", { password: "fresh" }).then(() => null, (err: unknown) => err);
         // Every line at every level, from the seed on.
-        const lines = heard.text();
-        assert.deepEqual(leaked(lines.join("\n")), [], lines.join("\n"));
+        const all = heard.everything();
+        assert.deepEqual(leaked(all), [], all);
       } finally {
         await fs.chmod(TMP, 0o700);
       }
@@ -155,7 +157,8 @@ describe("a secrets.bin whose key names hold the text", () => {
       await secretsStore.setSecrets("planning-center", { secret: "fresh" });
       // Every line at every level.
       const text = heard.text().join("\n");
-      assert.deepEqual(leaked(text), [], `a key from the file reached the log:\n${text}`);
+      const all = heard.everything();
+      assert.deepEqual(leaked(all), [], `a key from the file reached the log:\n${all}`);
       assert.match(text, /^\[secrets\] .* in secrets\.bin (has|is not a slot)/m, text);
     });
   }

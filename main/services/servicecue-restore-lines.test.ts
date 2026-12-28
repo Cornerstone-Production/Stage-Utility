@@ -55,7 +55,7 @@ describe("a restored servicecue-config.json", () => {
 
 const FAKE = "FAKE-SECRET-not-real-7c2e";
 /** The invented secret reached no line at all, whatever its level. */
-const neverShown = () => assert.ok(heard.text().every((l) => !l.includes(FAKE)), JSON.stringify(heard.text()));
+const neverShown = () => assert.ok(!heard.everything().includes(FAKE), JSON.stringify(heard.everything()));
 
 describe("a restored servicecue-publish.json, bar-config.json or history-milestones.json", () => {
   it("names a publishing address that is not text, never shows it", async () => {
