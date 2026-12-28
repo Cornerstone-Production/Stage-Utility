@@ -399,7 +399,6 @@ const BASES: Base[] = [
       "main/services/resi-poll.test.ts",
       "main/services/smaart-lifecycle.test.ts",
       "main/services/smaart-protocol.test.ts",
-      "main/services/updater-install-kinds.test.ts",
       "main/services/youtube-connect.test.ts",
       "main/services/youtube-poll.test.ts",
     ],
