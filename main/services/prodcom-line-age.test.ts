@@ -25,7 +25,7 @@ import { describe, it } from "node:test";
 
 import { addBroadcastListener } from "./broadcaster.js";
 import { ProdComService } from "./prodcom-service.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 /** The service with a clock we control and its event entry points exposed. */
 class TestProdCom extends ProdComService {
@@ -74,7 +74,7 @@ const backfillRow = (id: string, text: string, at: number) => ({
 describe("backfill skips ProdCom history older than the horizon", () => {
   it("keeps a 2-minute-old row and skips a 64-hour-old row, logging once", (t) => {
     const svc = new TestProdCom();
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
 
     svc.backfillRows([
       backfillRow("old", "Thursday's sermon", svc.clock - 64 * 60 * 60_000),
@@ -85,7 +85,7 @@ describe("backfill skips ProdCom history older than the horizon", () => {
     assert.equal(lines.length, 1, `expected only the recent row, got: ${JSON.stringify(lines)}`);
     assert.equal(lines[0].text, "this morning's welcome");
 
-    const skipLogs = logged.filter((l) => l.startsWith("[prodcom] backfill skipped"));
+    const skipLogs = said.text("log").filter((l) => l.startsWith("[prodcom] backfill skipped"));
     assert.equal(skipLogs.length, 1, `expected exactly one skip log, got: ${JSON.stringify(skipLogs)}`);
     assert.equal(skipLogs[0], "[prodcom] backfill skipped 1 line(s) older than 4h");
   });
@@ -100,7 +100,7 @@ describe("a final ages out of the live buffer on its own", () => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
     const svc = new TestProdCom();
     const broadcasts = spyOnTranscriptBroadcasts();
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
 
     svc.feed(final("EM", "good morning church", svc.clock));
     assert.equal(svc.lines().length, 1);
@@ -112,7 +112,7 @@ describe("a final ages out of the live buffer on its own", () => {
 
     assert.equal(svc.lines().length, 0, "the aged-out final is gone");
     assert.ok(broadcasts.length > broadcastsBefore, "the sweep broadcast once the final went stale");
-    const dropLogs = logged.filter((l) => l.startsWith("[prodcom] dropped"));
+    const dropLogs = said.text("log").filter((l) => l.startsWith("[prodcom] dropped"));
     assert.equal(dropLogs.length, 1, `expected exactly one drop log, got: ${JSON.stringify(dropLogs)}`);
     assert.equal(dropLogs[0], "[prodcom] dropped 1 line(s) older than 4h");
 
