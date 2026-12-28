@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -19,21 +20,15 @@ Object.defineProperty(Element.prototype, "getBoundingClientRect", {
   },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
+const { render, act, fireEvent } = await appProviders();
 const { TrendsCard } = await import("./trends-card.js");
-const { TooltipProvider } = await import("../../../components/ui/index.js");
 const { LONG_PRESS_MS } = await import("../../../components/ui/context-menu-trigger.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 
 afterEach(() => {
-  cleanup();
   try { localStorage.clear(); } catch { /* jsdom always has one */ }
 });
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 function recordings(): TrendRecording[] {
   const DAY = 24 * 60 * 60_000;
@@ -57,7 +52,7 @@ fakeNetwork({ "GET /api/history/milestones": [] });
 async function renderCard(recs: TrendRecording[]) {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings: recs, clock: null, loading: false })));
+    view = render(<TrendsCard recordings={recs} clock={null} loading={false} />);
     for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
   });
   return view;
@@ -105,9 +100,7 @@ describe("the History and Trends menus open on a touch", () => {
       fireEvent.pointerMove(plot, { pointerId: 1, pointerType: "touch", clientX: 90, clientY: 40 });
       await new Promise((r) => setTimeout(r, LONG_PRESS_MS + 80));
     });
-    const opened = menu() !== null;
-    cleanup();
-    assert.equal(opened, false, "a scrub opened the menu");
+    assert.equal(menu() !== null, false, "a scrub opened the menu");
   });
 
   test("a long press on a legend entry does not also toggle it", async () => {
