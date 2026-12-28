@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { afterEach, describe, test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 // The route pulls in the integration manager, which resolves the data directory
@@ -19,7 +20,6 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("log-routes-");
 
 const { logAuthed, logRoutes } = await import("./log-routes.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 const { LOG_PAGE_PATHS, CANONICAL_LOG_PATH } = await import("./log-paths.js");
 const { callRoute } = await import("./route-harness.js");
 const { addLogLine } = await import("../log-buffer.js");
@@ -95,13 +95,14 @@ describe("the token is compared in constant time", () => {
 
   test("a refusal never repeats the token, presented or configured", async (t) => {
     process.env.STAGE_UTILITY_LOG_TOKEN = TOKEN;
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     for (const p of [...LOG_PAGE_PATHS, "/api/log"]) {
       const r = await callRoute(logRoutes, `${p}?token=near-${TOKEN}`);
       assert.equal(r.status, 401, p);
       assert.doesNotMatch(r.body, new RegExp(TOKEN), `${p} repeated the token`);
     }
-    assert.doesNotMatch(lines.join("\n"), new RegExp(TOKEN), "a log line repeated the token");
+    // Every level, not only log, warn and error: a debug line holding the token is as much a leak.
+    assert.doesNotMatch(said.text().join("\n"), new RegExp(TOKEN), "a log line repeated the token");
   });
 });
 
