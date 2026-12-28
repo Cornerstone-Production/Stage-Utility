@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("archive-hold-import-", { home: true });
 const { buildArchive, importArchive } = await import("./archive-bundle.js");
@@ -33,7 +33,7 @@ const spl = (v: number) => sampleArchive.recordSpl(ctx, "i1", "Song", { dbA: v }
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 test("a row recorded between a merge-mode import's read of a file and its write lands", async (t) => {
-  captureConsole(t, "log", "warn");
+  recordConsole(t);
   const dir = serviceDirPath(KEY, DATE);
   await splHistoryStore.upsert(record("Plan"));
   spl(80);
@@ -76,7 +76,7 @@ test("a row recorded between a merge-mode import's read of a file and its write 
 });
 
 test("an import holds one service's folder at a time: another service's row lands while it writes the next", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const keys = ["st1:pX:t1", "st1:pY:t1"];
   for (const k of keys) {
     await splHistoryStore.upsert({ ...record("Plan"), serviceKey: k });
@@ -117,7 +117,8 @@ test("an import holds one service's folder at a time: another service's row land
 // throws does not fail the import, whose files are in place by then: the
 // result names it, for the Data archive panel to say a page may be stale.
 test("a reader that cannot be told of rows an import held is named in its result, and the import completes", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const dir = serviceDirPath(KEY, DATE);
   await splHistoryStore.upsert(record("Plan"));
   spl(90);
@@ -151,7 +152,7 @@ test("a reader that cannot be told of rows an import held is named in its result
   }
   await sampleArchive.flush();
   assert.ok(fired, "the hook never fired while the import held the folder");
-  assert.deepEqual(result.readersNotTold, [`${serviceDirName(KEY, DATE)} (spl)`], lines.join("\n"));
+  assert.deepEqual(result.readersNotTold, [`${serviceDirName(KEY, DATE)} (spl)`], lines().join("\n"));
   assert.ok((await readArchiveRows(dir, "spl"))!.some((r) => r.dbA === "92"), "the held row did not land");
-  assert.match(lines.join("\n"), /telling a reader that rows a hold kept back were written failed: a reader that fails on purpose/);
+  assert.match(lines().join("\n"), /telling a reader that rows a hold kept back were written failed: a reader that fails on purpose/);
 });

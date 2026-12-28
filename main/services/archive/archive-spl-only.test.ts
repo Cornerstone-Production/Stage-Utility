@@ -6,7 +6,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { attendanceRecord, splRecord, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -33,17 +33,19 @@ async function archiveOf(services: { key: string; also?: ("timeline" | "attendan
 }
 
 test("an archive of sound-level-only services reports each one", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const res = await importArchive(await archiveOf([{ key: "st1:p1:a" }, { key: "st1:p1:b" }]));
   assert.deepEqual([...res.added].sort(), ["st1:p1:a", "st1:p1:b"]);
   assert.deepEqual([...res.splOnlyServices].sort(), ["st1:p1:a", "st1:p1:b"]);
-  assert.ok(lines.some((l) => l.startsWith("[archive] import: 2 service(s) hold sound-level readings only")), lines.join("\n"));
+  assert.ok(lines().some((l) => l.startsWith("[archive] import: 2 service(s) hold sound-level readings only")), lines().join("\n"));
   // The readings themselves are kept.
   assert.ok(await splHistoryStore.get("st1:p1:a"));
 });
 
 test("an archive whose services all have a timeline or attendance reports nothing", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const res = await importArchive(
     await archiveOf([
       { key: "st1:p1:c", also: ["timeline"] },
@@ -52,11 +54,11 @@ test("an archive whose services all have a timeline or attendance reports nothin
   );
   assert.equal(res.added.length, 2);
   assert.deepEqual(res.splOnlyServices, []);
-  assert.ok(!lines.some((l) => l.includes("sound-level readings only")), lines.join("\n"));
+  assert.ok(!lines().some((l) => l.includes("sound-level readings only")), lines().join("\n"));
 });
 
 test("a mixed archive reports only the sound-level-only services", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const res = await importArchive(
     await archiveOf([{ key: "st1:p1:e" }, { key: "st1:p1:f", also: ["timeline"] }, { key: "st1:p1:g" }]),
   );
@@ -64,7 +66,7 @@ test("a mixed archive reports only the sound-level-only services", async (t) => 
 });
 
 test("a service this box already lists in History is not reported after a merge", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const key = "st1:p1:h";
   const zip = await archiveOf([{ key }]);
   // This box holds a timeline of it, the archive only readings.
