@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 
@@ -43,4 +44,16 @@ test("a test file under the limit runs to its end and passes", (t) => {
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /^ℹ pass 1$/m);
   assert.doesNotMatch(r.out, /of memory/);
+});
+
+test("a file past the limit is ended even where its report cannot be written", (t) => {
+  const dir = scratchDir(t);
+  const file = path.join(dir, "hungry.mjs");
+  fs.writeFileSync(file, holds(400, 20_000));
+  const preload = pathToFileURL(path.join(import.meta.dirname, "test-reads.ts")).href;
+  const r = spawnSync(process.execPath, ["--import", preload, file], {
+    encoding: "utf8",
+    env: { ...process.env, STAGE_UTILITY_TEST_MEMORY_MB: String(LIMIT_MB), STAGE_UTILITY_TEST_FILE: "hungry.test.ts", STAGE_UTILITY_TEST_READS: path.join(dir, "gone") },
+  });
+  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
 });

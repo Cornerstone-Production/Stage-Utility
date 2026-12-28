@@ -17,8 +17,12 @@ const WATCH = `
 const { workerData: w } = require("node:worker_threads");
 setInterval(() => {
   if (process.memoryUsage.rss() < w.limitMb * 1048576) return;
-  require("node:fs").writeFileSync(w.file, w.test + " passed " + w.limitMb + " MB of memory and was stopped\\n");
-  process.kill(process.pid, "SIGKILL");
+  // Ended even if the report cannot be written: the runner still fails a file whose process was killed.
+  try {
+    require("node:fs").writeFileSync(w.file, w.test + " passed " + w.limitMb + " MB of memory and was stopped\\n");
+  } finally {
+    process.kill(process.pid, "SIGKILL");
+  }
 }, 250);
 `;
 
