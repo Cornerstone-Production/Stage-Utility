@@ -14,21 +14,19 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, cleanup, fireEvent, act } = await appProviders();
 const { EmbeddedViewRows } = await import("./embedded-view-rows.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const VIEWS = [
   { id: "stage-left", name: "Stage left", kind: "script", serviceCueLayoutId: "l-band" },
@@ -55,15 +53,7 @@ beforeEach(() => {
 
 /** Mounted inside act, so the layouts read it starts has its answer land inside act too. */
 async function mount(c: Config, onConfig: (c: Config) => void = () => {}): Promise<void> {
-  await act(async () => {
-    render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(EmbeddedViewRows, { c, onConfig: onConfig as never, hostViewId: "overview", views: VIEWS }),
-      ),
-    );
-  });
+  await mountInAct(render, <EmbeddedViewRows c={c} onConfig={onConfig as never} hostViewId="overview" views={VIEWS} />);
 }
 const picker = () => screen.getByRole("combobox", { name: "View" });
 const optionTexts = () => [...picker().querySelectorAll("option")].map((o) => o.textContent);
