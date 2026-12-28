@@ -40,7 +40,7 @@ export interface ConsoleLine {
 }
 
 export interface ConsoleRecord {
-  /** Every line, in order. Emptied with `.length = 0`; the two below read from it. */
+  /** Every line, in order. Emptied with `.length = 0`; the three below read from it. */
   readonly lines: ConsoleLine[];
   /** The text of every line, or of those at the levels named. */
   text(...levels: Level[]): string[];

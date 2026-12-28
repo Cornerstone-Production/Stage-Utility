@@ -95,12 +95,9 @@ function replacesGlobal(name: string, file: string, text: string, anyMember = fa
   );
 }
 
-/** The capture helpers older than recordConsole, each of which sees only the levels it is given. */
-const CAPTURES = ["captureConsole", "captureConsoleDuring", "captureConsoleDuringAsync", "captureLeveledConsole"];
-
-/** Does the file replace the console, or a method of it, or call an older capture of it? */
+/** Does the file replace the console, or a method of it? */
 function recordsConsole(file: string, text: string): boolean {
-  return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text) || CAPTURES.some((name) => callsHelper(name, file, text));
+  return replacesGlobal("console", file, text, true) || replacesGlobal("console", file, text);
 }
 
 const IDENTITY = ["serviceKey", "serviceTypeId", "planId", "planTitle", "serviceDate"];
@@ -124,11 +121,6 @@ function writesRecord(file: string, text: string): boolean {
       text,
     ).length > 0
   );
-}
-
-/** Does the file call the helper `name`? */
-function callsHelper(name: string, file: string, text: string): boolean {
-  return text.includes(name) && scanSource(file, (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name, text).length > 0;
 }
 
 const PROVIDERS = new Set(["ConfirmHost", "HistoryShownProvider", "QueryClientProvider", "Toaster", "TooltipProvider"]);
@@ -558,17 +550,13 @@ describe("recording the console by hand", () => {
     'mock.method(console, "warn", () => {});',
     't.mock.method(console, level, stub);',
     't.mock.property(console, "warn", stub);',
-    'const lines = captureConsole(t, "warn");',
-    "captureLeveledConsole(t);",
-    'captureConsoleDuring(["warn"], () => run());',
-    'await captureConsoleDuringAsync(["log"], run);',
   ]) {
     it(`is: ${text}`, () => assert.ok(records(text)));
   }
 
   for (const text of [
     "// console.warn = () => {};",
-    "const child = 'console.log = stub; mock.method(console, \"log\", stub); captureConsole(t)';",
+    "const child = 'console.log = stub; mock.method(console, \"log\", stub);';",
     'console.warn("x"); console[level](line);',
     "const { warn } = console; const real = console.log;",
     "if (console.log === real) {}",
@@ -576,7 +564,6 @@ describe("recording the console by hand", () => {
     'mock.method(logger, "warn", stub);',
     "holder.console.log = stub;",
     "const said = recordConsole(t); said.lines.length = 0;",
-    'import { captureConsole } from "./capture-console.js";',
   ]) {
     it(`is not: ${text}`, () => assert.ok(!records(text)));
   }
