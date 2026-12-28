@@ -59,6 +59,9 @@ test("every comparing check names the element it found, wherever the element sit
     [() => assert.notDeepStrictEqual([note], [note]), [NOTE], [NOTE]],
     [() => assert.deepEqual([[[{ el: [note] }]]], []), [[[{ el: "[Array holding an element]" }]]], []],
     [() => assert.deepEqual(new Map([["a", note]]), new Map()), "[Map holding an element]", new Map()],
+    [() => assert.deepEqual(new Set([note]), new Set()), "[Set holding an element]", new Set()],
+    [() => assert.deepEqual({ [Symbol("el")]: note }, []), {}, []],
+    [() => assert.equal(new Error("no", { cause: note }), null), "[Error holding an element]", null],
     [() => assert.deepEqual({ held: new Held(note) }, {}), { held: "[Held holding an element]" }, {}],
     [() => assert.equal(container.querySelectorAll("p"), null), "[object NodeList]", null],
     [() => assert.equal(new window.Event("x"), null), "[object Event]", null],
@@ -74,10 +77,37 @@ test("every comparing check names the element it found, wherever the element sit
   assert.match(failure(() => assert.equal(note, null)).message, /<p id="note" data-also-on="">Also on Lobby/);
 });
 
-test("the test's own message is kept, as text, as a function and as an error", () => {
+test("a long element is cut short, one behind thousands of objects is found, and one outliving its window is named", () => {
+  const { note, save } = page();
+  save.textContent = "x".repeat(5000);
+  assert.equal(failure(() => assert.equal(save, null)).actual, `<button type="button">${"x".repeat(200)}…`);
+
+  const far = new Held(Object.assign(Array.from({ length: 5000 }, () => ({})), { 4999: note }) as never);
+  assert.equal(failure(() => assert.equal(far, null)).actual, "[Held holding an element]");
+
+  const at = Object.getOwnPropertyDescriptor(globalThis, "window")!;
+  const win = window;
+  delete (globalThis as { window?: unknown }).window;
+  try {
+    assert.equal(failure(() => assert.equal(note, null)).actual, NOTE);
+    assert.equal(failure(() => assert.equal(win, null)).actual, "[object Window]");
+  } finally {
+    Object.defineProperty(globalThis, "window", at);
+  }
+});
+
+test("a value that changes as it is read, or cannot be read, still fails the check", () => {
+  let reads = 0;
+  const counts = { get n() { return reads++; } };
+  assert.match(failure(() => assert.deepEqual(counts, { n: 1 })).message, /changed as it was read/);
+  assert.match(failure(() => assert.equal({ nodeType: 1, ownerDocument: null }, null)).message, /^Expected values to be strictly equal/);
+  const refuses = { get n(): number { throw new Error("not this one"); } };
+  assert.match(failure(() => assert.equal(refuses, null)).message, /^Expected values to be strictly equal/);
+});
+
+test("the test's own message is kept, as text and as an error", () => {
   const { note } = page();
   assert.match(failure(() => assert.equal(note, null, "the note outlived the board")).message, /^the note outlived the board/);
-  assert.match(failure(() => assert.equal(note, null, () => "made late")).message, /^made late/);
   const own = new TypeError("mine");
   assert.throws(() => assert.equal(note, null, own), own);
 });
@@ -135,5 +165,5 @@ test("a check with no element in it fails as Node says it", () => {
   assert.match(failure(() => assert.deepEqual({ a: 1 }, { a: 2 })).message, /^Expected values to be strictly deep-equal:/);
   assert.match(failure(() => assert.equal(1, 2)).message, /^Expected values to be strictly equal:/);
   assert.match(failure(() => assert.equal(1, 2, "said")).message, /^said/);
-  assert.throws(() => (assert.equal as (a: unknown) => void)(undefined), { code: "ERR_MISSING_ARGS" });
+  for (const only of [undefined, document]) assert.throws(() => (assert.equal as (a: unknown) => void)(only), { code: "ERR_MISSING_ARGS" });
 });

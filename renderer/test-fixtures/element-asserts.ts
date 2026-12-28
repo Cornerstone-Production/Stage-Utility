@@ -5,8 +5,8 @@
 // 4.9 GB and most of a minute, enough to freeze a 16 GB machine. renderer/test-dom.ts calls
 // this as it loads, so every test with a DOM has it and no test does anything for it.
 //
-// Every test shares one strict `assert` object, whichever way it imports it, so its comparing
-// methods are replaced there. They pass and fail exactly what they did, and a failure is still
+// Every page test uses the methods of one strict `assert` object, so the comparing ones are
+// replaced there. They pass and fail exactly what they did, and a failure is still
 // Node's own. Only, where a side is or holds something jsdom made (an element, a node list, an
 // event, the window), Node is handed its name instead.
 //
@@ -16,7 +16,7 @@
 // fields; a check from `t.assert`, `new Assert()` or the loose `node:assert`. No page test uses
 // one. `ok`, `match`, `ifError`, `throws` and `rejects` never print more than a few lines of it.
 
-import { strict as assert } from "node:assert";
+import { AssertionError, strict as assert } from "node:assert";
 import { isDeepStrictEqual } from "node:util";
 
 /** How many objects are looked through for an element before a failure is left to Node. */
@@ -51,11 +51,13 @@ const isPlain = (value: object): boolean => {
   return Array.isArray(value) || proto === Object.prototype || proto === null;
 };
 
-/** Everything directly inside `value`, a Map's and a Set's entries too. */
+/** Everything directly inside `value` that Node may print: what a getter would answer is not, so none is asked. */
 function inside(value: object): unknown[] {
-  if (value instanceof Map) return [...value].flat();
-  if (value instanceof Set) return [...value];
-  return Object.values(value);
+  if (Array.isArray(value)) return value;
+  const own = Reflect.ownKeys(value).map((key) => Object.getOwnPropertyDescriptor(value, key)?.value as unknown);
+  if (value instanceof Map) return [...own, ...[...value].flat()];
+  if (value instanceof Set) return [...own, ...value];
+  return own;
 }
 
 /** Whether `value` is or leads to something jsdom made, looked for nearest first. */
@@ -105,15 +107,27 @@ export function nameElementsInFailures(): void {
   for (const [name, passes] of Object.entries(PASSES)) {
     const original = methods[name]!;
     methods[name] = (...args: unknown[]): void => {
+      if (args.length < 2) return original(...args);
       const [actual, expected, ...message] = args;
-      if (args.length >= 2 && passes(actual, expected)) return;
-      if (!holdsDomObject(actual) && !holdsDomObject(expected)) return original(...args);
-      // Node's own failure, of the names in place of the elements.
-      const [a, e] = [told(actual), told(expected)];
-      original(a, e, ...message);
-      // Still here: two elements that read the same are not equal, or one list was the same list.
-      if (name.startsWith("not")) original(a, a, ...message);
-      else original(a, { "another, which reads the same": e }, ...message);
+      if (passes(actual, expected)) return;
+      const names = namesOf(actual, expected);
+      if (names) {
+        // Node's own failure, of the names in place of the elements.
+        original(...names, ...message);
+        // Still here: two elements that read the same are not equal, or one list was the same list.
+        if (name.startsWith("not")) original(names[0], names[0], ...message);
+        else original(names[0], { "another, which reads the same": names[1] }, ...message);
+      } else original(...args);
+      throw new AssertionError({ message: `${name} failed, and then passed: a value changed as it was read` });
     };
+  }
+}
+
+/** Both sides with their elements told by name, or nothing when neither holds one or a value will not be read. */
+function namesOf(actual: unknown, expected: unknown): [unknown, unknown] | undefined {
+  try {
+    return holdsDomObject(actual) || holdsDomObject(expected) ? [told(actual), told(expected)] : undefined;
+  } catch {
+    return undefined;
   }
 }
