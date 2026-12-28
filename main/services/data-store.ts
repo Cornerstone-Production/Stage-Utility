@@ -378,10 +378,11 @@ export class DataStore<T> {
     const { parsed, corrupt } = this.classify(raw);
     if (corrupt !== null) {
       // Quarantined as a read quarantines it, before the save replaces it.
-      this.forgetKept();
       const failed = await this.moveAside(await this.getFilePath(), corrupt);
       // Not moved aside, so the save would replace it: the save fails instead.
       if (failed !== null) throw new StoreReadError(this.filename, new Error(failed), "was not saved: it could not be read as this store keeps it, nor moved aside, and saving would replace it");
+      // Only now: while the file is still there, the next save has to look again.
+      this.forgetKept();
       return;
     }
     this.kept = this.options.keep!.split(parsed).kept;

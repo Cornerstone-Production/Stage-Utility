@@ -9,6 +9,8 @@
 
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { describe, test } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -260,6 +262,27 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
     await assert.rejects(store.save([{ id: "x" }]), /nor moved aside/);
     assert.equal(fs.readFileSync(path.join(DIR, file), "utf8"), "{ not json", "the save replaced a file it could not move aside");
+  });
+
+  test("the save after one that could not move the file aside keeps a copy of it before replacing it", async (t) => {
+    const file = `kept-mechanism-${n++}.json`;
+    fs.writeFileSync(path.join(DIR, file), "{ not json");
+    const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
+    // As another program holding the file does, for a moment.
+    const rename = t.mock.method(fsp, "rename", async () => {
+      throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(store.save([{ id: "x" }]), /nor moved aside/);
+    } finally {
+      rename.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await store.save([{ id: "y" }]);
+    assert.deepEqual(onDisk(file), [{ id: "y" }]);
+    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith(`${file}.corrupt-`)).map((f) => fs.readFileSync(path.join(DIR, f), "utf8"));
+    assert.deepEqual(copies, ["{ not json"], "the second save replaced the file with no copy kept");
   });
 
   test("two files set aside in one millisecond keep both copies", async (t) => {
