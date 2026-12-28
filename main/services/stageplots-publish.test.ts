@@ -2078,8 +2078,10 @@ describe("the secret", () => {
     assert.ok(secrets.size >= 2, "the run never made a second secret");
     assert.ok(errors.length >= 3, "the run never failed");
     assert.ok(heard.text("log", "info", "warn", "error").some((l) => l.includes("[stageplots]")), "nothing was logged on [stageplots]");
-    // Every line at every level, debug included.
-    const lines = heard.text();
+    // Every line at every level, debug included, and the stack of any error among them: the
+    // console prints it, and cleaning an error's message does not clean its stack.
+    const stacks = heard.lines.flatMap((l) => l.args).map((a) => (a instanceof Error ? (a.stack ?? "") : ""));
+    const lines = [...heard.text(), ...stacks];
     for (const s of secrets) {
       for (const l of lines) assert.equal(l.includes(s), false, `a log line names a secret: ${l}`);
       for (const e of errors) assert.equal(e.includes(s), false, `an error names a secret: ${e}`);
