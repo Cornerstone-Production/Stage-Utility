@@ -4,11 +4,13 @@ import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { captureConsoleDuringAsync } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { attendanceRecord, splRecord } from "../fixtures/history-records.js";
 import { tearing } from "../fixtures/tear-writes.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+// One recorder for the file. A test that reads what an import said empties it just before.
+const heard = recordConsole();
 const dataDir = tempDataDir("archive-bundle-");
 
 const { ARCHIVE_KIND, buildArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
@@ -157,10 +159,9 @@ test("an import whose gap repair fails answers without the data folder's path, a
     if (new Error().stack?.includes("repairBootCloseGaps")) throw new Error(`EIO: i/o error, read '${named}'`);
     return read();
   });
-  let res: Awaited<ReturnType<typeof importArchive>> | undefined;
-  const warned = await captureConsoleDuringAsync(["warn"], async () => {
-    res = await importArchive(zip);
-  });
+  heard.lines.length = 0;
+  const res = await importArchive(zip);
+  const warned = heard.text("warn");
 
   // Rides back to the browser (archive-routes.ts) and shows in the Data panel.
   assert.ok(res?.gapRepairFailed, JSON.stringify(res));
@@ -344,10 +345,9 @@ test("an attendance merge it could not align, or that left samples out, says so 
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 500, samples: [sample(3), sample(4)] });
 
-  let res: Awaited<ReturnType<typeof importArchive>> | undefined;
-  const warned = await captureConsoleDuringAsync(["warn"], async () => {
-    res = await importArchive(zip, { mode: "merge" });
-  });
+  heard.lines.length = 0;
+  const res = await importArchive(zip, { mode: "merge" });
+  const warned = heard.text("warn");
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
   assert.deepEqual(res?.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
@@ -365,9 +365,9 @@ test("an import that converts this box's attendance to raw counts says so", asyn
   const zip = await buildArchive();
   await attendanceStore.upsert({ ...base, attendanceBaseline: 510, samples: [sample(10, 0), sample(11, 4)] });
 
-  const logged = await captureConsoleDuringAsync(["log"], async () => {
-    await importArchive(zip, { mode: "merge" });
-  });
+  heard.lines.length = 0;
+  await importArchive(zip, { mode: "merge" });
+  const logged = heard.text("log");
   assert.equal(logged.filter((l) => l.startsWith(`[archive] import into ${key}:`) && l.includes("converted to raw counts")).length, 1, logged.join("\n"));
   const stored = (await attendanceStore.get(key))!;
   assert.equal(stored.attendanceBaseline, null);
@@ -394,7 +394,9 @@ test("an import over a record whose baseline disagrees with the other box's is j
   const zip = await buildArchive();
   await attendanceStore.upsert(box(0, 10, 0, 0)); // this box, baseline rewritten to 0
 
-  const warned = await captureConsoleDuringAsync(["warn"], () => importArchive(zip, { mode: "merge" }));
+  heard.lines.length = 0;
+  await importArchive(zip, { mode: "merge" });
+  const warned = heard.text("warn");
   const after = (await attendanceStore.get(key))!;
   assert.ok(Math.max(...after.samples.map((x) => x.attendance)) < 100, "the archive's samples were shifted by the whole morning");
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("disagree by about")), warned.join("\n"));
@@ -549,9 +551,9 @@ test("a merge whose raw CSV has other columns than this box's is refused, with n
   await fs.writeFile(path.join(dir, "spl.csv"), "at,Peak\n2026-10-06T09:05:00.000Z,101\n");
   const before = await snapshot(dataDir);
 
-  const warned = await captureConsoleDuringAsync(["warn"], () =>
-    assert.rejects(importArchive(zip, { mode: "merge" }), /spl\.csv for st1:pCols:t1: its columns are not the ones this machine recorded.*Nothing was written/),
-  );
+  heard.lines.length = 0;
+  await assert.rejects(importArchive(zip, { mode: "merge" }), /spl\.csv for st1:pCols:t1: its columns are not the ones this machine recorded.*Nothing was written/);
+  const warned = heard.text("warn");
   assert.deepEqual(await snapshot(dataDir), before, "a file changed");
   assert.ok(warned.some((l) => l.includes("[archive] refused an archive") && l.includes("spl.csv")), warned.join("\n"));
 });
@@ -612,11 +614,9 @@ test("a raw file whose write failed is brought in by the next import, and the on
   const missingAtFirst = (await inspectArchive(zip)).identicalMissingFiles;
 
   let first!: Awaited<ReturnType<typeof importArchive>>;
-  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
-    tearing((f) => f.includes(dirName), async () => {
-      first = await importArchive(zip);
-    }),
-  );
+  await tearing((f) => f.includes(dirName), async () => {
+    first = await importArchive(zip);
+  });
   assert.ok(first.added.includes(key), JSON.stringify(first));
   assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
   assert.ok(!first.rawFilesFailed[0]!.stopped);
@@ -627,10 +627,9 @@ test("a raw file whose write failed is brought in by the next import, and the on
   const missingBefore = (await inspectArchive(zip)).identicalMissingFiles;
   assert.equal(missingBefore, missingAtFirst + 1, "the service missing its file is not counted exactly once");
 
-  let second!: Awaited<ReturnType<typeof importArchive>>;
-  const secondLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-    second = await importArchive(zip);
-  });
+  heard.lines.length = 0;
+  const second = await importArchive(zip);
+  const secondLines = heard.text("log", "warn", "error");
   assert.deepEqual(second.rawFilesFailed, []);
   assert.ok(second.skipped.includes(key), JSON.stringify(second));
   assert.equal(await fs.readFile(file, "utf8"), archived, "the retry did not bring the file in");
@@ -639,11 +638,11 @@ test("a raw file whose write failed is brought in by the next import, and the on
   assert.equal((await inspectArchive(zip)).identicalMissingFiles, missingBefore - 1);
 
   const { mtimeMs } = await fs.stat(file);
-  const thirdLines = await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-    const third = await importArchive(zip);
-    assert.deepEqual(third.rawFilesFailed, []);
-    assert.ok(!third.filled.includes(key));
-  });
+  heard.lines.length = 0;
+  const third = await importArchive(zip);
+  assert.deepEqual(third.rawFilesFailed, []);
+  assert.ok(!third.filled.includes(key));
+  const thirdLines = heard.text("log", "warn", "error");
   assert.equal((await fs.stat(file)).mtimeMs, mtimeMs, "a third import wrote the file again");
   assert.ok(!thirdLines.some((l) => l.includes(`brought in`) && l.includes(key)), thirdLines.join("\n"));
 });
@@ -660,11 +659,9 @@ test("Replace mine whose raw write failed over a file here leaves this machine's
   await fs.writeFile(file, mine);
 
   let first!: Awaited<ReturnType<typeof importArchive>>;
-  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
-    tearing((f) => f.includes(dirName), async () => {
-      first = await importArchive(zip, { mode: "replace" });
-    }),
-  );
+  await tearing((f) => f.includes(dirName), async () => {
+    first = await importArchive(zip, { mode: "replace" });
+  });
   assert.ok(first.replaced.includes(key), JSON.stringify(first));
   assert.deepEqual(first.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
   assert.equal(first.rawFilesFailed[0]!.keptHere, true, "the file this machine had is not marked as kept");
@@ -697,11 +694,9 @@ async function failedWrite(
   const zip = await buildArchive();
   await after(dir);
   let res!: Awaited<ReturnType<typeof importArchive>>;
-  await captureConsoleDuringAsync(["log", "warn", "error"], () =>
-    tearing((f) => f.includes(dirName), async () => {
-      res = await importArchive(zip, { mode });
-    }),
-  );
+  await tearing((f) => f.includes(dirName), async () => {
+    res = await importArchive(zip, { mode });
+  });
   assert.deepEqual(res.rawFilesFailed.map((f) => f.file), [`${dirName}/spl.csv`]);
   return res;
 }
@@ -753,10 +748,7 @@ for (const mode of ["skip", "merge", "replace"] as const) {
     const { mtimeMs } = await fs.stat(path.join(dir, "spl.csv"));
     await fs.rm(path.join(dir, "events.csv"));
 
-    let res!: Awaited<ReturnType<typeof importArchive>>;
-    await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-      res = await importArchive(zip, { mode });
-    });
+    const res = await importArchive(zip, { mode });
 
     assert.equal(await fs.readFile(path.join(dir, "spl.csv"), "utf8"), mine, "the file this machine had was written");
     assert.equal((await fs.stat(path.join(dir, "spl.csv"))).mtimeMs, mtimeMs, "the file this machine had was rewritten");

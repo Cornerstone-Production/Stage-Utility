@@ -383,8 +383,6 @@ const BASES: Base[] = [
       "main/services/action-button-migration-unreadable.test.ts",
       "main/services/action-button-migration.test.ts",
       "main/services/action-invoke.test.ts",
-      "main/services/archive/archive-bundle.test.ts",
-      "main/services/archive/rebuild-timeline.test.ts",
       "main/services/automation-engine.test.ts",
       "main/services/automation-init-validates-cues.test.ts",
       "main/services/automation-rules-from-disk.test.ts",
