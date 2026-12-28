@@ -8,9 +8,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messaging-file-");
 
 fs.writeFileSync(
@@ -33,10 +34,10 @@ fs.writeFileSync(
 );
 
 let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
+said.lines.length = 0;
+loaded = await import("./messaging-store.js");
+await loaded.messagingStore.init();
+const warned = said.text("warn");
 const { messagingStore } = loaded;
 
 describe("reading a hand-edited file", () => {
@@ -88,9 +89,9 @@ describe("reading a hand-edited file", () => {
 describe("the same bad entry twice", () => {
   test("is named by each one's own place, not the first one's", async () => {
     fs.writeFileSync(path.join(DATA, "messaging.json"), JSON.stringify({ quickMessages: ["", "Walk now", ""] }));
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      await messagingStore.reload();
-    });
+    said.lines.length = 0;
+    await messagingStore.reload();
+    const lines = said.text("warn");
     const line = lines.find((l) => l.startsWith("[messages] messaging.json's quickMessages:")) ?? "";
     assert.match(line, /entry 1: a quick message cannot be empty; entry 3: a quick message cannot be empty/);
   });

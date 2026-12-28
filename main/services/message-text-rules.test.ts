@@ -9,9 +9,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("message-text-rules-");
 
 fs.writeFileSync(
@@ -25,10 +26,10 @@ fs.writeFileSync(
 );
 
 let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
+said.lines.length = 0;
+loaded = await import("./messaging-store.js");
+await loaded.messagingStore.init();
+const warned = said.text("warn");
 const { messagingStore } = loaded;
 const { MessageRefused, checkedText } = await import("./message-rules.js");
 const { checkSend } = await import("./messages-service.js");
@@ -85,15 +86,15 @@ describe("the messaging config", () => {
 
   test("a restore of such a file is not refused, and says each text on one [config-snapshot] line", async () => {
     const { restoreCheckFor } = await import("./stores.js");
-    const lines = await captureConsoleDuringAsync(["warn"], async () => {
-      const result = await restoreCheckFor("messaging.json")!({
-        version: 1,
-        groups: [{ id: "g-0a0a0a0a", name: "Green\nroom" }],
-        quickMessages: ["Walk\nnow"],
-        quickReplies: ["Copy\u202e"],
-      });
-      assert.equal(result.ok, true, "a backup with a multi-line group name was refused");
+    said.lines.length = 0;
+    const result = await restoreCheckFor("messaging.json")!({
+      version: 1,
+      groups: [{ id: "g-0a0a0a0a", name: "Green\nroom" }],
+      quickMessages: ["Walk\nnow"],
+      quickReplies: ["Copy\u202e"],
     });
+    assert.equal(result.ok, true, "a backup with a multi-line group name was refused");
+    const lines = said.text("warn");
     const mine = lines.filter((l) => l.startsWith("[config-snapshot] restore:"));
     assert.equal(mine.length, 2, JSON.stringify(lines));
     assert.match(mine[0]!, /a group name/);
