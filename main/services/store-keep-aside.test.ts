@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { recordConsole } from "./fixtures/console-record.js";
 
@@ -264,25 +264,61 @@ describe("the keep mechanism, through a store that reads and writes its file", (
     assert.equal(fs.readFileSync(path.join(DIR, file), "utf8"), "{ not json", "the save replaced a file it could not move aside");
   });
 
-  test("the save after one that could not move the file aside keeps a copy of it before replacing it", async (t) => {
-    const file = `kept-mechanism-${n++}.json`;
-    fs.writeFileSync(path.join(DIR, file), "{ not json");
-    const store = new DataStore<{ id: string }[]>(file, [], "runtime", { keep: keepUnreadableEntries(file, "kept", ok) });
-    // As another program holding the file does, for a moment.
-    const rename = t.mock.method(fsp, "rename", async () => {
-      throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  /** While `run` runs, every rename `refused` picks fails, as one of a file another program holds does. */
+  async function withRenameRefused(t: TestContext, refused: (from: string) => boolean, run: () => Promise<unknown>): Promise<void> {
+    const real = fsp.rename;
+    const rename = t.mock.method(fsp, "rename", async (from: string, to: string) => {
+      if (refused(from)) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      return real(from, to);
     });
     syncBuiltinESMExports();
     try {
-      await assert.rejects(store.save([{ id: "x" }]), /nor moved aside/);
+      await run();
     } finally {
       rename.mock.restore();
       syncBuiltinESMExports();
     }
+  }
+  const setAside = (file: string) => fs.readdirSync(DIR).filter((f) => f.startsWith(`${file}.corrupt-`)).map((f) => fs.readFileSync(path.join(DIR, f), "utf8"));
+  /** A store whose file will not parse, with `keep` or without. */
+  function damaged(keep: boolean) {
+    const file = `kept-mechanism-${n++}.json`;
+    fs.writeFileSync(path.join(DIR, file), "{ not json");
+    return { file, store: new DataStore<{ id: string }[]>(file, [], "runtime", keep ? { keep: keepUnreadableEntries(file, "kept", ok) } : {}) };
+  }
+
+  for (const [when, keep, first] of [
+    ["a save before any read", true, async () => {}],
+    ["a read, with keep", true, (store: { load(): Promise<unknown> }) => store.load()],
+    ["a read, without keep", false, (store: { load(): Promise<unknown> }) => store.load()],
+  ] as const) {
+    test(`a damaged file that will not move is copied aside before a save replaces it: found by ${when}`, async (t) => {
+      const said = recordConsole(t);
+      const { file, store } = damaged(keep);
+      await withRenameRefused(t, (from) => from === path.join(DIR, file), async () => {
+        await first(store);
+        await store.save([{ id: "y" }]);
+      });
+      assert.deepEqual([onDisk(file), setAside(file)], [[{ id: "y" }], ["{ not json"]]);
+      const lines = said.text("error").filter((l) => l.includes(`${file} could not be parsed`));
+      assert.equal(lines.length, 1, said.text().join("\n"));
+      assert.match(lines[0]!, /Could not be moved aside \(EBUSY: .*\), so copied to \S+\.corrupt-\d+ and starting fresh/);
+    });
+  }
+
+  test("the save after one that could neither move nor copy the file aside keeps a copy of it before replacing it", async (t) => {
+    recordConsole(t);
+    const { file, store } = damaged(true);
+    await withRenameRefused(t, () => true, () => assert.rejects(store.save([{ id: "x" }]), /nor moved aside/));
     await store.save([{ id: "y" }]);
-    assert.deepEqual(onDisk(file), [{ id: "y" }]);
-    const copies = fs.readdirSync(DIR).filter((f) => f.startsWith(`${file}.corrupt-`)).map((f) => fs.readFileSync(path.join(DIR, f), "utf8"));
-    assert.deepEqual(copies, ["{ not json"], "the second save replaced the file with no copy kept");
+    assert.deepEqual([onDisk(file), setAside(file)], [[{ id: "y" }], ["{ not json"]], "the second save replaced the file with no copy kept");
+  });
+
+  test("a first save beside a first read of a file that will not parse is not refused, and one copy is kept", async (t) => {
+    recordConsole(t);
+    const { file, store } = damaged(true);
+    await Promise.all([store.load(), store.save([{ id: "x" }])]);
+    assert.deepEqual([onDisk(file), setAside(file)], [[{ id: "x" }], ["{ not json"]]);
   });
 
   test("two files set aside in one millisecond keep both copies", async (t) => {

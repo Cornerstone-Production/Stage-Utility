@@ -413,23 +413,32 @@ export class DataStore<T> {
     return { corrupt: `holds ${held}, not ${kinds.map((k) => KIND_WORDS[k]).join(" or ")}` };
   }
 
-  /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, saying so
-   *  on [data-store]; best-effort, and the line says when it failed. */
+  /** Move a file this store cannot use aside as `<file>.corrupt-<time>`, or copy it
+   *  there when it will not move (another program holds it), saying so on [data-store].
+   *  Best-effort: the line says when neither worked, and why is returned, or null. */
   private async moveAside(filePath: string, corrupt: string): Promise<string | null> {
-    // Best-effort: what fails (choosing a free name, the rename) is said and
-    // returned, never thrown out of a read.
+    // What fails (choosing a free name, the rename, the copy) is said and returned,
+    // never thrown out of a read.
     let aside = `${filePath}${SET_ASIDE}${Date.now()}`;
     let failure: string | null = null;
+    let unmoved: string | null = null;
     try {
       // A name no copy has yet: two set aside in one millisecond must not replace each other.
       for (let n = 1; await fileExists(aside); n++) aside = `${filePath}${SET_ASIDE}${Date.now()}-${n}`;
-      await fs.rename(filePath, aside);
+      try {
+        await fs.rename(filePath, aside);
+      } catch (err) {
+        // Gone already: a read and a save both found it, and the other moved it.
+        if (isNotFound(err)) return null;
+        unmoved = errorMessage(err);
+        await atomicWrite(aside, await fs.readFile(filePath));
+      }
     } catch (err) {
-      failure = errorMessage(err);
+      failure = unmoved === null ? errorMessage(err) : `${unmoved}; nor copied: ${errorMessage(err)}`;
     }
     console.error(
       failure === null
-        ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. Moved aside to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
+        ? `[data-store] ${scrub(this.filename)} ${scrub(corrupt)}. ${unmoved === null ? "Moved aside" : `Could not be moved aside (${scrubCause(unmoved)}), so copied`} to ${scrub(path.basename(aside))} and starting fresh; recover what it held from that copy.`
         : `[data-store] ${scrub(this.filename)} ${scrub(corrupt)} and could not be moved aside (${scrubCause(failure)}); starting fresh. Copy ${scrub(this.filename)} somewhere safe before the next save replaces it.`,
     );
     return failure;
