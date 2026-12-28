@@ -12,10 +12,11 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test } from "node:test";
-import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output } from "../types/views.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messaging-keep-", { home: true });
 const FILE = path.join(DATA, "messaging.json");
 
@@ -52,10 +53,12 @@ const SEED = {
 fs.writeFileSync(FILE, JSON.stringify(SEED));
 
 let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
+said.lines.length = 0;
+loaded = await import("./messaging-store.js");
+await loaded.messagingStore.init();
+const warned = said.text("warn");
+// Every level, for the checks that no entry's content reached the log.
+const initLines = said.text();
 const { messagingStore } = loaded;
 const { MessageRefused } = await import("./message-rules.js");
 
@@ -75,7 +78,7 @@ describe("reading the file", () => {
     const lines = warned.filter((l) => l.startsWith("[messages]"));
     assert.ok(lines.length > 0, JSON.stringify(warned));
     const all = lines.join("\n");
-    assert.deepEqual(marksIn(all), [], `an entry's content reached the log:\n${all}`);
+    assert.deepEqual(marksIn(initLines.join("\n")), [], `an entry's content reached the log:\n${initLines.join("\n")}`);
     assert.match(all, /messaging\.json's groups: .*entry 2: /);
     assert.match(all, /entry 3 \("Booth"\)/);
     assert.match(all, /entry 4 \(id "x-not-issued", "Lobby"\)/);
@@ -142,8 +145,8 @@ describe("a save", () => {
 });
 
 describe("the route's save (MessagesService.updateConfig)", () => {
-  test("keeps every entry the store cannot read, in its place", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+  test("keeps every entry the store cannot read, in its place", async () => {
+    said.lines.length = 0;
     const { MessagesService } = await import("./messages-service.js");
     const { stageController } = await import("./stage-controller.js");
     const ctl = stageController as unknown as { state: { outputs: Output[]; [k: string]: unknown }; broadcast: () => void };
@@ -155,28 +158,32 @@ describe("the route's save (MessagesService.updateConfig)", () => {
     const config = messagingStore.get();
     await new MessagesService().updateConfig({ ...config, quickReplies: [...config.quickReplies, "Ready"] });
     assertKeptInPlace(onDisk(), { ...SEED, quickReplies: [...SEED.quickReplies, "Ready"] });
-    assert.deepEqual(marksIn(lines.join("\n")), [], `an entry's content reached the log:\n${lines.join("\n")}`);
+    // Every level, not only the four the capture took: that no content was said is the point.
+    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
     // A group kept aside is not unknown: the screen keeps it, for when the entry is fixed.
     assert.deepEqual(ctl.state.outputs.map((o) => o.groups), [["g-0a0a0a0a", "g-0b0b0b0b"]], "a save took a kept group off a screen");
+    const lines = said.text("log", "warn", "error", "info");
     assert.ok(lines.some((l) => l.includes("group g-deadbeef is not in the config; taken off 1 screen")), lines.join("\n"));
   });
 });
 
 describe("a backup and a restore", () => {
-  test("a backup carries each kept entry as it is, and names it without its content", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+  test("a backup carries each kept entry as it is, and names it without its content", async () => {
+    said.lines.length = 0;
     fs.writeFileSync(FILE, JSON.stringify(SEED));
     await messagingStore.reload();
     await messagingStore.replace(messagingStore.get());
     const { configSnapshot } = await import("./config-snapshot.js");
     const snapshot = await configSnapshot.build("keep");
     assertKeptInPlace(snapshot.files["messaging.json"] as Lists);
+    const lines = said.text("log", "warn", "error", "info");
     assert.ok(lines.some((l) => l.includes("this backup carries entries nothing reads") && l.includes("messaging.json's groups")), lines.join("\n"));
-    assert.deepEqual(marksIn(lines.join("\n")), [], `an entry's content reached the log:\n${lines.join("\n")}`);
+    // Every level, not only the four the capture took: that no content was said is the point.
+    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
   });
 
-  test("a restore of a backup holding them lands, keeps each in its place, and names each on its kept notice", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error", "info");
+  test("a restore of a backup holding them lands, keeps each in its place, and names each on its kept notice", async () => {
+    said.lines.length = 0;
     const { configSnapshot } = await import("./config-snapshot.js");
     configSnapshot.resetRestoreLockForTests();
     fs.rmSync(FILE, { force: true });
@@ -188,7 +195,8 @@ describe("a backup and a restore", () => {
     assert.match(kept, /entry 3 \("Booth"\)/);
     assert.deepEqual(report.leftOut, []);
     assert.deepEqual(marksIn(JSON.stringify(report)), [], `an entry's content reached the restore's reply: ${JSON.stringify(report)}`);
-    assert.deepEqual(marksIn(lines.join("\n")), [], `an entry's content reached the log:\n${lines.join("\n")}`);
+    // Every level, not only the four the capture took: that no content was said is the point.
+    assert.deepEqual(marksIn(said.text().join("\n")), [], `an entry's content reached the log:\n${said.text().join("\n")}`);
     // And the store reads what was restored as it read the original.
     await messagingStore.reload();
     assert.deepEqual(messagingStore.get().groups.map((g) => g.name), ["Green room", "Stage"]);
@@ -196,13 +204,14 @@ describe("a backup and a restore", () => {
 });
 
 describe("a second group with the same id", () => {
-  test("is kept, and when a save deletes the first, the log says it is read in its place from the next read", async (t) => {
+  test("is kept, and when a save deletes the first, the log says it is read in its place from the next read", async () => {
     const same = "g-1a1a1a1a";
     fs.writeFileSync(FILE, JSON.stringify({ version: 1, groups: [{ id: same, name: "Stage" }, { id: same, name: "Old stage" }], quickMessages: [], quickReplies: [] }));
     await messagingStore.reload();
     assert.deepEqual(messagingStore.get().groups, [{ id: same, name: "Stage" }]);
-    const lines = captureConsole(t, "log", "warn");
+    said.lines.length = 0;
     await messagingStore.replace({ ...messagingStore.get(), groups: [] });
+    const lines = said.text("log", "warn");
     assert.deepEqual(onDisk().groups, [{ id: same, name: "Old stage" }], "the save dropped the second group");
     assert.ok(
       lines.some((l) => l.startsWith("[messages] messaging.json's groups:") && l.includes(`entry 1 (id "${same}", "Old stage")`) && l.includes("reads now")),

@@ -401,7 +401,6 @@ const BASES: Base[] = [
       "main/services/kiosk-responder-socket.test.ts",
       "main/services/kiosk-responder.test.ts",
       "main/services/machine-updates.test.ts",
-      "main/services/messaging-store-keep-file.test.ts",
       "main/services/obs-anchor-outage.test.ts",
       "main/services/obs-lifecycle.test.ts",
       "main/services/obs-service.test.ts",
