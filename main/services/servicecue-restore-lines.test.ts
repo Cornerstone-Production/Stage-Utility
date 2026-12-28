@@ -5,19 +5,19 @@
 // settings, the context bar and the history milestones. Every marker is invented.
 
 import assert from "node:assert/strict";
-import { afterEach, describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const heard = recordConsole();
 tempDataDir("stage-servicecue-restore-lines-", { home: true });
 const { restoreCheckFor } = await import("./stores.js");
 
-afterEach(() => mock.restoreAll());
-
 async function restore(file: string, raw: unknown): Promise<{ value: unknown; said: string[] }> {
-  const warn = mock.method(console, "warn", () => undefined);
+  heard.lines.length = 0;
   const result = await restoreCheckFor(file)!(raw);
   assert.ok(result.ok, JSON.stringify(result));
-  return { value: result.value, said: warn.mock.calls.map((c) => String(c.arguments[0])) };
+  return { value: result.value, said: heard.text("warn") };
 }
 
 describe("a restored servicecue-roles.json", () => {
@@ -73,7 +73,8 @@ describe("a restored servicecue-publish.json, bar-config.json or history-milesto
       { label: `see https://user:${FAKE}@host.invalid/x` },
     ]);
     assert.equal(said.length, 2, JSON.stringify(said));
-    assert.ok(said.every((l) => !l.includes(FAKE)), JSON.stringify(said));
+    // Every level: a line the restore wrote anywhere else must not show it either.
+    assert.ok(heard.text().every((l) => !l.includes(FAKE)), JSON.stringify(heard.text()));
     assert.match(said[0]!, /^\[config-snapshot\] restore: milestone 1 \(content not shown\); /);
     assert.match(said[1]!, /^\[config-snapshot\] restore: milestone 2 was "see https:\/\/host\.invalid\/x"; /);
   });
