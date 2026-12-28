@@ -18,7 +18,7 @@ process.setMaxListeners(50);
 const { relayDir } = await import("./acquire.js");
 const { RelaySupervisor, restartDelayMs, isExpectedKillFailure, psSaysNotRunning } = await import("./supervisor.js");
 import type { PsLookup, SpawnImpl, SupervisorStatus } from "./supervisor.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 // No test here ever spawns the real MediaMTX binary: every RelaySupervisor
 // below is built with a fake spawnImpl (an EventEmitter standing in for a
@@ -168,7 +168,7 @@ describe("RelaySupervisor", () => {
 
   it("a relay killed by a signal says which, and never \"code null\"", async (t) => {
     enableClock(t);
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const { spawnImpl, children } = fakeSpawn();
     const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
     await sup.start("mediamtx", "config.yml");
@@ -179,12 +179,12 @@ describe("RelaySupervisor", () => {
       retryAt: START + 1000,
       neverStarted: false,
     } satisfies SupervisorStatus);
-    assert.deepEqual(lines, ["[video] relay killed by SIGKILL; restarting in 1 s"]);
+    assert.deepEqual(said.text("warn"), ["[video] relay killed by SIGKILL; restarting in 1 s"]);
   });
 
   it("an exit reports its own process's last error, never an earlier process's", async (t) => {
     enableClock(t);
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const { spawnImpl, children } = fakeSpawn();
     const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
     await sup.start("mediamtx", "config.yml");
@@ -196,7 +196,7 @@ describe("RelaySupervisor", () => {
     t.mock.timers.tick(1000); // the respawn prints no error of its own
     children[1]!.emit("exit", 2, null);
     assert.equal((sup.status() as { reason: string }).reason, "exited with code 2", "the second process never printed that error");
-    assert.equal(lines.at(-1)?.includes("rtsps"), false, `the second exit's line carried the first process's error: ${lines.at(-1)}`);
+    assert.equal(said.text("warn").at(-1)?.includes("rtsps"), false, `the second exit's line carried the first process's error: ${said.text("warn").at(-1)}`);
   });
 
   // A respawn must not start from whatever config the last start wrote: a
@@ -352,7 +352,7 @@ describe("RelaySupervisor", () => {
     await sup.start("mediamtx", "config.yml");
     assert.notEqual(children[0]!.pid, undefined, "precondition: this child DID spawn");
 
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     children[0]!.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
 
     assert.deepEqual(
@@ -361,8 +361,8 @@ describe("RelaySupervisor", () => {
       "an error on an already-running child must not flip status to failing",
     );
     assert.ok(
-      warns.some((w) => w.includes("the relay's own process reported an error") && w.includes("kill EPERM")),
-      `expected the error to be logged, got: ${JSON.stringify(warns)}`,
+      said.text("warn").some((w) => w.includes("the relay's own process reported an error") && w.includes("kill EPERM")),
+      `expected the error to be logged, got: ${JSON.stringify(said.text("warn"))}`,
     );
   });
 
@@ -375,11 +375,11 @@ describe("RelaySupervisor", () => {
     const { spawnImpl, children } = fakeSpawn();
     const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
     await sup.start("mediamtx", "config.yml");
-    const warns = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const eperm = () => Object.assign(new Error("kill EPERM"), { code: "EPERM" });
     children[0]!.emit("error", eperm());
     assert.doesNotThrow(() => children[0]!.emit("error", eperm()), "a second error on the same child went unheard and threw");
-    assert.equal(warns.filter((w) => w.includes("kill EPERM")).length, 2);
+    assert.equal(said.text("warn").filter((w) => w.includes("kill EPERM")).length, 2);
     assert.equal(sup.status().state, "running");
   });
 
@@ -393,7 +393,7 @@ describe("RelaySupervisor", () => {
     const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
     await sup.start("mediamtx", "config.yml");
 
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
 
     children[0].stderr.write(
       "2026/09/28 12:00:00 ERR [API] 'rtsp://admin:s3c%!z(MISSING)ret@192.0.2.1/s' is not a valid URL\n",
@@ -407,7 +407,7 @@ describe("RelaySupervisor", () => {
     assert.equal(status.reason.includes("admin"), false, "the username must not survive into status.reason");
     assert.equal(status.reason.includes("s3c"), false, "no fragment of the password may survive into status.reason");
 
-    const exitLine = lines.find((l) => l.includes("relay exited"));
+    const exitLine = said.text("warn").find((l) => l.includes("relay exited"));
     assert.ok(exitLine, "expected the \"relay exited\" log line");
     assert.equal(exitLine!.includes("admin"), false, "the username must not survive into the log line either");
     assert.equal(exitLine!.includes("s3c"), false, "no fragment of the password may survive into the log line either");
@@ -672,7 +672,7 @@ describe("RelaySupervisor", () => {
     enableClock(t);
     const { spawnImpl, children } = fakeSpawn();
     const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
-    const logs = captureConsole(t, "log");
+    const said = recordConsole(t);
 
     await sup.start("mediamtx", "config.yml");
     children[0].stderr.write("ERR: boom\n");
@@ -681,7 +681,7 @@ describe("RelaySupervisor", () => {
     t.mock.timers.tick(1000); // respawn
     t.mock.timers.tick(60_000); // the healthy mark
 
-    const recovered = logs.filter((line) => line.startsWith("[video] relay recovered"));
+    const recovered = said.text("log").filter((line) => line.startsWith("[video] relay recovered"));
     assert.equal(recovered.length, 1, `expected one recovery line, got: ${JSON.stringify(recovered)}`);
     assert.match(recovered[0], /after 1 failed attempt/);
   });
@@ -703,7 +703,7 @@ describe("RelaySupervisor", () => {
     enableClock(t);
     await fs.mkdir(relayDir(), { recursive: true });
     await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const sup = new RelaySupervisor({
       psImpl: async () => {
         throw new Error("spawn ps ENOENT");
@@ -713,7 +713,7 @@ describe("RelaySupervisor", () => {
     assert.deepEqual(await sup.stopLeftover("mediamtx"), { kind: "none" });
     assert.deepEqual(await sup.stopLeftover("mediamtx"), { kind: "none" });
     assert.deepEqual(
-      warned,
+      said.text("warn"),
       ["[video] could not tell whether a relay left over from the last run (pid 4242) is still running: spawn ps ENOENT; trying again at the next start"],
     );
   });
@@ -722,7 +722,7 @@ describe("RelaySupervisor", () => {
     enableClock(t);
     await fs.mkdir(relayDir(), { recursive: true });
     await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
-    const lines = captureConsole(t, "warn", "log");
+    const said = recordConsole(t);
     let broken = false;
     const sup = new RelaySupervisor({
       psImpl: async () => {
@@ -732,7 +732,8 @@ describe("RelaySupervisor", () => {
     });
 
     await sup.stopLeftover("mediamtx");
-    assert.deepEqual(lines, [], "a check that never failed is never news");
+    // Nothing at any level: "never news" reads every one.
+    assert.deepEqual(said.text(), [], "a check that never failed is never news");
 
     broken = true;
     await sup.stopLeftover("mediamtx");
@@ -740,7 +741,7 @@ describe("RelaySupervisor", () => {
     broken = false;
     await sup.stopLeftover("mediamtx");
     await sup.stopLeftover("mediamtx");
-    assert.deepEqual(lines, [
+    assert.deepEqual(said.text("warn", "log"), [
       "[video] could not tell whether a relay left over from the last run (pid 4242) is still running: spawn ps ENOENT; trying again at the next start",
       "[video] the check for a relay left over from the last run is working again after 2 failed attempts (under a minute)",
     ]);
@@ -749,7 +750,7 @@ describe("RelaySupervisor", () => {
   it("the real ps lookup failing (no ps on the PATH) is unknown, not \"nothing left over\"", async (t) => {
     await fs.mkdir(relayDir(), { recursive: true });
     await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const pathWas = process.env.PATH;
     process.env.PATH = "";
     try {
@@ -757,8 +758,8 @@ describe("RelaySupervisor", () => {
     } finally {
       process.env.PATH = pathWas;
     }
-    assert.equal(warned.length, 1, `a ps that could not run read as nothing left over: ${JSON.stringify(warned)}`);
-    assert.match(warned[0]!, /could not tell whether a relay left over from the last run \(pid 4242\) is still running/);
+    assert.equal(said.text("warn").length, 1, `a ps that could not run read as nothing left over: ${JSON.stringify(said.text("warn"))}`);
+    assert.match(said.text("warn")[0]!, /could not tell whether a relay left over from the last run \(pid 4242\) is still running/);
   });
 
   it("a throw during start() (a spawn that throws) resets state to \"off\" rather than wedging in \"starting\"", async (t) => {
@@ -915,7 +916,7 @@ describe("RelaySupervisor", () => {
       await fs.writeFile(path.join(relayDir(), "relay.pid"), String(goneP), "utf8");
 
       const { spawnImpl, children } = fakeSpawn();
-      const warned = captureConsole(t, "warn");
+      const said = recordConsole(t);
       let signalled = false;
       const sup = new RelaySupervisor({
         spawnImpl,
@@ -932,7 +933,9 @@ describe("RelaySupervisor", () => {
       await sup.start("/opt/mediamtx/mediamtx", "config.yml");
 
       assert.equal(children.length, 1, "still starts its own relay");
-      assert.deepEqual(warned, [], "ESRCH is the expected case and must stay quiet");
+      assert.deepEqual(said.text("warn"), [], "ESRCH is the expected case and must stay quiet");
+      // The one line said at any level is the leftover's stop, which is news; nothing else is.
+      assert.deepEqual(said.text(), [`[video] stopped a relay left over from the last run (pid ${goneP})`]);
     });
 
     it("a non-ESRCH failure to kill a leftover is reported, not swallowed", async (t) => {
@@ -941,7 +944,7 @@ describe("RelaySupervisor", () => {
       await fs.writeFile(path.join(relayDir(), "relay.pid"), "4242", "utf8");
 
       const { spawnImpl, children } = fakeSpawn();
-      const warned = captureConsole(t, "warn");
+      const said = recordConsole(t);
       const sup = new RelaySupervisor({
         spawnImpl,
         psImpl: async () => "/opt/mediamtx/mediamtx config.yml",
@@ -956,8 +959,8 @@ describe("RelaySupervisor", () => {
 
       assert.equal(children.length, 1, "still starts its own relay despite the leftover it could not stop");
       assert.ok(
-        warned.some((line) => line.includes("pid 4242") && line.includes("would not stop")),
-        `expected a could-not-stop warning naming the leftover, got: ${JSON.stringify(warned)}`,
+        said.text("warn").some((line) => line.includes("pid 4242") && line.includes("would not stop")),
+        `expected a could-not-stop warning naming the leftover, got: ${JSON.stringify(said.text("warn"))}`,
       );
     });
 
@@ -971,19 +974,19 @@ describe("RelaySupervisor", () => {
       await fs.mkdir(path.join(relayDir(), "relay.pid"), { recursive: true });
 
       const { spawnImpl, children } = fakeSpawn();
-      const warned = captureConsole(t, "warn");
+      const said = recordConsole(t);
       const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
 
       await sup.start("mediamtx", "config.yml");
 
       assert.equal(children.length, 1, "still starts its own relay despite the pidfile trouble");
       assert.ok(
-        warned.some((line) => line.startsWith("[video] could not read relay.pid:")),
-        `expected a could-not-read warning, got: ${JSON.stringify(warned)}`,
+        said.text("warn").some((line) => line.startsWith("[video] could not read relay.pid:")),
+        `expected a could-not-read warning, got: ${JSON.stringify(said.text("warn"))}`,
       );
       assert.ok(
-        warned.some((line) => line.startsWith("[video] could not write relay.pid:")),
-        `expected a could-not-write warning too, got: ${JSON.stringify(warned)}`,
+        said.text("warn").some((line) => line.startsWith("[video] could not write relay.pid:")),
+        `expected a could-not-write warning too, got: ${JSON.stringify(said.text("warn"))}`,
       );
     });
   });
@@ -996,13 +999,13 @@ describe("RelaySupervisor", () => {
       enableClock(t);
       // A DIRECTORY named relay.pid: every spawn's write fails with EISDIR.
       await fs.mkdir(path.join(relayDir(), "relay.pid"), { recursive: true });
-      const lines = captureConsole(t, "warn", "log");
+      const said = recordConsole(t);
       const { spawnImpl, children } = fakeSpawn();
       const sup = new RelaySupervisor({ spawnImpl, psImpl: neverLeftover });
-      const writeLines = () => lines.filter((l) => l.includes("write relay.pid") || l.includes("can be written again"));
+      const writeLines = () => said.text("warn", "log").filter((l) => l.includes("write relay.pid") || l.includes("can be written again"));
 
       await sup.start("mediamtx", "config.yml");
-      assert.equal(writeLines().length, 1, JSON.stringify(lines));
+      assert.equal(writeLines().length, 1, JSON.stringify(said.text("warn", "log")));
       assert.match(writeLines()[0]!, /^\[video\] could not write relay\.pid: EISDIR/);
 
       children[0]!.emit("exit", 1, null); // a crash; the respawn writes again
@@ -1020,7 +1023,7 @@ describe("RelaySupervisor", () => {
     it("a leftover that would not stop logs once, stays quiet on a repeat, and logs once it is gone", async (t) => {
       enableClock(t);
       await fs.mkdir(relayDir(), { recursive: true });
-      const lines = captureConsole(t, "warn", "log");
+      const said = recordConsole(t);
       const { spawnImpl, children } = fakeSpawn();
       let leftoverRunning = true;
       const sup = new RelaySupervisor({
@@ -1032,7 +1035,7 @@ describe("RelaySupervisor", () => {
           throw err;
         },
       });
-      const leftoverLines = () => lines.filter((l) => l.includes("left over from the last run"));
+      const leftoverLines = () => said.text("warn", "log").filter((l) => l.includes("left over from the last run"));
       // The leftover's pid goes back into relay.pid before every start: each
       // start's own child writes its own there, and removes it on exit.
       const startWithLeftover = async () => {

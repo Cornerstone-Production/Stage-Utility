@@ -401,8 +401,6 @@ const BASES: Base[] = [
       "main/services/smaart-protocol.test.ts",
       "main/services/updater-install-kinds.test.ts",
       "main/services/video/relay-lifecycle.test.ts",
-      "main/services/video/supervisor.test.ts",
-      "main/services/video/video-service-feed-secrets.test.ts",
       "main/services/video/video-service.test.ts",
       "main/services/youtube-connect.test.ts",
       "main/services/youtube-poll.test.ts",
