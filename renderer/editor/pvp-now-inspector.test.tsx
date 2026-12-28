@@ -8,30 +8,27 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent } = await appProviders();
 const React = await import("react");
 const { PvpNowInspector } = await import("./inspector.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { LAYOUT_OBJECTS } = await import("../main/layout-objects.js");
 
 import type { LayoutObjectConfig } from "@main/types/views";
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 type Cfg = Extract<LayoutObjectConfig, { type: "pvp-now" }>;
 const base = (over: Record<string, unknown> = {}): Cfg =>
   ({ ...LAYOUT_OBJECTS["pvp-now"].config(), ...over }) as Cfg;
 
 async function mount(c: Cfg, onConfig: (c: LayoutObjectConfig) => void = () => {}) {
-  render(React.createElement(TooltipProvider, null, React.createElement(PvpNowInspector, { c, pvp: null, onConfig })));
+  await mountInAct(render, React.createElement(PvpNowInspector, { c, pvp: null, onConfig }));
   await settle();
 }
 
@@ -159,7 +156,7 @@ describe("the Layer picker with two PVP layers of one name", () => {
 
   test("offers the shared name once, labelled duplicate", async () => {
     const pvp = { connected: true, layers: [live("a", "Lyrics"), live("b", "lyrics "), live("c", "Graphics")], sampledAt: null, imageDurationSec: null };
-    render(React.createElement(TooltipProvider, null, React.createElement(PvpNowInspector, { c: base({ layerName: "Lyrics" }), pvp, onConfig: () => {} })));
+    await mountInAct(render, React.createElement(PvpNowInspector, { c: base({ layerName: "Lyrics" }), pvp, onConfig: () => {} }));
     await settle();
     assert.deepEqual(
       [...document.querySelectorAll("option")].map((o) => o.textContent),
