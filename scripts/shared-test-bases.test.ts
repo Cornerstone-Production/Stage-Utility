@@ -373,8 +373,6 @@ const BASES: Base[] = [
     byHand: [
       "main/services/baptism-save-harness.ts",
       "main/services/fixtures/capture-console.ts",
-      "main/services/integration-base.test.ts",
-      "main/services/integration-reconnect-sequence.test.ts",
       "main/services/osc-manager.test.ts",
       "main/services/propresenter-stream.test.ts",
       "main/services/remote-server-host-names.test.ts",

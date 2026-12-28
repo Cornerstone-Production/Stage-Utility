@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { test, describe, beforeEach, afterEach, type TestContext } from "node:test";
 
 import { addBroadcastListener, setSubscriberCheck } from "./broadcaster.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { StatusIntegration, type ConnState } from "./integration-base.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 
@@ -308,25 +309,14 @@ describe("StatusIntegration", () => {
 
 describe("the outage log the base keeps", () => {
   /** A started Fake whose own connect() stays out of the way, and its [fake] lines. */
-  function started(t: TestContext): { f: Fake; lines: string[] } {
+  function started(t: TestContext): { f: Fake; lines: () => string[] } {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-    const lines: string[] = [];
-    const { warn, log } = console;
-    const keep = (...a: unknown[]) => {
-      const line = a.map(String).join(" ");
-      if (line.startsWith("[fake]")) lines.push(line);
-    };
-    console.warn = keep;
-    console.log = keep;
+    const said = recordConsole(t);
     const f = new Fake();
     f.start();
-    t.after(() => {
-      console.warn = warn;
-      console.log = log;
-      f.stop();
-    });
-    lines.length = 0;
-    return { f, lines };
+    t.after(() => f.stop());
+    said.lines.length = 0;
+    return { f, lines: () => said.text("log", "warn").filter((l) => l.startsWith("[fake]")) };
   }
 
   test("a different failure inside one outage is news; the same one again is not", (t) => {
@@ -335,7 +325,7 @@ describe("the outage log the base keeps", () => {
     f.say("refused", "refused");
     f.say("timed out", "timeout");
     f.say("refused", "refused");
-    assert.deepEqual(lines, ["[fake] refused", "[fake] timed out"]);
+    assert.deepEqual(lines(), ["[fake] refused", "[fake] timed out"]);
   });
 
   test("stop() cancels a recovery that has not been said yet", (t) => {
@@ -344,7 +334,7 @@ describe("the outage log the base keeps", () => {
     f.healthy(); // arms the settle check
     f.stop();
     t.mock.timers.tick(10 * 60_000);
-    assert.deepEqual(lines, ["[fake] refused"], "a stopped integration announced a recovery");
+    assert.deepEqual(lines(), ["[fake] refused"], "a stopped integration announced a recovery");
   });
 
   test("a success after a retry gap as long as the window is not a recovery until it has held", (t) => {
@@ -353,7 +343,7 @@ describe("the outage log the base keeps", () => {
     t.mock.timers.tick(10 * 60_000); // a long back-off
     f.healthy();
     f.say("refused"); // and down again before it held
-    assert.deepEqual(lines, ["[fake] refused"], "a flap after a long back-off was a recovery and a new outage");
+    assert.deepEqual(lines(), ["[fake] refused"], "a flap after a long back-off was a recovery and a new outage");
   });
 
   test("a retry cancels a pending recovery, though no failure was said", (t) => {
@@ -364,7 +354,7 @@ describe("the outage log the base keeps", () => {
     f.healthy();
     f.retry();
     t.mock.timers.tick(3 * 60_000);
-    assert.deepEqual(lines, ["[fake] refused"], "a connection that dropped was announced as recovered");
+    assert.deepEqual(lines(), ["[fake] refused"], "a connection that dropped was announced as recovered");
   });
 
   test("start() forgets the outage, so the first failure after a restart is said again", (t) => {
@@ -373,6 +363,6 @@ describe("the outage log the base keeps", () => {
     f.say("refused");
     f.callRestart();
     f.say("refused");
-    assert.deepEqual(lines, ["[fake] refused", "[fake] refused"]);
+    assert.deepEqual(lines(), ["[fake] refused", "[fake] refused"]);
   });
 });
