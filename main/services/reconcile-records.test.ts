@@ -23,7 +23,8 @@
 // case through the real recorders' onLiveTick.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
+import { describe, it, beforeEach, afterEach, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
 
 import type {
@@ -34,6 +35,8 @@ import type {
 import { attendanceRecord, splItem, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+// Every test here has the boot-time close say its decisions; none reads them.
+recordConsole();
 tempDataDir("stage-reconcile-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
@@ -46,7 +49,6 @@ const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const MIN = 60_000;
 const HOUR_MS = 60 * MIN;
@@ -119,8 +121,6 @@ function openAttendance(id: { serviceKey: string; planId: string }, lastInServic
 }
 
 describe("closing a crashed service's records at boot", () => {
-  beforeEach((t) => captureConsole(t as TestContext, "log", "warn", "error"));
-
   it("closes an SPL record's items, not only the record", async () => {
     const id = identity();
     await splHistoryStore.upsert(openSpl(id));
@@ -182,8 +182,6 @@ describe("closing a crashed service's records at boot", () => {
 });
 
 describe("what counts as the service running", () => {
-  beforeEach((t) => captureConsole(t as TestContext, "log", "warn", "error"));
-
   it("measures a pre-roll item above SERVICE START that attendance saw run", async () => {
     // Attendance tags its samples "pre" on an item above SERVICE START as well
     // as on the arrival ramp; the timeline records that item like any other.
@@ -237,8 +235,7 @@ describe("what counts as the service running", () => {
 describe("a service still live after the boot-time close", () => {
   let id = identity();
 
-  beforeEach((t) => {
-    captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(() => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
     id = identity();
     (stageController as unknown as { getState(): unknown }).getState = () => ({

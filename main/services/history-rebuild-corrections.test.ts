@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import type { ServiceTimeline } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { timelineRecord, older, olderItem } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -41,7 +41,7 @@ function sunday(over: Partial<ServiceTimeline>): ServiceTimeline {
 
 describe("Rebuild from raw and a correction set within seconds of go-live", () => {
   it("leaves out the correction that ends before its rebuilt run starts, and names it", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     const dir = serviceDirPath(KEY, DATE);
     await fs.mkdir(dir, { recursive: true });
     // The sound-level recorder saw the song five seconds after Planning Center's go-live.
@@ -73,19 +73,19 @@ describe("Rebuild from raw and a correction set within seconds of go-live", () =
     assert.equal(rec.itemTimeEdits, undefined);
     assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "912345670#0", item: "Great Are You Lord", endedAt: at("09:13:03") }]);
     assert.deepEqual(
-      lines.filter((l) => l.includes("rebuild from raw removed")),
+      heard.text("log", "warn").filter((l) => l.includes("rebuild from raw removed")),
       [
         `[history] ${KEY}: a rebuild from raw removed 1 item time correction(s) whose run is gone or that no longer fit the rebuilt record ` +
           `("Great Are You Lord" 912345670#0: end ${clockOf(Date.parse(at("09:13:03")))}); re-enter them in Edit times if they still apply.`,
       ],
-      lines.join("\n"),
+      heard.text("log", "warn").join("\n"),
     );
   });
 });
 
 describe("Rebuild from raw and a record holding what is not an item or a correction", () => {
   it("rebuilds, and names the correction that is not one by its position", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     const key = "st1:plan-1:t-null";
     const dir = serviceDirPath(key, DATE);
     await fs.mkdir(dir, { recursive: true });
@@ -110,13 +110,13 @@ describe("Rebuild from raw and a record holding what is not an item or a correct
     assert.deepEqual(rec.items.map((i) => i.itemId), ["912345670"]);
     assert.deepEqual(rec.itemTimeEdits?.map((e) => e.endedAt), [at("09:20:00")], "the real correction is carried");
     assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "(not a correction)#0", item: "(not a correction)" }], "the null one is named by its position");
-    assert.ok(lines.some((l) => l.includes('"(not a correction)" (not a correction)#0: no times')), lines.join("\n"));
+    assert.ok(heard.text("log", "warn").some((l) => l.includes('"(not a correction)" (not a correction)#0: no times')), heard.text("log", "warn").join("\n"));
   });
 });
 
 describe("Rebuild from raw and a correction whose run the raw rows no longer produce", () => {
   it("names it with its item and times, in the reply and on the one line", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     const key = "st1:plan-1:t-gone";
     const dir = serviceDirPath(key, DATE);
     await fs.mkdir(dir, { recursive: true });
@@ -143,10 +143,10 @@ describe("Rebuild from raw and a correction whose run the raw rows no longer pro
 
     assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined, "its run is gone, so it is not stored");
     assert.deepEqual(outcome.itemTimeEditsRemoved, [{ run: "912345670#2", item: "Great Are You Lord", startedAt: at("09:51:00"), endedAt: at("09:56:00") }]);
-    const said = lines.filter((l) => l.includes("912345670#2"));
+    const said = heard.text("log", "warn").filter((l) => l.includes("912345670#2"));
     assert.deepEqual(said, [
       `[history] ${key}: a rebuild from raw removed 1 item time correction(s) whose run is gone or that no longer fit the rebuilt record ` +
         `("Great Are You Lord" 912345670#2: start ${clockOf(Date.parse(at("09:51:00")))}, end ${clockOf(Date.parse(at("09:56:00")))}); re-enter them in Edit times if they still apply.`,
-    ], lines.join("\n"));
+    ], heard.text("log", "warn").join("\n"));
   });
 });
