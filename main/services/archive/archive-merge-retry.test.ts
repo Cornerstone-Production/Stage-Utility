@@ -27,7 +27,7 @@ import * as path from "node:path";
 
 import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 
 tempDataDir("archive-merge-retry-", { home: true });
 
@@ -429,7 +429,7 @@ async function failThenRetry(c: Case, prefix: string) {
 }
 
 test("control: a merge with no failure holds every row of A and T once, and a second press is refused", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const p = await pair("ctl");
   const first = await reply(p.A, p.T);
   assert.equal(first.status, 200, JSON.stringify(first));
@@ -447,7 +447,8 @@ test("control: a merge with no failure holds every row of A and T once, and a se
 
 for (const [i, c] of CASES.entries()) {
   test(`${c.name}: what the first attempt answers and leaves, and what the retry answers`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const heard = recordConsole(t);
+    const lines = () => heard.text("log", "warn", "error");
     const { p, first, afterFirst, spill, retry } = await failThenRetry(c, `c${i}`);
     if (typeof c.message === "string") {
       assert.deepEqual({ status: first.status, message: first.message, code: first.code }, { status: c.status, message: c.message, code: undefined });
@@ -459,8 +460,8 @@ for (const [i, c] of CASES.entries()) {
       );
     }
     // A stop after something moved says on one [history] line what had and had not.
-    const said = lines.filter((l) => l.startsWith(`[history] merge of ${p.A} into ${p.T} stopped part-way through the raw samples: moved [`));
-    assert.equal(said.length, typeof c.message === "string" ? 0 : 1, lines.join("\n"));
+    const said = lines().filter((l) => l.startsWith(`[history] merge of ${p.A} into ${p.T} stopped part-way through the raw samples: moved [`));
+    assert.equal(said.length, typeof c.message === "string" ? 0 : 1, lines().join("\n"));
     assert.deepEqual(afterFirst.aFiles, c.aLeft, "A's folder after the failed attempt");
     assert.deepEqual(afterFirst.records.sourceLeft, c.sourceLeft, "A's records after the failed attempt");
     assert.equal(spill, false, "a failed merge left an exit spill file");
@@ -478,8 +479,8 @@ for (const [i, c] of CASES.entries()) {
     // Moved by this run: false when the first attempt had already moved every row.
     const movedNow = (c.aLeft ?? []).some((n) => A_FILES.includes(n));
     assert.equal(body.archivesMoved, movedNow, "archivesMoved");
-    const archiveSaid = lines.filter((l) => l.startsWith(`[history-edit] merge ${p.A} -> ${p.T}: merged [`)).map((l) => /archive ([a-z ]+)\.$/.exec(l)?.[1]);
-    assert.deepEqual(archiveSaid, [movedNow ? "moved" : "nothing left to move"], lines.join("\n"));
+    const archiveSaid = lines().filter((l) => l.startsWith(`[history-edit] merge ${p.A} -> ${p.T}: merged [`)).map((l) => /archive ([a-z ]+)\.$/.exec(l)?.[1]);
+    assert.deepEqual(archiveSaid, [movedNow ? "moved" : "nothing left to move"], lines().join("\n"));
     assert.equal(await exists(p.aDir), false, "A's folder outlived the retry");
     assert.deepEqual(await records(p.A, p.T), { sourceLeft: [], ...MERGED }, "the records are not one merged service");
     assert.deepEqual((await fsp.readdir(p.tDir)).filter((n) => n.endsWith(".tmp")), [], "a scratch file was left in the target");
@@ -517,7 +518,7 @@ for (const [i, c] of CASES.entries()) {
     `${c.name}, then merged again: the target holds each row of A and T once`,
     { skip: "known limitation: a base whose rows are in both folders is added again by a retry; closed by a per-base journal with content hashes, carded after 1.32" },
     async (t) => {
-      captureConsole(t, "log", "warn", "error");
+      recordConsole(t);
       const { p } = await failThenRetry(c, `pin${i}`);
       await assertRows(p, "after the retry");
     },
@@ -529,7 +530,7 @@ for (const [i, c] of CASES.entries()) {
 // writes the row into A's own folder (a fresh spl.csv), not the target, since
 // the merge never got to removing A. Pressing Merge again moves it once.
 test("a row recorded for A mid-merge, after A's spl moved, survives the stop and is moved once by the retry", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const p = await pair("mid");
   const first = await withFs("rename", async (real, from, to) => {
     if (String(to) === path.join(p.tDir, "attendance.csv")) {
@@ -557,7 +558,7 @@ test("a row recorded for A mid-merge, after A's spl moved, survives the stop and
 // The three sentences as an operator reads them, word for word: rows moved and
 // the rest not; every row moved and the folder left; a kind in both folders.
 test("a merge stopped part-way answers in these words", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const cases: [string, (p: Pair) => Promise<Reply>, string][] = [
     ["lit-a", failing("rename", targetFile("events"), "ENOSPC"),
       'The merge of "lit-a-a" into "lit-a-t" stopped part-way. Moved to "lit-a-t": the sound levels and the attendance counts. Not moved yet: the item timings and the baptism timings. Press Merge again to finish it. The server\'s disk is full. The log page has the cause.'],

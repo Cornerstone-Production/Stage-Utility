@@ -17,7 +17,7 @@ import fsp from "node:fs/promises";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import type { SplItemHistory } from "../../types/stage.js";
 import { attendanceRecord, splItem, splRecord } from "../fixtures/history-records.js";
 
@@ -125,7 +125,7 @@ async function pair(prefix: string) {
 }
 
 test("a merge still reading at its deadline is stopped at once, writes nothing, and the rows land where they were recorded", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   clock(t);
   const A = "read-src", T = "read-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
@@ -151,7 +151,7 @@ test("a merge still reading at its deadline is stopped at once, writes nothing, 
   for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
   assert.deepEqual(await values(T), ["2"], "a stopped merge wrote into the target");
   assert.deepEqual(await values(A), ["1", "31"], "a stopped merge moved the source");
-  assert.match(lines.join("\n"), /read-src.*1 row\(s\) recorded while a merge or import held it are written now\. The merge was stopped/);
+  assert.match(heard.text("log", "warn", "error").join("\n"), /read-src.*1 row\(s\) recorded while a merge or import held it are written now\. The merge was stopped/);
   // Nothing of it landed, so trying again works.
   await sampleArchive.mergeInto(ctxOf(A), ctxOf(T));
   await sampleArchive.flush();
@@ -159,7 +159,7 @@ test("a merge still reading at its deadline is stopped at once, writes nothing, 
 });
 
 test("a merge stuck letting a writer finish is stopped at its deadline with nothing held back, and every row lands once the disk answers", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const A = "stuck-src", T = "stuck-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
@@ -183,7 +183,7 @@ test("a merge stuck letting a writer finish is stopped at its deadline with noth
 });
 
 test("a merge replacing a file at its deadline is not stopped and drops nothing; the wait is said every warnAfterMs", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
   clock(t);
   const A = "slow-src", T = "slow-tgt";
   await seed(A, [`${DATE}T14:10:00.000Z,1,1,1`]);
@@ -204,12 +204,12 @@ test("a merge replacing a file at its deadline is not stopped and drops nothing;
   assert.equal(late === (await within(merging)), false, "the merge never finished");
   await sampleArchive.flush();
   assert.deepEqual(await values(T), ["2", "1", "50", "51", "52", "53"], "a row was dropped or reordered");
-  const said = lines.filter((l) => /slow-tgt has been held by a merge or import for \d+ s; \d+ row\(s\) .* None is dropped/.test(l));
+  const said = heard.text("log", "warn", "error").filter((l) => /slow-tgt has been held by a merge or import for \d+ s; \d+ row\(s\) .* None is dropped/.test(l));
   assert.deepEqual(said.map((l) => l.match(/for (\d+) s; (\d+) row/)!.slice(1).join("/")), ["30/3", "60/3"], "the wait was not said once per warnAfterMs");
 });
 
 test("a merge whose first write does not begin within mergeStartMs answers 503 and changed nothing", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { A, T, aDir, tDir } = await pair("route");
   const paused = pauseAt(t, "readFile", path.join(aDir, "attendance.csv"));
@@ -234,7 +234,7 @@ test("a merge whose first write does not begin within mergeStartMs answers 503 a
 });
 
 test("a merge whose first write begins a moment before its deadline completes", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { A, T, tDir } = await pair("intime");
   const paused = pauseAt(t, "readFile", path.join(serviceDirPath(A, DATE), "attendance.csv"));
@@ -275,7 +275,7 @@ async function behindAnother(t: TestContext, prefix: string, queued: number, fro
 }
 
 test("a merge that waited past queueWaitMs behind another edit is refused as busy, before it touches anything", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { second, behind, holdsOf } = await behindAnother(t, "busy", holdLimits.queueWaitMs + 100);
   const err = await within(behind);
@@ -289,7 +289,7 @@ test("a merge that waited past queueWaitMs behind another edit is refused as bus
 });
 
 test("a merge that waited just under queueWaitMs has its whole mergeStartMs from the front of the queue", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { second, behind, atFront } = await behindAnother(t, "front", holdLimits.queueWaitMs - 100, true);
   await atFront!.arrived;
@@ -302,7 +302,7 @@ test("a merge that waited just under queueWaitMs has its whole mergeStartMs from
 });
 
 test("a merge that reached the front in time but has not begun writing mergeStartMs later is stopped as too slow", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { second, behind, atFront } = await behindAnother(t, "slow", holdLimits.queueWaitMs - 100, true);
   await atFront!.arrived;
@@ -318,7 +318,7 @@ test("a merge that reached the front in time but has not begun writing mergeStar
 });
 
 test("a merge past its deadline while writing the records is not stopped", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const { A, T, tDir } = await pair("legs");
   const realUpsert = attendanceStore.upsert.bind(attendanceStore);
@@ -427,7 +427,7 @@ for (const c of [
   { name: "new-service", mode: undefined, before: (k: string) => splHistoryStore.delete(k) },
 ]) {
   test(`an import (${c.name}) stopped at a service's deadline says what it left out; run again it brings exactly that in, and a third run changes nothing`, async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     clock(t);
     const K = `st1:p-${c.name}:t1`;
     const zip = await archived([K]);
@@ -476,7 +476,7 @@ for (const c of [
 }
 
 test("an import stopped in the second of five new services says every later file; run again it brings in all of them once", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const keys = [1, 2, 3, 4, 5].map((n) => `st1:p-five:t${n}`);
   const zip = await archived(keys);
@@ -517,7 +517,7 @@ test("an import stopped in the second of five new services says every later file
 // and that holds on a retry too: a service the stop left unwritten is written
 // on the retry only once its recording has stopped.
 test("on the retry after a stopped import, a service now recording is left out, its missing files included", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const keys = [1, 2, 3].map((n) => `st1:p-retry-open:t${n}`);
   const zip = await archived(keys);
@@ -575,7 +575,7 @@ for (const c of [
   { name: "merge", mode: "merge" as const, record: (k: string) => splHistoryStore.upsert(splFor(k)) },
 ]) {
   test(`an import (${c.name}) over raw files already here, stopped after the first: the retry leaves no file as it was and writes nothing twice`, async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     clock(t);
     // Control: the same import, not stopped.
     const C = `st1:p-existing-${c.name}-control:t1`;
@@ -619,7 +619,7 @@ for (const c of [
 }
 
 test("a replace over five services already here, stopped in the second: the retry repairs the second to the fifth", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const keys = [1, 2, 3, 4, 5].map((n) => `st1:p-five-existing:t${n}`);
   for (const k of keys) {
@@ -662,7 +662,7 @@ test("a replace over five services already here, stopped in the second: the retr
 // records land (History shows it, and the panel says its samples are missing),
 // and it is listed as replaced. Pinned so the stop's rule cannot spread to it.
 test("a replace whose raw write fails still writes the service's records and lists it as replaced", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   clock(t);
   const K = "st1:p-write-fails:t1";
   const { zip, mine } = await archivedThenChanged(K);
