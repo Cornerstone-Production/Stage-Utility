@@ -1070,7 +1070,7 @@ describe("a checkout after an update that failed", () => {
     await updateNoticesStore.reload();
     const s = await make().checkForUpdate();
     const aside = fs.readdirSync(TMP).filter((f) => f.startsWith("update-notices.json.corrupt-"));
-    assert.ok(aside.length > 0 || heard.text("log", "warn", "error").some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
+    assert.ok(aside.length > 0 || heard.text("error").some((l) => /update-notices\.json.*could not be parsed/.test(l)), "corrupt file was not read: " + JSON.stringify(fs.readdirSync(TMP)));
     assert.equal(s.lastResult?.ok, false);
     assert.notEqual(s.autoApplyBlocked, undefined, `REVIEW-B2 hold lost: targetTag=${s.targetTag} failedUpdate=${JSON.stringify(s.failedUpdate)}`);
   });
