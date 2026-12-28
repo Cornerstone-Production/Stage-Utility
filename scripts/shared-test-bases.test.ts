@@ -424,7 +424,6 @@ const BASES: Base[] = [
       "main/services/screen-roles-boot.test.ts",
       "main/services/screen-roles-crash.test.ts",
       "main/services/screen-roles-interrupted.test.ts",
-      "main/services/servicecue-deployer.test.ts",
       "main/services/smaart-lifecycle.test.ts",
       "main/services/smaart-protocol.test.ts",
       "main/services/stageplots-files.test.ts",
