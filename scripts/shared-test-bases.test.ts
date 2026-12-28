@@ -252,7 +252,6 @@ const BASES: Base[] = [
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
       "main/services/boot-stored-shapes.test.ts",
-      "main/services/fixtures/test-signing-key.ts",
       "scripts/affected-tests.test.ts",
       "scripts/beta-release-wait-workflow.test.ts",
       "scripts/build-inputs-cli.test.ts",
