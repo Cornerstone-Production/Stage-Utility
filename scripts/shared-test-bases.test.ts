@@ -222,12 +222,9 @@ const BASES: Base[] = [
     word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
     byHand: [
-      "renderer/settings/sections/host-names-card.test.tsx",
-      "renderer/settings/sections/icon-key.test.tsx",
       "renderer/settings/sections/messages-section.test.tsx",
       "renderer/settings/sections/rule-editor-forced-off.test.tsx",
       "renderer/settings/sections/update-lock-affordance.test.tsx",
-      "renderer/settings/sections/whats-new.test.tsx",
     ],
     exceptions: {
       "renderer/components/ui/confirm-dialog.test.tsx": "the test of ConfirmHost itself",

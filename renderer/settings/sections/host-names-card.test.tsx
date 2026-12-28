@@ -1,15 +1,15 @@
 // host-names-card.test.tsx — the Host names card's add field, through the real
 // component with the network stood in for. A refused add (a full list, or a page opened
 // by a name not on the list) once cleared what the operator typed along with
-// the toast that said why. NOTHING BELOW PASSES A DOM NODE AS AN ASSERT
-// OPERAND: see advanced-section-writes.test.tsx.
+// the toast that said why.
 //
 // Every name below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, unmountAndTeardown, mountInAct } from "../../test-dom.js";
+import { eventually, installRenderDom, mountInAct } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 
 // Opened by a listed name, as an operator on the LAN would: the remove
@@ -17,19 +17,18 @@ import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 const PAGE_NAME = "stage.example.org";
 const teardown = installRenderDom({ url: `http://${PAGE_NAME}:8788/` });
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, within, client } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { HostNamesCard } = await import("./host-names-card.js");
-const { ConfirmHost, TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const VIEW = { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] };
 const seen = (name: string, firstSeen: string, lastSeen: string, count = 3) => ({ name, firstSeen, lastSeen, count, lastFrom: "10.0.0.7", client: "Chrome" });
 
-let mountedClient: InstanceType<typeof QueryClient> | null = null;
+/** The card as last drawn: what it shows is looked for inside it, since a toast can say the same. */
+let page: ReturnType<typeof render>;
+const here = () => within(page.container);
 
 /** What the card's read of the host names and its writes answer; each test sets them. */
 let readAnswer: () => unknown = () => VIEW;
@@ -47,22 +46,14 @@ beforeEach(() => {
 async function mount(addAnswer: () => unknown, view: Record<string, unknown> = VIEW) {
   writeAnswer = addAnswer;
   readAnswer = () => view;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  mountedClient = queryClient;
-  await mountInAct(render, 
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(HostNamesCard), React.createElement(Toaster), React.createElement(ConfirmHost)),
-    ),
-  );
+  page = await mountInAct(render, React.createElement(HostNamesCard));
 }
 
 async function addName(name: string): Promise<HTMLInputElement> {
-  const input = (await screen.findByLabelText("Add a host name")) as HTMLInputElement;
+  const input = (await here().findByLabelText("Add a host name")) as HTMLInputElement;
   await eventually(() => assert.equal(input.disabled, false));
   fireEvent.change(input, { target: { value: name } });
-  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(here().getByRole("button", { name: "Add" }));
   return input;
 }
 
@@ -97,21 +88,24 @@ const CONFIRM_VIEW = {
 
 const recordPosts = (answer: () => unknown = () => ok({ ...CONFIRM_VIEW, enforce: true }), view: Record<string, unknown> = CONFIRM_VIEW) => mount(answer, view);
 
+/** The refusal confirm, as it is open: its checkboxes and buttons are looked for in here. */
+const confirmDialog = () => screen.getByRole("dialog");
+
 async function openConfirm() {
-  const toggle = await screen.findByRole("switch", { name: "Refuse names not on the list" });
+  const toggle = await here().findByRole("switch", { name: "Refuse names not on the list" });
   await eventually(() => assert.equal((toggle as HTMLButtonElement).disabled, false));
   fireEvent.click(toggle);
   await screen.findByRole("dialog");
 }
 
-const keep = (name: string) => screen.getByRole("checkbox", { name: `Keep ${name}` }) as HTMLButtonElement;
+const keep = (name: string) => within(confirmDialog()).getByRole("checkbox", { name: `Keep ${name}` }) as HTMLButtonElement;
 const ticked = (name: string) => keep(name).getAttribute("aria-checked") === "true";
 
 test("turning refusal on lists every candidate with first and last seen, and sends nothing yet", async () => {
   await recordPosts();
   await openConfirm();
   for (const name of ["ha.example.org", "old-panel.example.org", "tablet.example.org", "rebind-7f3a.attacker.example", "stage-box.example.org"]) {
-    assert.ok(screen.getAllByText(name).length > 0, `${name} is not offered`);
+    assert.ok(within(confirmDialog()).getAllByText(name).length > 0, `${name} is not offered`);
   }
   const dialogText = document.querySelector("[role=dialog]")?.textContent ?? "";
   assert.match(dialogText, /First seen/);
@@ -135,7 +129,7 @@ test("confirm posts exactly the ticked names: the defaults, then a waiting one a
   await openConfirm();
   fireEvent.click(keep("tablet.example.org"));
   fireEvent.click(keep("old-panel.example.org"));
-  fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Turn on refusal" }));
   await eventually(() => assert.equal(posted().length, 1));
   assert.deepEqual(posted()[0], { enforce: true, names: ["ha.example.org", "tablet.example.org"] });
 });
@@ -143,7 +137,7 @@ test("confirm posts exactly the ticked names: the defaults, then a waiting one a
 test("confirm with the defaults alone never sends a waiting name", async () => {
   await recordPosts();
   await openConfirm();
-  fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Turn on refusal" }));
   await eventually(() => assert.equal(posted().length, 1));
   assert.deepEqual(posted()[0], { enforce: true, names: ["ha.example.org", "old-panel.example.org"] });
 });
@@ -152,24 +146,24 @@ test("cancel closes the dialog and changes nothing", async () => {
   await recordPosts();
   await openConfirm();
   fireEvent.click(keep("tablet.example.org"));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Cancel" }));
   await eventually(() => assert.equal(document.querySelector("[role=dialog]") === null, true));
   assert.deepEqual(posted(), []);
-  const toggle = screen.getByRole("switch", { name: "Refuse names not on the list" });
+  const toggle = here().getByRole("switch", { name: "Refuse names not on the list" });
   assert.equal(toggle.getAttribute("aria-checked"), "false");
 });
 
 test("a refusal from the server keeps the dialog open and says why", async () => {
   await recordPosts(() => reply(409, { error: 'You are using this server as "ha.example.org": keep it on the list, or turning refusal on would lock you out.' }));
   await openConfirm();
-  fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Turn on refusal" }));
   await eventually(() => assert.ok((document.body.textContent ?? "").includes("lock you out"), "no toast said why"));
   assert.equal(document.querySelector("[role=dialog]") !== null, true);
 });
 
 test("turning refusal off posts at once, with no confirmation", async () => {
   await recordPosts(() => ok(VIEW), { ...CONFIRM_VIEW, enforce: true });
-  const toggle = await screen.findByRole("switch", { name: "Refuse names not on the list" });
+  const toggle = await here().findByRole("switch", { name: "Refuse names not on the list" });
   await eventually(() => assert.equal((toggle as HTMLButtonElement).disabled, false));
   fireEvent.click(toggle);
   await eventually(() => assert.deepEqual(posted(), [{ enforce: false }]));
@@ -184,9 +178,9 @@ test("a name that left the card's lists while the dialog was open is not sent", 
   assert.equal(ticked("tablet.example.org"), true);
   live.waiting = live.waiting.filter((w) => w.name !== "tablet.example.org");
   live.accepted = live.accepted.filter((a) => a.name !== "old-panel.example.org");
-  void mountedClient?.invalidateQueries({ queryKey: ["security:host-names"] });
+  void client().invalidateQueries({ queryKey: ["security:host-names"] });
   await eventually(() => assert.equal(screen.queryByRole("checkbox", { name: "Keep tablet.example.org" }) === null, true, "the card still offers the name"));
-  fireEvent.click(screen.getByRole("button", { name: "Turn on refusal" }));
+  fireEvent.click(within(confirmDialog()).getByRole("button", { name: "Turn on refusal" }));
   await eventually(() => assert.equal(posted().length, 1));
   assert.deepEqual(posted()[0], { enforce: true, names: ["ha.example.org"] });
 });
@@ -203,54 +197,55 @@ const LISTED_VIEW = {
   ],
 };
 
-async function pressRemove(name: string): Promise<string> {
-  const button = (await screen.findByRole("button", { name: `Remove ${name}` })) as HTMLButtonElement;
+async function pressRemove(name: string): Promise<HTMLElement> {
+  const button = (await here().findByRole("button", { name: `Remove ${name}` })) as HTMLButtonElement;
   await eventually(() => assert.equal(button.disabled, false));
   fireEvent.click(button);
-  const dialog = await screen.findByRole("alertdialog");
-  return dialog.textContent ?? "";
+  return screen.findByRole("alertdialog");
 }
+
+const saysIn = (dialog: HTMLElement) => dialog.textContent ?? "";
 
 test("Remove asks first: nothing is sent until confirmed, then exactly that name", async () => {
   await recordPosts(() => ok(VIEW), LISTED_VIEW);
-  const text = await pressRemove("ha.example.org");
-  assert.match(text, /Remove ha\.example\.org\?/);
+  const dialog = await pressRemove("ha.example.org");
+  assert.match(saysIn(dialog), /Remove ha\.example\.org\?/);
   assert.deepEqual(posted(), [], "Remove posted before the confirmation");
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
   await eventually(() => assert.deepEqual(posted(), [{ remove: "ha.example.org" }]));
 });
 
 test("cancelling the remove confirmation sends nothing", async () => {
   await recordPosts(() => ok(VIEW), LISTED_VIEW);
-  await pressRemove("ha.example.org");
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const dialog = await pressRemove("ha.example.org");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await eventually(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
   assert.deepEqual(posted(), []);
 });
 
 test("with refusal on, removing the name in use warns it would lock this page out", async () => {
   await recordPosts(() => ok(VIEW), { ...LISTED_VIEW, enforce: true });
-  const text = await pressRemove(PAGE_NAME);
+  const text = saysIn(await pressRemove(PAGE_NAME));
   assert.match(text, /You are using this name/);
   assert.match(text, /lock this page out/);
 });
 
 test("with refusal off, removing the name in use still says it is the one in use", async () => {
   await recordPosts(() => ok(VIEW), LISTED_VIEW);
-  assert.match(await pressRemove(PAGE_NAME), /You are using this name/);
+  assert.match(saysIn(await pressRemove(PAGE_NAME)), /You are using this name/);
 });
 
 test("removing the name in use that the Public address also answers for does not claim a lockout", async () => {
   const view = { ...LISTED_VIEW, enforce: true, automatic: [{ name: PAGE_NAME, source: "public-address" }] };
   await recordPosts(() => ok(VIEW), view);
-  const text = await pressRemove(PAGE_NAME);
+  const text = saysIn(await pressRemove(PAGE_NAME));
   assert.match(text, /You are using this name/);
   assert.doesNotMatch(text, /lock this page out/);
 });
 
 test("control: removing another name does not claim it is in use", async () => {
   await recordPosts(() => ok(VIEW), { ...LISTED_VIEW, enforce: true });
-  assert.doesNotMatch(await pressRemove("ha.example.org"), /You are using this name/);
+  assert.doesNotMatch(saysIn(await pressRemove("ha.example.org")), /You are using this name/);
 });
 
 // The badge and the switch report the server's setting, never a default: an
@@ -259,13 +254,10 @@ test("control: removing another name does not claim it is in use", async () => {
 
 async function mountReading(answer: () => unknown) {
   readAnswer = answer;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  await mountInAct(render,
-    React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(TooltipProvider, null, React.createElement(HostNamesCard))),
-  );
+  page = await mountInAct(render, React.createElement(HostNamesCard));
 }
 
-const cardText = () => document.querySelector(".su-card")?.textContent ?? "";
+const cardText = () => page.container.querySelector(".su-card")?.textContent ?? "";
 const noSwitch = () => screen.queryByRole("switch", { name: "Refuse names not on the list" }) === null;
 
 test("while the setting is being read, the card says so and guesses nothing", async () => {
@@ -287,7 +279,7 @@ test("control: once read, the badge says what the server said", async () => {
   for (const [enforce, label] of [[false, "Warn only"], [true, "Refusing other names"]] as const) {
     await mountReading(() => ok({ ...VIEW, enforce }));
     await eventually(() => assert.match(cardText(), new RegExp(label)));
-    assert.equal(noSwitch(), false);
+    assert.ok(here().queryByRole("switch", { name: "Refuse names not on the list" }), "no switch once the setting was read");
     cleanup();
   }
 });
