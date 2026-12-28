@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 
 import { pcoLive } from "./pco-live.js";
 import { pcoServicesApi } from "./pco-services-api.js";
@@ -29,14 +30,10 @@ function answer(status: number, body: string, statusText = "") {
 }
 
 describe("a refused Planning Center answer", () => {
-  let warned: string[] = [];
-  let logged: string[] = [];
-  beforeEach(() => {
+  let said: ConsoleRecord;
+  beforeEach((t) => {
     pcoServicesApi.clearCache();
-    warned = [];
-    logged = [];
-    mock.method(console, "warn", (line: unknown) => warned.push(String(line)));
-    mock.method(console, "log", (line: unknown) => logged.push(String(line)));
+    said = recordConsole(t);
   });
   afterEach(() => {
     mock.restoreAll();
@@ -57,6 +54,7 @@ describe("a refused Planning Center answer", () => {
   it("keeps the whole body on a tagged log line", async () => {
     answer(403, BODY);
     await assert.rejects(() => pcoServicesApi.getPerson("100000001"));
+    const warned = said.text("warn");
     assert.equal(warned.filter((l) => l.startsWith("[pco] 403 from ") && l.includes("abc123")).length, 1, JSON.stringify(warned));
   });
 
@@ -76,8 +74,9 @@ describe("a refused Planning Center answer", () => {
       () => pcoLive.listPlanTimes("1", "2"),
       (err: Error) => err.name === "PcoNotFoundError" && err.message === "PCO API error 404: Not Found",
     );
+    const logged = said.text("log");
     assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ") && l.includes("def456")).length, 1, JSON.stringify(logged));
-    assert.equal(warned.length, 0, JSON.stringify(warned));
+    assert.deepEqual(said.text("warn"), []);
   });
 
   it("logs a repeated 404 for the same URL once, even when its body carries a request id", async () => {
@@ -88,16 +87,17 @@ describe("a refused Planning Center answer", () => {
       pcoServicesApi.clearCache();
       await assert.rejects(() => pcoLive.listPlanTimes("7", "8"));
     }
-    assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 1, JSON.stringify(logged));
+    const first = said.text("log");
+    assert.equal(first.filter((l) => l.startsWith("[pco] 404 from ")).length, 1, JSON.stringify(first));
     pcoServicesApi.clearCache();
     await assert.rejects(() => pcoLive.listPlanTimes("9", "10"));
-    assert.equal(logged.filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "a different URL is its own outage");
+    assert.equal(said.text("log").filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "a different URL is its own outage");
   });
 
   it("says once when a URL that answered 404 reads again, and logs its next 404 afresh", async () => {
     let now = Date.now();
     mock.method(Date, "now", () => now);
-    const lines = () => logged.filter((l) => l.includes("/plans/12/plan_times"));
+    const lines = () => said.text("log").filter((l) => l.includes("/plans/12/plan_times"));
     answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
     pcoServicesApi.clearCache();
     await assert.rejects(() => pcoLive.listPlanTimes("11", "12"));
@@ -106,7 +106,7 @@ describe("a refused Planning Center answer", () => {
     now += 5 * 60_000;
     pcoServicesApi.clearCache();
     await pcoLive.listPlanTimes("11", "12");
-    assert.equal(lines().filter((l) => l.includes("reads again")).length, 1, JSON.stringify(logged));
+    assert.equal(lines().filter((l) => l.includes("reads again")).length, 1, JSON.stringify(said.text("log")));
     answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
     pcoServicesApi.clearCache();
     await assert.rejects(() => pcoLive.listPlanTimes("11", "12"));

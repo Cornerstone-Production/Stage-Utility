@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 
 import { pcoServicesApi } from "./pco-services-api.js";
 import { pcoHttp } from "./pco-http.js";
@@ -38,12 +39,11 @@ async function firstWait(header: string | null): Promise<number> {
 }
 
 describe("the wait after a rate-limited Planning Center answer", () => {
-  beforeEach(() => {
+  beforeEach((t) => {
     pcoServicesApi.clearCache();
-    mock.method(console, "warn", () => {});
+    recordConsole(t);
   });
   afterEach(() => {
-    mock.restoreAll();
     Object.assign(svc, real);
   });
 
