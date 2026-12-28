@@ -196,6 +196,7 @@ describe("the counts", () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     }
     assert.equal(within(dialog()).queryByRole("alert")?.textContent, "nothing to export for Youth");
+    assert.equal(document.querySelectorAll('[role="alert"]').length, 1, "something else alerts too");
     assert.ok(
       !document.querySelector('[data-testid="plan-export-download"]'),
       "a Download link that navigates to a 400 is worse than none",

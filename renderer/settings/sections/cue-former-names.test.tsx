@@ -190,6 +190,7 @@ describe("the rule editor", () => {
     // A comma-joined list of live URLs in an <input> is one typo away from a
     // switch in Home Assistant that stops resolving.
     await open();
+    assert.ok(within(editor()).queryByText("Former names"), "the chips have no label");
     const labels = screen.getAllByText("Former names").length;
     assert.equal(labels, 1, "the generic string field is rendering alongside the chips");
     assert.equal(
