@@ -115,9 +115,9 @@ describe("a failure reaches /log under [integrations]", () => {
     await mountAndOpen("prodcom");
     fireEvent.click(button("Clear transcript"));
     await settleFor(40);
-    const confirmButton = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Clear" && b !== button("Clear transcript"));
+    const confirmButton = [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === "Clear");
     assert.ok(confirmButton, "no Clear in the confirm");
-    fireEvent.click(confirmButton!);
+    fireEvent.click(confirmButton);
     await eventually(() => assert.deepEqual(logged(net), ["[integrations] could not clear the transcript: ProdCom is away"]));
   });
 

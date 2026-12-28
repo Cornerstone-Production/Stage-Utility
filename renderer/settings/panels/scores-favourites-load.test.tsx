@@ -69,17 +69,14 @@ function mount() {
   panel = render(<ScoresTeamsPanel />).container;
 }
 
-/** The team picker, a popover drawn outside the panel's own element; null while it is closed. */
-const picker = (): HTMLElement | null => screen.queryByRole("dialog");
-
-/** Everything an operator can do to tick a team: open the picker, pick MLB, tick OTHER. Each step only if the panel lets it happen. */
+/** Everything an operator can do to tick a team: open the picker, pick MLB, tick OTHER. Each step only if the panel lets it happen, wherever it is drawn. */
 async function tryToggle(): Promise<void> {
   fireEvent.click(within(panel).getByRole("button", { name: "Add a team" }));
   await settle();
-  const league = picker() && within(picker()!).queryByRole("button", { name: /MLB/ });
+  const league = screen.queryByRole("button", { name: /MLB/ });
   if (league) fireEvent.click(league);
   await settle({ ms: 20 });
-  const option = picker() && within(picker()!).queryByRole("option", { name: new RegExp(OTHER.displayName) });
+  const option = screen.queryByRole("option", { name: new RegExp(OTHER.displayName) });
   if (option) fireEvent.click(option);
   await settle({ ms: 20 });
 }
@@ -127,7 +124,7 @@ test("a toggle in an open picker after the list became unreadable writes nothing
   // The refused save, then the read-back and its one retry, both failing.
   await eventually(() => assert.ok(f.gets() >= 3, `${f.gets()} reads so far`));
   await settle({ ms: 20 });
-  const third = picker() && within(picker()!).queryByRole("option", { name: new RegExp(THIRD.displayName) });
+  const third = screen.queryByRole("option", { name: new RegExp(THIRD.displayName) });
   assert.ok(third, "the picker closed, so this test no longer reaches the writer");
   fireEvent.click(third);
   await settle({ ms: 20 });

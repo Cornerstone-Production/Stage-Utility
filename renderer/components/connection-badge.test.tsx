@@ -42,7 +42,7 @@ import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render } = await appProviders();
+const { cleanup, render } = await appProviders();
 const { ConnectionBadge } = await import("./connection-badge.js");
 
 after(teardown);
@@ -102,9 +102,13 @@ describe("a non-error message reaches the grid", () => {
   });
 });
 
-/** What the badge reads as: its text spans in order, with the gap CSS puts between them. */
-const readAs = (props: Parameters<typeof badge>[0]): string =>
-  [...badge(props).querySelectorAll("[aria-label] > span")].map((e) => e.textContent).filter(Boolean).join(" ");
+/** What the badge reads as: its text spans in order, with the gap CSS puts between them. Looked for on the whole page, where a word said twice would be. */
+const readAs = (props: Parameters<typeof badge>[0]): string => {
+  badge(props);
+  const spans = [...document.querySelectorAll("[aria-label] > span")].map((e) => e.textContent);
+  cleanup();
+  return spans.filter(Boolean).join(" ");
+};
 
 describe("a message that opens with the state word does not say it twice", () => {
   // Test connection stores the server's own answer as the row's message, and the
