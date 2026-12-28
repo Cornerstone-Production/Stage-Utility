@@ -16,7 +16,7 @@
 
 import assert from "node:assert/strict";
 import { test, describe, beforeEach, afterEach, mock } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
@@ -319,7 +319,7 @@ describe("roster refresh inside a service window", () => {
       stageController.stopAutoRefresh();
       mock.timers.reset();
     });
-    const lines = captureConsole(t, "log", "warn");
+    const said = recordConsole(t);
     let refreshes = 0;
     Object.assign(ctl, { autoRefreshTick: async () => void (refreshes += 1) });
     t.after(() => delete (ctl as Record<string, unknown>).autoRefreshTick);
@@ -329,7 +329,7 @@ describe("roster refresh inside a service window", () => {
     mock.timers.tick(24 * 60 * MIN);
     assert.equal(refreshes, 1, "the refresh stopped altogether");
     assert.deepEqual(
-      lines.filter((l) => l.startsWith("[timers]")),
+      said.text("log", "warn").filter((l) => l.startsWith("[timers]")),
       ["[timers] [stage-controller] auto-refresh: every 2400000000 ms is outside 60000..86400000 ms; running every 86400000 ms"],
     );
   });
