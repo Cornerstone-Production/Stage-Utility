@@ -5,32 +5,27 @@
 // `stageState.kioskDiscovery`, a prop, so it snaps back with no explanation).
 //
 // Driven through the real component with the network stood in for and a real
-// QueryClientProvider — two of AdvancedSection's always-mounted panels
-// (AutoBackupPanel, ConfigSnapshotPanel) read through react-query. NOTHING
-// BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects
-// `actual` to build its failure message, and inspecting a live jsdom element
-// does not finish in any useful time. Every query is coerced to a boolean or
-// a string first.
+// query client — two of AdvancedSection's always-mounted panels
+// (AutoBackupPanel, ConfigSnapshotPanel) read through react-query. The switch
+// and the box are looked for inside the page; a toast is looked for in the
+// toast viewport.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, within, fireEvent } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
   net.requests.length = 0;
 });
 
@@ -77,45 +72,24 @@ const net = fakeNetwork({
 /** How many times the switch's own write reached the server. */
 const kioskWrites = () => net.sent("POST /api/kiosk-discovery").length;
 
-// gcTime: 0 and retry: false, or this QueryClient's default 5-minute garbage
-// collection keeps a real setTimeout alive well past this test — `node --test`
-// waits for the event loop to drain, so the file hangs long after every
-// assertion has already run.
 function mount() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  return render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab: "network",
-          stageState: { kioskDiscovery: false } as unknown as StageState,
-          updateStatus: null,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-        React.createElement(Toaster),
-      ),
-    ),
-  );
+  return render(<AdvancedSection tab="network" stageState={{ kioskDiscovery: false } as unknown as StageState} updateStatus={null} handlers={{} as unknown as SectionHandlers} />);
 }
 
 test("a failed kiosk-discovery toggle toasts, rather than doing nothing silently", async () => {
   kioskDiscoveryFails = true;
-  mount();
+  const { container } = mount();
   await settle();
-  fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
+  fireEvent.click(await eventually(() => within(container).getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
   await settle();
   await eventually(() => assert.match(lastToast(), /Could not change this setting/i));
 });
 
 test("control: a successful toggle does not toast", async () => {
   kioskDiscoveryFails = false;
-  mount();
+  const { container } = mount();
   await settle();
-  fireEvent.click(await eventually(() => screen.getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
+  fireEvent.click(await eventually(() => within(container).getByRole("switch", { name: "Answer kiosk devices looking for a server" })));
   await settle();
   // "No toast" is only worth reading once the write has gone out and been answered.
   await eventually(() => assert.ok(kioskWrites() > 0, "the switch sent no write"));
@@ -130,24 +104,11 @@ test("control: a successful toggle does not toast", async () => {
 test("the public address follows the stored address, and a blur without typing writes nothing", async () => {
   const sent: (string | null)[] = [];
   const handlers = { handleSetPublicUrl: (url: string | null) => void sent.push(url) } as unknown as SectionHandlers;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  const page = (publicUrl: string) =>
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab: "network",
-          stageState: { kioskDiscovery: false, publicUrl } as unknown as StageState,
-          updateStatus: null,
-          handlers,
-        }),
-      ),
-    );
-  const box = () => screen.getByRole("textbox", { name: "Public address (DNS)" }) as HTMLInputElement;
+  const page = (publicUrl: string) => (
+    <AdvancedSection tab="network" stageState={{ kioskDiscovery: false, publicUrl } as unknown as StageState} updateStatus={null} handlers={handlers} />
+  );
   const ui = render(page("http://first.example"));
+  const box = () => within(ui.container).getByRole("textbox", { name: "Public address (DNS)" }) as HTMLInputElement;
   await settle();
   ui.rerender(page("http://second.example"));
   await settle();

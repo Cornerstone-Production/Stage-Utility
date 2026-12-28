@@ -4,25 +4,19 @@
 // zone the server accepted (most omit "UTC"). The stored zone then matched no
 // option and Select drew it as "UTC · not found", which reads as a broken
 // setting. The stored zone is always one of the options.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
-// `actual` to build its message, and inspecting a live jsdom element does not
-// finish in any useful time.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { eventually, installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
 // The General tab also reads the update status and the host names; neither is what this tests.
 fakeNetwork({
@@ -50,8 +44,7 @@ fakeNetwork({
   "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 test("a stored zone the browser does not list is offered as itself, not as not found", async () => {
   const intl = Intl as unknown as { supportedValuesOf?: (k: string) => string[] };
@@ -60,22 +53,13 @@ test("a stored zone the browser does not list is offered as itself, not as not f
   // fallback list, which names UTC anyway.
   intl.supportedValuesOf = () => ["America/Chicago", "Europe/London"];
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
     render(
-      React.createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(AdvancedSection, {
-            tab: "general",
-            stageState: { timezone: "UTC", hostTimezone: "America/Chicago", hourCycle: "24h" } as unknown as StageState,
-            updateStatus: null,
-            handlers: {} as unknown as SectionHandlers,
-          }),
-        ),
-      ),
+      <AdvancedSection
+        tab="general"
+        stageState={{ timezone: "UTC", hostTimezone: "America/Chicago", hourCycle: "24h" } as unknown as StageState}
+        updateStatus={null}
+        handlers={{} as unknown as SectionHandlers}
+      />,
     );
     const shown = await eventually(() => {
       const select = screen.getByRole("combobox", { name: "Time zone" }) as HTMLSelectElement;
