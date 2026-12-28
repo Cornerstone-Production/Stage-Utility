@@ -16,9 +16,10 @@ const said = recordConsole();
 
 // A data dir past scrub's 200-character default, as an install's can be: the
 // [encryption] line's job is naming the key's file, whole.
-const TMP = tempDataDir("a-data-directory-with-a-long-name-".repeat(5), { home: true });
+const TMP = tempDataDir("a-data-directory-with-a-long-name-".repeat(6), { home: true });
 const BIN = path.join(TMP, "secrets.bin");
 const KEY = path.join(TMP, "encryption.key");
+assert.ok(KEY.length > 200, `scrub would leave a path of ${KEY.length} characters whole`);
 
 // secrets.bin written under one key; encryption.key holds another.
 function encryptWith(key: Buffer, text: string): Buffer {
@@ -44,9 +45,9 @@ test("a 32-byte key that does not decrypt secrets.bin leaves secrets unset, and 
     assert.ok(!err.message.includes(TMP), "the reply names no path on the server");
     return true;
   });
-  const told = said.text().filter((l) => l.startsWith("[encryption]"));
-  assert.equal(told.length, 1, said.text().join("\n"));
-  assert.ok(told[0]!.startsWith(`[encryption] ${KEY}: `), `the line does not name the key whole:\n${told[0]}`);
+  const told = said.lines.filter((l) => l.text.startsWith("[encryption]"));
+  assert.deepEqual(told.map((l) => l.level), ["error"], said.text().join("\n"));
+  assert.ok(told[0]!.text.startsWith(`[encryption] ${KEY}: `), `the line does not name the key whole:\n${told[0]!.text}`);
   assert.deepEqual(await fs.readFile(BIN), STORED, "secrets.bin was replaced");
   assert.deepEqual((await fs.readdir(TMP)).filter((f) => f.startsWith("secrets.bin.")), [], "secrets.bin was set aside");
 });
@@ -56,10 +57,10 @@ test("the boot-time credential migration waits for the key, on one line, without
   said.lines.length = 0;
   const result = await applySecretMigration({ configs: { obs: {} }, found: { obs: { password: "in-settings" } }, moved: ["obs.password"] });
   assert.equal(result.moved, false);
-  const told = said.text().filter((l) => l.startsWith("[integration-manager]"));
-  assert.equal(told.length, 1, told.join("\n"));
-  assert.doesNotMatch(told[0]!, /migrating/);
-  assert.match(told[0]!, /does not decrypt secrets\.bin/);
+  const told = said.lines.filter((l) => l.text.startsWith("[integration-manager]"));
+  assert.deepEqual(told.map((l) => l.level), ["error"], said.text().join("\n"));
+  assert.doesNotMatch(told[0]!.text, /migrating/);
+  assert.match(told[0]!.text, /does not decrypt secrets\.bin/);
   assert.deepEqual(await fs.readFile(BIN), STORED);
 });
 
@@ -154,8 +155,8 @@ test("a push feed with no stored password is left out of the relay, said once, i
   const first = await videoService.relayFeeds();
   const again = await videoService.relayFeeds();
   assert.ok(!first.some((f) => f.id === "stage-push") && !again.some((f) => f.id === "stage-push"), "the push feed went to the relay");
-  const told = said.text().filter((l) => l.startsWith("[video]") && l.includes("Stage push"));
-  assert.equal(told.length, 1, said.text().join("\n"));
+  const told = said.lines.filter((l) => l.text.startsWith("[video]") && l.text.includes("Stage push"));
+  assert.deepEqual(told.map((l) => l.level), ["warn"], said.text().join("\n"));
   assert.deepEqual(await fs.readFile(BIN), STORED);
 });
 

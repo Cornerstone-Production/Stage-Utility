@@ -46,7 +46,7 @@ function holds(name: string): string | null {
 function migrate(): string[] {
   said.lines.length = 0;
   migrateLegacyData(target);
-  return said.text();
+  return said.text("log", "warn", "error");
 }
 
 describe("the legacy data-dir migration", () => {
@@ -93,7 +93,7 @@ describe("the legacy data-dir migration", () => {
     t.after(() => chmodSync(path.join(source, "slots.json"), 0o600));
     said.lines.length = 0;
     const failed = migrateLegacyData(target);
-    const lines = said.text();
+    const lines = said.text("error");
     assert.deepEqual(["settings.json", "secrets.bin", "encryption.key"].map(holds), [null, null, null], "nothing landed");
     assert.ok(failed, "the failure is returned");
     assert.ok(lines.some((l) => l.includes("so the next start tries again")), lines.join("\n"));

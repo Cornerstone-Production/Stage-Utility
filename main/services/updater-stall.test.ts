@@ -335,9 +335,9 @@ describe("an unreadable Homebrew tap", () => {
     await installableHere("beta");
     await installableHere("beta");
     await installableHere("beta");
-    const told = said.text().filter((l) => /could not read the Homebrew tap's formula version/.test(l));
-    assert.equal(told.length, 1, JSON.stringify(said.text()));
-    assert.match(told[0], /^\[updater\] .*the tap answered 503/);
+    const told = said.lines.filter((l) => /could not read the Homebrew tap's formula version/.test(l.text));
+    assert.deepEqual(told.map((l) => l.level), ["log"], JSON.stringify(said.text()));
+    assert.match(told[0]!.text, /^\[updater\] .*the tap answered 503/);
   });
 });
 

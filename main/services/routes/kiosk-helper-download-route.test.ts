@@ -204,13 +204,14 @@ describe("GET /kiosk/<payload>.sig", () => {
     afterEach(() => {
       delete process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE;
     });
-    const mismatch = (lines: string[]) => lines.filter((l) => l.startsWith("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed"));
+    /** The level of each line saying so. */
+    const mismatch = () => said.lines.filter((l) => l.text.startsWith("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed")).map((l) => l.level);
 
     it("says nothing when the release signed these bytes", async () => {
       process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = key.publicFile();
       serveSig(key.sign(await launcher()));
       assert.equal((await fetch(`${appBase}/kiosk/kiosk-windows.ps1.sig`)).status, 200);
-      assert.deepEqual(mismatch(said.text()), []);
+      assert.deepEqual(mismatch(), []);
       assert.ok(!said.text().some((l) => l.includes("could not check")), said.text().join("\n"));
     });
 
@@ -219,7 +220,7 @@ describe("GET /kiosk/<payload>.sig", () => {
       // What a CRLF checkout of the launcher would be.
       serveSig(key.sign(Buffer.from((await launcher()).toString("utf8").replace(/\n/g, "\r\n"))));
       for (let i = 0; i < 2; i++) assert.equal((await fetch(`${appBase}/kiosk/kiosk-windows.ps1.sig`)).status, 200);
-      assert.equal(mismatch(said.text()).length, 1, said.text().join("\n"));
+      assert.deepEqual(mismatch(), ["warn"], said.text().join("\n"));
     });
   });
 

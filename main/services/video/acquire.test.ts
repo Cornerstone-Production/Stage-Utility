@@ -658,7 +658,7 @@ test("the sweep also runs when the pinned binary was already extracted, and says
   const { oldVersionDir } = await seedOldRelay();
   assert.equal((await ensureBinary({ assets, fetchImpl: throwIfCalled() })).ok, true);
   await assert.rejects(fs.access(oldVersionDir));
-  assert.equal(said.lines.length, 1, JSON.stringify(said.text()));
+  assert.deepEqual(said.lines.map((l) => l.level), ["log"], JSON.stringify(said.text()));
 });
 
 test("a failed acquire removes nothing", async () => {

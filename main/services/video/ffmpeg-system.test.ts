@@ -94,7 +94,7 @@ test("no ffmpeg anywhere: a returned failure saying not installed, with the plat
     assert.equal(r.hint, cmd);
     assert.equal(installHint(platform), cmd);
   }
-  assert.equal(said.text().filter((l) => l.startsWith("[video] ffmpeg is not installed")).length, 3);
+  assert.deepEqual(said.lines.filter((l) => l.text.startsWith("[video] ffmpeg is not installed")).map((l) => l.level), ["warn", "warn", "warn"]);
 });
 
 test("an ffmpeg without libopus is found but incapable, and the reason names what is missing", { skip: SKIP }, async () => {
