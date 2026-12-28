@@ -29,7 +29,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import { ProdComService } from "./prodcom-service.js";
 import { startProdComStub, type ProdComStub, type StubEntry, type StubOptions } from "./fixtures/prodcom-stub.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 /** A fixed "now" so the four-hour horizon and the stub's rows line up exactly. */
 const NOW = Date.parse("2026-09-11T12:00:00Z");
@@ -86,11 +86,6 @@ async function connected(t: TestContext, options: StubOptions = {}): Promise<{ s
   });
   svc.configure("127.0.0.1", stub.port, null);
   return { stub, svc };
-}
-
-/** Run `fn` with console.log/warn captured. */
-function withLogs(fn: () => Promise<void>): Promise<string[]> {
-  return captureConsoleDuringAsync(["log", "warn"], fn);
 }
 
 /**
@@ -173,14 +168,14 @@ describe("backfill asks ProdCom for the window it actually wants", () => {
     assert.equal(pageParams(stub, "offset").length, 1, "a single short page must not trigger a second request");
   });
 
-  it("keeps the client-side age filter as a backstop and logs what it skipped", async () => {
+  it("keeps the client-side age filter as a backstop and logs what it skipped", (t) => {
     // Driven directly with rows a broken or clock-skewed box could return
     // despite `since`: the filter that stops Thursday's sermon reaching a Sunday
     // display must not depend on the server having honoured the parameter.
     const svc = new TestProdCom();
-    const lines = await withLogs(async () => {
-      svc.backfillRows([row("thursday", 64 * 60), row("this-morning", 2)]);
-    });
+    const said = recordConsole(t);
+    svc.backfillRows([row("thursday", 64 * 60), row("this-morning", 2)]);
+    const lines = said.text("log", "warn");
     assert.deepEqual(svc.captions().map((c) => c.text), ["this-morning"]);
     assert.deepEqual(
       lines.filter((l) => l.startsWith("[prodcom] backfill skipped")),
@@ -200,11 +195,11 @@ describe("backfill asks ProdCom for the window it actually wants", () => {
   });
 
   it("reports a failed page instead of swallowing it", async (t) => {
-    const lines = await withLogs(async () => {
-      const { stub, svc } = await connected(t, { entries: [row("never-arrives", 2)], failTranscript: true });
-      await stub.waitForRequest(isTranscriptPage);
-      await svc.settled();
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await connected(t, { entries: [row("never-arrives", 2)], failTranscript: true });
+    await stub.waitForRequest(isTranscriptPage);
+    await svc.settled();
+    const lines = said.text("log", "warn");
     assert.ok(
       lines.some((l) => l.startsWith("[prodcom] backfill failed after 0 page(s) (HTTP 500)")),
       `expected a backfill failure line, got: ${JSON.stringify(lines)}`,
@@ -237,15 +232,15 @@ describe("an operator's clear holds across a reconnect", () => {
     );
   });
 
-  it("skips everything up to the newest cleared line in ProdCom's order, and says so", async () => {
+  it("skips everything up to the newest cleared line in ProdCom's order, and says so", (t) => {
     // Position, not time: rows arrive oldest first, and a ProdCom's clock is
     // its own, so "dated before the clear" would be decided by two clocks.
     const svc = new TestProdCom();
     svc.backfillRows([row("before", 3), row("on-screen", 2)]);
     svc.clearTranscript();
-    const lines = await withLogs(async () => {
-      svc.backfillRows([row("scrolled-off-earlier", 4), row("before", 3), row("on-screen", 2), row("after", 1)]);
-    });
+    const said = recordConsole(t);
+    svc.backfillRows([row("scrolled-off-earlier", 4), row("before", 3), row("on-screen", 2), row("after", 1)]);
+    const lines = said.text("log", "warn");
     assert.deepEqual(svc.captions().map((c) => c.text), ["after"]);
     assert.deepEqual(
       lines.filter((l) => l.startsWith("[prodcom] backfill skipped")),
@@ -314,18 +309,16 @@ describe("per-speaker colour comes from the channel list", () => {
   });
 
   it("says so in the log when the channel list cannot be read, and still shows the captions", async (t) => {
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await connected(t, { entries: [row("still-visible", 2)], failChannels: true });
-      svc = c.svc;
-      await c.stub.waitForRequest(isTranscriptPage);
-      await c.svc.settled();
-    });
+    const said = recordConsole(t);
+    const { stub, svc } = await connected(t, { entries: [row("still-visible", 2)], failChannels: true });
+    await stub.waitForRequest(isTranscriptPage);
+    await svc.settled();
+    const lines = said.text("log", "warn");
     assert.ok(
       lines.some((l) => l.startsWith("[prodcom] channel list unavailable (HTTP 500)")),
       `expected a channel-list failure line, got: ${JSON.stringify(lines)}`,
     );
-    assert.deepEqual(svc!.captions(), [
+    assert.deepEqual(svc.captions(), [
       // With no channel record there is no colour and no current name, so the
       // entry's own denormalised name is all there is.
       { text: "still-visible", color: null, channelName: "Stale Name From Write Time" },
@@ -365,25 +358,23 @@ describe("the pre-shared key goes out under one header", () => {
 
 describe("only spoken audio becomes a caption", () => {
   it("skips a typed comms message and an automation line, and logs each kind once", async (t) => {
-    let svc: TestProdCom | null = null;
-    const lines = await withLogs(async () => {
-      const c = await connected(t, {
-        entries: [
-          row("spoken", 5, { source: "audio" }),
-          row("cam-2-go-wide", 4, { source: "typed" }),
-          row("also-typed", 4, { source: "typed" }),
-          row("automation-said-this", 3, { source: "automation" }),
-          // A build predating the field must not lose its captions.
-          row("no-source-field", 2, { source: undefined }),
-        ],
-      });
-      svc = c.svc;
-      await c.stub.waitForRequest(isTranscriptPage);
-      await c.svc.settled();
+    const said = recordConsole(t);
+    const { stub, svc } = await connected(t, {
+      entries: [
+        row("spoken", 5, { source: "audio" }),
+        row("cam-2-go-wide", 4, { source: "typed" }),
+        row("also-typed", 4, { source: "typed" }),
+        row("automation-said-this", 3, { source: "automation" }),
+        // A build predating the field must not lose its captions.
+        row("no-source-field", 2, { source: undefined }),
+      ],
     });
+    await stub.waitForRequest(isTranscriptPage);
+    await svc.settled();
+    const lines = said.text("log", "warn");
 
     assert.deepEqual(
-      svc!.captions().map((c) => c.text),
+      svc.captions().map((c) => c.text),
       ["spoken", "no-source-field"],
       "a message somebody typed into a comms channel is not something somebody said",
     );
