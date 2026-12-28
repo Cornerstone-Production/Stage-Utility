@@ -5,7 +5,7 @@
 
 import { strict as assert } from "node:assert";
 import { test, beforeEach } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { DEFAULT_VIDEO_PORTS } from "../../types/video.js";
@@ -45,15 +45,6 @@ const bundleOf = (feeds: unknown[], extra: Json = {}): Json => ({
   kind: "stage-utility-video-feeds", version: 1, appVersion: "1.0.0", createdAt: "2026-10-01T00:00:00.000Z",
   source: { server: "Prod" }, feeds, ...extra,
 });
-
-/** Console lines written while `fn` runs. */
-async function logged(fn: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const real = console.log;
-  console.log = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-  try { await fn(); } finally { console.log = real; }
-  return lines;
-}
 
 beforeEach(async () => {
   for (const f of (await state()).feeds as { id: string }[]) await videoService.removeFeed(f.id);
@@ -136,14 +127,17 @@ test("export with passwords refuses a cross-origin browser request", async () =>
   assert.equal(r.body.includes("cam-pass-1"), false);
 });
 
-test("export logs one line with the count and flags, never a password", async () => {
+test("export logs one line with the count and flags, never a password", async (t) => {
   await add(PULL);
   await add(EMBED);
-  const lines = await logged(async () => { await exportFile("?passwords=1&ports=1"); });
-  assert.deepEqual(lines.filter((l) => l.startsWith("[video-export]")), ["[video-export] exported 2 feeds, with passwords, with relay ports"]);
-  assert.equal(lines.some((l) => l.includes("cam-pass-1")), false);
-  const plain = await logged(async () => { await exportFile("?feeds=resi"); });
-  assert.deepEqual(plain, ["[video-export] exported 1 feed"]);
+  const said = recordConsole(t);
+  await exportFile("?passwords=1&ports=1");
+  assert.deepEqual(said.text("log").filter((l) => l.startsWith("[video-export]")), ["[video-export] exported 2 feeds, with passwords, with relay ports"]);
+  // The password is absent at every level, so every level is read.
+  assert.equal(said.text().some((l) => l.includes("cam-pass-1")), false);
+  said.lines.length = 0;
+  await exportFile("?feeds=resi");
+  assert.deepEqual(said.text("log"), ["[video-export] exported 1 feed"]);
 });
 
 // ── Structural refusals ─────────────────────────────────────────────────
@@ -390,19 +384,19 @@ test("apply refuses a body whose choices or ports are malformed", async () => {
   assert.equal((await apply({ bundle, choices: ["a"] })).status, 400);
 });
 
-test("apply logs one line with counts, scrubbed names and no password", async () => {
-  const lines = await logged(async () => {
-    await apply({
-      bundle: bundleOf([
-        { id: "cam", name: "Cam", source: PULL.source, password: "from-the-file-1" },
-        { id: "odd", name: "Odd\n[video] forged", source: { kind: "teleport" } },
-      ]),
-    });
+test("apply logs one line with counts, scrubbed names and no password", async (t) => {
+  const said = recordConsole(t);
+  await apply({
+    bundle: bundleOf([
+      { id: "cam", name: "Cam", source: PULL.source, password: "from-the-file-1" },
+      { id: "odd", name: "Odd\n[video] forged", source: { kind: "teleport" } },
+    ]),
   });
-  const mine = lines.filter((l) => l.startsWith("[video-import]"));
+  const mine = said.text("log").filter((l) => l.startsWith("[video-import]"));
   assert.equal(mine.length, 1);
   assert.match(mine[0]!, /^\[video-import\] added 1, replaced 0, kept 0, same 0, skipped 1, wrote 1 password/);
-  assert.equal(mine[0]!.includes("from-the-file-1"), false);
+  // The password is absent at every level, so every level is read.
+  assert.equal(said.text().some((l) => l.includes("from-the-file-1")), false);
   assert.equal(mine[0]!.includes("\n"), false, "a newline in a feed name forged a log line");
 });
 
@@ -644,17 +638,17 @@ test("a failure on a later secret restores the earlier ones, empties slots that 
 
 test("a failed import logs the outcome of the rollback, scrubbed", async (t) => {
   const box = await add(PULL);
-  const errors = captureConsole(t, "error");
+  const said = recordConsole(t);
   const restore = failNthSetSecret(2);
   try {
     await assert.rejects(apply({ bundle: ROLLBACK_FILE(box) }));
   } finally {
     restore();
   }
-  assert.deepEqual(errors.filter((l) => l.startsWith("[video-import]")), ["[video-import] import failed, nothing was changed: disk full"]);
+  assert.deepEqual(said.text("error").filter((l) => l.startsWith("[video-import]")), ["[video-import] import failed, nothing was changed: disk full"]);
 
   // And when the restore itself fails.
-  errors.length = 0;
+  said.lines.length = 0;
   const restore2 = failNthSetSecret(2);
   const realSet = secretsStore.setSecrets.bind(secretsStore);
   secretsStore.setSecrets = async () => { throw new Error("still full"); };
@@ -664,14 +658,14 @@ test("a failed import logs the outcome of the rollback, scrubbed", async (t) => 
     restore2();
     secretsStore.setSecrets = realSet;
   }
-  const line = errors.find((l) => l.startsWith("[video-import]"))!;
+  const line = said.text("error").find((l) => l.startsWith("[video-import]"))!;
   assert.match(line, /^\[video-import\] import failed and could not restore: disk full/);
   assert.match(line, /still full/);
 });
 
 test("an import whose feed write and password restore both fail rejects with the write's error and logs the passwords lost", async (t) => {
   const box = await add(PULL);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
   const restore = failNthSetSecret(1);
   t.mock.method(videoFeedsStore, "update", async () => {
     throw new Error("feeds disk full");
@@ -684,8 +678,8 @@ test("an import whose feed write and password restore both fail rejects with the
     t.mock.restoreAll();
   }
   assert.ok(
-    warns.some((l) => l.startsWith("[video-import]") && l.includes("disk full")),
-    `the passwords the failed import lost must be logged; saw ${JSON.stringify(warns)}`,
+    said.text("warn").some((l) => l.startsWith("[video-import]") && l.includes("disk full")),
+    `the passwords the failed import lost must be logged; saw ${JSON.stringify(said.text("warn"))}`,
   );
 });
 

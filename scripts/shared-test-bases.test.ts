@@ -398,8 +398,6 @@ const BASES: Base[] = [
       "main/services/remote-server-failed-save-reply.test.ts",
       "main/services/remote-server-host-names.test.ts",
       "main/services/resi-poll.test.ts",
-      "main/services/routes/video-proxy-routes.test.ts",
-      "main/services/routes/video-transfer-routes.test.ts",
       "main/services/smaart-lifecycle.test.ts",
       "main/services/smaart-protocol.test.ts",
       "main/services/updater-fail-closed.test.ts",
