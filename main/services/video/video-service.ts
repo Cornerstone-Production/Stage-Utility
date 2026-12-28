@@ -252,6 +252,7 @@ const SOURCE_LINE_KIND: Record<VideoSourceKind, string> = {
 /** `current.feeds`, defensively — the same reasoning loadFeedsFile applies to a
  *  disk read: a file written by an older build, or hand-restored, may carry no
  *  `feeds` array at all. */
+const feedsOf = (current: VideoFeedsFile): VideoFeed[] => (Array.isArray(current.feeds) ? current.feeds : []);
 
 /** A feed's relay paths, each as a feed: itself, then a pull feed's 720p address
  *  under its own path and name. What the relay dials, checks and reports on is one
@@ -261,7 +262,6 @@ function pathFeedsOf(feed: VideoFeed): VideoFeed[] {
   if (s.kind !== "pull" || !s.substreamUrl) return [feed];
   return [feed, { id: substreamPathName(feed.id), name: `${feed.name} at 720p`, source: { kind: "pull", url: s.substreamUrl, username: s.username } }];
 }
-const feedsOf = (current: VideoFeedsFile): VideoFeed[] => (Array.isArray(current.feeds) ? current.feeds : []);
 
 /**
  * The object updateFeed re-validates a PATCH against: `existing`'s name and
