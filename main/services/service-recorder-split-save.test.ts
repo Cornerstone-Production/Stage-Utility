@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { feedLiveTickSettled, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -30,7 +31,6 @@ const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 await loadLiveConsumers();
 const { addBroadcastListener } = await import("./broadcaster.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { attendanceStore } = await import("./attendance-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
@@ -144,13 +144,13 @@ const asRoot = process.getuid?.() === 0;
 describe("a failed save at the service split", { skip: asRoot && "chmod does not stop root writing" }, () => {
   let planId = "";
   let n = 0;
-  let errors: string[] = [];
-  let logs: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
+  const errors = () => said.text("error");
+  const logs = () => said.text("log");
 
   beforeEach(async (t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    errors = captureConsole(t as TestContext, "error");
-    logs = captureConsole(t as TestContext, "log");
+    said = recordConsole(t);
     planId = `plan-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
@@ -201,7 +201,7 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
       assert.ok(held?.endedAt, `${name}: getRecord does not answer with the closed copy it is holding`);
       assert.equal(await readRecord(RECORDERS[i]!.dir, key1), null, `${name}: wrote through a read-only folder?`);
       assert.ok(
-        errors.some((e) => e.includes(`[${name}]`) && e.includes("could not save")),
+        errors().some((e) => e.includes(`[${name}]`) && e.includes("could not save")),
         `${name}: the failed save was not logged on its tag`,
       );
     }
@@ -214,7 +214,7 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     }
 
     // Retries that keep failing are mentioned again, but not on every attempt.
-    const stillFailing = (name: string) => errors.filter((e) => e.includes(`[${name}] still could not save`)).length;
+    const stillFailing = (name: string) => errors().filter((e) => e.includes(`[${name}] still could not save`)).length;
     mock.timers.tick(PAST_EVERY_RETRY_MS);
     await drainStores().catch(() => {});
     for (const { name } of RECORDERS) assert.equal(stillFailing(name), 0, `${name}: repeated within ten minutes`);
@@ -228,7 +228,7 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     await runRetries(async () => {
       for (const { name, dir } of RECORDERS) {
         if (!(await readRecord(dir, key1))?.endedAt) return false;
-        if (!logs.some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`))) return false;
+        if (!logs().some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`))) return false;
       }
       return true;
     });
@@ -236,7 +236,7 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
       const saved = await readRecord(dir, key1);
       assert.ok(saved?.endedAt, `${name}: the outgoing record never reached disk once the folder was writable`);
       assert.ok(
-        logs.some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`)),
+        logs().some((l) => l.includes(`[${name}]`) && l.includes(`saved ${key1}`)),
         `${name}: the late save was not logged`,
       );
     }
@@ -500,7 +500,7 @@ describe("a failed save at the service split", { skip: asRoot && "chmod does not
     await splitting;
 
     assert.equal(serviceTimelineRecorder.isHolding(key1), false, "held a forgotten record for retry");
-    assert.ok(errors.some((e) => e.includes("changed in History meanwhile; not retried")));
+    assert.ok(errors().some((e) => e.includes("changed in History meanwhile; not retried")));
   });
 
   it("refuses an edit when the service becomes held during the edit's own checks", async (t) => {

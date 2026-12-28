@@ -14,10 +14,10 @@
 // or split for this: one record stays open across every tick.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import type { PcoLiveDTO } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -56,11 +56,12 @@ async function tick(atMs: number, itemId: string, liveStartAt: string | null): P
 }
 
 describe("service-timeline-recorder: a start time that does not parse", () => {
-  let lines: string[] = [];
+  let recorded: ReturnType<typeof recordConsole>;
+  const lines = () => recorded.text("log", "warn", "error");
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+    recorded = recordConsole(t);
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
       serviceTypeName: "Service",
@@ -101,8 +102,8 @@ describe("service-timeline-recorder: a start time that does not parse", () => {
     assert.equal(message.startedAt, iso(NOW + 100_000), "a readable stamp must be kept exactly as sent");
     assert.equal(message.actualDurationSec, null, "the item still on air has no length yet");
 
-    const said = lines.filter((l) => l.includes("[service-timeline]") && l.includes("could not be read"));
-    assert.equal(said.length, 1, `expected one line for the record, got ${said.length}:\n${lines.join("\n")}`);
+    const said = lines().filter((l) => l.includes("[service-timeline]") && l.includes("could not be read"));
+    assert.equal(said.length, 1, `expected one line for the record, got ${said.length}:\n${lines().join("\n")}`);
     assert.match(said[0]!, /"welcome"/, "the line does not name the item");
     assert.match(said[0]!, /soon/, "the line does not show the value that would not parse");
   });
@@ -111,7 +112,7 @@ describe("service-timeline-recorder: a start time that does not parse", () => {
     const spelled = "2026-11-08T09:59:58-06:00"; // not toISOString's spelling
     await tick(NOW, "welcome", spelled);
     assert.equal(rec.current?.items[0]?.startedAt, spelled);
-    assert.equal(lines.filter((l) => l.includes("could not be read")).length, 0, "said something about a good stamp");
+    assert.equal(lines().filter((l) => l.includes("could not be read")).length, 0, "said something about a good stamp");
   });
 
   it("treats an empty string as a missing stamp: stamps now, measures the item, and says nothing", async () => {
@@ -124,6 +125,6 @@ describe("service-timeline-recorder: a start time that does not parse", () => {
     assert.equal(welcome.startedAt, iso(NOW), `the empty stamp was stored as the start: ${JSON.stringify(welcome.startedAt)}`);
     assert.equal(welcome.actualDurationSec, 60, "the item that started with an empty stamp has no length when it closed");
     assert.equal(song.actualDurationSec, null);
-    assert.equal(lines.filter((l) => l.includes("could not be read")).length, 0, "said something about an empty stamp");
+    assert.equal(lines().filter((l) => l.includes("could not be read")).length, 0, "said something about an empty stamp");
   });
 });
