@@ -97,6 +97,7 @@ test("Under the title offers a Time signature toggle, on for a layout saved with
   const labels = toggles.map((b) => b.textContent ?? "");
   const at = (name: string) => labels.indexOf(name);
   assert.ok(at("Time signature") > -1, `no Time signature toggle in: ${JSON.stringify(labels)}`);
+  assert.ok(at("BPM") > -1, `no BPM toggle in: ${JSON.stringify(labels)}`);
   assert.ok(at("BPM") < at("Time signature") && at("Time signature") < at("Arrangement"), JSON.stringify(labels));
   // The layout has no showMeter field at all: shown.
   assert.equal(toggles[at("Time signature")].getAttribute("aria-pressed"), "true");

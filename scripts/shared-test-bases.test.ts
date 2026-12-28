@@ -208,8 +208,7 @@ const BASES: Base[] = [
     use: "fakeNetwork in main/services/fixtures/fake-network.ts",
     word: "fetch",
     byHandIn: (file, text) => replacesGlobal("fetch", file, text),
-    byHand: [
-    ],
+    byHand: [],
     exceptions: {
       "main/services/fixtures/fake-network.ts": "the base itself",
       "main/services/servicecue-publisher.test.ts": "publishes to a real socket on a new port for each test, and counts the real requests on their way to it",
@@ -221,8 +220,7 @@ const BASES: Base[] = [
     use: "appProviders in renderer/test-fixtures/app-providers.tsx",
     word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
-    byHand: [
-    ],
+    byHand: [],
     exceptions: {
       "renderer/components/ui/confirm-dialog.test.tsx": "the test of ConfirmHost itself",
       "renderer/components/ui/toast.test.tsx": "the test of the Toaster itself",

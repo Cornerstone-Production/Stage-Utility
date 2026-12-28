@@ -214,7 +214,7 @@ describe("Rename view", () => {
       fireEvent.change(nameField()!, { target: { value: "Taken name" } });
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Rename" }));
       await settle();
     });
     assert.equal(nameField()?.value, "Taken name", "a refused rename closed the dialog and dropped the typed name");

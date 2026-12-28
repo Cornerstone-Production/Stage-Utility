@@ -211,6 +211,7 @@ describe("update lock affordance", () => {
     // banner — and both must stay live.
     const restarts = here().getAllByRole("button", { name: "Restart anyway" }) as HTMLButtonElement[];
     assert.equal(restarts.length, 2, "both restart controls should be guarded");
+    assert.equal(screen.getAllByRole("button", { name: "Restart anyway" }).length, 2, "a restart control drawn outside the panel");
 
     for (const el of [button("Update anyway"), button("Switch anyway"), ...restarts]) {
       assert.equal(el.disabled, false, `${el.textContent} must stay clickable while locked`);
