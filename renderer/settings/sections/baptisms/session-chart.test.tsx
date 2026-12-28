@@ -16,6 +16,7 @@ import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 
 const teardown = installRenderDom();
 
@@ -78,6 +79,17 @@ test("no service open — no serviceKey at all — says so and draws nothing", a
   // The card and its section-nav anchor exist regardless of emptiness.
   assert.equal(!!document.getElementById("s-session"), true, "expected the Session card's anchor id");
 });
+
+/** A service recorded with no plan followed: nothing names its plan, type or time. */
+const UNPLANNED = {
+  serviceTypeId: null,
+  serviceTypeName: null,
+  planId: null,
+  planTitle: null,
+  seriesTitle: null,
+  serviceTimeId: null,
+  serviceTimeStartsAt: null,
+};
 
 // With no service open and the timer RUNNING, this used to say "No session
 // recorded yet -- the chart draws once the timer starts", which is false
@@ -220,31 +232,25 @@ test("the chart re-lays out when its host resizes, even though the host was empt
 // session-lane.test.ts unit tests (sessionWindow/clipToSession/sessionSpans)
 // are what this shape's arithmetic is actually proven against.
 test("plan items before and after the session are left off the chart, not just squeezed", async () => {
-  const timeline: ServiceTimeline = {
+  const timeline = timelineRecord({
     serviceKey: "st1:plan1:realistic",
-    serviceTypeId: null,
-    serviceTypeName: null,
-    planId: null,
-    planTitle: null,
-    seriesTitle: null,
+    ...UNPLANNED,
     serviceDate: "2026-09-20",
-    serviceTimeId: null,
-    serviceTimeStartsAt: null,
     startedAt: "2026-09-20T14:55:00.000Z",
     endedAt: "2026-09-20T16:31:00.000Z",
     items: [
       // Before the session (15:20-15:47) entirely — must not draw.
-      { itemId: "i0", title: "Countdown", sequence: 0, plannedLengthSec: 1200, startedAt: "2026-09-20T14:55:00.000Z", endedAt: "2026-09-20T15:15:00.000Z", actualDurationSec: 1200, preService: false },
+      timelineItem({ itemId: "i0", title: "Countdown", sequence: 0, plannedLengthSec: 1200, startedAt: "2026-09-20T14:55:00.000Z", endedAt: "2026-09-20T15:15:00.000Z", actualDurationSec: 1200 }),
       // Overlapping the session — must draw, clipped where they straddle it.
-      { itemId: "i1", title: "Baptism Stories", sequence: 1, plannedLengthSec: 720, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:32:00.000Z", actualDurationSec: 720, preService: false },
-      { itemId: "i2", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 480, startedAt: "2026-09-20T15:32:00.000Z", endedAt: "2026-09-20T15:40:00.000Z", actualDurationSec: 480, preService: false },
-      { itemId: "i3", title: "O Praise The Name", sequence: 3, plannedLengthSec: 480, startedAt: "2026-09-20T15:40:00.000Z", endedAt: "2026-09-20T15:48:00.000Z", actualDurationSec: 480, preService: false },
+      timelineItem({ itemId: "i1", title: "Baptism Stories", sequence: 1, plannedLengthSec: 720, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:32:00.000Z", actualDurationSec: 720 }),
+      timelineItem({ itemId: "i2", title: "Great Are You Lord", sequence: 2, plannedLengthSec: 480, startedAt: "2026-09-20T15:32:00.000Z", endedAt: "2026-09-20T15:40:00.000Z", actualDurationSec: 480 }),
+      timelineItem({ itemId: "i3", title: "O Praise The Name", sequence: 3, plannedLengthSec: 480, startedAt: "2026-09-20T15:40:00.000Z", endedAt: "2026-09-20T15:48:00.000Z", actualDurationSec: 480 }),
       // After the session entirely — must not draw, and must not stretch the
       // axis or the trailing "not counted" gap out to cover them.
-      { itemId: "i4", title: "Sermon", sequence: 4, plannedLengthSec: 2280, startedAt: "2026-09-20T15:48:00.000Z", endedAt: "2026-09-20T16:26:00.000Z", actualDurationSec: 2280, preService: false },
-      { itemId: "i5", title: "Closing", sequence: 5, plannedLengthSec: 300, startedAt: "2026-09-20T16:26:00.000Z", endedAt: "2026-09-20T16:31:00.000Z", actualDurationSec: 300, preService: false },
+      timelineItem({ itemId: "i4", title: "Sermon", sequence: 4, plannedLengthSec: 2280, startedAt: "2026-09-20T15:48:00.000Z", endedAt: "2026-09-20T16:26:00.000Z", actualDurationSec: 2280 }),
+      timelineItem({ itemId: "i5", title: "Closing", sequence: 5, plannedLengthSec: 300, startedAt: "2026-09-20T16:26:00.000Z", endedAt: "2026-09-20T16:31:00.000Z", actualDurationSec: 300 }),
     ],
-  };
+  });
   laneAnswer = () => ({
     spans: [
       { kind: "testimony", person: 1, startedAt: "2026-09-20T15:20:00.000Z", endedAt: "2026-09-20T15:26:00.000Z" },
@@ -285,31 +291,22 @@ test("plan items before and after the session are left off the chart, not just s
 // to turn it off.
 test("Customize toggles the plan lane off, and the choice persists across a remount", async () => {
   localStorage.removeItem(SESSION_LANES_STORAGE_KEY);
-  const timeline: ServiceTimeline = {
+  const timeline = timelineRecord({
     serviceKey: "st1:plan1:has-plan",
-    serviceTypeId: null,
-    serviceTypeName: null,
-    planId: null,
-    planTitle: null,
-    seriesTitle: null,
+    ...UNPLANNED,
     serviceDate: "2026-09-20",
-    serviceTimeId: null,
-    serviceTimeStartsAt: null,
     startedAt: "2026-09-20T14:58:00.000Z",
     endedAt: "2026-09-20T15:06:00.000Z",
     items: [
-      {
+      timelineItem({
         itemId: "i1",
         title: "Baptism Stories",
-        sequence: 0,
-        plannedLengthSec: 300,
         startedAt: "2026-09-20T14:58:00.000Z",
         endedAt: "2026-09-20T15:06:00.000Z",
         actualDurationSec: 480,
-        preService: false,
-      },
+      }),
     ],
-  };
+  });
   laneAnswer = () => ({
     spans: [
       { kind: "testimony", person: 1, startedAt: "2026-09-20T15:00:00.000Z", endedAt: "2026-09-20T15:01:48.000Z" },

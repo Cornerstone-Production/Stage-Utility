@@ -21,6 +21,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { attendanceRecord, splItem, splRecord } from "@main/services/fixtures/history-records";
 import { installDom } from "../../../test-dom.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 
@@ -55,7 +56,7 @@ const LAST_SAMPLE = T0 + (SAMPLES - 1) * MIN;
 
 /** An attendance record opened 109 days ago, sampled for an hour, never closed. */
 function staleRecord(serviceKey = KEY) {
-  return {
+  return attendanceRecord({
     serviceKey,
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -80,7 +81,7 @@ function staleRecord(serviceKey = KEY) {
     minOccupancy: 100,
     lastAttendance: 10 + SAMPLES - 1,
     lastOccupancy: 100 + SAMPLES - 1,
-  } as unknown as ServiceAttendance;
+  });
 }
 
 function reducedMotion(on: boolean) {
@@ -218,7 +219,7 @@ describe("a record left open that no recorder is writing", () => {
 
 /** A sound record opened 109 days ago with one item, an hour long, never closed. */
 function staleSpl(serviceKey = KEY) {
-  return {
+  return splRecord({
     serviceKey,
     serviceTypeId: "gathering",
     planId: "plan-9",
@@ -231,18 +232,20 @@ function staleSpl(serviceKey = KEY) {
     metricKey: "LAeq",
     startedAt: new Date(T0).toISOString(),
     endedAt: null,
-    items: [{
-      itemId: "b",
-      title: "Message",
-      sequence: 0,
-      metrics: { LAeq: { max: 94, avg: null, leq: 88, count: 500 } },
-      maxSpl: 94,
-      leqSpl: 88,
-      sampleCount: 500,
-      startedAt: new Date(T0).toISOString(),
-      endedAt: new Date(LAST_SAMPLE).toISOString(),
-    }],
-  } as unknown as ServiceSplHistory;
+    items: [
+      splItem({
+        itemId: "b",
+        title: "Message",
+        sequence: 0,
+        metrics: { LAeq: { max: 94, avg: null, leq: 88, count: 500 } },
+        maxSpl: 94,
+        leqSpl: 88,
+        sampleCount: 500,
+        startedAt: new Date(T0).toISOString(),
+        endedAt: new Date(LAST_SAMPLE).toISOString(),
+      }),
+    ],
+  });
 }
 
 describe("a sound record left open that no recorder is writing", () => {

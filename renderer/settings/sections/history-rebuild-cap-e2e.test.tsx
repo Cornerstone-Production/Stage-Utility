@@ -14,6 +14,7 @@ import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { baptismSession, timelineRecord } from "../../../main/services/fixtures/history-records.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("stage-history-rebuild-cap-e2e-", { home: true });
@@ -34,20 +35,22 @@ const KEY = "st1:cap-e2e:t-1";
 const DATE = "2026-09-23";
 
 test("rebuildServiceRecords reports how many baptism sessions the store had no room for, and History's own clause names it", async () => {
-  await serviceTimelineStore.upsert({
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "cap-e2e",
-    planTitle: "Cap E2E Service",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-23T09:00:00.000Z",
-    endedAt: "2026-09-23T10:30:00.000Z",
-    items: [], // no events.csv at all — nothing for the timeline leg to derive
-  } as never);
+  await serviceTimelineStore.upsert(
+    timelineRecord({
+      serviceKey: KEY,
+      serviceTypeId: "st1",
+      serviceTypeName: "Weekend",
+      planId: "cap-e2e",
+      planTitle: "Cap E2E Service",
+      seriesTitle: null,
+      serviceDate: DATE,
+      serviceTimeId: "t-1",
+      serviceTimeStartsAt: null,
+      startedAt: "2026-09-23T09:00:00.000Z",
+      endedAt: "2026-09-23T10:30:00.000Z",
+      items: [], // no events.csv at all — nothing for the timeline leg to derive
+    }),
+  );
   await attendanceStore.delete(KEY);
   await splHistoryStore.delete(KEY);
 
@@ -56,7 +59,7 @@ test("rebuildServiceRecords reports how many baptism sessions the store had no r
   // session to make room, so every one of them must survive untouched.
   const filler = Array.from({ length: MAX_SESSIONS }, (_, i) => {
     const at = new Date(Date.parse("2037-01-01T00:00:00.000Z") + i * 86_400_000).toISOString();
-    return {
+    return baptismSession({
       id: `bap-${Date.parse(at)}`,
       startedAt: at,
       finishedAt: at,
@@ -65,9 +68,9 @@ test("rebuildServiceRecords reports how many baptism sessions the store had no r
       serviceTypeId: null,
       planId: null,
       serviceKey: `cap-e2e-filler-${i}`,
-    };
+    });
   });
-  await baptismStore.addSessions(filler as never);
+  await baptismStore.addSessions(filler);
   assert.equal((await baptismStore.listSessions()).length, MAX_SESSIONS, "precondition: the store is at the cap");
 
   const dir = serviceDirPath(KEY, DATE);

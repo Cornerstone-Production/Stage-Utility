@@ -25,6 +25,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { splItem, splRecord } from "@main/services/fixtures/history-records";
 
 const teardown = installRenderDom();
 
@@ -54,7 +55,7 @@ const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 
 /** One item carrying two metrics, both of which `defaultVisible` picks: one
  *  matching /spl/i and one matching /laeq/i. */
-const DETAIL = {
+const DETAIL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -68,7 +69,7 @@ const DETAIL = {
   startedAt: new Date(T0).toISOString(),
   endedAt: new Date(T0 + 60 * 60_000).toISOString(),
   items: [
-    {
+    splItem({
       itemId: "message",
       title: "MESSAGE",
       sequence: 0,
@@ -81,9 +82,9 @@ const DETAIL = {
       sampleCount: 500,
       startedAt: new Date(T0).toISOString(),
       endedAt: new Date(T0 + 40 * 60_000).toISOString(),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 
 /** The series answers 404: this record has no raw rows, so the per-item fallback
@@ -91,9 +92,9 @@ const DETAIL = {
  *  sent would fail the test. */
 const net = fakeNetwork({ "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, {}) });
 
-async function mount(detail: unknown = DETAIL): Promise<void> {
+async function mount(detail: ServiceSplHistory = DETAIL): Promise<void> {
   await mountInAct(render, 
-    React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, { detail, trendsMetric: null }),
+    React.createElement(SplDetailOnPage, { detail, trendsMetric: null }),
   );
   // The chart's table is there once the series read has answered (here, 404).
   await eventually(() =>
