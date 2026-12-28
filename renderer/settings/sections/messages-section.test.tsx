@@ -10,21 +10,29 @@
 // Every name and id below is INVENTED. This is a public repository.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, readLedger, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { alerts } from "../../test-fixtures/alerts.js";
 import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+const { render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = await import("react");
 const { MessagesSection } = await import("./messages-section.js");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
+
+/** The section as last drawn. What it shows is looked for inside it. A failed save is a toast, so what a
+ *  save said is read from the whole document, as are exact lists and anything that must not be shown. */
+let page: ReturnType<typeof render>;
+const here = () => within(page.container);
+/** The confirm, as its host draws it: its text and buttons are looked for in here. */
+const confirmBox = () => screen.getByRole("alertdialog");
+const confirmSays = () => confirmBox().textContent ?? "";
+const confirmButton = (name: string) => within(confirmBox()).getByRole("button", { name });
 
 const GREEN = { id: "g-11111111", name: "Green room" };
 const STAGE = { id: "g-22222222", name: "Stage" };
@@ -113,15 +121,7 @@ const outputs = (...groups: string[][]): Output[] =>
 
 /** `null`: the screens have not been read. */
 async function mount(screens: Output[] | null = [], onConfigSaved?: () => void) {
-  render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(MessagesSection, { outputs: screens ?? undefined, onConfigSaved }),
-      React.createElement(ConfirmHost),
-      React.createElement(Toaster),
-    ),
-  );
+  page = render(React.createElement(MessagesSection, { outputs: screens ?? undefined, onConfigSaved }));
   await settle();
   // The section says "Loading..." until the groups have been read (or the read
   // has failed, which it says too), however many turns that takes.
@@ -130,7 +130,7 @@ async function mount(screens: Output[] | null = [], onConfigSaved?: () => void) 
 
 /** The change handler fires on React's synthetic input event. */
 function type(label: string | RegExp, value: string) {
-  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.change(here().getByLabelText(label), { target: { value } });
 }
 async function flush() {
   await settle();
@@ -154,7 +154,7 @@ test("shows the groups and both lists the server holds", async () => {
 test("adding a group sends the WHOLE config, the new group without an id, and shows the id the server gave it", async () => {
   await mount();
   type("New group", "Booth");
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.deepEqual(puts(), [
     {
@@ -168,12 +168,12 @@ test("adding a group sends the WHOLE config, the new group without an id, and sh
     screen.getAllByLabelText(/^Rename /).map((i) => (i as HTMLInputElement).value),
     ["Green room", "Stage", "Booth"],
   );
-  assert.equal((screen.getByLabelText("New group") as HTMLInputElement).value, "", "the box clears once it saved");
+  assert.equal((here().getByLabelText("New group") as HTMLInputElement).value, "", "the box clears once it saved");
 });
 
 test("renaming a group keeps its id, so the screens in it stay in it", async () => {
   await mount();
-  const box = screen.getByLabelText("Rename Stage");
+  const box = here().getByLabelText("Rename Stage");
   fireEvent.change(box, { target: { value: "Main stage" } });
   fireEvent.blur(box);
   await flush();
@@ -182,7 +182,7 @@ test("renaming a group keeps its id, so the screens in it stay in it", async () 
 
 test("a rename left unchanged, or emptied, sends nothing and puts the name back", async () => {
   await mount();
-  const box = screen.getByLabelText("Rename Stage") as HTMLInputElement;
+  const box = here().getByLabelText("Rename Stage") as HTMLInputElement;
   fireEvent.change(box, { target: { value: "  Stage " } });
   fireEvent.blur(box);
   fireEvent.change(box, { target: { value: "   " } });
@@ -195,13 +195,13 @@ test("a rename left unchanged, or emptied, sends nothing and puts the name back"
 test("a refused save says why, reaches /log, and puts the stored name back", async () => {
   await mount();
   refuse = 'two groups are named "Stage" (names are not case-sensitive)';
-  const box = screen.getByLabelText("Rename Green room") as HTMLInputElement;
+  const box = here().getByLabelText("Rename Green room") as HTMLInputElement;
   fireEvent.change(box, { target: { value: "stage" } });
   fireEvent.blur(box);
   await flush();
   assert.equal(puts().length, 1);
   assert.match(document.body.textContent ?? "", /Couldn't save that: two groups are named "Stage"/);
-  assert.equal((screen.getByLabelText("Rename Green room") as HTMLInputElement).value, "Green room", "a refused name was left in the box as if it were saved");
+  assert.equal((here().getByLabelText("Rename Green room") as HTMLInputElement).value, "Green room", "a refused name was left in the box as if it were saved");
   assert.ok(
     net.logs.some((l) => l.tag === "messages" && /could not save the groups and quick messages: two groups are named/.test(l.message)),
     `expected a [messages] line, got ${JSON.stringify(net.logs)}`,
@@ -213,7 +213,7 @@ test("a refused edit of a quick message puts the stored text back, and typing th
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
   refuse = "a quick message can hold at most 200 characters";
-  const box = screen.getByLabelText("Edit Walk now") as HTMLInputElement;
+  const box = here().getByLabelText("Edit Walk now") as HTMLInputElement;
   fireEvent.change(box, { target: { value: "Walk now please" } });
   fireEvent.blur(box);
   await flush();
@@ -236,43 +236,43 @@ test("a group that failed to add stays in the box", async () => {
   await mount();
   refuse = "groups can hold at most 20 (this has 21)";
   type("New group", "Booth");
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
-  assert.equal((screen.getByLabelText("New group") as HTMLInputElement).value, "Booth");
+  assert.equal((here().getByLabelText("New group") as HTMLInputElement).value, "Booth");
 });
 
 test("removing a group asks first and says how many screens are in it", async () => {
   await mount(outputs([STAGE.id], [STAGE.id, GREEN.id], []));
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  assert.match(document.body.textContent ?? "", /Remove Stage\?/);
-  assert.match(document.body.textContent ?? "", /2 screens are in it/);
+  assert.match(confirmSays(), /Remove Stage\?/);
+  assert.match(confirmSays(), /2 screens are in it/);
   assert.equal(puts().length, 0, "removed before anyone said yes");
 });
 
 test("a group with one screen says 'is', and one with none says so", async () => {
   await mount(outputs([GREEN.id]));
-  fireEvent.click(screen.getByLabelText("Remove Green room"));
+  fireEvent.click(here().getByLabelText("Remove Green room"));
   await flush();
-  assert.match(document.body.textContent ?? "", /1 screen is in it/);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  assert.match(confirmSays(), /1 screen is in it/);
+  fireEvent.click(confirmButton("Cancel"));
   await flush();
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  assert.match(document.body.textContent ?? "", /No screens are in it/);
+  assert.match(confirmSays(), /No screens are in it/);
 });
 
 test("cancelling the removal changes nothing; confirming saves the list without it", async () => {
   await mount(outputs([STAGE.id]));
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(confirmButton("Cancel"));
   await flush();
   assert.equal(puts().length, 0, "something was saved");
 
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   assert.deepEqual(puts()[0].groups, [GREEN]);
   assert.equal(screen.queryByLabelText("Rename Stage"), null);
@@ -281,7 +281,7 @@ test("cancelling the removal changes nothing; confirming saves the list without 
 test("adding a quick message sends the whole config with it appended", async () => {
   await mount();
   type("New quick message", "Wrap it up");
-  fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.deepEqual(puts(), [
     { version: 3, groups: [GREEN, STAGE], quickMessages: ["Walk now", "2 minutes", "Wrap it up"], quickReplies: ["Copy"] },
@@ -290,7 +290,7 @@ test("adding a quick message sends the whole config with it appended", async () 
 
 test("editing a quick reply saves it trimmed, in place", async () => {
   await mount();
-  const box = screen.getByLabelText("Edit Copy");
+  const box = here().getByLabelText("Edit Copy");
   fireEvent.change(box, { target: { value: "  Got it " } });
   fireEvent.blur(box);
   await flush();
@@ -299,7 +299,7 @@ test("editing a quick reply saves it trimmed, in place", async () => {
 
 test("an emptied quick message is put back, not saved: removing is the trash can", async () => {
   await mount();
-  const box = screen.getByLabelText("Edit Walk now") as HTMLInputElement;
+  const box = here().getByLabelText("Edit Walk now") as HTMLInputElement;
   fireEvent.change(box, { target: { value: "   " } });
   fireEvent.blur(box);
   await flush();
@@ -309,7 +309,7 @@ test("an emptied quick message is put back, not saved: removing is the trash can
 
 test("a quick message left as it was sends nothing", async () => {
   await mount();
-  const box = screen.getByLabelText("Edit Walk now");
+  const box = here().getByLabelText("Edit Walk now");
   fireEvent.change(box, { target: { value: " Walk now " } });
   fireEvent.blur(box);
   await flush();
@@ -319,18 +319,18 @@ test("a quick message left as it was sends nothing", async () => {
 test("removing a quick message or reply asks first; Cancel keeps it, Remove saves the list without it", async () => {
   await mount();
   for (const [name, list] of [["Walk now", "quickMessages"], ["Copy", "quickReplies"]] as const) {
-    fireEvent.click(screen.getByLabelText(`Remove ${name}`));
+    fireEvent.click(here().getByLabelText(`Remove ${name}`));
     await flush();
-    assert.match(document.body.textContent ?? "", new RegExp(`Remove "${name}"\\?`));
+    assert.match(confirmSays(), new RegExp(`Remove "${name}"\\?`));
     assert.equal(puts().length, 0, `${name} was removed before anyone said yes`);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(confirmButton("Cancel"));
     await flush();
     assert.equal(puts().length, 0, `Cancel still removed ${name}`);
-    assert.ok(screen.getByLabelText(`Edit ${name}`), `Cancel took ${name} off the page`);
+    assert.ok(here().getByLabelText(`Edit ${name}`), `Cancel took ${name} off the page`);
 
-    fireEvent.click(screen.getByLabelText(`Remove ${name}`));
+    fireEvent.click(here().getByLabelText(`Remove ${name}`));
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(confirmButton("Remove"));
     await flush();
     assert.equal(puts().length, 1);
     assert.ok(!puts()[0][list].includes(name), `${name} is still in ${list}`);
@@ -340,13 +340,13 @@ test("removing a quick message or reply asks first; Cancel keeps it, Remove save
 
 test("moving a quick message changes the order consoles offer, and the ends cannot move past themselves", async () => {
   await mount();
-  assert.equal((screen.getByLabelText("Move Walk now up") as HTMLButtonElement).disabled, true);
-  assert.equal((screen.getByLabelText("Move 2 minutes down") as HTMLButtonElement).disabled, true);
-  fireEvent.click(screen.getByLabelText("Move 2 minutes up"));
+  assert.equal((here().getByLabelText("Move Walk now up") as HTMLButtonElement).disabled, true);
+  assert.equal((here().getByLabelText("Move 2 minutes down") as HTMLButtonElement).disabled, true);
+  fireEvent.click(here().getByLabelText("Move 2 minutes up"));
   await flush();
   assert.deepEqual(puts()[0].quickMessages, ["2 minutes", "Walk now"]);
   assert.deepEqual(
-    within(screen.getByTestId("messages-quick-messages")).getAllByLabelText(/^Edit /).map((i) => (i as HTMLInputElement).value),
+    within(here().getByTestId("messages-quick-messages")).getAllByLabelText(/^Edit /).map((i) => (i as HTMLInputElement).value),
     ["2 minutes", "Walk now"],
     "the list on screen did not follow the save",
   );
@@ -360,18 +360,19 @@ test("the lists stop at their limits: 24 quick messages, 12 quick replies, 20 gr
     quickReplies: Array.from({ length: 12 }, (_, i) => `r${i}`),
   };
   await mount();
-  assert.equal((screen.getByLabelText("New group") as HTMLInputElement).disabled, true);
-  assert.equal((screen.getByLabelText("New quick message") as HTMLInputElement).disabled, true);
-  assert.equal((screen.getByLabelText("New quick reply") as HTMLInputElement).disabled, true);
-  assert.ok(screen.getByText("24 of 24"));
-  assert.ok(screen.getByText("12 of 12"));
-  assert.ok(screen.getByText("20 of 20"));
+  assert.equal((here().getByLabelText("New group") as HTMLInputElement).disabled, true);
+  assert.equal((here().getByLabelText("New quick message") as HTMLInputElement).disabled, true);
+  assert.equal((here().getByLabelText("New quick reply") as HTMLInputElement).disabled, true);
+  assert.ok(here().getByText("24 of 24"));
+  assert.ok(here().getByText("12 of 12"));
+  assert.ok(here().getByText("20 of 20"));
 });
 
 test("a read that failed says so, offers no editor, and never claims there are no groups", async () => {
   readFails = true;
   await mount();
-  assert.match(alerts(), /Couldn't load the groups and quick messages/);
+  assert.match(here().getByRole("alert").textContent ?? "", /Couldn't load the groups and quick messages/);
+  assert.equal(screen.getAllByRole("alert").length, 1, "the failed read is said by one alert");
   assert.equal(screen.queryByText(/No groups yet/), null);
   assert.equal(screen.queryByLabelText("New group"), null, "an editor over a list nobody could read would save over it");
   assert.ok(net.logs.some((l) => l.tag === "messages" && /could not read the groups and quick messages/.test(l.message)));
@@ -382,17 +383,17 @@ test("Try again reads it again, and the editor appears", async () => {
   await mount();
   readFails = false;
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(here().getByRole("button", { name: "Try again" }));
   });
   await flush();
-  assert.ok(screen.getByLabelText("New group"));
+  assert.ok(here().getByLabelText("New group"));
   assert.equal(alerts(), "");
 });
 
 test("an empty config says none yet rather than drawing nothing", async () => {
   server = { version: 3, groups: [], quickMessages: [], quickReplies: [] };
   await mount();
-  assert.ok(screen.getByText("No groups yet."));
+  assert.ok(here().getByText("No groups yet."));
   assert.equal(screen.getAllByText("None yet.").length, 2);
 });
 
@@ -402,7 +403,7 @@ test("a save built from a config another window has since replaced reloads what 
   const booth = { id: "g-33333333", name: "Booth" };
   server = { ...server, version: 4, groups: [GREEN, STAGE, booth] };
   type("New quick message", "Wrap it up");
-  fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.equal(puts().length, 1, "the stale save was sent once");
   assert.equal(puts()[0].version, 3);
@@ -418,7 +419,7 @@ test("a save built from a config another window has since replaced reloads what 
 
   // And the next save is built from what was reloaded: it lands, Booth survives.
   type("New quick message", "Wrap it up");
-  fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.equal(puts()[1].version, 4);
   assert.deepEqual(puts()[1].groups.map((g) => g.name), ["Green room", "Stage", "Booth"]);
@@ -428,9 +429,9 @@ test("a save built from a config another window has since replaced reloads what 
 test("a save the server made but could not finish shows its message, and the page shows what was saved", async () => {
   await mount(outputs([STAGE.id]));
   halfDone = true;
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   assert.match(document.body.textContent ?? "", /groups were saved, but taking deleted groups off the screens failed\. Saving again retries it/);
   assert.doesNotMatch(document.body.textContent ?? "", /Couldn't save that: The groups were saved/, "a saved config was reported as not saved");
@@ -448,18 +449,18 @@ test("a click on another row while a save is in flight is not lost, and is built
   gate = new Promise<void>((r) => (release = r));
 
   // Typing a new name and then clicking elsewhere blurs the box, which saves.
-  const box = screen.getByLabelText("Rename Stage");
+  const box = here().getByLabelText("Rename Stage");
   fireEvent.change(box, { target: { value: "Main stage" } });
   fireEvent.blur(box);
   await flush();
   assert.equal(puts().length, 1, "the rename was not sent");
 
   // The click that caused the blur lands while that save is still in flight.
-  const trash = screen.getByLabelText("Remove Walk now") as HTMLButtonElement;
+  const trash = here().getByLabelText("Remove Walk now") as HTMLButtonElement;
   assert.equal(trash.disabled, false, "another row's button is off while a save is in flight");
   fireEvent.click(trash);
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   assert.equal(puts().length, 1, "the second save went out before the first had landed");
 
@@ -480,9 +481,9 @@ test("a queued move that names a row the first save has since moved changes noth
   // Two clicks on the same arrow, the second before the first has landed: the
   // second names what was at that place when it was clicked, and that is no
   // longer there, so it must not move whatever is.
-  fireEvent.click(screen.getByLabelText("Move 2 minutes up"));
+  fireEvent.click(here().getByLabelText("Move 2 minutes up"));
   await flush();
-  fireEvent.click(screen.getByLabelText("Move 2 minutes up"));
+  fireEvent.click(here().getByLabelText("Move 2 minutes up"));
   await flush();
   release();
   await flush();
@@ -495,7 +496,7 @@ test("the add box stays off only while its own add is in flight, so one click ca
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
   type("New quick message", "Wrap it up");
-  const add = within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ });
+  const add = within(here().getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ });
   fireEvent.click(add);
   await flush();
   fireEvent.click(add);
@@ -508,16 +509,16 @@ test("the add box stays off only while its own add is in flight, so one click ca
 
 test("until the screens are known no count is drawn, and removing a group does not claim none are in it", async () => {
   await mount(null);
-  assert.equal(document.querySelector(`[data-group-row="${STAGE.id}"]`)?.textContent, "", "a count was drawn for screens nobody has read");
-  fireEvent.click(screen.getByLabelText("Remove Stage"));
+  assert.equal(page.container.querySelector(`[data-group-row="${STAGE.id}"]`)?.textContent, "", "a count was drawn for screens nobody has read");
+  fireEvent.click(here().getByLabelText("Remove Stage"));
   await flush();
-  assert.match(document.body.textContent ?? "", /Any screens in it will be taken out of it/);
+  assert.match(confirmSays(), /Any screens in it will be taken out of it/);
   assert.doesNotMatch(document.body.textContent ?? "", /No screens are in it/);
 });
 
 test("each group row says how many screens are in it: none, one, several", async () => {
   await mount(outputs([STAGE.id], [STAGE.id, GREEN.id], [STAGE.id]));
-  const label = (id: string) => document.querySelector(`[data-group-row="${id}"] span`)?.textContent;
+  const label = (id: string) => page.container.querySelector(`[data-group-row="${id}"] span`)?.textContent;
   assert.equal(label(STAGE.id), "3 screens");
   assert.equal(label(GREEN.id), "1 screen");
   cleanup();
@@ -533,12 +534,12 @@ test("the 409 reloads BEFORE the next queued save runs, so that one is built on 
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
   type("New quick message", "Wrap it up");
-  fireEvent.click(within(screen.getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-quick-messages")).getByRole("button", { name: /Add/ }));
   await flush();
   // Queued behind it while it is in flight.
-  fireEvent.click(screen.getByLabelText("Remove Walk now"));
+  fireEvent.click(here().getByLabelText("Remove Walk now"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   release();
   await flush();
@@ -552,13 +553,13 @@ test("a save the server could not finish also reloads before the next queued sav
   halfDone = true;
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
-  const box = screen.getByLabelText("Rename Stage");
+  const box = here().getByLabelText("Rename Stage");
   fireEvent.change(box, { target: { value: "Main stage" } });
   fireEvent.blur(box);
   await flush();
-  fireEvent.click(screen.getByLabelText("Remove Walk now"));
+  fireEvent.click(here().getByLabelText("Remove Walk now"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   release();
   await flush();
@@ -570,27 +571,27 @@ test("a group that WAS saved clears the add box, though the server could not fin
   await mount();
   halfDone = true;
   type("New group", "Booth");
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
   await eventually(() => assert.ok(puts().length > 0, "nothing was saved"));
   assert.equal(puts().length, 1);
   // The box clears, and the group appears, once the answer has been taken.
-  await eventually(() => assert.equal((screen.getByLabelText("New group") as HTMLInputElement).value, "", "a saved group stayed in the box to be added again"));
-  await eventually(() => assert.ok(screen.getByLabelText("Rename Booth"), "the reloaded page does not show the group that was saved"));
+  await eventually(() => assert.equal((here().getByLabelText("New group") as HTMLInputElement).value, "", "a saved group stayed in the box to be added again"));
+  await eventually(() => assert.ok(here().getByLabelText("Rename Booth"), "the reloaded page does not show the group that was saved"));
 });
 
 test("editing a quick message and then clicking its trash can in the same breath removes the row", async () => {
   await mount();
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
-  const box = screen.getByLabelText("Edit Walk now");
+  const box = here().getByLabelText("Edit Walk now");
   fireEvent.change(box, { target: { value: "Go now" } });
   fireEvent.blur(box);
   await flush();
   // The click that blurred the box: the row still says "Walk now" on screen.
-  fireEvent.click(screen.getByLabelText("Remove Walk now"));
+  fireEvent.click(here().getByLabelText("Remove Walk now"));
   await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.click(confirmButton("Remove"));
   await flush();
   release();
   await flush();
@@ -603,11 +604,11 @@ test("editing a quick message and then moving it does move it, under its new tex
   await mount();
   let release!: () => void;
   gate = new Promise<void>((r) => (release = r));
-  const box = screen.getByLabelText("Edit 2 minutes");
+  const box = here().getByLabelText("Edit 2 minutes");
   fireEvent.change(box, { target: { value: "3 minutes" } });
   fireEvent.blur(box);
   await flush();
-  fireEvent.click(screen.getByLabelText("Move 2 minutes up"));
+  fireEvent.click(here().getByLabelText("Move 2 minutes up"));
   await flush();
   release();
   await flush();
@@ -621,11 +622,11 @@ test("a save that lands tells the page's owner, once; a refused one does not", a
   await mount([], () => saved++);
   refuse = "groups can hold at most 20 (this has 21)";
   type("New group", "Booth");
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.equal(saved, 0, "a refused save was announced");
   refuse = null;
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.equal(saved, 1);
 });
@@ -635,7 +636,7 @@ test("a save the server made but could not finish is announced too: the config d
   await mount([], () => saved++);
   halfDone = true;
   type("New group", "Booth");
-  fireEvent.click(within(screen.getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
+  fireEvent.click(within(here().getByTestId("messages-groups")).getByRole("button", { name: /Add/ }));
   await flush();
   assert.equal(saved, 1);
 });
