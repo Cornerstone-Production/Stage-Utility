@@ -16,7 +16,9 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 tempDataDir("stage-baptism-legacy-restore-", { home: true });
 
 import type { BaptismState } from "../types/stage.js";
-import { captureLog } from "./baptism-save-harness.js";
+import { recordConsole } from "./fixtures/console-record.js";
+
+const said = recordConsole();
 
 const { baptismTimerService } = await import("./baptism-timer-service.js");
 const { baptismStore } = await import("./baptism-store.js");
@@ -63,17 +65,13 @@ describe("undo() survives a restored record that has no people to step back into
     assert.equal(restored.baptismIndex, 0, "sanity: a record with no baptismIndex restores at 0");
     assert.equal(restored.people.length, 0, "sanity: the branch's own precondition — nothing to pop");
 
-    const cap = captureLog("[baptism] undo:");
-    let after: BaptismState;
-    try {
-      after = baptismTimerService.undo();
-    } finally {
-      cap.release();
-    }
+    said.lines.length = 0;
+    const after = baptismTimerService.undo();
+    const logged = said.text("log").filter((l) => l.startsWith("[baptism] undo:"));
     assert.equal(after.phase, "baptism", "with nobody to step back to, undo() is a no-op, not a crash");
     assert.equal(after.people.length, 0);
     assert.deepEqual(
-      cap.lines,
+      logged,
       ["[baptism] undo: ignored, the restored session has nobody at baptismIndex 0"],
       "a silent no-op is how an operator's Undo press looked like it did nothing, because it did — this line is the only trace",
     );
@@ -122,17 +120,13 @@ describe("next(), advance() and finish() survive the same restored record undo()
     assert.equal(restored.baptismIndex, 0);
     assert.equal(restored.people.length, 0, "sanity: the branch's own precondition — nobody to baptize");
 
-    const cap = captureLog("[baptism] next:");
-    let after: BaptismState;
-    try {
-      after = baptismTimerService.next();
-    } finally {
-      cap.release();
-    }
+    said.lines.length = 0;
+    const after = baptismTimerService.next();
+    const logged = said.text("log").filter((l) => l.startsWith("[baptism] next:"));
     assert.equal(after.phase, "baptism", "with nobody at this index, next() is a no-op, not a crash");
     assert.equal(after.people.length, 0);
     assert.deepEqual(
-      cap.lines,
+      logged,
       ["[baptism] next: ignored, the restored session has nobody at baptismIndex 0"],
       "the panel's primary button must say why it did nothing, not just do nothing silently",
     );
@@ -146,17 +140,13 @@ describe("next(), advance() and finish() survive the same restored record undo()
     const restored = baptismTimerService.getState();
     assert.equal(restored.armed ?? false, false, "sanity: advance() dispatches straight into next() from here");
 
-    const cap = captureLog("[baptism] next:");
-    let after: BaptismState;
-    try {
-      after = baptismTimerService.advance();
-    } finally {
-      cap.release();
-    }
+    said.lines.length = 0;
+    const after = baptismTimerService.advance();
+    const logged = said.text("log").filter((l) => l.startsWith("[baptism] next:"));
     assert.equal(after.phase, "baptism", "with nobody at this index, advance() is a no-op, not a crash");
     assert.equal(after.people.length, 0);
     assert.deepEqual(
-      cap.lines,
+      logged,
       ["[baptism] next: ignored, the restored session has nobody at baptismIndex 0"],
       "advance() dispatches into next() here, so the same trace must appear for the panel's primary button",
     );
@@ -178,9 +168,10 @@ describe("next(), advance() and finish() survive the same restored record undo()
       recorded.push({ event: fields.event, detail: fields.detail });
     };
 
-    const cap = captureLog("[baptism] finish:");
     try {
+      said.lines.length = 0;
       const after = baptismTimerService.finish();
+      const logged = said.text("log").filter((l) => l.startsWith("[baptism] finish:"));
       assert.equal(after.phase, "idle", "finish() must still close the session with nobody at this index");
 
       const personComplete = recorded.filter((r) => r.event === "person-complete");
@@ -198,11 +189,10 @@ describe("next(), advance() and finish() survive the same restored record undo()
       // tell a genuinely empty service apart from a corrupted restore, so this
       // line is the thing that names the second case.
       assert.deepEqual(
-        cap.lines,
+        logged,
         ["[baptism] finish: closing with nobody at baptismIndex 0 — no person-complete row recorded"],
       );
     } finally {
-      cap.release();
       (sampleArchive as unknown as { recordBaptism: typeof sampleArchive.recordBaptism }).recordBaptism = original;
       rec().current = null;
     }

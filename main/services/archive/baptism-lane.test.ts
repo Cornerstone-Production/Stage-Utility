@@ -17,7 +17,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { baptismLaneSpans, type BaptismSpan } from "./baptism-lane.js";
 import type { BaptismRow } from "./rebuild-baptism.js";
-import { captureWarnings } from "../baptism-save-harness.js";
+import { recordConsole } from "../fixtures/console-record.js";
+
+const said = recordConsole();
 
 /** t is seconds after 11:00:00Z. */
 const row = (t: number, over: Partial<BaptismRow>): BaptismRow => ({
@@ -643,7 +645,9 @@ describe("baptismLaneSpans: a damaged file says what it left out", () => {
       row(20, { event: "testimony-end", phase: "testimony", personNumber: "2", segmentMs: "10000" }),
       row(20, { event: "finish", phase: "idle", personNumber: "2" }),
     ];
-    const { value, warnings } = captureWarnings("[baptism-lane]", () => baptismLaneSpans(rows, "st1:p1:t1"));
+    said.lines.length = 0;
+    const value = baptismLaneSpans(rows, "st1:p1:t1");
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-lane]"));
     // Person 1 ended, and person 2 began, at a time the file cannot say.
     assert.deepEqual(value, []);
     assert.equal(warnings.length, 1, "an operator has one line to read, not one per span");
@@ -651,14 +655,14 @@ describe("baptismLaneSpans: a damaged file says what it left out", () => {
   });
 
   it("says nothing about an undamaged file", () => {
-    const { warnings } = captureWarnings("[baptism-lane]", () =>
-      baptismLaneSpans([
-        row(0,  { event: "reset", phase: "idle" }),
-        row(1,  { event: "start", phase: "testimony", personNumber: "1" }),
-        row(20, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "19000" }),
-        row(20, { event: "finish", phase: "idle", personNumber: "1" }),
-      ], "st1:p1:t1"),
-    );
+    said.lines.length = 0;
+    baptismLaneSpans([
+      row(0,  { event: "reset", phase: "idle" }),
+      row(1,  { event: "start", phase: "testimony", personNumber: "1" }),
+      row(20, { event: "testimony-end", phase: "testimony", personNumber: "1", segmentMs: "19000" }),
+      row(20, { event: "finish", phase: "idle", personNumber: "1" }),
+    ], "st1:p1:t1");
+    const warnings = said.text("warn").filter((l) => l.startsWith("[baptism-lane]"));
     assert.deepEqual(warnings, []);
   });
 

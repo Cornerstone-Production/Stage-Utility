@@ -371,7 +371,6 @@ const BASES: Base[] = [
     word: "console",
     byHandIn: recordsConsole,
     byHand: [
-      "main/services/baptism-save-harness.ts",
       "main/services/fixtures/capture-console.ts",
     ],
     exceptions: {
