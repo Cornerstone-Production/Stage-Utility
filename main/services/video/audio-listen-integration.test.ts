@@ -5,7 +5,7 @@
 //
 // Skipped, with the reason printed, only when a binary is not available: no
 // ffmpeg that passes ffmpeg-system.ts's checks (or no ffprobe beside it), or the
-// pinned MediaMTX cannot be downloaded. Everything runs on 127.0.0.1 and on
+// pinned MediaMTX cannot be downloaded. Everything talks over 127.0.0.1, on
 // ports the OS hands out; no encoder, no LAN.
 
 import { strict as assert } from "node:assert";
@@ -103,7 +103,7 @@ async function startRelay(feeds: RelayFeed[]): Promise<{ relay: InstanceType<typ
   for (let attempt = 1; ; attempt++) {
     // RTMP, SRT and WebRTC's UDP are the ones mediamtx-config.ts binds on every address.
     const [api, rtsp, hls, webrtcHttp, rtmp, srt, webrtcUdp] = await Promise.all([
-      tcpPort(), tcpPort(), tcpPort(), tcpPort(), tcpPort("0.0.0.0"), udpPort("0.0.0.0"), udpPort("0.0.0.0"),
+      tcpPort(), tcpPort(), tcpPort(), tcpPort(), tcpPort("0.0.0.0"), udpPort(), udpPort(),
     ]);
     const ports = { api, rtsp, rtmp, hls, webrtcHttp, webrtcUdp, srt };
     const configPath = path.join(TMP, `mediamtx-${api}.yml`);
