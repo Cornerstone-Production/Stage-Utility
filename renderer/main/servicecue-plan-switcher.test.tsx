@@ -14,14 +14,14 @@
 //
 // NOT asserted, because jsdom loads no stylesheet and does no layout: that the
 // controls are vertically centred in the header, and what the menu looks like.
-// Measured in a real browser instead (see the PR). NOTHING BELOW PASSES A DOM
-// NODE AS AN ASSERT OPERAND.
+// Measured in a real browser instead (see the PR).
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, isPlumbing, settle, resetClientCaches } from "../test-dom.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
@@ -29,19 +29,13 @@ import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, cleanup, client, fireEvent, act } = await appProviders();
 const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider, useParams } = await import("@tanstack/react-router");
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 beforeEach(() => localStorage.clear());
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const FUTURE = "2099-01-01T00:00:00Z";
 
@@ -137,21 +131,16 @@ function stubServer(o: Opts = {}) {
 /** The real route shape: /servicecue/$serviceType/$layout, mounted at `url`. */
 function PageRoute() {
   const p = useParams({ strict: false }) as { serviceType?: string; layout?: string };
-  return React.createElement(ServiceCuePlan, { serviceTypeParam: p.serviceType ?? "", layoutParam: p.layout ?? "" });
+  return <ServiceCuePlan serviceTypeParam={p.serviceType ?? ""} layoutParam={p.layout ?? ""} />;
 }
 
+/** A page load at `url`: what an earlier page in the same test read is not carried over. */
 async function mountAt(url: string) {
+  client().clear();
   const rootRoute = createRootRoute({});
   const route = createRoute({ getParentRoute: () => rootRoute, path: "/servicecue/$serviceType/$layout", component: PageRoute });
   const router = createRouter({ routeTree: rootRoute.addChildren([route]), history: createMemoryHistory({ initialEntries: [url] }) });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(RouterProvider, { router } as never)),
-    ),
-  );
+  render(<RouterProvider router={router} />);
   for (let i = 0; i < 6; i++) await settle();
   return router;
 }
