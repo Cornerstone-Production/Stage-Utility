@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stageplots-drafts-damaged-", { home: true });
@@ -26,24 +27,16 @@ const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
 const { stageplotsStore } = await import("../stageplots-store.js");
 
-test("a damaged stageplots.json leaves every draft where it is: the read leaves them out and deletes none", async () => {
-  const quiet = [console.error, console.warn] as const;
-  const said: string[] = [];
-  console.error = () => undefined;
-  console.warn = (...a: unknown[]) => void said.push(a.join(" "));
-  let r: Awaited<ReturnType<typeof callRoute>>;
-  try {
-    r = await callRoute(stageplotsRoutes, "/api/stageplots/drafts", { method: "GET" });
-  } finally {
-    [console.error, console.warn] = quiet;
-  }
+test("a damaged stageplots.json leaves every draft where it is: the read leaves them out and deletes none", async (t) => {
+  const heard = recordConsole(t);
+  const r = await callRoute(stageplotsRoutes, "/api/stageplots/drafts", { method: "GET" });
   assert.ok(stageplotsStore.loadedFromCorrupt, "the plots file was read; the test is not testing a damaged one");
   assert.equal(r.status, 200, r.body);
   assert.deepEqual((r.json as { drafts: unknown[] }).drafts, [], "a draft of a plot the damaged file does not show was answered");
   const onDisk = JSON.parse(await fs.readFile(path.join(TMP, "stageplot-drafts.json"), "utf8")) as { drafts: unknown[] };
   assert.deepEqual(onDisk.drafts, [DRAFT], "the read deleted the drafts of every plot it could not see");
   assert.deepEqual(
-    said.filter((w) => w.startsWith("[stageplots]")),
+    heard.text("warn").filter((w) => w.startsWith("[stageplots]")),
     ["[stageplots] 1 unsaved drafts left out: their plots are not in stageplots.json (p-1); they stay in stageplot-drafts.json"],
   );
 });
