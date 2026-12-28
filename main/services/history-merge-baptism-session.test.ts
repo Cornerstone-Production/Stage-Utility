@@ -15,7 +15,7 @@ import { recordConsole } from "./fixtures/console-record.js";
 import { feedLiveTick, loadLiveConsumers, makeLive } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
-// Every test here keeps the console quiet; one reads what the merge said.
+// Every test here keeps the console quiet; one shows what the merge said if it fails.
 const said = recordConsole();
 
 tempDataDir("history-merge-baptism-", { home: true });
