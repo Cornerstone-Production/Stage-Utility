@@ -389,10 +389,7 @@ const BASES: Base[] = [
       "main/services/prodcom-ws-retry.test.ts",
       "main/services/propresenter-stream.test.ts",
       "main/services/remote-server-host-names.test.ts",
-      "main/services/smaart-lifecycle.test.ts",
-      "main/services/smaart-protocol.test.ts",
       "main/services/youtube-connect.test.ts",
-      "main/services/youtube-poll.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
