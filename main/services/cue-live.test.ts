@@ -21,7 +21,7 @@
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // cue-live reaches cue-manifest, which reaches stage-controller, which resolves
@@ -66,7 +66,9 @@ let subscribed = false;
 let events: CuesEvent[] = [];
 /** What went out on `cues:all` — every pair, hidden or not. */
 let allEvents: CuesEvent[] = [];
-let lines: string[] = [];
+/** The recorder for the running test: the lines at log level it has heard since it began. */
+let heard: ReturnType<typeof recordConsole>;
+const lines = (): string[] => heard.text("log");
 /** The interval callback the producer registered, and how often it asked. */
 let tick: (() => void) | null = null;
 let everyMs = 0;
@@ -78,7 +80,6 @@ beforeEach((t) => {
   subscribed = false;
   events = [];
   allEvents = [];
-  lines = [];
   tick = null;
   everyMs = 0;
   cleared = 0;
@@ -104,7 +105,7 @@ beforeEach((t) => {
   };
   cueLiveDeps.emit = (e) => events.push(e);
   cueLiveDeps.emitAll = (e) => allEvents.push(e);
-  lines = captureConsole(t, "log");
+  heard = recordConsole(t);
 });
 
 /** Let the producer's async tick settle. */
@@ -146,7 +147,7 @@ describe("somebody subscribes", () => {
     assert.equal(String(reads), "1");
     assert.equal(String(everyMs), String(CUES_POLL_MS));
     assert.deepEqual(
-      lines.filter((l) => l.includes("live channel")),
+      lines().filter((l) => l.includes("live channel")),
       ["[cues] live channel: polling every 5 s for 2 subscriber(s)"],
     );
 
@@ -154,7 +155,7 @@ describe("somebody subscribes", () => {
     cueLive.subscriptionsChanged();
     await settle();
     assert.equal(
-      lines.filter((l) => l.includes("live channel: polling every")).length,
+      lines().filter((l) => l.includes("live channel: polling every")).length,
       1,
       "a second subscriber started a second poll",
     );
@@ -207,14 +208,14 @@ describe("somebody subscribes", () => {
     assert.equal(String(tick === null), "true");
     assert.equal(String(reads), String(before), "a stopped channel read Companion");
     assert.deepEqual(
-      lines.filter((l) => l.includes("polling stopped")),
+      lines().filter((l) => l.includes("polling stopped")),
       ["[cues] live channel: polling stopped"],
     );
 
     // Idempotent: a second disconnect is not a second line.
     cueLive.subscriptionsChanged();
     await settle();
-    assert.equal(lines.filter((l) => l.includes("polling stopped")).length, 1);
+    assert.equal(lines().filter((l) => l.includes("polling stopped")).length, 1);
   });
 });
 
@@ -561,11 +562,11 @@ describe("one read at a time", () => {
 });
 
 describe("a read that fails", () => {
-  test("is logged and the poll carries on", async (t) => {
+  test("is logged and the poll carries on", async () => {
     // cueStates.read is documented as never throwing; this is the case where
     // that contract broke. Rethrowing out of a timer callback would take the
     // process down for one unreadable variable.
-    const errors = captureConsole(t, "error");
+    heard.lines.length = 0;
     try {
       subscribed = true;
       cueLiveDeps.read = async () => {
@@ -574,7 +575,7 @@ describe("a read that fails", () => {
       };
       cueLive.subscriptionsChanged();
       await settle();
-      assert.deepEqual(errors, ["[cues] live channel read failed: secrets.bin is unreadable"]);
+      assert.deepEqual(heard.text("error"), ["[cues] live channel read failed: secrets.bin is unreadable"]);
 
       // And the next poll still runs.
       await poll();
