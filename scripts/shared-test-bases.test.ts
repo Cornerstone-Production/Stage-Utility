@@ -223,8 +223,6 @@ const BASES: Base[] = [
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/settings/sections/companion-import.test.tsx",
-      "renderer/settings/sections/cue-app-state.test.tsx",
-      "renderer/settings/sections/cue-former-names.test.tsx",
       "renderer/settings/sections/cue-pair-state.test.tsx",
       "renderer/settings/sections/data-archive-panel.test.tsx",
       "renderer/settings/sections/export-plan-dialog.test.tsx",
