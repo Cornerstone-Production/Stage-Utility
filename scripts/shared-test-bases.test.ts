@@ -222,13 +222,6 @@ const BASES: Base[] = [
     word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
     byHand: [
-      "renderer/settings/sections/advanced-search-tab.test.tsx",
-      "renderer/settings/sections/automation-propresenter-macro-field.test.tsx",
-      "renderer/settings/sections/automation-rule-row.test.tsx",
-      "renderer/settings/sections/automation-search.test.tsx",
-      "renderer/settings/sections/automation-service-guard.test.tsx",
-      "renderer/settings/sections/automation-unread.test.tsx",
-      "renderer/settings/sections/automation-usage-reread.test.tsx",
       "renderer/settings/sections/baptisms/header-copy-report.test.tsx",
       "renderer/settings/sections/baptisms/header-live-e2e.test.tsx",
       "renderer/settings/sections/baptisms/header.test.tsx",

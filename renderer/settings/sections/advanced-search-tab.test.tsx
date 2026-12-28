@@ -3,14 +3,13 @@
 //
 // Not covered here, by design: how the tab strip and cards are laid out (jsdom
 // loads no stylesheet) and the two-column grid at `lg`. Those were checked in a
-// browser. NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert
-// inspects `actual` for its failure message, and a live jsdom element does not
-// finish printing in useful time.
+// browser.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 import type { UpdateStatus } from "@main/types/state";
@@ -20,23 +19,15 @@ import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, screen, within, cleanup, fireEvent, act } = await appProviders();
 const { AdvancedSection, offersServerLog } = await import("./advanced-section.js");
 const { __resetHostNamesForTests } = await import("../../app/host-names-query.js");
 const { VIDEO_PORTS_FLASH_ID } = await import("./video-relay-ports.js");
 const { flashTarget, pendingFlashTarget } = await import("../../app/flash.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  // The shared client below would hand one test's host names and update status to the next.
-  queryClient.clear();
-  __resetReplayCacheForTests();
-});
+after(teardown);
+afterEach(() => __resetReplayCacheForTests());
 
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -114,10 +105,6 @@ fakeNetwork({
 
 type Tab = import("./advanced-settings.js").AdvancedPageTab;
 
-// gcTime: 0, or the client's 5-minute garbage collection keeps a real timer alive
-// and `node --test` waits for it long after the last assertion.
-const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-
 type Props = {
   tab?: string;
   onTabChange?: (t: Tab) => void;
@@ -125,31 +112,37 @@ type Props = {
   justUpdated?: { version: string } | null;
 };
 
-function tree(props: Props) {
-  return React.createElement(
-    QueryClientProvider,
-    { client: queryClient },
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(AdvancedSection, {
-        ...props,
-        stageState: { timezone: null, hostTimezone: "UTC", ...props.stageState } as unknown as StageState,
-        updateStatus: null,
-        handlers: {} as unknown as SectionHandlers,
-      }),
-    ),
+function advanced(props: Props) {
+  return (
+    <AdvancedSection
+      {...props}
+      stageState={{ timezone: null, hostTimezone: "UTC", ...props.stageState } as unknown as StageState}
+      updateStatus={null}
+      handlers={{} as unknown as SectionHandlers}
+    />
   );
 }
 
+/** The page of the latest mount: what the page shows is looked for inside it, and "it is not shown" in the whole document. */
+let page: HTMLElement;
+
 function mount(props: Props = {}) {
-  const view = render(tree(props));
-  return { ...view, rerenderWith: (next: Props) => view.rerender(tree(next)) };
+  const view = render(advanced(props));
+  page = view.container;
+  return { ...view, rerenderWith: (next: Props) => view.rerender(advanced(next)) };
 }
 
-const selectedTab = () => text(screen.getByRole("tab", { selected: true }));
-const searchBox = () => screen.getByRole("searchbox", { name: "Search Advanced settings" }) as HTMLInputElement;
-const drawn = (id: string) => document.querySelector(`[data-setting-id="${id}"]`) !== null;
+/** A second load in the same test: the page is gone and the cache with it, as a fresh client would have it. */
+function unmount(): void {
+  cleanup();
+  client().clear();
+}
+
+const selectedTab = () => text(within(page).getByRole("tab", { selected: true }));
+const searchBox = () => within(page).getByRole("searchbox", { name: "Search Advanced settings" }) as HTMLInputElement;
+const drawn = (id: string) => page.querySelector(`[data-setting-id="${id}"]`) !== null;
+/** For "it is not drawn": a setting drawn anywhere in the document counts. */
+const drawnAnywhere = (id: string) => document.querySelector(`[data-setting-id="${id}"]`) !== null;
 
 function type(value: string) {
   fireEvent.change(searchBox(), { target: { value } });
@@ -169,14 +162,14 @@ describe("tabs", () => {
     await settle();
     assert.equal(selectedTab(), "General");
     assert.ok(drawn("timezone"));
-    assert.ok(!drawn("public-address"));
+    assert.ok(!drawnAnywhere("public-address"));
   });
 
   test("the strip lists the tabs in order with Search last", async () => {
     mount();
     await settle();
     assert.deepEqual(
-      screen.getAllByRole("tab").map(text),
+      within(page).getAllByRole("tab").map(text),
       ["General", "Updates", "Schedule", "Network", "Public link", "Data", "Video relay", "Search"],
     );
   });
@@ -185,7 +178,7 @@ describe("tabs", () => {
     const asked: string[] = [];
     const view = mount({ tab: "general", onTabChange: (t) => asked.push(t) });
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Network" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Network" }));
     assert.deepEqual(asked, ["network"]);
     // Still General until the URL says otherwise.
     assert.equal(selectedTab(), "General");
@@ -205,7 +198,7 @@ describe("tabs", () => {
     try {
       mount();
       await settle();
-      fireEvent.click(screen.getByRole("button", { name: "Server log" }));
+      fireEvent.click(within(page).getByRole("button", { name: "Server log" }));
       assert.deepEqual(calls, [["/log", "_blank", "noreferrer"]]);
     } finally {
       window.open = real;
@@ -223,7 +216,7 @@ describe("tabs", () => {
       mount({ tab: "search" });
       await settle();
       type("log");
-      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      fireEvent.click(within(page).getByRole("button", { name: "Open" }));
       assert.deepEqual(calls, [["/log", "_blank", "noreferrer"]]);
       assert.equal(screen.queryByText(/No setting matches/), null, "log read as no match");
     } finally {
@@ -240,7 +233,7 @@ describe("tabs", () => {
     // The route hands the new tab back, the card appears, and the flash finds it.
     view.rerenderWith({ tab: "video", onTabChange: (t) => asked.push(t) });
     await eventually(() => assert.equal(pendingFlashTarget(), null));
-    assert.ok(document.querySelector(`[data-flash-id="${VIDEO_PORTS_FLASH_ID}"]`) !== null);
+    assert.ok(page.querySelector(`[data-flash-id="${VIDEO_PORTS_FLASH_ID}"]`) !== null);
   });
 });
 
@@ -248,21 +241,21 @@ describe("Search", () => {
   test("an empty box says what to do", async () => {
     mount({ tab: "search" });
     await settle();
-    assert.match(text(screen.getByRole("tabpanel")), /Type to search every Advanced setting\./);
-    assert.ok(!text(screen.getByRole("tabpanel")).includes("settings match"));
+    assert.match(text(within(page).getByRole("tabpanel")), /Type to search every Advanced setting\./);
+    assert.ok(!text(within(page).getByRole("tabpanel")).includes("settings match"));
   });
 
   test("results are the real controls, in cards headed Tab > Card, with a count", async () => {
     mount({ tab: "search" });
     await settle();
     type("restore backup");
-    const panel = text(screen.getByRole("tabpanel"));
+    const panel = text(within(page).getByRole("tabpanel"));
     assert.match(panel, /1 setting matches “restore backup”/);
     assert.ok(drawn("config-snapshot"));
-    assert.ok(!drawn("timezone"));
-    assert.equal(text(document.querySelector("h3") as Element), "Data › Backups");
+    assert.ok(!drawnAnywhere("timezone"));
+    assert.equal(text(page.querySelector("h3") as Element), "Data › Backups");
     // The live button, not a copy of its label.
-    assert.ok(screen.getByRole("button", { name: /Upload & restore/ }));
+    assert.ok(within(page).getByRole("button", { name: /Upload & restore/ }));
   });
 
   test("a card named like its tab is headed by the tab alone, and its tab name jumps there", async () => {
@@ -270,9 +263,9 @@ describe("Search", () => {
     mount({ tab: "search", onTabChange: (t) => asked.push(t) });
     await settle();
     type("clock");
-    const heading = document.querySelector("h3") as Element;
+    const heading = page.querySelector("h3") as Element;
     assert.equal(text(heading), "General");
-    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    fireEvent.click(within(page).getByRole("button", { name: "General" }));
     assert.deepEqual(asked, ["general"]);
   });
 
@@ -280,7 +273,7 @@ describe("Search", () => {
     mount({ tab: "search" });
     await settle();
     type("zzzzzz");
-    assert.match(text(screen.getByRole("tabpanel")), /No setting matches “zzzzzz”\./);
+    assert.match(text(within(page).getByRole("tabpanel")), /No setting matches “zzzzzz”\./);
   });
 
   test("hidden keywords and typos in names find settings", async () => {
@@ -289,7 +282,7 @@ describe("Search", () => {
     type("tz");
     assert.ok(drawn("timezone"));
     type("timzone");
-    assert.ok(!drawn("timezone"), "a typo reached a keyword");
+    assert.ok(!drawnAnywhere("timezone"), "a typo reached a keyword");
     type("clok");
     assert.ok(drawn("clock-format"));
   });
@@ -297,11 +290,11 @@ describe("Search", () => {
   test("the query survives a trip to another tab and back", async () => {
     mount();
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Search" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Search" }));
     type("snapshot");
-    fireEvent.click(screen.getByRole("tab", { name: "Network" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Network" }));
     assert.ok(drawn("public-address"));
-    fireEvent.click(screen.getByRole("tab", { name: "Search" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Search" }));
     assert.equal(searchBox().value, "snapshot");
     assert.ok(drawn("config-snapshot"));
   });
@@ -318,9 +311,9 @@ describe("Cmd-F", () => {
   test("opens Search from another tab, focuses the box and selects what is in it", async () => {
     mount();
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Search" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Search" }));
     type("backup");
-    fireEvent.click(screen.getByRole("tab", { name: "Video relay" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Video relay" }));
     assert.equal(selectedTab(), "Video relay");
 
     const e = pressFind({ metaKey: true });
@@ -350,7 +343,7 @@ describe("Cmd-F", () => {
 });
 
 describe("the tab strip's keyboard", () => {
-  const tabs = () => screen.getAllByRole("tab") as HTMLButtonElement[];
+  const tabs = () => within(page).getAllByRole("tab") as HTMLButtonElement[];
   const press = (el: Element, key: string) => fireEvent.keyDown(el, { key });
 
   test("only the selected tab is in the tab order", async () => {
@@ -403,10 +396,10 @@ describe("the tab strip's keyboard", () => {
     await settle();
     assert.ok(document.activeElement === search, "arrowing onto Search stole focus into the box");
 
-    cleanup();
+    unmount();
     mount();
     await settle();
-    fireEvent.click(screen.getByRole("tab", { name: "Search" }));
+    fireEvent.click(within(page).getByRole("tab", { name: "Search" }));
     await eventually(() => assert.ok(document.activeElement === searchBox(), "clicking Search did not focus the box"));
   });
 });
@@ -421,13 +414,13 @@ describe("marks on the tab strip", () => {
     updateStatus = { ...IDLE_STATUS, ...UPDATE_WAITING };
     hostNames = view([waitingName("stage.example.org"), waitingName("panel.example.org")]);
     mount();
-    await eventually(() => assert.equal(document.querySelectorAll("[data-signal]").length, 2));
-    const updates = screen.getByRole("tab", { name: "Updates, update available" });
+    await eventually(() => assert.equal(page.querySelectorAll("[data-signal]").length, 2));
+    const updates = within(page).getByRole("tab", { name: "Updates, update available" });
     assert.ok(updates.querySelector('[data-signal="update"]'));
-    const network = screen.getByRole("tab", { name: "Network, 2 host names waiting" });
+    const network = within(page).getByRole("tab", { name: "Network, 2 host names waiting" });
     assert.equal(network.querySelector('[data-signal="host-names"]')?.textContent, "2");
     for (const other of ["General", "Schedule", "Data", "Video relay", "Search"]) {
-      assert.equal(screen.getByRole("tab", { name: other }).querySelector("[data-signal]"), null, `${other} carries a mark`);
+      assert.equal(within(page).getByRole("tab", { name: other }).querySelector("[data-signal]"), null, `${other} carries a mark`);
     }
   });
 
@@ -445,13 +438,13 @@ describe("the post-update banner", () => {
     for (const tab of ["general", "network", "search"]) {
       mount({ tab, justUpdated: { version: "1.2.3" } });
       await settle();
-      const banner = document.querySelector("[data-just-updated]");
+      const banner = page.querySelector("[data-just-updated]");
       assert.ok(banner, `no banner on the ${tab} tab`);
       assert.match(text(banner), /Update installed successfully\./);
       // Above the strip: the banner comes first in document order.
-      const strip = screen.getByRole("tablist");
+      const strip = within(page).getByRole("tablist");
       assert.ok(banner.compareDocumentPosition(strip) & 4, "the banner is not above the tab strip");
-      cleanup();
+      unmount();
     }
   });
 
@@ -474,12 +467,12 @@ describe("the Server log offer", () => {
     type("s");
     assert.equal(screen.queryByText("Server log", { selector: "span" }), null);
     type("lo");
-    assert.ok(screen.getByText("Server log", { selector: "span" }));
+    assert.ok(within(page).getByText("Server log", { selector: "span" }));
   });
 });
 
 describe("result order", () => {
-  const headings = () => [...document.querySelectorAll("h3")].map(text);
+  const headings = () => [...page.querySelectorAll("h3")].map(text);
 
   test("a card with a name match is drawn above an earlier card with only a description match", async () => {
     mount({ tab: "search" });
@@ -505,19 +498,19 @@ describe("a setting the page is not drawing is not searched", () => {
     mount({ tab: "schedule", stageState: off });
     await settle();
     assert.ok(drawn("reconnect-wake"));
-    for (const [id] of TIMINGS) assert.ok(!drawn(id), `${id} drawn with Wake off`);
-    cleanup();
+    for (const [id] of TIMINGS) assert.ok(!drawnAnywhere(id), `${id} drawn with Wake off`);
+    unmount();
 
     mount({ tab: "search", stageState: off });
     await settle();
     for (const [id, query] of TIMINGS) {
       type(query);
-      assert.ok(!drawn(id), `${id} searched and drawn with Wake off`);
+      assert.ok(!drawnAnywhere(id), `${id} searched and drawn with Wake off`);
     }
     // Only the idle interval's own name matches this query, so a search that still counted it would say "1 setting matches".
     type("idle retry interval");
-    assert.match(text(screen.getByRole("tabpanel")), /No setting matches/, "a hidden row was still counted as a match");
-    cleanup();
+    assert.match(text(within(page).getByRole("tabpanel")), /No setting matches/, "a hidden row was still counted as a match");
+    unmount();
 
     // The control: the same queries find the rows once Wake is on.
     mount({ tab: "search" });
