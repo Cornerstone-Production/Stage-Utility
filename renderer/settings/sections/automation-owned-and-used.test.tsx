@@ -114,7 +114,8 @@ function usedOn(rowName: string): string | null {
   assert.ok(row, `no row ${rowName}`);
   return row.querySelector("[data-used-on]")?.textContent ?? null;
 }
-const ownedRows = () => [...page.querySelectorAll("[data-owned-rule]")].map((r) => r.getAttribute("data-owned-rule"));
+/** Every owned row anywhere: an exact list also says that no other is drawn. */
+const ownedRows = () => [...document.querySelectorAll("[data-owned-rule]")].map((r) => r.getAttribute("data-owned-rule"));
 
 beforeEach(() => {
   RULES = [];

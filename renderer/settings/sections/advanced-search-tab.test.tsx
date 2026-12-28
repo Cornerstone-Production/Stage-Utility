@@ -163,7 +163,7 @@ describe("tabs", () => {
     mount();
     await settle();
     assert.deepEqual(
-      within(page).getAllByRole("tab").map(text),
+      screen.getAllByRole("tab").map(text),
       ["General", "Updates", "Schedule", "Network", "Public link", "Data", "Video relay", "Search"],
     );
   });
@@ -337,7 +337,7 @@ describe("Cmd-F", () => {
 });
 
 describe("the tab strip's keyboard", () => {
-  const tabs = () => within(page).getAllByRole("tab") as HTMLButtonElement[];
+  const tabs = () => screen.getAllByRole("tab") as HTMLButtonElement[];
   const press = (el: Element, key: string) => fireEvent.keyDown(el, { key });
 
   test("only the selected tab is in the tab order", async () => {
@@ -408,7 +408,7 @@ describe("marks on the tab strip", () => {
     updateStatus = { ...IDLE_STATUS, ...UPDATE_WAITING };
     hostNames = view([waitingName("stage.example.org"), waitingName("panel.example.org")]);
     mount();
-    await eventually(() => assert.equal(page.querySelectorAll("[data-signal]").length, 2));
+    await eventually(() => assert.equal(document.querySelectorAll("[data-signal]").length, 2));
     const updates = within(page).getByRole("tab", { name: "Updates, update available" });
     assert.ok(updates.querySelector('[data-signal="update"]'));
     const network = within(page).getByRole("tab", { name: "Network, 2 host names waiting" });
@@ -466,7 +466,8 @@ describe("the Server log offer", () => {
 });
 
 describe("result order", () => {
-  const headings = () => [...page.querySelectorAll("h3")].map(text);
+  /** Every card heading anywhere: an exact list also says that no other card is drawn. */
+  const headings = () => [...document.querySelectorAll("h3")].map(text);
 
   test("a card with a name match is drawn above an earlier card with only a description match", async () => {
     mount({ tab: "search" });

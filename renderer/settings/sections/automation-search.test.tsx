@@ -80,10 +80,9 @@ async function type(text: string) {
   await settle();
 }
 
-/** The rule-name text on every row in `where`, in order. */
-const ruleNamesIn = (where: ParentNode): string[] =>
-  [...where.querySelectorAll("[data-rule-name]")].map((el) => el.getAttribute("data-rule-name") ?? "");
-const visibleRuleNames = (): string[] => ruleNamesIn(page);
+/** The rule-name text on every row anywhere, in order: an exact list also says that no other row is drawn. */
+const visibleRuleNames = (): string[] =>
+  [...document.querySelectorAll("[data-rule-name]")].map((el) => el.getAttribute("data-rule-name") ?? "");
 
 const countTextIn = (where: ParentNode): string => where.querySelector("[data-rule-search-count]")?.textContent ?? "";
 
@@ -137,7 +136,7 @@ after(teardown);
 describe("the Search tab", () => {
   test("with no query, no row shows and no count is shown, only what the box matches", async () => {
     await mount();
-    assert.equal(ruleNamesIn(document).length, 0);
+    assert.equal(visibleRuleNames().length, 0);
     assert.equal(countTextIn(document), "");
     assert.match(page.textContent ?? "", /Matches command names/);
   });
@@ -185,7 +184,7 @@ describe("the Search tab", () => {
     assert.deepEqual(visibleRuleNames(), ["Wake displays at 6:00"]);
     assert.deepEqual([...document.querySelectorAll("[data-owned-rule]")].length, 0);
     await type("shutter");
-    assert.equal(page.querySelectorAll("[data-owned-rule]").length, 1);
+    assert.equal(document.querySelectorAll("[data-owned-rule]").length, 1);
     assert.match(page.textContent ?? "", /Belongs to a button/);
   });
 
@@ -198,7 +197,7 @@ describe("the Search tab", () => {
   test("shows 'Nothing matches' for a query that hits nothing", async () => {
     await mount();
     await type("nothing-here-at-all");
-    assert.equal(ruleNamesIn(document).length, 0);
+    assert.equal(visibleRuleNames().length, 0);
     assert.match(page.textContent ?? "", /Nothing matches/);
   });
 
@@ -207,7 +206,7 @@ describe("the Search tab", () => {
     await type("foyer");
     assert.equal(visibleRuleNames().length, 1);
     await type("");
-    assert.equal(ruleNamesIn(document).length, 0);
+    assert.equal(visibleRuleNames().length, 0);
     assert.equal(countTextIn(document), "");
   });
 });

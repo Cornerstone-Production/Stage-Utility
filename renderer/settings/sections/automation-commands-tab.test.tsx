@@ -121,17 +121,10 @@ async function mount(tab: "commands" | "rules" | "search" = "commands"): Promise
 /** What the editor's dialog holds: it is drawn outside the page. */
 const editorButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
 
-/** The rows the page shows, in order: a pair by its base, a command or rule by its stored name. */
+/** Every row anywhere, in order: a pair by its base, a command or rule by its stored name. An exact list also says that no other row is drawn. */
 function rows(): string[] {
-  return namesOf(page);
-}
-
-/** The rows anywhere in the document: for "there are none", which a row drawn outside the page would break. */
-const rowsAnywhere = (): string[] => namesOf(document);
-
-function namesOf(where: ParentNode): string[] {
   const out: string[] = [];
-  for (const el of where.querySelectorAll("[data-cue-pair-row], [data-rule-name]")) {
+  for (const el of document.querySelectorAll("[data-cue-pair-row], [data-rule-name]")) {
     out.push(el.getAttribute("data-cue-pair-row") ?? el.getAttribute("data-rule-name") ?? "");
   }
   return out;
@@ -262,7 +255,7 @@ describe("a command is ordered and found by the name its row draws", () => {
     await type("write a log");
     assert.deepEqual(rows(), ["Write a log message"]);
     await type("btn write");
-    assert.deepEqual(rowsAnywhere(), []);
+    assert.deepEqual(rows(), []);
   });
 });
 

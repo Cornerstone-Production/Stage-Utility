@@ -73,10 +73,10 @@ const push = (entries: Entry[]) =>
     FakeEventSource.last!.push("automation:log", { entries });
     await settle();
   });
-/** What the page says in its header and rows, looked for inside the page. */
+/** The header is looked for inside the page. The rows are read anywhere: an exact list also says that no other row is drawn. */
 const readPage = (page: HTMLElement) => ({
   header: () => page.querySelector("[data-automation-activity] p")?.textContent ?? "",
-  rows: () => [...page.querySelectorAll("[data-automation-activity] .border-b")].map((r) => r.textContent ?? ""),
+  rows: () => [...document.querySelectorAll("[data-automation-activity] .border-b")].map((r) => r.textContent ?? ""),
 });
 
 beforeEach(async () => {
