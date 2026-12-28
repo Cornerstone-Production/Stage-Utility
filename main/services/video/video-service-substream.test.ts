@@ -5,7 +5,7 @@
 import { strict as assert } from "node:assert";
 import { afterEach, test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { fakeRelay } from "../fixtures/fake-relay.js";
 import { FakeSupervisor } from "../fixtures/fake-supervisor.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
@@ -100,7 +100,7 @@ test("a feed with no 720p address has no such path, and losing the address takes
 
 test("a 720p address that does not answer is offline on its own and logged once, while the feed stays live", async (t: TestContext) => {
   t.mock.timers.enable({ apis: ["Date"], now: 10_000_000 });
-  const lines = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
   const id = await addPull("Down");
   const rig = await attached();
   rig.paths = [path(id, true, 1920, 1080), path(`${id}_720p`, false)];
@@ -114,7 +114,7 @@ test("a 720p address that does not answer is offline on its own and logged once,
   const view = await viewOf(id);
   assert.equal(view.substream?.status.state, "offline");
   assert.equal(view.status.state, "live");
-  assert.equal(lines.filter((l) => /Down at 720p: nothing from rtsp:\/\/192\.0\.2\.10:554\/PGM2/.test(l)).length, 1);
+  assert.equal(said.matching(/Down at 720p: nothing from rtsp:\/\/192\.0\.2\.10:554\/PGM2/).length, 1);
 
   // A corrected address starts clean: the old one's failure is not its own.
   await videoService.updateFeed(id, { source: { kind: "pull", url: MAIN, username: "admin", substreamUrl: `${SUB}b` } });
@@ -126,7 +126,7 @@ test("a 720p address that does not answer is offline on its own and logged once,
 });
 
 test("B-frames on the 720p stream delay that stream alone", async (t: TestContext) => {
-  const lines = captureConsole(t, "log");
+  const said = recordConsole(t);
   const id = await addPull("Frames");
   const rig = await attached();
   rig.paths = [path(id, true, 1920, 1080), path(`${id}_720p`, true)];
@@ -136,7 +136,7 @@ test("B-frames on the 720p stream delay that stream alone", async (t: TestContex
   await idle();
   const view = await viewOf(id);
   assert.deepEqual([view.status.state, view.substream?.status.state], ["live", "delayed"]);
-  assert.equal(lines.filter((l) => l.startsWith("[video] Frames at 720p sends B-frames")).length, 1);
+  assert.equal(said.matching("[video] Frames at 720p sends B-frames").length, 1);
 });
 
 test("the camera check asks both addresses and answers for each, with the feed's login", async () => {
