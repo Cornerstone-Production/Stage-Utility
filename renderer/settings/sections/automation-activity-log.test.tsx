@@ -6,13 +6,13 @@
 // again. A push it cannot place (it never saw the entry the push starts from) is
 // read again, since building the list from it would drop rows.
 //
-// Every name below is INVENTED. NOTHING BELOW PASSES A DOM NODE AS AN ASSERT
-// OPERAND (see test-dom.ts).
+// Every name below is INVENTED.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
@@ -59,59 +59,44 @@ const net = fakeNetwork({
 });
 const logReads = (): number => net.sent("GET /api/automation/log").length;
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { render, act } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "activity" })),
-    ),
-  );
+/** Drawn, and returned as what it holds: the page's own element. */
+async function mount(): Promise<HTMLElement> {
+  const { container } = render(<AutomationSection tab="activity" />);
   for (let i = 0; i < 4; i++) await settle();
+  return container;
 }
 const push = (entries: Entry[]) =>
   act(async () => {
     FakeEventSource.last!.push("automation:log", { entries });
     await settle();
   });
-const header = () => document.querySelector("[data-automation-activity] p")?.textContent ?? "";
-const rows = () => [...document.querySelectorAll("[data-automation-activity] .border-b")].map((r) => r.textContent ?? "");
+/** What the page says in its header and rows, looked for inside the page. */
+const readPage = (page: HTMLElement) => ({
+  header: () => page.querySelector("[data-automation-activity] p")?.textContent ?? "",
+  rows: () => [...page.querySelectorAll("[data-automation-activity] .border-b")].map((r) => r.textContent ?? ""),
+});
 
 beforeEach(async () => {
   SERVER = [];
   net.requests.length = 0;
   await resetClientCaches();
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the activity log", () => {
   test("the header counts the rows drawn, not the entries the server holds", async () => {
     SERVER = newest(100);
-    await mount();
+    const { header, rows } = readPage(await mount());
     assert.equal(rows().length, 60);
     assert.equal(header(), "60 recent");
   });
 
   test("a push adds its new entry at the top, and the list stays at 60, without reading the log again", async () => {
     SERVER = newest(100);
-    await mount();
+    const { rows } = readPage(await mount());
     assert.equal(logReads(), 1);
     // One more entry has happened: the push carries it and the 49 before it.
     await push([entry(-1), ...newest(49)]);
@@ -124,7 +109,7 @@ describe("the activity log", () => {
 
   test("a push the page already has changes nothing", async () => {
     SERVER = newest(5);
-    await mount();
+    const { header, rows } = readPage(await mount());
     await push(newest(5));
     assert.equal(logReads(), 1);
     assert.equal(rows().length, 5);
@@ -133,7 +118,7 @@ describe("the activity log", () => {
 
   test("a push that cannot be placed reads the log again", async () => {
     SERVER = newest(5);
-    await mount();
+    const { rows } = readPage(await mount());
     // 60 entries have happened since: the push no longer holds what the page shows.
     SERVER = newest(60, -60);
     await push(newest(50, -60));
@@ -143,7 +128,7 @@ describe("the activity log", () => {
 
   test("a cleared log empties the list", async () => {
     SERVER = newest(5);
-    await mount();
+    const { rows } = readPage(await mount());
     SERVER = [];
     await push([]);
     assert.equal(rows().length, 0);
