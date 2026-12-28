@@ -4,12 +4,17 @@
 //   …
 //   assert.deepEqual(said.text("error"), []);
 //   assert.equal(said.matching("[updater] waiting").length, 1);
-//   assert.ok(!said.text().join("\n").includes(PASSWORD));
+//   assert.ok(!said.everything().includes(PASSWORD));
 //
 // EVERY LINE IS RECORDED, at every level and in order. There is no list of levels to
 // hand it: a line at a level nobody thought of is the one a test most needs to see.
 // Ask about the level at the assertion. "Nothing was logged" is
 // `deepEqual(said.text(), [])`, whose message shows the line there was.
+//
+// A SECRET IS LOOKED FOR IN `everything()`. The console prints an Error with its stack, and
+// `text()` leaves the stack out: its paths and line numbers would be in every comparison.
+// A stack also keeps the message its Error had when the stack was first read, so a message
+// cleaned after that is still there in full.
 //
 // A LINE NOBODY ASKED ABOUT IS NOT LOST. While all is well the console is quiet. When a
 // test fails, what it wrote is printed to stderr as it ends. Under a recorder for
@@ -41,20 +46,25 @@ export interface ConsoleRecord {
   text(...levels: Level[]): string[];
   /** The text of every line holding `pattern` (a tag, say) or matching it, at any level. */
   matching(pattern: string | RegExp): string[];
+  /** Every line, and the stack of every Error in one: its cause's and its nested errors'
+   *  too, however deep. For "this secret was never written", and for nothing else. */
+  everything(): string;
 }
 
 /** The errors the argument being written out has shown: one may hold itself, or many the same one. */
 const seen = new Set<Error>();
+let withStacks = false;
 
 /** "Name: message", then what else it carries: its own fields, its cause, an
- *  AggregateError's errors. Not its stack. */
+ *  AggregateError's errors. Its stack only for `everything()`. */
 function errorText(err: Error): string {
   if (seen.has(err)) return "[shown above]";
   seen.add(err);
+  const head = withStacks ? `${String(err)}\n${String(err.stack)}` : String(err);
   const { name: _, message: _m, stack: _s, ...own } = Object.getOwnPropertyDescriptors(err);
-  if (Reflect.ownKeys(own).length === 0) return String(err);
+  if (Reflect.ownKeys(own).length === 0) return head;
   for (const key of Reflect.ownKeys(own)) (own as Record<PropertyKey, PropertyDescriptor>)[key]!.enumerable = true;
-  return `${String(err)} ${shown(Object.defineProperties({}, own))}`;
+  return `${head} ${shown(Object.defineProperties({}, own))}`;
 }
 
 /** A value with nothing cut: every depth, every item, every character. */
@@ -73,6 +83,15 @@ export function formatConsoleArg(arg: unknown): string {
     return shown(arg);
   } finally {
     delete (Error.prototype as { [inspect.custom]?: unknown })[inspect.custom];
+  }
+}
+
+function withItsStacks(arg: unknown): string {
+  withStacks = true;
+  try {
+    return formatConsoleArg(arg);
+  } finally {
+    withStacks = false;
   }
 }
 
@@ -177,6 +196,7 @@ export function recordConsole(t?: TestContext | SuiteContext): ConsoleRecord {
   return {
     lines,
     text: (...levels) => lines.filter((l) => levels.length === 0 || levels.includes(l.level)).map((l) => l.text),
+    everything: () => lines.map((l) => [l.text, ...l.args.map(withItsStacks)].join("\n")).join("\n"),
     matching: (pattern) => lines.map((l) => l.text).filter((text) => (typeof pattern === "string" ? text.includes(pattern) : text.search(pattern) !== -1)),
   };
 }
