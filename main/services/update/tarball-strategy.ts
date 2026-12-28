@@ -32,16 +32,20 @@ function bashScript(url: string): string {
   const fail = [
     String.raw`reason=$(printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')`,
     String.raw`if [ -n "$STAGE_UPDATE_LIVE_LOG" ]; then printf '[update] %s\n' "$reason" >> "$STAGE_UPDATE_LIVE_LOG"; fi`,
-    writeResult(false, "$reason"),
+    // Every failure here comes before the installer runs: nothing was tried against the release.
+    writeResult(false, "$reason", true),
     `exit 1`,
   ];
   return [
+    // The token the installer asks the server to stop with goes to the installer
+    // alone: out of this shell's environment before curl runs, back for that one command.
+    `exit_token="\${STAGE_UPDATE_EXIT_TOKEN:-}"; unset STAGE_UPDATE_EXIT_TOKEN`,
     `fail() { ${fail.join("; ")}; }`,
     `installer=$(mktemp) || fail "could not make a temporary file for the installer"`,
     `trap 'rm -f "$installer"' EXIT`,
     `curl_error=$(curl -fsSL --connect-timeout ${CONNECT_TIMEOUT_S} --max-time ${DOWNLOAD_TIMEOUT_S} -o "$installer" '${url}' 2>&1) || fail "could not download the installer from ${url}: $curl_error"`,
     `[ -s "$installer" ] || fail "the installer downloaded from ${url} is empty"`,
-    `bash "$installer"`,
+    `STAGE_UPDATE_EXIT_TOKEN="$exit_token" bash "$installer"`,
   ].join("; ");
 }
 
@@ -55,7 +59,7 @@ function powershellScript(url: string): string {
   const fail = [
     String.raw`$reason = $reason -replace '[\x00-\x1f]', ' '`,
     `if ($env:STAGE_UPDATE_LIVE_LOG) { Add-Content -LiteralPath $env:STAGE_UPDATE_LIVE_LOG -Value ('[update] ' + $reason) }`,
-    `if ($env:STAGE_UPDATE_RESULT) { $json = [ordered]@{ ok = $false; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); log = $reason } | ConvertTo-Json -Compress; [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, $json) }`,
+    `if ($env:STAGE_UPDATE_RESULT) { $json = [ordered]@{ ok = $false; finishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); log = $reason; untried = $true } | ConvertTo-Json -Compress; [IO.File]::WriteAllText($env:STAGE_UPDATE_RESULT, $json) }`,
     `exit 1`,
   ];
   return [
@@ -68,6 +72,8 @@ function powershellScript(url: string): string {
 
 export class TarballStrategy implements UpdateStrategy {
   readonly kind: InstallKind = "tarball";
+  readonly asksToStop = true;
+  readonly canDeferRestart = true;
 
   constructor(private readonly platform: NodeJS.Platform) {}
 

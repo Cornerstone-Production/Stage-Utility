@@ -348,7 +348,9 @@ reading it.
 
 `npm test` runs three test files at once (`--test-concurrency=3` in
 `scripts/run-tests.ts`), so two runs side by side still leave cores free; a later
-`--test-concurrency` passed after `--` wins. Each test file's process loads tsx
+`--test-concurrency` passed after `--` wins. With no arguments it starts the longest files
+first (`LONGEST` in `scripts/run-in-order.ts`) and the rest by name; a file not on that
+list still runs. Each test file's process loads tsx
 through `scripts/tsx-cached.mjs`, which keeps tsx's compiled output in the checkout's
 `node_modules/.cache/tsx` rather than the machine-wide temporary directory. tsx keys an
 entry on the file's absolute path and its source, so a checkout shares nothing with
@@ -365,8 +367,14 @@ type-check, audit, and a test that runs the Worker in workerd. A PR shows each, 
 one `build` check that passes only when every job the change needs did: a job passes
 it when it succeeded, or when it was skipped because the change did not need it, and
 any job that failed or was cancelled fails it. The release workflow
-verifies a push with the same split, minus the audit, the action-pin check and the
-Worker package's job. Coverage is not part of the PR gate: `coverage.yml` reports it
+verifies a push with the same split, minus the audits and the action-pin check. Of
+the Worker package's job it runs the bundle-against-wrangler test (a dry run, with no
+account). The update-script tests run in its test shards with
+`UPDATE_REQUIRE_PWSH=1`, so a runner without pwsh fails the gate rather than skipping
+their PowerShell rows. The package's own type-check and workerd test stay in CI. Its first job also runs the display-bundle
+check on the build. `scripts/release-gate-workflow.test.ts` holds the two workflows to
+one list: every command CI runs is run by the gate too, or named there with the reason
+it is not. Coverage is not part of the PR gate: `coverage.yml` reports it
 for `beta` weekly, and on demand from the Actions tab once the workflow is on `main`.
 
 When a change touches `publish/servicecue/`, run that job's three commands too. The
@@ -729,7 +737,8 @@ code: the module exists and exports every name in its Call column.
 | Module | Answers | Call |
 |---|---|---|
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
-| `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install; a bundle's `appVersion` stamp is this) | `pkgVersion` |
+| `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
+| `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); would the edit route take this correction: does it leave its run a span, inside the record's window, and which of a record's corrections pass both (the last step before a merge writes them)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits`, `correctionInWindow`, `correctionsTheRecordTakes` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
@@ -738,18 +747,26 @@ code: the module exists and exports every name in its Call column.
 | `main/services/commit-subject.ts` | Reading a commit subject | `parseSubject`, `isShownInNotes` |
 | `main/services/companion-export.ts` | Which style layers a Companion key draws | `enabledLayers` |
 | `main/services/cue-name.ts` | A cue name from typed words | `deriveCueName` |
-| `main/services/data-store.ts` | Persisting a store | `DataStore` |
+| `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields); the copies of a store's file set aside as corrupt | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn`, `setAsideCopies` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
+| `main/services/exit-bound.ts` | How long does this server take to exit, and how long does anything waiting for it wait before ending it? | `EXIT_BOUND_MS`, `EXIT_WAIT_SEC` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
 | `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
 | `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
-| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, and each subclass hands a base constructor, with every other reference listed) | `scanSource`, `SourceProgram`, `sourceFiles` |
+| `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, each subclass hands a base constructor, with every other reference listed, and every reference to a function or method, wherever it is called from) | `scanSource`, `SourceProgram`, `sourceFiles` |
+| `main/services/fixtures/boot-server.ts` | Starting the real server.ts in a test, once, on a data dir it seeded, and stopping it (an API call while it is up, a fault loaded ahead of it, its own environment) | `bootServer`, `snapshotDir` |
+| `main/services/fixtures/fake-network.ts` | The network in a test: the routes the test writes out, every request recorded, and a failed test for one no route answers | `fakeNetwork`, `reply`, `ok` |
+| `main/services/fixtures/held-port.ts` | A port for the app's own server in a test, bound from the moment it is chosen and handed to the server's listen (bootServer loads it into the child; an in-process RemoteServer test imports it first) | `port` |
 | `main/services/fixtures/own-process.ts` | A process a test started: reading its pid file, signalling it, ending it at teardown | `readPidFile` (waits for the whole number, not the file), `pidOrThrow` around any pid a test signals itself, `ownProcess` with `killIfStillOurs` |
+| `main/services/history-edit.ts` | Is a service's recording open, so nothing may write over its records or raw files (an open record, the attendance taper, a baptism session not finished)? | `recordingOpen` |
+| `main/services/history-item-times.ts` | An item time correction as the record is read, and carried through a rebuild; a correction a merge or an import did not keep, as its reply carries it and its log line names it | `overlaidTimeline`, `carryItemTimeEdits` (a rebuild), `removedCorrections`, `describeRemoved` |
 | `main/services/http-origin.ts` | Host and Origin rules | `isCrossOrigin`, `hostnameOf`, `originFromHost` |
 | `main/services/image-files.ts` | Raster dimensions declared in an image header | `imageDimensions` |
 | `main/services/integration-base.ts` | An integration's connect, reconnect and outage log | `ConnectionLifecycle`, `StatusIntegration` |
+| `main/services/item-counted.ts` | Does this recorded item count toward the service timers? (an operator's setting wins; unset leaves buffer and pre-service items out; the History page and a History merge read it) | `isCountedItem`, `isBufferItem`, `isPreServiceItem` |
+| `main/services/kept-entries.ts` | Which entries of a stored list its store keeps aside, and naming them (the store's line, a backup's line, a restore's reply; `restoreKept` in `restore-check.ts` restores them as they are) | `idProblem`, `unreadIn`, `describeKept` |
 | `main/services/live-service-gate.ts` | Is a service running, or is Live on an item? Did one start or stop? Is a start near? Should a recorder record? | `serviceRunning`, `inLiveItem`, `serviceStarted`, `serviceStopped`, `nearStart` with `countdownStartMs`, `shouldRecordLive`; `asPcoLive` for a pco:live channel payload |
 | `main/services/parse-json.ts` | Parsing JSON from a file or an answer: the failure says where, never what | `parseJson`, `parseJsonResponse` (in place of `res.json()`) |
 | `main/services/pco-http.ts` | A request to Planning Center: its auth header, version pin, concurrency gate, rate limit and retry. The one transport for Services, Live, People and Calendar | `pcoHttp` |
@@ -762,16 +779,18 @@ code: the module exists and exports every name in its Call column.
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields, or the one a route needs; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `requiredField` (one field a route cannot do without), `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept | `scrub`, `scrubCause`, `scrubError`, `hideAddresses` |
+| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept; a credential in a URL (replies, the console and /log all take it out) | `scrub`, `scrubCause`, `scrubError`, `hideAddresses`, `withoutCredentials` (the one credential scrub every path calls: parses each URL, fails closed, linear since outside text reaches it unbounded), `withoutSeveredFirstLine` (a cut log tail) |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
 | `main/services/service-key.ts` | Which service occurrence is this? | `currentServiceKey` |
-| `main/services/service-recorder.ts` | Opening and closing a service record | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems` |
+| `main/services/service-recorder.ts` | Opening and closing a service record; did a recorder's last running tick fall within the gap between services? | `ServiceRecorder`, `ItemRecorder`, `closeTimelineItems`, `tickedWithinGap` |
+| `main/services/slot-shape.ts` | Is a stored slot, or an entry of presets.json, one a reader can use? (what is not is skipped, said once, and kept in the file) | `readableSlots`, `readablePresets`, `isSavedLayout` |
 | `main/services/slug.ts` | Text to a slug | `slugText` |
 | `main/services/ticker.ts` | A repeating timer that never overlaps itself | `Ticker` |
-| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs` |
+| `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
+| `main/services/video/feed-secrets.ts` | What happens to a video feed's stored password when the feed is added, edited or imported (keep, clear, mint or set), and the shape of a push password | `secretChange`, `generatePushPassword`, `PUSH_PASSWORD_FORMAT` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/services/zip-bounded.ts` | Unpacking an uploaded zip, counting what it really inflates to rather than what its headers claim | `inflateBounded` (each entry to a writer), `unzipToMemory`, `ZipLimitError` |
 | `main/types/css-color.ts` | Is this text a color the app stores, and what is it as numbers? (the picker and the server read one grammar) | `parseColor`, `isColorText` |
@@ -789,18 +808,126 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
 | `renderer/lib/pointer-gesture.ts` | A drag or long press | `bindGesture` |
-| `renderer/lib/report-failure.ts` | A failure the operator is told about | `reportFailure` (toast and `/log`), `logFailure` |
+| `renderer/lib/report-failure.ts` | A failure the operator is told about; a History edit the server refused for a service that is recording (its sentence alone, nothing logged) | `reportFailure` (toast and `/log`), `logFailure`, `reportEditFailure`, `refusalSentence` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |
+| `renderer/lib/use-menu-editor-focus.ts` | A menu item that opens an inline editor ("Rename"): the caret goes to the field, and back to the trigger on Enter or Escape | `useMenuEditorFocus` |
 | `renderer/lib/use-name-draft.ts` | A name field that saves when it is left | `useNameDraft` |
 | `renderer/lib/use-now.ts` | Re-rendering on a clock | `useNow` |
 | `renderer/lib/use-trailing-commit.ts` | A debounced save that is not lost on unmount | `useTrailingCommit` |
 | `renderer/lib/zoned-time-input.ts` | A time typed into a field, in the app zone | `toZonedTimeInput`, `fromZonedTimeInput` |
+| `renderer/main/use-patch-file.ts` | The patch file in a page: read once, live on `patch:updated`, read again on a backoff after a failure, a failure told from an empty patch (`/patch` and the stage plots pages both use it) | `usePatchFile`, `PATCH_REREAD` |
 | `renderer/main/use-record-live.ts` | Is this History record the one a recorder is writing now? (an open record is not, on its own) | `useRecordLive`, `isRecordLive` |
+| `renderer/settings/sections/param-fields.tsx` | One automation param rendered from its spec, a key-value table, or an action's whole param block (the rule editor, the New cue dialog and the layout editor's Button inspector all call these) | `ParamField`, `ActionParamsFields`, `seededParams`, `hasCustomParamsPicker`, `Row` |
 | `renderer/test-dom.ts` | A renderer test waiting for React, or setting the page's clock to its fixture's day | `settle`, and `settleChain` for six turns; a test does not declare its own wrapper. `pinPageClock` for dated fixtures that render anything reading the page's clock |
+| `renderer/test-fixtures/app-providers.tsx` | What the app wraps its pages in, for a test of a page: the query client, the tooltip provider, History's kept lists, the toasts and the confirm dialog, with Testing Library loaded once there is a DOM | `appProviders` |
+| `scripts/release-tag-test-helpers.ts` | Running a workflow step's shell in a test: what it called, in order (it records, it is not a sandbox: `escapesIn` refuses what it cannot stop); a GitHub URL sent to a local repository; git with no global config | `StepJail`, `runJailed`, `escapesIn`, `gitRewrite`, `gitEnv`, `git` |
+
+### Shared test bases
+
+A test starts from a shared base, and holds only what it is about. A base is the setup
+a whole family of tests needs: the network, a DOM, a data dir, a running server. Look
+for one here and in the table above before writing setup.
+
+| For | Start from |
+|---|---|
+| The network, on the server or in the browser | `fakeNetwork` (`main/services/fixtures/fake-network.ts`) |
+| Planning Center, under its client | `stubPcoRequest` (`main/services/fixtures/pco-request.ts`) |
+| A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
+| A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
+| A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
+| The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
+| What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
+| A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
+| What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
+| The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+
+- **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
+  every request in full and in order, the page's own log lines and channel reports
+  included, so a new request or a new log line needs no change to the base or to any
+  other test.
+- **What is true for the whole family goes in the base.** What one test needs stays in
+  that test's file.
+- **No option for a single caller.** Before adding one, ask whether recording more
+  would serve it.
+- **Expected values stay in the test.** A base never works out what the answer should be.
+
+`fakeNetwork` takes the routes and what each answers, and a request none of them
+answers fails the test when it ends, even where the app caught the failure. One sent
+after the test ended, by a timer it left running, fails the file. Declare every request
+the code makes. A test about a route that is down declares it as one that throws; there
+is no way to allow the rest.
+
+A route names the parameters its request carries, `"GET /api/plans?serviceTypeId"`, and
+a request with one missing or one too many has no route. A path with no leading `/`,
+`patch` in lower case, an object for a body and a GET with a body fail too. It does not
+check a parameter's value, what a body says or a header. A stand-in moved here may have
+answered only the right one: assert what it matched on, read from `net.sent(…)`.
+
+Call it once at the top of the file when every test has the same routes, a route's
+function reading what the test set. Pass the test's own `t` when each test has its own.
+A held answer is rejected once its request is aborted, as a real fetch is. A test about a
+file that lands after that returns a `Response` whose body is held instead.
+A mistake inside a route's function reads as a dead network, so look there first when a
+read fails that should not.
+
+A page that opens many live reads and is about none answers them with `idleReads("GET /api/…")`
+(renderer/test-fixtures/idle-reads.ts), quiet answers in the server's shapes, naming
+each read it makes; `layoutEditorReads()` is the layout editor's set and
+`settingsHookReads()` the one `useStageSettings` makes.
+
+`appProviders` is called once at the top of the file, after `installDom`. It returns
+Testing Library, with a `render` that draws a page inside the app's own providers, and
+`client()`, the running test's query client, to seed, read or invalidate. Each test gets
+its own client and an empty page, so a test does not unmount or clear anything when it
+ends. A page that reads as it mounts is drawn with `mountInAct(render, <Page />)`. A
+`mount` in the test's file holds only what is that test's: the props, a router, the first
+pushes, what to wait for.
+
+The history builders each give a whole, valid record of the same service. A test passes
+the fields it is about, and always sets a field it asserts on, even where the builder's
+value happens to match. `older`, `olderItem` and `without` take off the fields a record from
+an older install lacks.
+
+`scratchDir(t)` returns a new empty folder that is removed when its test ends, after the
+test's own teardown, so a server stopped in `t.after()` still has it, unless the test
+ran out of time. `scratchDir()`, with no context, lasts until the file has ended. A test
+removes nothing itself. The path is the real one, so it equals what a child process or
+git reports on a Mac, and it is short enough to hold a unix socket. A folder that needs
+a name of its own is made inside. One that cannot be removed, because a mode was not put
+back or a process is still writing in it, is named on stderr and fails the file.
+`tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA` points into.
+
+`recordConsole` keeps every line at every level, in order, and prints none of them while
+all is well, so a test that only wants the console quiet still shows what was said when it
+fails. An object shows all its fields and an Error its fields, its cause and any errors it
+holds, so a check that no secret was logged sees one there. A second recorder while the
+first is in throws.
+
+- **For one test**, hand it the test's own `t` (a `beforeEach` hook's works too). When that
+  test fails, what it wrote is printed with its name.
+- **For a whole file**, or for tests that run side by side, call it with none at the top,
+  above `installDom`, whose teardown would take it out. When anything in the file fails,
+  the whole record is printed in order, marked where each test started.
+
+Read it at the assertion:
+
+- `text()` is every line, and `text("warn", "error")` the lines at those levels. Prefer
+  `assert.deepEqual(said.text(), [])` for "nothing was logged": it goes red on a line at
+  a level nobody thought of, and shows the line.
+- `matching("[updater]")` is the lines holding a tag or matching a pattern, at any level.
+- `lines` is all of it, each with its `level`, its `text` and the raw `args`. Empty it with
+  `lines.length = 0` to read only what the next call writes.
+
+A React act warning still fails the file while the console is recorded.
+
+`scripts/shared-test-bases.test.ts` fails a test file that does a base's job by hand, and
+a helper written for tests that does.
+Its list of the files that still do only shrinks: moving a file to the base deletes its
+line, and no line is added.
 
 ## Live data and storage
 
@@ -864,7 +991,7 @@ alone has no height. A page that owns the screen takes `su-h-viewport`
 (`renderer/styles.css`: `100vh`, then `100dvh` behind `@supports`); any other use
 of a dynamic unit sits behind `supports-[height:100dvh]:` with a `vh` value
 before it. Not two declarations in one rule: the build's minifier keeps only the
-last. `scripts/check-display-bundle.ts` fails CI on a lookbehind in the build, and
+last. `scripts/check-display-bundle.ts` fails CI, and the release gate, on a lookbehind in the build, and
 on a dynamic unit with no fallback in a stylesheet or inline style the pages load.
 It may have no `ResizeObserver` either, and `new ResizeObserver` in a layout
 effect throws at mount and blanks the layout around it: observe a box through

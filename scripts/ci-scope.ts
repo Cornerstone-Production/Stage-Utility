@@ -64,6 +64,8 @@ export const WORKER_TESTS = [
   "main/services/servicecue-publisher.test.ts",
   "main/services/stageplots-publish.test.ts",
   "main/services/stageplots-restore-drive.test.ts",
+  // Lists every call that restarts the server with the TypeScript checker over main's program, which takes in the Worker sources.
+  "main/services/update/exit-paths.test.ts",
   // Builds its import graph over the Worker's own source, which test:affected selects tests from.
   "scripts/affected-tests.test.ts",
   "scripts/build-inputs.test.ts",
@@ -76,6 +78,8 @@ export const WORKER_TESTS = [
   "scripts/servicecue-deploy-script.test.ts",
   "scripts/servicecue-public-build.test.ts",
   "scripts/servicecue-worker-imports.test.ts",
+  // Reads every test file, the Worker's own among them.
+  "scripts/shared-test-bases.test.ts",
   "scripts/tooling-imports.test.ts",
   "scripts/tooling-invocations.test.ts",
 ];

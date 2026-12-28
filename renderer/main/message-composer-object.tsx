@@ -156,9 +156,9 @@ export function MessageComposerObject({ state, known, outputs, from, interactive
 
   const body = text.trim();
   const targets = state ? liveTargets(to, state.groups) : [];
-  // Nothing can be picked or typed where controls are not live (every handler below
-  // checks), so there is nothing to send there and no separate test is needed here.
-  const canSend = !sending && targets.length > 0 && body.length > 0;
+  // `interactive` too, though nothing can be picked or typed where controls are not
+  // live: Home turns them off under a message already written, when it is arranged.
+  const canSend = interactive && !sending && targets.length > 0 && body.length > 0;
 
   async function send() {
     if (!canSend) return;

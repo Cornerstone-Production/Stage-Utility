@@ -47,7 +47,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 
-import { LEAGUES, type LeagueId } from "@main/types/scores";
+import { LEAGUES, leagueById, type LeagueId } from "@main/types/scores";
 import { errorMessage } from "@main/services/errors";
 import { invoke as ipc } from "../../lib/api";
 import { cn } from "../../lib/cn";
@@ -162,7 +162,7 @@ export function filterTeams(teams: readonly ScoreFavourite[], query: string): Sc
   );
 }
 
-const labelForLeague = (id: string): string => LEAGUES.find((l) => l.id === id)?.label ?? id;
+const labelForLeague = (id: string): string => leagueById(id)?.label ?? id;
 
 /**
  * A team's logo, or its abbreviation when the CDN is blocked or the team has

@@ -17,11 +17,12 @@
 // first.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -55,25 +56,28 @@ const RUNDOWN_P1 = {
   isDefaultPlan: true,
 };
 
-const STATE_P1 = { serviceTypeId: "st1", planId: "p1", pcoConfigured: true };
+const STATE_P1 = { ...DEFAULT_STAGE_STATE, serviceTypeId: "st1", planId: "p1", pcoConfigured: true };
 /** Same type, a different plan — the "operator picks the next occurrence" case
  *  the code comments call out by name. */
-const STATE_P2 = { serviceTypeId: "st1", planId: "p2", pcoConfigured: true };
+const STATE_P2 = { ...DEFAULT_STAGE_STATE, serviceTypeId: "st1", planId: "p2", pcoConfigured: true };
 
 /** `switched` flips once the test pushes the new state; the rundown route has
  *  no planId to answer by (the client only ever sends `serviceTypeId`), so
  *  this stands in for "the server's answer for the NEW plan". */
-function stubFetch() {
+function stubFetch(t: TestContext) {
   let switched = false;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok(STATE_P1);
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/rundown")) return switched ? reply(500, { error: "boom" }) : ok(RUNDOWN_P1);
-    if (url.includes("/api/pco/live")) return ok(null);
-    return ok({});
-  });
-  return { ...f, switchToNewPlan: () => { switched = true; } };
+  fakeNetwork(
+    {
+      "GET /api/state": STATE_P1,
+      "GET /api/servicecue/layouts": [],
+      "GET /api/servicecue/roles": [],
+      "GET /api/servicecue/rundown?serviceTypeId": () => (switched ? reply(500, { error: "boom" }) : RUNDOWN_P1),
+      "GET /api/pco/live": null,
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
+  return { switchToNewPlan: () => { switched = true; } };
 }
 
 async function mount(): Promise<void> {
@@ -83,47 +87,42 @@ async function mount(): Promise<void> {
   await settle();
 }
 
-test("a plan switch whose new rundown fails to load drops the stale one, rather than keeping it on screen", async () => {
-  const f = stubFetch();
-  try {
-    await mount();
-    await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true, "the first plan's title is on screen"));
-    f.switchToNewPlan();
-    await act(async () => FakeEventSource.last?.push("stage:state-changed", STATE_P2));
-    await settle();
-    // The failure ends the switch, so it is waited for before the stale plan is
-    // checked to be gone.
-    await eventually(() => assert.equal(!!screen.queryByRole("alert"), true, "the failure is shown, since there is nothing good left to fall back on"));
-    assert.equal(
-      document.body.textContent?.includes("Sunday service"),
-      false,
-      "the previous plan must not still read as current once the app has moved on",
-    );
-  } finally {
-    f.restore();
-  }
+test("a plan switch whose new rundown fails to load drops the stale one, rather than keeping it on screen", async (t) => {
+  const f = stubFetch(t);
+  await mount();
+  await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true, "the first plan's title is on screen"));
+  f.switchToNewPlan();
+  await act(async () => FakeEventSource.last?.push("stage:state-changed", STATE_P2));
+  await settle();
+  // The failure ends the switch, so it is waited for before the stale plan is
+  // checked to be gone.
+  await eventually(() => assert.equal(!!screen.queryByRole("alert"), true, "the failure is shown, since there is nothing good left to fall back on"));
+  assert.equal(
+    document.body.textContent?.includes("Sunday service"),
+    false,
+    "the previous plan must not still read as current once the app has moved on",
+  );
 });
 
-test("control: a plan switch whose new rundown SUCCEEDS shows the new plan, not the old one", async () => {
+test("control: a plan switch whose new rundown SUCCEEDS shows the new plan, not the old one", async (t) => {
   const RUNDOWN_P2 = { ...RUNDOWN_P1, planId: "p2", planTitle: "Youth night" };
   let onP2 = false;
-  const f = stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok(STATE_P1);
-    if (url.includes("/api/servicecue/layouts")) return ok([]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/rundown")) return ok(onP2 ? RUNDOWN_P2 : RUNDOWN_P1);
-    if (url.includes("/api/pco/live")) return ok(null);
-    return ok({});
-  });
-  try {
-    await mount();
-    await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true));
-    onP2 = true;
-    await act(async () => FakeEventSource.last?.push("stage:state-changed", STATE_P2));
-    await settle();
-    await eventually(() => assert.equal(document.body.textContent?.includes("Youth night"), true, "the new plan loaded in"));
-    assert.equal(document.body.textContent?.includes("Sunday service"), false, "the previous plan is gone");
-  } finally {
-    f.restore();
-  }
+  fakeNetwork(
+    {
+      "GET /api/state": STATE_P1,
+      "GET /api/servicecue/layouts": [],
+      "GET /api/servicecue/roles": [],
+      "GET /api/servicecue/rundown?serviceTypeId": () => (onP2 ? RUNDOWN_P2 : RUNDOWN_P1),
+      "GET /api/pco/live": null,
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
+  await mount();
+  await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true));
+  onP2 = true;
+  await act(async () => FakeEventSource.last?.push("stage:state-changed", STATE_P2));
+  await settle();
+  await eventually(() => assert.equal(document.body.textContent?.includes("Youth night"), true, "the new plan loaded in"));
+  assert.equal(document.body.textContent?.includes("Sunday service"), false, "the previous plan is gone");
 });

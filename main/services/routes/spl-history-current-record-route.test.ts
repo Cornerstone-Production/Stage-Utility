@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-spl-history-current-", { home: true });
@@ -27,24 +28,7 @@ const { serviceDirPath } = await import("../archive/archive-paths.js");
 type Held = { current: { serviceKey: string; endedAt: string | null; meterId: string | null } | null };
 const recorder = splRecorder as unknown as Held;
 
-function record(serviceKey: string, meterId: string | null) {
-  return {
-    serviceKey,
-    serviceTypeId: "st-1",
-    serviceTypeName: "Weekend",
-    planId: "909",
-    planTitle: "Night of Worship",
-    seriesTitle: null,
-    serviceDate: "2026-09-27",
-    serviceTimeId: "2251",
-    serviceTimeStartsAt: null,
-    meterId,
-    metricKey: null,
-    startedAt: "2026-09-27T14:00:00.000Z",
-    endedAt: null,
-    items: [],
-  };
-}
+const record = (serviceKey: string, meterId: string) => splRecord({ serviceKey, meterId, endedAt: null, items: [] });
 
 async function get(key: string) {
   return callRoute(statusRoutes, `/api/spl/history/${encodeURIComponent(key)}`);
@@ -53,7 +37,7 @@ async function get(key: string) {
 describe("GET /api/spl/history/:key", () => {
   it("answers the recorder's live record when its key matches, before the persist debounce has written it", async () => {
     const key = "st-1:909:2251";
-    recorder.current = record(key, "meter-1") as never;
+    recorder.current = record(key, "meter-1");
     try {
       assert.equal(await splHistoryStore.get(key), null, "sanity: the store has not seen this service yet");
       const out = await get(key);
@@ -70,8 +54,8 @@ describe("GET /api/spl/history/:key", () => {
 
   it("still answers the store when the recorder is holding a DIFFERENT key", async () => {
     const key = "st-1:909:2252";
-    await splHistoryStore.upsert(record(key, "meter-2") as never);
-    recorder.current = record("st-1:909:elsewhere", "meter-3") as never;
+    await splHistoryStore.upsert(record(key, "meter-2"));
+    recorder.current = record("st-1:909:elsewhere", "meter-3");
     try {
       const out = await get(key);
       assert.equal(out.status, 200);
@@ -98,7 +82,7 @@ describe("GET /api/spl/history/:key/series", () => {
     const t0 = Date.parse(rec.startedAt);
     const rows = Array.from({ length: 60 }, (_, i) => `${new Date(t0 + i * 1000).toISOString()},item-a,Message,85,81`);
     await fs.writeFile(path.join(dir, "spl.csv"), ["at,itemId,item,SPL A Fast,LAeq 1", ...rows].join("\n"));
-    recorder.current = rec as never;
+    recorder.current = rec;
     try {
       assert.equal(await splHistoryStore.get(key), null, "sanity: the store has not seen this service yet");
       const out = await callRoute(statusRoutes, `/api/spl/history/${encodeURIComponent(key)}/series?metric=LAeq%201&bucket=10`);

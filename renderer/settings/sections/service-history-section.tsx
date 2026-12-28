@@ -1,5 +1,5 @@
 import { errorMessage } from "@main/services/errors";
-import type { RebuildOutcome } from "@main/services/history-edit";
+import type { MERGE_STOPPED_PART_WAY as MergeStoppedPartWayCode, RebuildOutcome } from "@main/services/history-edit";
 import { ATTENDANCE_REMOVED_CHANNEL, TIMELINE_REMOVED_CHANNEL, type HistoryRecordRemoved } from "@main/types/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
@@ -13,7 +13,7 @@ import { ClockIcon, ChevronRightIcon, DownloadIcon, DropletIcon } from "lucide-r
 
 import { applyReplyUnlessPushed, invoke, onNotification, type ApiError } from "../../lib/api";
 import { logToServer } from "../../lib/client-log";
-import { logFailure } from "../../lib/report-failure";
+import { logFailure, reportEditFailure } from "../../lib/report-failure";
 import { useFailedReads } from "../../lib/use-failed-reads";
 import { useHistoryLists } from "../../lib/use-history-lists";
 import { useServerNow } from "@renderer/lib/server-clock";
@@ -29,7 +29,8 @@ import { SplDetail, usePlot } from "./spl-history-section";
 import { usePlotPrefs, type PlotPrefs } from "./sound-plot";
 import { effectiveSoundMetric, peakOn, soundMetricOptions } from "./history-trends/sound-metric";
 import { useTrendsPrefs } from "./history-trends/use-trends-prefs";
-import { AllServicesLink, RecordingDot, RecordingPill, ServiceHeader, SERVICE_SECTIONS, markSoundUnavailable, overrunStats, serviceRowFigures } from "./history-service-header";
+import { AllServicesLink, RecordingDot, RecordingPill, ServiceHeader, SERVICE_SECTIONS, markSoundUnavailable, overrunStats, recordingName, serviceRowFigures } from "./history-service-header";
+import { mergeStoppedSentence } from "@main/services/merge-stopped-words";
 import { StatStrip, type StatFigure } from "./history-chart";
 import { HistorySessionChart } from "./baptisms/session-chart";
 import { sessionWindow, clipToSession, planLaneItems } from "./baptisms/session-lane";
@@ -52,6 +53,34 @@ import { plural } from "@main/services/plural";
 import { QUIET_LINK } from "../../lib/link-classes";
 import { formatDate } from "../../lib/clock-format";
 
+/** The `code` of a merge that stopped part-way (history-edit.ts); typed from it, so a rename there breaks this. */
+const MERGE_STOPPED_PART_WAY: typeof MergeStoppedPartWayCode = "merge-stopped-part-way";
+
+/** When a recording was planned to start, as the merge picker shows it beside its name. */
+function startsAt(tl: Pick<ServiceTimeline, "serviceTimeStartsAt" | "startedAt">): string {
+  return fmtTime(tl.serviceTimeStartsAt ?? tl.startedAt);
+}
+
+const isKindList = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === "string");
+
+/**
+ * A merge stopped part-way, told with the names this page shows for the two
+ * recordings (the merge picker's, its time added when both have one name), in
+ * the server's own words (mergeStoppedSentence), then the reply's cause. The
+ * server's sentence, keys and all, when either recording is not in `list` or
+ * the reply is not one this page can read.
+ */
+export function mergeStoppedNotice(err: ApiError, list: readonly ServiceTimeline[] | null, from: string, into: string): string {
+  const body = err.body ?? {};
+  const [a, t] = [from, into].map((key) => list?.find((s) => s.serviceKey === key));
+  const { moved, inBoth, notMoved, cause } = body;
+  if (!a || !t || !isKindList(moved) || !isKindList(inBoth) || !isKindList(notMoved) || typeof cause !== "string") return errorMessage(err);
+  let [aName, tName] = [recordingName(a), recordingName(t)];
+  if (aName === tName && startsAt(a) && startsAt(t)) [aName, tName] = [`${aName} · ${startsAt(a)}`, `${tName} · ${startsAt(t)}`];
+  const said = mergeStoppedSentence(aName, tName, { moved, inBoth, notMoved });
+  return said ? `${said} ${cause}` : errorMessage(err);
+}
+
 /** An instant's date, on the app's calendar: it sits beside fmtTime's reading of the same instant. */
 function fmtDate(iso: string): string {
   return formatDate(iso, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) || iso;
@@ -65,10 +94,7 @@ function fmtDay(day: string): string {
 /**
  * A row's surface, now that the list is a CARD.
  *
- * Recessed, not another `su-card`. The rows carried the page's own card
- * treatment while they sat flat on the page, which was right then — the one
- * column an operator reads down should not be the only thing not on a surface.
- * Inside a card, a card inside a card flattens the nesting instead, and the
+ * Recessed, not another `su-card`. Inside a card, a card inside a card flattens the nesting instead, and the
  * recessed fill is what the Stat tiles and the time editor already use for the
  * same reason. Both row shapes — the normal one and the arrival-only one — read
  * it, so they cannot drift apart.
@@ -212,7 +238,7 @@ export function editedTooltip(it: ServiceTimelineItem): string {
  *  describeRebuild), because unlike the other three it is a MERGE, never a
  *  replace, with its own six-way split of what happened to each session;
  *  `gapRepair` is what the boot repair's rule did afterwards, said on its own. */
-type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair">;
+type RebuildLegName = Exclude<keyof RebuildOutcome, "failed" | "baptismDetail" | "baptism" | "gapRepair" | "itemTimeEditsRemoved">;
 
 /**
  * The noun each REPLACE-style leg counts, in the order they are reported.
@@ -265,10 +291,7 @@ function baptismLeftAloneBreakdown(d: NonNullable<RebuildOutcome["baptismDetail"
  * into the SAME outer `left` array normal legs push their own bare noun
  * into — so the sentence's own "left alone: ..." clause is built once, not
  * assembled from two different mechanisms that can each produce their own.
- * A second, NESTED "left alone:" clause welded onto baptism's own `done`
- * entry used to read "left alone: 1 baptism sessions; left alone: 1 (1
- * newer in the store)" whenever another leg was ALSO left alone in the same
- * rebuild — this is what stopped that. `full` is neither written nor left
+ * `full` is neither written nor left
  * alone — those new sessions were never added at all, so it gets its own
  * clause, mentioned only when it is nonzero.
  */
@@ -289,8 +312,6 @@ export function describeRebuild(out: RebuildOutcome): string {
       // the whole leg sitting untouched.
       if (leftTotal > 0) left.push(`${leftTotal} baptism sessions (${leftText})`);
     } else {
-      // Nothing was written at all — the whole leg is left alone, the same
-      // shape every other leg's own left-alone entry already has.
       left.push(leftTotal > 0 ? `baptism sessions (${leftText})` : "baptism sessions");
     }
   }
@@ -306,6 +327,14 @@ export function describeRebuild(out: RebuildOutcome): string {
   if (out.failed.length) parts.push(`could not save: ${out.failed.join(", ")}`);
   const gap = GAP_REPAIR_CLAUSE[out.gapRepair ?? "none"];
   if (gap) parts.push(gap);
+  // A correction the rebuilt runs no longer take: how many, and where its times are.
+  const removed = out.itemTimeEditsRemoved?.length ?? 0;
+  if (removed > 0) {
+    parts.push(
+      `${removed} time correction${removed === 1 ? "" : "s"} no longer ${removed === 1 ? "fits" : "fit"} the rebuilt recording and ` +
+        `${removed === 1 ? "was" : "were"} removed; ${removed === 1 ? "its" : "their"} times are in the server log`,
+    );
+  }
   return parts.join(" · ");
 }
 
@@ -333,7 +362,7 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
   if (o.avg != null) L.push(`Avg item overrun ${fmtDelta(o.avg)} (${o.over} of ${o.total} over)`);
   L.push("", "RUNDOWN");
   tl.items.forEach((it, i) => {
-    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? (it.actualDurationSec as number) - (it.plannedLengthSec as number) : null;
+    const d = it.plannedLengthSec != null && it.actualDurationSec != null ? it.actualDurationSec - it.plannedLengthSec : null;
     L.push(`${i + 1}. ${it.title || "—"}  plan ${fmtDur(it.plannedLengthSec)}  actual ${it.endedAt == null ? "(live)" : fmtDur(it.actualDurationSec)}${d != null ? `  ${fmtDelta(d)}` : ""}`);
   });
   if (att) {
@@ -342,8 +371,7 @@ export function buildReport(tl: ServiceTimeline, att: ServiceAttendance | null, 
     // function was written to fix — the arrival ramp and the emptying-room
     // taper are both long and both near-empty, so the mean lands BELOW the
     // recorded low. On one recorded service the pasted report said "Avg in-room
-    // 781" for a service whose Lowest was 933, under a card reading 1,164. The
-    // card was fixed and this copy drifted on.
+    // 781" for a service whose Lowest was 933, under a card reading 1,164.
     const avgOcc = averageOccupancy(att);
     L.push("", "ATTENDANCE");
     // Attendance is people in the room; entries is how many came in during the
@@ -745,15 +773,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
 
   // While a service is still recording — the open detail OR any row in the day
   // list — tick every second so the live "Actual"/"running" durations count up
-  // between attendance/timeline broadcasts. (The Overview trend includes the
-  // recording service; its computed stats stay over finished ones.)
+  // between attendance/timeline broadcasts.
   // One row per service occurrence — the union of timeline records and any
   // attendance record with no timeline record of the same serviceKey (the
   // arrival ramp, recorded before the first PCO item goes live). See
   // HistoryRow above. Everything the day list, the calendar and the service-type
-  // picker are built from; the Overview's computed averages are NOT — those stay
-  // on `computeOverview(list, attList, …)` below, over settled timeline records
-  // only, exactly as before this change.
+  // picker are built from.
   const rows = useMemo<HistoryRow[]>(() => {
     const tlKeys = new Set((list ?? []).map((t) => t.serviceKey));
     const tlRows: HistoryRow[] = (list ?? []).map((t) => ({
@@ -882,9 +907,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * until then the copy the list already holds — the same overlaid record,
    * from the same store.
    *
-   * Only the read's answer used to count, so a click on a slow connection left
-   * the list on screen until the read landed, and the page then jumped to the
-   * service. Opening from the list's copy draws the page on the click; the read
+   * Opening from the list's copy draws the page on the click; the read
    * still replaces it, which is what keeps a live service's record current.
    */
   const detail = fetchedDetail ?? selectedRow?.timeline ?? null;
@@ -1008,10 +1031,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // shared with baptism-operator.tsx's identical need: see its own comment
   // for why a replayed push and an unrelated one are both ignored.
   //
-  // A failure is not a baptism-free month. This used to `.catch(() =>
-  // setBaptisms([]))`, the exact lie the OTHER three loads on this page were
-  // already fixed not to tell — a down fetch and a genuine zero read
-  // identically, silently, on every row. Failed through the same
+  // A failure is not a baptism-free month. Failed through the same
   // useFailedReads pair the page's other loads use, so the list says so
   // once, and a service's own Baptisms card says its read failed.
   useEffect(() => {
@@ -1043,13 +1063,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   // navigate to any of them. Nothing on this page scopes to one type any more:
   // the Overview card did, and the Trends card answers the per-type question
   // better, with a line each instead of a picker.
-  const filtered = rows;
-
   const days = useMemo(() => {
     const set = new Set<string>();
-    for (const s of filtered) set.add(s.serviceDate);
+    for (const s of rows) set.add(s.serviceDate);
     return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
-  }, [filtered]);
+  }, [rows]);
 
   // Follow the newest day until the operator picks one; also re-select when the
   // filter drops the current day. FOLLOW, not select-once: the timeline list and
@@ -1093,14 +1111,14 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
    * the unit an operator actually reads. Picking a day now scrolls to its
    * group and rings it rather than hiding the other fifteen services.
    *
-   * `filtered` is already newest-first, so the groups come out newest-first and
+   * `rows` is already newest-first, so the groups come out newest-first and
    * so do the services within each one.
    */
   const monthGroups = useMemo(() => {
     const month = viewMonth ?? day?.slice(0, 7) ?? null;
     if (!month) return [];
     const byDay = new Map<string, HistoryRow[]>();
-    for (const s of filtered) {
+    for (const s of rows) {
       if (!s.serviceDate.startsWith(`${month}-`)) continue;
       const list = byDay.get(s.serviceDate);
       if (list) list.push(s);
@@ -1109,7 +1127,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     return [...byDay.entries()]
       .sort(([a], [b]) => (a < b ? 1 : -1))
       .map(([date, services]) => ({ date, services }));
-  }, [filtered, viewMonth, day]);
+  }, [rows, viewMonth, day]);
 
   /** Every service in the visible month, flat — the header's count, and what
    *  the per-row SPL fetch below asks for. */
@@ -1163,12 +1181,12 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     });
   }, [monthKeys, reloadKey]);
 
-  // Per-day service counts for the calendar (respects the type filter).
+  // Per-day service counts for the calendar.
   const dateCounts = useMemo(() => {
     const m = new Map<string, number>();
-    for (const s of filtered) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
+    for (const s of rows) m.set(s.serviceDate, (m.get(s.serviceDate) ?? 0) + 1);
     return m;
-  }, [filtered]);
+  }, [rows]);
 
 
   async function deleteService(key: string, title: string) {
@@ -1198,7 +1216,9 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
     // this row is attendance-only, it would otherwise resurrect itself the
     // instant `rows` recomputes, from an attList entry nothing ever cleared.
     setAttList((prev) => prev.filter((a) => a.serviceKey !== key));
-    if (selectedKey === key) setSelectedKey(null);
+    // The selection is left only once the delete has succeeded, so a refusal has
+    // nothing to undo: no second navigation, no entry added to Back, and no
+    // pulling the operator off a service they opened while this was out.
     try {
       await invoke("serviceTimeline:delete", { serviceKey: key });
     } catch (e) {
@@ -1213,11 +1233,15 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       if (att && !announced.has(ATTENDANCE_REMOVED_CHANNEL)) {
         setAttList((prev) => (prev.some((a) => a.serviceKey === key) ? prev : [...prev, att]));
       }
-      toast.error(`Couldn't delete that recording: ${errorMessage(e)}`);
-      logFailure("history", "delete a recording", e, key);
+      // A refusal leaves the operator where they are. A real failure shows the
+      // list, as it always has, but only for an operator still on this service.
+      const refused = reportEditFailure("history", "delete a recording", e, "Couldn't delete that recording", key);
+      if (!refused && selectedKeyRef.current === key) setSelectedKey(null);
+      return;
     } finally {
       for (const off of offs) off();
     }
+    if (selectedKeyRef.current === key) setSelectedKey(null);
   }
 
   if (list === null) {
@@ -1383,8 +1407,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           })) await sendTimes(true);
           return;
         }
-        toast.error(`Couldn't update times: ${errorMessage(e)}`);
-        logFailure("history", "update times", e);
+        reportEditFailure("history", "update times", e, "Couldn't update times");
       }
     }
     async function recalc() {
@@ -1395,8 +1418,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       } catch (e) {
         // Say why: a service still recording, or one whose record could not be
         // saved yet, is refused with a reason the operator can act on.
-        toast.error(`Recalculate failed: ${errorMessage(e)}`);
-        logFailure("history", "recalculate attendance", e);
+        reportEditFailure("history", "recalculate attendance", e, "Recalculate failed");
       }
     }
     async function rebuildFromRaw() {
@@ -1410,18 +1432,13 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       try {
         const out = await invoke<RebuildOutcome>("history:rebuild", { serviceKey: det.serviceKey });
         setReloadKey((k) => k + 1);
-        // Names what was LEFT ALONE as well as what was derived. A count on its
-        // own read as an achievement even for a record the raw layer had
-        // nothing for, which is exactly how a rebuild that changed nothing
-        // reported "Rebuilt: 12 items".
         const msg = describeRebuild(out);
         if (out.failed.length) toast.error(msg);
         else toast.success(msg);
       } catch (e) {
         // Say why. The most likely refusal — the service is still recording —
         // is one the operator can act on.
-        toast.error(`Rebuild failed: ${errorMessage(e)}`);
-        logFailure("history", "rebuild history", e);
+        reportEditFailure("history", "rebuild history", e, "Rebuild failed");
       }
     }
     async function doResetPacing() {
@@ -1457,7 +1474,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
       }))) return;
       if (!stillOn(source, "Merge")) return;
       try {
-        await invoke("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
+        const merged = await invoke<{ readersNotTold?: string[]; itemTimeEditsDropped?: { runs: string[] }[]; ownItemTimeEditsDropped?: { runs: string[] }[] }>("history:merge", { sourceKey: source, targetKey: tgt.serviceKey });
         setMergingFor(closeFor(source));
         setMergeTarget("");
         setSelectedKey(tgt.serviceKey); // jump to the record we merged into
@@ -1471,10 +1488,35 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         // deleteService's optimistic removal just above.
         setAttList((prev) => prev.filter((a) => a.serviceKey !== source));
         setReloadKey((k) => k + 1);
-        toast.success("Merged");
+        // Corrections the merge did not keep: the operator is told how many,
+        // whose, and where their times are.
+        const count = (list?: { runs: string[] }[]) => (list ?? []).reduce((n, d) => n + d.runs.length, 0);
+        const notApplied = count(merged.itemTimeEditsDropped);
+        const removed = count(merged.ownItemTimeEditsDropped);
+        const lost: string[] = [];
+        if (notApplied) {
+          lost.push(`${notApplied} time correction${notApplied === 1 ? "" : "s"} from "${det.planTitle ?? "the merged recording"}" ${notApplied === 1 ? "was" : "were"} not applied`);
+        }
+        if (removed) {
+          lost.push(`${removed} time correction${removed === 1 ? "" : "s"} on this service no longer fit${removed === 1 ? "s" : ""} it and ${removed === 1 ? "was" : "were"} removed`);
+        }
+        // The times they set are on the server log line, so each can be entered again.
+        const corrections = lost.length ? `${lost.join(", and ")}; ${notApplied + removed === 1 ? "its" : "their"} times are in the server log.` : "";
+        // Rows a hold kept back were written, but a page that shows them (the
+        // Baptisms lane) was not told: the merge is done, that page is stale.
+        // That sentence comes first, as the one to act on now; the corrections after it.
+        if ((merged.readersNotTold?.length ?? 0) > 0) {
+          const stale = "Merged, but a page showing this service may be out of date until it is reloaded. The server log says which.";
+          toast.error(corrections ? `${stale} Also, ${corrections}` : stale);
+        } else if (corrections) toast.info(`Merged. ${corrections}`);
+        else toast.success("Merged");
       } catch (e) {
-        toast.error(`Merge failed: ${errorMessage(e)}`);
-        logFailure("history", "merge services", e);
+        // A merge stopped part-way says what had moved and what Merge again
+        // does: kept up until dismissed, as it is read before acting.
+        if ((e as ApiError).code === MERGE_STOPPED_PART_WAY) {
+          toast.error(`Merge failed: ${mergeStoppedNotice(e as ApiError, list, source, tgt.serviceKey)}`, { sticky: true });
+          logFailure("history", "merge services", e);
+        } else reportEditFailure("history", "merge services", e, "Merge failed");
       }
     }
     /** An item stamp as its field shows it: seconds, unlike the service window
@@ -1576,8 +1618,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           });
           toast.success(done);
         } catch (e) {
-          toast.error(`${failed}: ${errorMessage(e)}`);
-          logFailure("history", "set an item's times", e, it.itemId);
+          reportEditFailure("history", "set an item's times", e, failed, it.itemId);
         }
       });
     }
@@ -1605,8 +1646,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         try {
           await invoke("history:setItemCounted", { serviceKey: det.serviceKey, itemId: item.itemId, counted });
         } catch (e) {
-          toast.error(`Couldn't update: ${errorMessage(e)}`);
-          logFailure("history", "set an item counted", e, item.itemId);
+          reportEditFailure("history", "set an item counted", e, "Couldn't update", item.itemId);
         }
       });
     }
@@ -1653,7 +1693,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           onCopyReport={copyServiceReport}
           onMerge={mergeCandidates.length > 0 ? () => void toggleMerge() : undefined}
           onRebuild={() => void oneAtATime(rebuildFromRaw)}
-          onDelete={() => void deleteService(det.serviceKey, det.planTitle ?? det.serviceKey)}
+          onDelete={() => void oneAtATime(() => deleteService(det.serviceKey, det.planTitle ?? det.serviceKey))}
           onResetPacing={() => void oneAtATime(doResetPacing)}
           busy={busy}
         />
@@ -1669,7 +1709,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                   <SelectItem value="">Select a service…</SelectItem>
                   {mergeCandidates.map((s) => (
                     <SelectItem key={s.serviceKey} value={s.serviceKey}>
-                      {(s.planTitle ?? s.serviceKey)}{fmtTime(s.serviceTimeStartsAt ?? s.startedAt) ? ` · ${fmtTime(s.serviceTimeStartsAt ?? s.startedAt)}` : ""} · {s.items.length} items
+                      {recordingName(s)}{startsAt(s) ? ` · ${startsAt(s)}` : ""} · {s.items.length} items
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1686,11 +1726,11 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-fill/40 p-3">
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               Start
-              <input type="time" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editStart} onChange={(e) => setEditStart(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-caption2 text-fg-muted">
               End
-              <input type="time" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="rounded-md border border-line-strong bg-field px-2 py-1 font-mono tabular-nums text-caption1 text-fg" />
+              <TimeField value={editEnd} onChange={(e) => setEditEnd(e.target.value)} />
             </label>
             <Button variant="accent" size="small" disabled={busy} onClick={() => void oneAtATime(saveTimes)}>Save</Button>
             <Button variant="transparent" size="small" onClick={() => void cancelEditTimes()}>Cancel</Button>
@@ -1716,9 +1756,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
         <SectionCard id="history-rundown" title="Rundown">
         {/* The app's type scale, not the table's own: 10px uppercase headers
             over 13px rows, every number mono and tabular so the columns line up
-            down the page. The marks — live, not counted, edited — and the two
-            row buttons were each on a bespoke 10px; they are on the scale's
-            11px caption now. Nothing about what the table DOES changed. */}
+            down the page. */}
         <div className="@container flex flex-col overflow-hidden rounded-lg border border-line">
           <div
             data-testid="rundown-header"
@@ -1746,7 +1784,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               // Keyed by sequence too: a plan item can run twice in one record
               // (reprised, or a second service caught before the split), and a
               // duplicate React key drops the second row's state onto the first.
-              <div key={`${it.itemId}:${it.sequence}`} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
+              <div key={rowKey(it)} className={`grid ${gridCols} items-center gap-2 px-3 py-1.5 text-footnote ${i % 2 ? "bg-fill/40" : ""} ${counted ? "" : "opacity-55"}`}>
                 {editingTimes && (
                   <Tooltip
                     label={counted ? "Counted in the service timers — click to exclude" : "Excluded from the service timers — click to include"}
@@ -1806,25 +1844,25 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
                         the hover text is the one an operator actually reads.
                         Clearing ONE field is how a single override is dropped
                         without touching the other — Reset drops both. */}
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Started — ${it.title || "item"}`}
                       placeholder="clear to use the recorded start"
                       title="Clear this field to go back to the recorded start"
                       value={draft.start}
                       onChange={(e) => setDraft(it, { start: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
-                    <input
-                      type="time"
+                    <TimeField
+                      compact
                       step="1"
                       aria-label={`Ended — ${it.title || "item"}`}
                       placeholder="clear to use the recorded end"
                       title="Clear this field to go back to the recorded end"
                       value={draft.end}
                       onChange={(e) => setDraft(it, { end: e.target.value })}
-                      className={cn("rounded-md border border-line-strong bg-field px-1.5 py-0.5 font-mono tabular-nums text-caption2 text-fg", wideOnly)}
+                      className={wideOnly}
                     />
                   </>
                 ) : (
@@ -1957,9 +1995,8 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
   }
 
   // ── Detail: opened, with nothing to draw yet — a service still arriving,
-  // whose attendance is all it has, or one the list does not hold. The list
-  // used to stay on screen here until a read landed, and the page then jumped
-  // to the service. A key nothing answers for still falls through to the list.
+  // whose attendance is all it has, or one the list does not hold. A key
+  // nothing answers for still falls through to the list.
   if (selectedKey && (reading("record") || reading("attendance"))) {
     return <ServiceLoading onBack={() => setSelectedKey(null)} />;
   }
@@ -2054,9 +2091,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
               id={dayGroupId(group.date)}
               data-day-group={group.date}
               // The SELECTED day's group is ringed, which is what clicking a
-              // calendar cell now does — with a scroll to it. It used to filter
-              // the list down to that day, which meant paging the calendar to
-              // read a month with the month right there beside it.
+              // calendar cell now does — with a scroll to it.
               className={cn(
                 "flex scroll-mt-4 flex-col gap-2 rounded-xl",
                 // 12px of air between the ring and what it rings; at 8px the day
@@ -2270,7 +2305,7 @@ export function ServiceHistorySection({ readOnly = false }: { readOnly?: boolean
  * The Export builder, behind a button in the Recorded services header.
  *
  * Unchanged in what it does — a date range, a set of sheets, and a download of
- * the same `/api/history/export.xlsx`. It was a full-width disclosure of its
+ * the same `/api/history/export`. It was a full-width disclosure of its
  * own above the calendar, which gave a thing done twice a year the width of
  * the page and put it between the trends and the services. Beside the list it
  * exports is where it belongs.
@@ -2462,6 +2497,21 @@ function ServiceLoading({ onBack }: { onBack: () => void }) {
       <Skeleton className="h-[320px] w-full" />
       <span className="sr-only">Loading this service</span>
     </div>
+  );
+}
+
+/** A time-of-day field. `compact` is the per-item size in the rundown table. */
+function TimeField({ compact, className, ...rest }: React.ComponentProps<"input"> & { compact?: boolean }) {
+  return (
+    <input
+      type="time"
+      className={cn(
+        "rounded-md border border-line-strong bg-field font-mono tabular-nums text-fg",
+        compact ? "px-1.5 py-0.5 text-caption2" : "px-2 py-1 text-caption1",
+        className,
+      )}
+      {...rest}
+    />
   );
 }
 

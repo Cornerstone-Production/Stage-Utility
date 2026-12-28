@@ -10,7 +10,7 @@
 
 import { withoutDataDir } from "./app-paths.js";
 import { errnoCode, errorMessage } from "./errors.js";
-import { scrub } from "./scrub.js";
+import { scrub, withoutCredentials } from "./scrub.js";
 
 const DISK_FULL = "The server's disk is full.";
 const NOT_ALLOWED = "The server is not allowed to use its data folder.";
@@ -49,13 +49,14 @@ function fileCode(err: unknown): string | undefined {
   return lead && FILE_CODES.has(lead) ? lead : undefined;
 }
 
-/** `text` with its stack frames and file paths taken out. Unchanged when it has none. */
+/** `text` with its stack frames, file paths and any credential in a URL taken out. Unchanged when it has none. */
 export function replyText(text: string): string {
-  // Nearly every reply has none of these characters: skip the work for them.
-  if (!text.includes("/") && !text.includes("\\") && !text.includes("\n")) return text;
-  const lines = text.split("\n").filter((line) => !FRAME.test(line)).join("\n");
-  const shown = withoutDataDir(lines).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
-  return shown;
+  // Credentials first, whatever the text: the scrub every path shares (scrub.ts).
+  const clean = withoutCredentials(text);
+  // Nearly every reply has no path or frame in it: skip that work for them.
+  if (!clean.includes("/") && !clean.includes("\\") && !clean.includes("\n")) return clean;
+  const lines = clean.split("\n").filter((line) => !FRAME.test(line)).join("\n");
+  return withoutDataDir(lines).replace(QUOTED, `'${A_FILE}'`).replace(ROOTED, A_FILE);
 }
 
 /** Say in the log what a reply was shortened from: the cause an operator will look for. */
@@ -79,6 +80,32 @@ export function replyStatus(err: unknown, fallback = 500): number {
   const declared = (err as { status?: unknown } | null)?.status;
   if (typeof declared === "number") return declared === 413 || declared === 409 || declared === 404 || declared === 400 || declared === 503 ? declared : fallback;
   return fileCode(err) ? 500 : fallback;
+}
+
+/**
+ * The machine-readable `code` a thrown error's response carries, alongside
+ * its human sentence — ServiceIsLiveError and NoRawRowsError both declare
+ * one, and a caller cannot tell one 409 refusal from a different one by
+ * status code alone (the Baptisms header's own live-vs-no-raw-rows handling
+ * depends on this exact line: forwarding a 500's own errno by mistake there
+ * would read a plain filesystem failure as "this service is live").
+ *
+ * Only forwarded for a status this server actually recognises (see
+ * replyStatus): an arbitrary failure that maps to the generic 500 can
+ * carry a Node errno of its own (`err.code === "EACCES"`, say) that must
+ * never reach the wire — a caller has no business branching on a code this
+ * server never promised to mean anything.
+ *
+ * EXPORTED beside replyStatus for the same reason: a route test can
+ * assert what a throw's own `code` becomes without writing a second copy of
+ * this rule, and callRoute stops at the route, so the only alternative is a
+ * test that restates the mapping and then agrees with itself.
+ */
+export function replyCode(err: unknown, status: number): string | undefined {
+  // 503 is a data file the server could not read; its code is that errno.
+  if (status === 500 || status === 503) return undefined;
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
 }
 
 /**

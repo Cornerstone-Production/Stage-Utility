@@ -9,14 +9,14 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import tls from "node:tls";
 import { after, test } from "node:test";
 
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { authorizationFor, digestResponse, parseSdp, probeFeed, probeKind, rtspEndpoint } from "./probe.js";
 
 const SPROP_1080 = "Z2TAKKwbGqB4AiflkSAAAH0gADqYEeEQjUA=,aO48gA==";
@@ -396,7 +396,7 @@ test("an HLS connection refusal names the port", async () => {
 
 function selfSignedPair(): { key: string; cert: string } | null {
   try {
-    const dir = mkdtempSync(join(tmpdir(), "su-probe-tls-"));
+    const dir = scratchDir();
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
     return { key: readFileSync(join(dir, "k.pem"), "utf8"), cert: readFileSync(join(dir, "c.pem"), "utf8") };
   } catch {

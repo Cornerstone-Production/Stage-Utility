@@ -37,7 +37,7 @@ import { halfInning, halfInningLabel } from "./score-capsule-state";
 // `typeof window` guards. The reason it is asked in JS at all is unchanged: the
 // global CSS override collapses `transition-duration` and cannot reach a
 // `transform` or a class set from JS.
-import { prefersReducedMotion } from "../lib/use-slide-on-move";
+import { prefersReducedMotion } from "../lib/reduced-motion";
 import { observeResize } from "../lib/use-element-size";
 
 /** The gap between two cards in the stack, in px. Mirrored in no stylesheet:

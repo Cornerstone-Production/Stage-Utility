@@ -589,6 +589,7 @@ describe("the shared CodeQL configuration", () => {
       "renderer/test-dom.ts",
       "renderer/test-fixtures/**",
       "scripts/docs-screenshots/**",
+      "scripts/run-in-order.ts",
     ]);
   });
 

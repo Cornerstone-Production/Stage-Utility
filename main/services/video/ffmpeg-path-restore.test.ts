@@ -10,7 +10,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("stage-ffmpeg-restore-", { home: true });
 
 const { configSnapshot } = await import("../config-snapshot.js");
-const { ffmpegPathStore, loadFfmpegPath } = await import("./ffmpeg-path-store.js");
+const { ffmpegPathStore, loadFfmpegPath } = await import("./ffmpeg-system.js");
 const { DEFAULT_VIDEO_PORTS } = await import("../../types/video.js");
 
 const snapshotOf = (files: Record<string, unknown>) => ({ kind: "stage-utility-config", version: 1, createdAt: "2026-10-20T00:00:00.000Z", files });

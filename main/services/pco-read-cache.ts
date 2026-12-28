@@ -136,7 +136,11 @@ export class PcoReadCache {
   }
 
   private write(key: string, entry: Entry): void {
-    if (this.entries.size >= this.max) {
+    // A refreshed key moves to the back of the line and costs nobody their slot:
+    // Map.set on an existing key would keep its old position and, at capacity,
+    // an unrelated entry would be evicted for it.
+    const refresh = this.entries.delete(key);
+    if (!refresh && this.entries.size >= this.max) {
       const oldest = this.entries.keys().next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
     }

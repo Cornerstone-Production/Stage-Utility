@@ -29,19 +29,16 @@ export function pressIsControls(target: EventTarget | null, tile: Element): bool
 export function ExpandableTile({
   o,
   ctx,
-  editing,
   children,
 }: {
   o: LayoutObject;
   ctx: LayoutRenderCtx;
-  /** The editor's overlay is on the card: expanding is off while arranging. */
-  editing: boolean;
   children: ReactNode;
 }) {
   const spec = expandedBodyFor(o);
   if (!spec) return <>{children}</>;
   return (
-    <Expandable spec={spec} ctx={ctx} enabled={ctx.interactive && !editing}>
+    <Expandable spec={spec} ctx={ctx} enabled={ctx.interactive}>
       {children}
     </Expandable>
   );

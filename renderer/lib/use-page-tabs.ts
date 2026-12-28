@@ -35,7 +35,8 @@ export function usePageTabs<Id extends string>({
   const [ownTab, setOwnTab] = useState<Id>(() => parse(segment) ?? fallback);
   const tab: Id = onTabChange ? (parse(segment) ?? fallback) : ownTab;
   const searchRef = useRef<HTMLInputElement>(null);
-  // Bumped each time the operator asks for Search; the effect below answers it once the box exists.
+  // Bumped each time the operator asks for Search; the effect below answers it once the box
+  // exists, which on a page still loading is some renders later.
   const [searchAsked, setSearchAsked] = useState(0);
   const searchAnswered = useRef(0);
 
@@ -43,6 +44,7 @@ export function usePageTabs<Id extends string>({
 
   function goTo(next: Id, focusSearch = true) {
     if (next === searchId && focusSearch) setSearchAsked((n) => n + 1);
+    else searchAnswered.current = searchAsked; // they went elsewhere: a box that comes up later is not theirs
     if (latest.current.onTabChange) latest.current.onTabChange(next);
     else setOwnTab(next);
   }
@@ -50,11 +52,12 @@ export function usePageTabs<Id extends string>({
   const goToRef = useLatestRef(goTo);
 
   useEffect(() => {
-    if (tab !== searchId || searchAnswered.current === searchAsked) return;
+    const box = searchRef.current;
+    if (!box || tab !== searchId || searchAnswered.current === searchAsked) return;
     searchAnswered.current = searchAsked;
-    searchRef.current?.focus();
-    searchRef.current?.select();
-  }, [tab, searchAsked, searchId]);
+    box.focus();
+    box.select();
+  });
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

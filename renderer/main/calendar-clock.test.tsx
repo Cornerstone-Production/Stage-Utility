@@ -19,6 +19,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
 import type { CalendarGrid, CalendarGridFrame } from "@main/types/calendar";
 
@@ -43,10 +44,7 @@ function grid(): CalendarGrid {
   return { monthLabel: "August 2026", days, zone: ZONE, unplaceable: 0 };
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const payload = String(url).includes("/api/pco/calendar") ? grid() : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+fakeNetwork({ "GET /api/pco/calendar?viewId": () => grid() });
 
 /** An EventSource that records its listeners, so a frame can be delivered. */
 const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();

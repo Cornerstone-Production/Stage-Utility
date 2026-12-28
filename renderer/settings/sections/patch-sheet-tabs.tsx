@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { DropdownMenu } from "radix-ui";
 import { MoreHorizontalIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 
 import { MENU_ITEM, MENU_ITEM_DANGER, menuContent, toast } from "../../components/ui";
 import { cn } from "../../lib/cn";
+import { useMenuEditorFocus } from "../../lib/use-menu-editor-focus";
 
 const TAB = "shrink-0 py-2 font-medium text-footnote transition-colors";
 
@@ -33,19 +34,13 @@ export function SheetTabs({
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
-  // True while the tab's name is an input. The menu closes by handing focus back
-  // to its trigger, which is wrong for a rename: its onCloseAutoFocus checks this
-  // and sends focus to the input instead.
-  const renamingRef = useRef(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const { field: nameField, opens: opensName, onCloseAutoFocus: onMenuClosed } = useMenuEditorFocus();
 
   function startRename(id: string, current: string) {
-    renamingRef.current = true;
     setDraftName(current);
     setRenamingId(id);
   }
   function finishRename(commit: boolean, current: string) {
-    renamingRef.current = false;
     setRenamingId(null);
     const name = draftName.trim();
     if (!commit || !name || name === current) return;
@@ -64,7 +59,7 @@ export function SheetTabs({
           <div key={s.id} className="-mb-px flex shrink-0 items-center border-b-2 border-accent">
             {renamingId === s.id ? (
               <input
-                ref={inputRef}
+                ref={nameField}
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
                 onBlur={() => finishRename(true, s.name)}
@@ -95,16 +90,9 @@ export function SheetTabs({
                   align="start"
                   sideOffset={4}
                   className={menuContent()}
-                  onCloseAutoFocus={(e) => {
-                    if (!renamingRef.current) return;
-                    // Focus the input HERE, after the menu is gone: focused any
-                    // earlier, the open menu's focus trap takes it straight back.
-                    e.preventDefault();
-                    inputRef.current?.focus();
-                    inputRef.current?.select();
-                  }}
+                  onCloseAutoFocus={onMenuClosed}
                 >
-                  <DropdownMenu.Item onSelect={() => startRename(s.id, s.name)} className={MENU_ITEM}>
+                  <DropdownMenu.Item onSelect={opensName(() => startRename(s.id, s.name))} className={MENU_ITEM}>
                     <PencilIcon className="size-3.5 text-fg-subtle" />
                     Rename
                   </DropdownMenu.Item>

@@ -18,6 +18,7 @@ console.error = () => undefined;
 
 const { callRoute } = await import("./route-harness.js");
 const { stageplotsRoutes } = await import("./stageplots-routes.js");
+const { serviceCueRoutes } = await import("./servicecue-routes.js");
 const { patchStore } = await import("../patch-store.js");
 
 after(async () => {
@@ -27,8 +28,10 @@ after(async () => {
 test("a damaged patch.json is a 503, not the seed sheets, until a patch is saved over it", async () => {
   const before = await callRoute(stageplotsRoutes, "/api/stageplots/patch", { method: "GET" }).catch((err: { status?: number }) => ({ status: err.status }));
   assert.equal(before.status, 503);
-  // /api/patch keeps answering the seeds, as it always has.
-  assert.equal((await patchStore.load()).sheets.length, 4);
+  // /api/patch keeps answering the seeds for a damaged file, so the editor can open and save over it.
+  const seeds = await callRoute(serviceCueRoutes, "/api/patch", { method: "GET" });
+  assert.equal(seeds.status, 200);
+  assert.equal((seeds.json as { sheets: unknown[] }).sheets.length, 4);
 
   const saved = await patchStore.save({ sheets: [{ id: "main", name: "Main patch", kind: "analog", devices: [], endpoints: [], variants: [], assignments: { byServiceType: {}, byPlan: {} } }], updatedAt: "" });
   const r = await callRoute(stageplotsRoutes, "/api/stageplots/patch", { method: "GET" });

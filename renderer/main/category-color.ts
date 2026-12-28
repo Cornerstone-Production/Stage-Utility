@@ -14,15 +14,18 @@
 /** Used when a category name matches no keyword. */
 export const NEUTRAL_CATEGORY_COLOUR = "#8b8d98";
 
+// Audio before video: "pro" in the video rule is a bare substring, so "Pro Audio" matched it first.
+const RULES: ReadonlyArray<readonly [string[], string]> = [
+  [["light"], "#ffb224"],
+  [["audio", "sound", "foh"], "#0091ff"],
+  [["video", "graphic", "pro", "screen"], "#46a758"],
+  [["vocal", "band", "music", "md", "key", "drum"], "#12a594"],
+  [["stage", "cam", "director"], "#e5484d"],
+];
+
 /** Color for a note category. Matching is case-insensitive and by substring, so
  *  "MD + Playback Tech" and "FOH" both land. */
 export function categoryColor(name: string): string {
   const d = name.trim().toLowerCase();
-  if (d.includes("light")) return "#ffb224";
-  // Audio before video: "pro" in the video rule is a bare substring, so "Pro Audio" matched it first.
-  if (d.includes("audio") || d.includes("sound") || d.includes("foh")) return "#0091ff";
-  if (d.includes("video") || d.includes("graphic") || d.includes("pro") || d.includes("screen")) return "#46a758";
-  if (d.includes("vocal") || d.includes("band") || d.includes("music") || d.includes("md") || d.includes("key") || d.includes("drum")) return "#12a594";
-  if (d.includes("stage") || d.includes("cam") || d.includes("director")) return "#e5484d";
-  return NEUTRAL_CATEGORY_COLOUR;
+  return RULES.find(([keys]) => keys.some((k) => d.includes(k)))?.[1] ?? NEUTRAL_CATEGORY_COLOUR;
 }

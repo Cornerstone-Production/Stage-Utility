@@ -6,13 +6,12 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
-const HOME = mkdtempSync(join(tmpdir(), "app-paths-guard-"));
-after(() => rmSync(HOME, { recursive: true, force: true }));
+import { scratchDir } from "./fixtures/scratch-dir.js";
+
+const HOME = scratchDir();
 
 const APP_PATHS = join(import.meta.dirname, "app-paths.ts");
 

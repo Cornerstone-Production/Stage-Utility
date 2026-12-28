@@ -38,6 +38,23 @@ describe("categoryColor", () => {
     for (const [name, colour] of table) assert.equal(categoryColor(name), colour, name);
   });
 
+  test("every keyword lands on its rule's color", () => {
+    const rules: Array<[string[], string]> = [
+      [["light"], "#ffb224"],
+      [["audio", "sound", "foh"], "#0091ff"],
+      [["video", "graphic", "pro", "screen"], "#46a758"],
+      [["vocal", "band", "music", "md", "key", "drum"], "#12a594"],
+      [["stage", "cam", "director"], "#e5484d"],
+    ];
+    for (const [keys, colour] of rules) for (const k of keys) assert.equal(categoryColor(`x ${k} x`), colour, k);
+  });
+
+  test("an earlier rule beats a later one: light over band, band over stage", () => {
+    assert.equal(categoryColor("Stage Band"), "#12a594");
+    assert.equal(categoryColor("Band Lighting"), "#ffb224");
+    assert.equal(categoryColor("Camera Screen"), "#46a758");
+  });
+
   test("an unmatched category is neutral rather than arbitrary", () => {
     assert.equal(categoryColor("Hospitality"), NEUTRAL_CATEGORY_COLOUR);
     assert.equal(categoryColor(""), NEUTRAL_CATEGORY_COLOUR);

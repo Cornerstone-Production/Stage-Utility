@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { splRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-spl-series-", { home: true });
@@ -25,24 +26,8 @@ const NO_RAW_KEY = "75953:909:2252";
 const DATE = "2026-09-17";
 const T0 = Date.parse("2026-09-17T20:00:00.000Z");
 
-function record(serviceKey: string) {
-  return {
-    serviceKey,
-    serviceTypeId: "75953",
-    serviceTypeName: "The Gathering",
-    planId: "909",
-    planTitle: "Night of Worship",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "2251",
-    serviceTimeStartsAt: new Date(T0).toISOString(),
-    meterId: "m1",
-    metricKey: "LAeq 1",
-    startedAt: new Date(T0).toISOString(),
-    endedAt: new Date(T0 + 30 * 60_000).toISOString(),
-    items: [],
-  };
-}
+const record = (serviceKey: string) =>
+  splRecord({ serviceKey, serviceDate: DATE, metricKey: "LAeq 1", startedAt: new Date(T0).toISOString(), endedAt: new Date(T0 + 30 * 60_000).toISOString(), items: [] });
 
 /** 600 rows, one a second: ten minutes of a service. */
 function splCsv(): string {
@@ -71,9 +56,9 @@ function rolledCsv(from: number, to: number): string {
 }
 
 before(async () => {
-  await splHistoryStore.upsert(record(KEY) as never);
-  await splHistoryStore.upsert(record(NO_RAW_KEY) as never);
-  await splHistoryStore.upsert(record(ROLLED_KEY) as never);
+  await splHistoryStore.upsert(record(KEY));
+  await splHistoryStore.upsert(record(NO_RAW_KEY));
+  await splHistoryStore.upsert(record(ROLLED_KEY));
   const dir = serviceDirPath(KEY, DATE);
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, "spl.csv"), splCsv(), "utf8");
@@ -151,7 +136,7 @@ describe("GET /api/spl/history/:key/series", () => {
     // file permissions. Answered from spl.csv alone, the chart draws half a
     // service as though it were the whole.
     const key = "75953:909:2254";
-    await splHistoryStore.upsert(record(key) as never);
+    await splHistoryStore.upsert(record(key));
     const dir = serviceDirPath(key, DATE);
     await fs.mkdir(path.join(dir, "spl.2.csv"), { recursive: true });
     await fs.writeFile(path.join(dir, "spl.csv"), rolledCsv(30, 60), "utf8");
@@ -182,7 +167,7 @@ describe("GET /api/spl/history/:key/series", () => {
     // good. 200,000 rows is a bit over 55 hours at one a second, or a few hours
     // from a meter that reports faster.
     const key = "75953:909:2255";
-    await splHistoryStore.upsert(record(key) as never);
+    await splHistoryStore.upsert(record(key));
     const dir = serviceDirPath(key, DATE);
     await fs.mkdir(dir, { recursive: true });
     const lines = ["at,itemId,item,SPL A Fast"];

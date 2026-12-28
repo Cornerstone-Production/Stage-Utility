@@ -18,8 +18,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, ok, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
-import { captureClientLog } from "../test-log-capture.js";
 
 const teardown = installDom();
 
@@ -48,43 +48,33 @@ const tickFails = new Set<string>();
 let holdTick: Promise<void> | null = null;
 /** Held until released, so a read can land while a tick is still in flight. */
 let holdRead: Promise<void> | null = null;
-/** Every checklist:get the page issued, so "one read for the page" is countable. */
-let checklistReads = 0;
+const net = fakeNetwork({
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, planId: serverPlan }),
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  const ok = (payload: unknown) =>
-    ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
-
-  if (url.includes("/api/state")) return ok({ planId: serverPlan, hourCycle: "24h", accentColor: null });
-
-  if (url.includes("/api/pco/checklist/tick")) {
-    const body = JSON.parse(String(init?.body ?? "{}")) as { key: string; done: boolean };
+  "POST /api/pco/checklist/tick": async (req) => {
+    const body = req.body as { key: string; done: boolean };
     if (holdTick) await holdTick;
-    if (tickFails.has(body.key)) {
-      return { ok: false, status: 502, json: async () => ({ error: "save failed" }), text: async () => '{"error":"save failed"}' };
-    }
+    if (tickFails.has(body.key)) return reply(502, { error: "save failed" });
     checklistRowsOnServer = checklistRowsOnServer.map((r) =>
       r.key === body.key ? { ...r, done: body.done } : r,
     );
     return ok({ planId: PLAN_ID, rows: checklistRowsOnServer, unconfigured: false });
-  }
+  },
 
-  if (url.includes("/api/pco/checklist")) {
-    checklistReads++;
+  "GET /api/pco/checklist": async () => {
     if (holdRead) await holdRead;
-    if (checklistFails) {
-      return { ok: false, status: 502, json: async () => ({ error: "planning center unreachable" }), text: async () => '{"error":"planning center unreachable"}' };
-    }
+    if (checklistFails) return reply(502, { error: "planning center unreachable" });
     return ok({ planId: serverPlan, rows: checklistRowsOnServer, unconfigured: false });
-  }
-
-  return ok({});
-};
+  },
+});
+/** Every checklist:get the page issued, so "one read for the page" is countable. */
+const checklistReads = () => net.sent("GET /api/pco/checklist").length;
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { usePlanChecklist, __resetForTests } = await import("./use-plan-checklist.js");
 const stage = await import("./use-stage-state.js");
+const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 /** The mount fetch settles through several macrotasks before the rows land. */
 const settled = async () => {
@@ -102,7 +92,7 @@ beforeEach(() => {
   __resetForTests();
   stage.__resetForTests();
   checklistFails = false;
-  checklistReads = 0;
+  net.requests.length = 0;
   tickFails.clear();
   holdTick = null;
   holdRead = null;
@@ -316,7 +306,7 @@ describe("one list behind every widget", () => {
       ),
     );
     await settled();
-    assert.equal(checklistReads, 1, `five widgets issued ${checklistReads} reads`);
+    assert.equal(checklistReads(), 1, `five widgets issued ${checklistReads()} reads`);
   });
 });
 
@@ -327,12 +317,10 @@ describe("a failed read is not an empty plan", () => {
     // legitimately has nothing on it. The operator was then told to choose plan
     // notes they had already chosen.
     checklistFails = true;
-    const log = captureClientLog();
     render(React.createElement(Widget, { name: "object" }));
     await settled();
-    log.restore();
     // The same failure is on /log, where the operator debugging it reads.
-    await eventually(() => assert.ok(log.lines.some((l) => l.tag === "plan-checklist" && l.message === "could not read the plan's notes: planning center unreachable"), `not on /log: ${JSON.stringify(log.lines)}`));
+    await eventually(() => assert.ok(net.logs.some((l) => l.tag === "plan-checklist" && l.message === "could not read the plan's notes: planning center unreachable"), `not on /log: ${JSON.stringify(net.logs)}`));
 
     const shown = document.querySelector('[data-error="object"]')?.textContent ?? "";
     assert.notEqual(shown, "", "a failed read looked exactly like a plan with no notes on it");
@@ -374,14 +362,14 @@ describe("a failed read is tried again while its consumers stay mounted", () => 
       checklistFails = true;
       render(React.createElement(Widget, { name: "object" }));
       await settled();
-      assert.equal(checklistReads, 1);
+      assert.equal(checklistReads(), 1);
       assert.notEqual(document.querySelector('[data-error="object"]')?.textContent, "", "the failure never showed");
       assert.equal(timers.held.length, 1, "no 60 s retry was scheduled after the failed read");
 
       checklistFails = false;
       await act(async () => timers.held[0]());
       await settled();
-      assert.equal(checklistReads, 2, "the retry did not read");
+      assert.equal(checklistReads(), 2, "the retry did not read");
       assert.equal(document.querySelector('[data-error="object"]')?.textContent, "", "the error outlived a read that answered");
       assert.equal(document.querySelectorAll('[data-row^="object:"]').length, 2, "the rows never arrived");
     } finally {
@@ -398,7 +386,7 @@ describe("a failed read is tried again while its consumers stay mounted", () => 
       cleanup();
       await act(async () => timers.held[0]());
       await settled();
-      assert.equal(checklistReads, 1, "a retry read for a page nobody is showing");
+      assert.equal(checklistReads(), 1, "a retry read for a page nobody is showing");
     } finally {
       timers.restore();
     }

@@ -20,6 +20,7 @@ import {
   fitTargetEntry,
   newTargetName,
   parseTargetPatch,
+  storedTargetProblem,
   targetName,
 } from "./target-list.js";
 
@@ -86,9 +87,10 @@ describe("a target read from a file", () => {
       { id: "a", name: `line1\nline2 ${"x".repeat(200)}`, enabled: true, config: { host: "h\nost", port: 7000, subscribeAddress: "/ok" } },
       { id: "b", name: "Fine", enabled: false, config: { host: "192.168.1.50" } },
     ];
-    const out = targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES);
+    const out = targetEntries(raw, "the OSC targets", "osc", OSC_CONFIG_RULES, "osc-targets.json", () => {}) as Record<string, unknown>[];
     assert.equal(out.length, 2, "an entry was dropped for one bad field");
-    assert.ok(typeof out[0]!.name === "string" && out[0]!.name.length <= TARGET_NAME_MAX && !out[0]!.name.includes("\n"));
+    const name = out[0]!.name;
+    assert.ok(typeof name === "string" && name.length <= TARGET_NAME_MAX && !name.includes("\n"));
     assert.deepEqual(out[0]!.config, { port: 7000, subscribeAddress: "/ok" });
     assert.deepEqual(out[1], raw[1]);
     assert.equal(warns.length, 2, `one line per change: ${JSON.stringify(warns)}`);
@@ -132,4 +134,15 @@ describe("each target store's restore", () => {
       assert.ok(warns[0]!.startsWith(`[config-snapshot] restore: target t1's host in ${list} was `), warns[0]);
     });
   }
+});
+
+describe("a stored target with no config", () => {
+  // Switched off or on, it is kept aside, named on its store's line: the OSC,
+  // RossTalk and wireless panels read every listed target's config (the RossTalk
+  // panel's host, port and family), and RossTalk's Test and send read it on a
+  // target whatever its switch, so listing one would break the panel.
+  test("is kept aside whether it is switched on or off", () => {
+    for (const enabled of [true, false]) assert.equal(storedTargetProblem({ id: "t", name: "Hand-made", enabled }), "no config");
+    assert.equal(storedTargetProblem({ id: "t", name: "Fine", enabled: false, config: {} }), null);
+  });
 });

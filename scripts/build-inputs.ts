@@ -64,11 +64,12 @@ export function newestMtime(target: string): number {
 /**
  * The files among `tracked` that a build reads and that changed after `output` was written:
  * the output predates them, so it is not a build of this tree. A missing or empty output is
- * stale against everything, so the answer names every input.
+ * stale against everything, so the answer names every input. `tracked` is relative to `root`
+ * (the checkout, which is the working directory unless a caller says otherwise); so is the answer.
  */
-export function inputsNewerThan(output: string, tracked: string[]): string[] {
+export function inputsNewerThan(output: string, tracked: string[], root = "."): string[] {
   const built = newestMtime(output);
-  return tracked.filter((file) => needsBuild([file]) && newestMtime(file) > built);
+  return tracked.filter((file) => needsBuild([file]) && newestMtime(path.join(root, file)) > built);
 }
 
 if (isMain(import.meta.url, process.argv[1]) && process.argv[2] === "--newer-than") {

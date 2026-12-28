@@ -9,6 +9,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 
 const teardown = installRenderDom();
@@ -19,14 +20,9 @@ const { FakeEventSource } = await import("../test-fixtures/fake-event-source.js"
 /** Each manifest read, in the order they went out, answered when the test says. */
 let reads: ((body: unknown) => void)[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  if (url.startsWith("/api/cues/manifest")) {
-    const body = await new Promise<unknown>((resolve) => reads.push(resolve));
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-};
+fakeNetwork({
+  "GET /api/cues/manifest?all": () => new Promise<unknown>((resolve) => reads.push(resolve)),
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

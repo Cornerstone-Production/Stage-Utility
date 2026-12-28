@@ -8,29 +8,23 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, isPlumbing, settle as sharedSettle } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { installRenderDom, settle as sharedSettle } from "../test-dom.js";
 
 const teardown = installRenderDom();
 
 let boards: SlotBoardDTO[] = [];
-let requests: { url: string; method: string; body: string | null }[] = [];
 /** While set, POST /api/boards waits for it: a create that is still in flight. */
 let holdCreate: Promise<void> | null = null;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  const method = init?.method ?? "GET";
-  requests.push({ url, method, body: typeof init?.body === "string" ? init.body : null });
-  let out: unknown = {};
-  if (url.endsWith("/api/boards") && method === "GET") out = boards;
-  else if (url.endsWith("/api/boards") && method === "POST") {
+const net = fakeNetwork({
+  "GET /api/boards": () => boards,
+  "POST /api/boards": async () => {
     if (holdCreate) await holdCreate;
     boards = [...boards, { id: "b-new", name: "Pastors", columnWidthIn: null, createdAt: "", shownOn: [] }];
-    out = { id: "b-new", boards };
-  }
-  return { ok: true, status: 200, statusText: "OK", json: async () => out, text: async () => JSON.stringify(out) };
-};
+    return reply(201, { id: "b-new", boards });
+  },
+});
 
 const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -61,7 +55,7 @@ beforeEach(() => {
     { id: "b-left", name: "Left wall", columnWidthIn: null, createdAt: "", shownOn: [] },
     { id: "b-right", name: "Right wall", columnWidthIn: null, createdAt: "", shownOn: [] },
   ];
-  requests = [];
+  net.requests.length = 0;
   configs = [];
   holdCreate = null;
 });
@@ -111,8 +105,7 @@ describe("the Board picker", () => {
       fireEvent.click(screen.getByRole("button", { name: "Create" }));
     });
     await settle();
-    const made = requests.find((r) => r.method === "POST" && r.url.endsWith("/api/boards"));
-    assert.deepEqual(JSON.parse(made!.body!), { name: "Pastors" });
+    assert.deepEqual(net.sent("POST /api/boards")[0]?.body, { name: "Pastors" });
     assert.deepEqual(configs.at(-1), { type: "slots-grid", boardId: "b-new" });
   });
 
@@ -131,8 +124,7 @@ describe("the Board picker", () => {
     });
     release();
     await settle();
-    const made = requests.filter((r) => r.method === "POST" && r.url.endsWith("/api/boards"));
-    assert.equal(made.length, 1, "a double Enter is one request");
+    assert.equal(net.sent("POST /api/boards").length, 1, "a double Enter is one request");
   });
 
   test("an edit made while the board is being created survives it", async () => {

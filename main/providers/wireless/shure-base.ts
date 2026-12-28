@@ -120,15 +120,66 @@ export abstract class ShureBaseProvider extends DeviceProviderBase implements De
 
   // Subclass hooks
 
-  /** Called once the socket is connected. Subclasses send init/metering commands here. */
-  protected abstract onConnected(): void;
+  /** Called once the socket is connected. Sends the receiver init: dump everything, then metering. The charger and PSM override it. */
+  protected onConnected(): void {
+    console.log(`[shure:${this.id}] sending init commands`);
+    this.send("GET 0 ALL");
+    this.send(`SET 0 METER_RATE ${this.meterRateMs}`);
+  }
 
-  /** Handle a REP/REPORT message for a channel or device.
+  /** Longest CHAN_NAME the model's display holds. */
+  protected readonly nameMax: number = Infinity;
+
+  /** Handle a REP/REPORT message for a channel or device: the skeleton every receiver
+   *  shares. A model's own tokens come from `reportField`. The charger overrides all of it.
    *  @param channel  Channel number (1-based), or 0 for device-level.
    *  @param token    The specific field name (e.g. CHAN_NAME, BATT_BARS).
    *  @param rest     Remaining tokens after the field name.
    */
-  protected abstract handleReport(channel: number, token: string, rest: string[]): void;
+  protected handleReport(channel: number, token: string, rest: string[]): void {
+    if (channel === 0) {
+      console.debug(`[shure:${this.id}] device-level REP: ${token} ${rest.join(" ")}`);
+      return;
+    }
+
+    const state = this.channelStates.get(channel);
+    if (!state) return;
+
+    const value = rest.join(" ");
+
+    if (token === "CHAN_NAME") {
+      const name = stripBraces(value).slice(0, this.nameMax) || null;
+      if (name !== state.name) {
+        state.name = name;
+        console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
+      }
+    } else if (
+      // Tokens every family answers the same way live in handleCommonReport.
+      !this.reportField(channel, token, value, state) &&
+      !this.handleCommonReport(channel, token, value, state)
+    ) {
+      console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
+    }
+
+    this.emitChannel(channel);
+  }
+
+  /** A model's own report tokens. Returns whether it handled the token. */
+  protected reportField(_channel: number, _token: string, _value: string, _state: ChannelState): boolean {
+    return false;
+  }
+
+  /** BATT_BARS: 0-5, and the top of the byte means no transmitter. bars*20 stands in until a charge percent arrives. */
+  protected batteryFromBars(state: ChannelState, value: string): void {
+    const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
+    if (bars === null) {
+      state.battery = null;
+      state.online = false;
+    } else {
+      state.battery = state.battery ?? bars * 20;
+      state.online = true;
+    }
+  }
 
   /** Handle a SAMPLE message for a channel.
    *  @param channel  Channel number (1-based).

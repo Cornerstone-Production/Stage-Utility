@@ -3,7 +3,7 @@
 // to use instead of searching (PATCH /api/video/ffmpeg). Saving, even an
 // unchanged path, checks again. A read that fails says so and offers Retry.
 
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useState } from "react";
 
 import { errorMessage } from "@main/services/errors";
 import type { FfmpegStatus } from "@main/types/video";
@@ -75,7 +75,6 @@ export function VideoRelayFfmpegPanel() {
   // path editable, since saving does not need what the read would have said.
   const loading = !loaded && loadError === null;
 
-  const checkingText = loading ? "Checking…" : "";
   const text = settingText("video-relay-ffmpeg");
 
   return (
@@ -83,11 +82,11 @@ export function VideoRelayFfmpegPanel() {
       <FieldContent>
         <FieldLabel>{text.name}</FieldLabel>
         <FieldDescription>{text.description}</FieldDescription>
-        <FieldDescription role="status" className="mt-1 break-words">{status ? ffmpegStatusLine(status) : checkingText}</FieldDescription>
+        <FieldDescription role="status" className="mt-1 break-words">{status ? ffmpegStatusLine(status) : loading ? "Checking…" : ""}</FieldDescription>
       </FieldContent>
       <Input
         value={path}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => setPath(e.target.value)}
+        onChange={(e) => setPath(e.target.value)}
         placeholder="Find it automatically"
         className="w-full font-mono text-gray-12"
         aria-label="ffmpeg path"

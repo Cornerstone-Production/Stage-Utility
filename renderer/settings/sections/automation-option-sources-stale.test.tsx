@@ -12,6 +12,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -42,37 +44,36 @@ function Harness() {
   return null;
 }
 
-test("remounting the hook four times (like switching between four buttons) fetches each option source once, not four times", async () => {
-  const counts = new Map<string, number>();
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown) => {
-    const url = String(input);
-    const hit = OPTION_ROUTES.find((r) => url.includes(r));
-    if (hit) counts.set(hit, (counts.get(hit) ?? 0) + 1);
-    const body: unknown = url.includes("/api/rosstalk/commands") || url.includes("/api/automation/plan-items")
-      ? []
-      : {};
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  }) as unknown as typeof fetch;
+test("remounting the hook four times (like switching between four buttons) fetches each option source once, not four times", async (t) => {
+  const net = fakeNetwork(
+    {
+      "GET /api/automation/plan-items": { items: [] },
+      "GET /api/automation/propresenter-instances": { items: [] },
+      "GET /api/automation/propresenter-macros": { items: [] },
+      "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+      "GET /api/osc/targets": [],
+      "GET /api/rosstalk/commands": [],
+      "GET /api/rosstalk/targets": { targets: [] },
+      "GET /api/state": { pcoConfigured: false, outputs: [] },
+    },
+    t,
+  );
 
-  try {
-    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
-    const el = () =>
-      React.createElement(QueryClientProvider, { client }, React.createElement(Harness));
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  const el = () =>
+    React.createElement(QueryClientProvider, { client }, React.createElement(Harness));
 
-    // Four remounts, exactly the shape the Button inspector's App action pane produces when the
-    // operator selects a different button on the canvas: the whole component
-    // (and every hook in it, including this one) unmounts and remounts.
-    for (let i = 0; i < 4; i++) {
-      const view = render(el());
-      await settle();
-      view.unmount();
-    }
+  // Four remounts, exactly the shape the Button inspector's App action pane produces when the
+  // operator selects a different button on the canvas: the whole component
+  // (and every hook in it, including this one) unmounts and remounts.
+  for (let i = 0; i < 4; i++) {
+    const view = render(el());
+    await settle();
+    view.unmount();
+  }
 
-    for (const route of OPTION_ROUTES) {
-      assert.equal(counts.get(route) ?? 0, 1, `expected ${route} fetched once across four remounts, got ${counts.get(route) ?? 0}`);
-    }
-  } finally {
-    globalThis.fetch = realFetch;
+  for (const route of OPTION_ROUTES) {
+    const count = net.sent(`GET ${route}`).length;
+    assert.equal(count, 1, `expected ${route} fetched once across four remounts, got ${count}`);
   }
 });

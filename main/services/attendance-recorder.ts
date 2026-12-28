@@ -13,7 +13,7 @@ import { sensourceService } from "./sensource-service.js";
 import { stageController } from "./stage-controller.js";
 import { classifyPhase, inTaper, type Phase } from "./attendance-phase.js";
 import { serviceRunning } from "./live-service-gate.js";
-import { SERVICE_GAP_MS, ServiceRecorder, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
+import { ServiceRecorder, tickedWithinGap, type NewRecordContext, type RecorderStore } from "./service-recorder.js";
 
 /** Minimum gap between recorded trend points (attendance changes slowly). */
 const SAMPLE_INTERVAL_MS = 30_000;
@@ -36,6 +36,9 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   // Set by resumeRecord when the record it resumes had closed: ensureRecord
   // clears that end before onLiveTick can see it. Read once per tick.
   private resumedClosed = false;
+  /** The record adoptEditedForTaper took back, and when its taper stops (epoch
+   *  ms): the end it had when the edit began, however the edit moved the record's end. */
+  private adopted: { record: ServiceAttendance; untilMs: number } | null = null;
 
   protected createRecord(ctx: NewRecordContext): ServiceAttendance {
     return {
@@ -163,7 +166,7 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
   override isRecording(serviceKey: string): boolean {
     if (super.isRecording(serviceKey)) return true;
     if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
-    return this.lastRecordTickAt !== 0 && Date.now() - this.lastRecordTickAt < SERVICE_GAP_MS;
+    return tickedWithinGap(this.lastRecordTickAt, Date.now());
   }
 
   /** What (if anything) to sample this tick — see attendance-phase.ts. */
@@ -173,8 +176,19 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       endedAt: this.current?.endedAt ?? null,
       heldServiceStartedAt: this.current?.serviceStartedAt ?? null,
       preMs: this.preMs,
-      postMs: this.postMs,
+      postMs: this.postMsFor(this.current),
     });
+  }
+
+  /** The taper window of the record held: the setting, cut short at the end an adopted record's taper had. */
+  private postMsFor(record: ServiceAttendance | null): number {
+    if (!record?.endedAt || this.adopted?.record !== record) return this.postMs;
+    return this.postMsUntil(record.endedAt, this.adopted.untilMs);
+  }
+
+  /** The taper window of a record that ended at `endedAt`, cut short at `untilMs`. */
+  private postMsUntil(endedAt: string, untilMs: number): number {
+    return Math.min(this.postMs, untilMs - Date.parse(endedAt));
   }
 
   /**
@@ -187,7 +201,51 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
    */
   isSampling(): boolean {
     if (!this.current) return false;
-    return !this.current.endedAt || inTaper(this.current.endedAt, this.postMs);
+    return !this.current.endedAt || this.taper() !== null;
+  }
+
+  /** Whole minutes (rounded up) of its taper this service has left, or null when
+   *  it is not the record in its taper. */
+  taperMinutesLeft(serviceKey: string): number | null {
+    const t = this.taper();
+    if (!t || t.serviceKey !== serviceKey) return null;
+    return Math.max(1, Math.ceil((Date.parse(t.until) - Date.now()) / 60_000));
+  }
+
+  /**
+   * The post-service taper in progress, if any: which service, when it ended,
+   * and when the count stops sampling it (ISO). Read from the same fields as
+   * isSampling, so the two cannot disagree.
+   */
+  taper(): { serviceKey: string; endedAt: string; until: string } | null {
+    const c = this.current;
+    const post = this.postMsFor(c);
+    if (!c?.endedAt || !inTaper(c.endedAt, post)) return null;
+    return { serviceKey: c.serviceKey, endedAt: c.endedAt, until: new Date(Date.parse(c.endedAt) + post).toISOString() };
+  }
+
+  /**
+   * Take back a record a History edit has finished with, so the rest of its
+   * taper is sampled into it. The edit released this recorder's copy first
+   * (forget), so a stale copy could not save over it; `record` is read from the
+   * store after the edit's last write, so it carries the edit, and every later
+   * edit releases it again.
+   *
+   * `until` is when the taper stopped, as the edit found it (ISO): sampling
+   * ends there, or sooner when the edit moved the record's end earlier. A later
+   * end does not extend it. Taken only while the recorder holds nothing: a
+   * record held now is a service running again or the next one's ramp. A
+   * synchronous call, so the caller reads the record and adopts it with no
+   * await between.
+   */
+  adoptEditedForTaper(record: ServiceAttendance, until: string): "resumed" | "holding" | "taper-over" {
+    if (this.current) return "holding";
+    const untilMs = Date.parse(until);
+    if (!record.endedAt || !inTaper(record.endedAt, this.postMsUntil(record.endedAt, untilMs))) return "taper-over";
+    this.current = record;
+    this.currentKey = record.serviceKey;
+    this.adopted = { record, untilMs };
+    return "resumed";
   }
 
   /** Called by the live-poller after each read, with the plan it was read for. */
@@ -235,6 +293,12 @@ class AttendanceRecorder extends ServiceRecorder<ServiceAttendance> {
       if (phase === "service") {
         if (this.current.endedAt) {
           this.current.endedAt = null; // resumed after a lull/cooldown
+          // The record runs again: its next taper is its own, and it is no
+          // longer one an edit released. Here, after ensureRecord under the busy
+          // latch, so no establish is half done: one waiting on the store needs
+          // the key forgotten to drop the pre-edit copy it read.
+          if (this.adopted?.record === this.current) this.unforget(this.current.serviceKey);
+          this.adopted = null;
           changed = true;
         }
         if (!this.current.serviceStartedAt) {

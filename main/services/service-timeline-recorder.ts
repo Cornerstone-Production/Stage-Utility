@@ -65,6 +65,18 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
     this.schedulePersist();
   }
 
+  /** Records already told about an unreadable start time: one line each, not one per item. */
+  private readonly toldUnreadableStart = new WeakSet<ServiceTimeline>();
+
+  private noteUnreadableStart(record: ServiceTimeline, item: string, value: string): void {
+    if (this.toldUnreadableStart.has(record)) return;
+    this.toldUnreadableStart.add(record);
+    console.warn(
+      `[service-timeline] the start time Planning Center sent for "${scrub(item)}" could not be read ("${scrub(value)}"); ` +
+        `recording when it went live here instead, and so for any other item of this service that does the same`,
+    );
+  }
+
   /** Open (or reopen) the current item — snapshot planned length + actual start. */
   private openItem(live: LiveItemTick, record: ServiceTimeline): void {
     const id = live.currentItemId;
@@ -90,7 +102,11 @@ class ServiceTimelineRecorder extends ItemRecorder<ServiceTimeline> {
       );
     }
     // A PCO item live more than SERVICE_GAP_MS before the record opened is a carry-over: start it at the record's start and mark it uncounted.
-    let startedAt = live.liveStartAt ?? new Date().toISOString();
+    // PCO's own spelling when it parses; otherwise now, as itemLiveSinceMs and the SPL recorder do. A stamp that will not parse
+    // is never stored as a time: nothing could measure the item's length from it.
+    const pcoStart = live.liveStartAt;
+    let startedAt = pcoStart != null && Number.isFinite(liveStartMs) ? pcoStart : new Date().toISOString();
+    if (pcoStart && !Number.isFinite(liveStartMs)) this.noteUnreadableStart(record, title || id, pcoStart);
     let counted: boolean | undefined;
     const recordStartMs = Date.parse(record.startedAt);
     if (Number.isFinite(liveStartMs) && Number.isFinite(recordStartMs) && recordStartMs - liveStartMs > SERVICE_GAP_MS) {

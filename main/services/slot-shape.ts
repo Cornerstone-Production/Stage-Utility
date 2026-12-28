@@ -220,19 +220,29 @@ export function resetSkippedSlotLog(): void {
   logged.clear();
 }
 
+/** Whether entry `i` of presets.json (`all`) is a saved layout at all (a
+ *  record). One that is not (a hand edit's null) is left out by every reader,
+ *  said once, and carried through every save untouched. "Once" is keyed by its
+ *  shape and how many of that shape come before it, not its position, so a
+ *  delete or a reorder that moves it does not say it again. */
+export function isSavedLayout(p: unknown, i: number, all: readonly unknown[]): p is SlotPreset {
+  if (isRecord(p)) return true;
+  const shape = notALayout(p);
+  const nth = all.slice(0, i).filter((q) => !isRecord(q) && notALayout(q) === shape).length + 1;
+  if (firstTime(`preset|${shape}|${nth}`)) {
+    console.warn(`[slots] presets.json entry ${scrub(i + 1)} is ${scrub(shape)}, not a saved layout, and is left out; it stays saved as it is`);
+  }
+  return false;
+}
+
+const notALayout = (p: unknown): string => (Array.isArray(p) ? "a list" : p === null ? "null" : `a ${typeof p}`);
+
 /** Saved layouts as a reader may use them: each one's slots readable (see
  *  readableSlots), and an entry that is not a saved layout left out. What the
  *  bank's replies and exports carry; presets.json is not changed. */
 export function readablePresets(presets: readonly SlotPreset[]): SlotPreset[] {
   return presets.flatMap((p, i) => {
-    if (!isRecord(p)) {
-      // Left out like any other unreadable thing in this file, and said once.
-      const shape = Array.isArray(p) ? "a list" : p === null ? "null" : `a ${typeof p}`;
-      if (firstTime(`preset|entry ${i}|${shape}`)) {
-        console.warn(`[slots] saved layout entry ${scrub(i + 1)} is ${scrub(shape)}, not a saved layout, and is left out; it stays saved as it is`);
-      }
-      return [];
-    }
+    if (!isSavedLayout(p, i, presets)) return [];
     const stored: unknown = p.slots;
     const slots = readableSlots(stored, `saved layout "${String(p.name)}"`);
     // The Mic slots page recalls a saved layout from this list, in the browser,

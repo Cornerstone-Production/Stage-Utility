@@ -14,6 +14,7 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
+import { older, olderItem, timelineRecord } from "@main/services/fixtures/history-records";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
@@ -60,30 +61,33 @@ const LIVE: NonNullable<LayoutRenderCtx["pcoLive"]> = {
 };
 
 /** A live service timeline running 2:00 behind: the welcome ran 5:00 over its
- *  planned 3:00, and the song has been live for 0:00. */
-const TIMELINE: NonNullable<LayoutRenderCtx["serviceTimeline"]> = {
-  serviceKey: "svc-1",
-  serviceTypeId: null,
-  planId: "plan-1",
-  planTitle: null,
-  seriesTitle: null,
-  serviceDate: "2026-08-30",
-  serviceTimeId: null,
-  serviceTimeStartsAt: null,
-  startedAt: new Date(T0 - 600 * 1000).toISOString(),
-  endedAt: null,
-  items: [
-    {
-      itemId: "welcome", title: "Welcome", sequence: 0, plannedLengthSec: 480,
-      startedAt: new Date(T0 - 600 * 1000).toISOString(),
-      endedAt: new Date(T0).toISOString(), actualDurationSec: 600,
-    },
-    {
-      itemId: "song", title: "Song", sequence: 1, plannedLengthSec: 1200,
-      startedAt: new Date(T0).toISOString(), endedAt: null, actualDurationSec: null,
-    },
-  ],
-};
+ *  planned 3:00, and the song has been live for 0:00. As an older install kept it: pacing
+ *  never reset, and no item marked pre-service or not. */
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: "svc-1",
+    serviceTypeId: null,
+    planId: "plan-1",
+    planTitle: null,
+    seriesTitle: null,
+    serviceDate: "2026-08-30",
+    serviceTimeId: null,
+    serviceTimeStartsAt: null,
+    startedAt: new Date(T0 - 600 * 1000).toISOString(),
+    endedAt: null,
+    items: [
+      olderItem({
+        itemId: "welcome", title: "Welcome", plannedLengthSec: 480,
+        startedAt: new Date(T0 - 600 * 1000).toISOString(),
+        endedAt: new Date(T0).toISOString(), actualDurationSec: 600,
+      }),
+      olderItem({
+        itemId: "song", title: "Song", sequence: 1, plannedLengthSec: 1200,
+        startedAt: new Date(T0).toISOString(), endedAt: null, actualDurationSec: null,
+      }),
+    ],
+  }),
+);
 
 /**
  * A render context with only the fields the pacing widget reads.

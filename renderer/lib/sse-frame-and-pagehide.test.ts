@@ -10,9 +10,13 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, mock, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
+// Above installDom, whose teardown would take it out. What the client says is not what is tested.
+recordConsole();
 const teardown = installDom();
 
 interface FakePort {
@@ -41,7 +45,8 @@ class FakeSharedWorker {
 // No SharedWorker at load: the first describe is the direct path. The second installs one
 // before a second copy of api.ts would matter, so it uses its own file-level switch below.
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-(globalThis as unknown as { fetch: unknown }).fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
+// The client reports its channels to the server (answered by the network's plumbing); nothing else is asked.
+fakeNetwork({});
 
 const api = await import("./api.js");
 
@@ -99,8 +104,6 @@ describe("the shared worker, retried", () => {
   test("a page hide says bye once, however many workers were built", async () => {
     (globalThis as unknown as { SharedWorker: unknown }).SharedWorker = FakeSharedWorker;
     mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-    mock.method(console, "warn", () => {});
-    mock.method(console, "log", () => {});
     try {
       api.__sseFallback.setShared(true);
       const off = api.onNotification("stage:state", () => {});

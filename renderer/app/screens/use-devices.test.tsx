@@ -6,8 +6,8 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 
 const teardown = installDom();
@@ -25,33 +25,33 @@ const device = (id: string): SeenDevice => ({ id, macs: [], hostname: id, os: "L
 
 /** What the server holds now. */
 let server: SeenDevice[];
-let reads: number;
-let fetchStub: ReturnType<typeof stubFetchWithLog>;
 /** When set, each read waits on this before answering, with the list it saw when asked. */
 let hold: Promise<void> | null;
 let failReads: boolean;
 /** What the server says it has listened for, when asked. */
 let listenedFor: number;
 
-beforeEach(() => {
-  server = [];
-  reads = 0;
-  hold = null;
-  failReads = false;
-  listenedFor = 0;
-  fetchStub = stubFetchWithLog(async (url) => {
-    if (!url.startsWith("/api/devices")) return ok({});
-    reads += 1;
+const net = fakeNetwork({
+  "GET /api/devices": async () => {
     // The answer is what the server held when the read was ASKED, delivered late.
     const asked = [...server];
     if (hold) await hold;
     if (failReads) throw new TypeError("fetch failed");
-    return ok({ scanning: false, seen: asked, matches: {}, bound: [], health: [], updates: [], updatesListeningFor: listenedFor });
-  });
+    return { scanning: false, seen: asked, matches: {}, bound: [], health: [], updates: [], updatesListeningFor: listenedFor };
+  },
+});
+/** How many times the listing was read. */
+const reads = () => net.sent("GET /api/devices").length;
+
+beforeEach(() => {
+  server = [];
+  hold = null;
+  failReads = false;
+  listenedFor = 0;
+  net.requests.length = 0;
 });
 afterEach(() => {
   cleanup();
-  fetchStub.restore();
   __resetReplayCacheForTests();
   __resetDevicesForTests();
 });
@@ -81,7 +81,7 @@ describe("a request that arrives while a read is on the wire", () => {
     server = [device("mac-1.sdi-1")];
     const { container } = render(React.createElement(Names, { testId: "names" }));
     await act(async () => { await settle(); });
-    assert.equal(reads, 1, "the mount did not read");
+    assert.equal(reads(), 1, "the mount did not read");
 
     server = [device("mac-1.sdi-1"), device("mac-1.sdi-2")];
     const first = refreshDevices();
@@ -93,7 +93,7 @@ describe("a request that arrives while a read is on the wire", () => {
       await Promise.all([first, second]);
       await settle();
     });
-    assert.equal(reads, 2, `${reads} reads for one in-flight read and two requests behind it`);
+    assert.equal(reads(), 2, `${reads()} reads for one in-flight read and two requests behind it`);
     assert.equal(text(container, "names"), "mac-1.sdi-1,mac-1.sdi-2,mac-1.sdi-3", "the list is short of the last device heard");
   });
 
@@ -121,7 +121,7 @@ describe("a request that arrives while a read is on the wire", () => {
         React.createElement(Count, { testId: "n" })),
     );
     await act(async () => { await settle(); await settle(); });
-    assert.equal(reads, 1, `${reads} reads for three consumers mounting at once`);
+    assert.equal(reads(), 1, `${reads()} reads for three consumers mounting at once`);
     assert.equal(text(container, "n"), "1");
   });
 });
@@ -144,7 +144,7 @@ describe("a read that fails", () => {
     server = [device("pi-1"), device("pi-2")];
     const { container } = render(React.createElement(Count, { testId: "n" }));
     await eventually(() => assert.equal(text(container, "n"), "2"));
-    const lines = () => fetchStub.logs.filter((l) => l.tag === "screens" && l.message.includes("devices heard on the network"));
+    const lines = () => net.logs.filter((l) => l.tag === "screens" && l.message.includes("devices heard on the network"));
     assert.equal(lines().length, 0);
 
     failReads = true;

@@ -4,17 +4,23 @@
 // case: the server holds the followed plan while its service type cannot be read,
 // and says so instead of answering 200.
 //
-// Driven through the real Integrations page over the fake server.
+// Driven through the real Integrations page over the fake network.
 
 import { strict as assert } from "node:assert";
 import { after, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { INTEGRATION_DESCRIPTOR_FIXTURE } from "../test-fixtures/integration-descriptors.js";
+import { NoStream } from "../test-fixtures/no-stream.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
+(globalThis as unknown as { EventSource: unknown }).EventSource = NoStream;
 
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const { installFakeServer, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
+const { blankState, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
@@ -22,24 +28,18 @@ const { toast } = await import("./ui/index.js");
 
 const HELD = "holding the followed plan: Sunday could not be read — Planning Center returned 503";
 
-let server = installFakeServer();
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
-test("a refresh the server refuses shows its reason, not a success", async () => {
-  server.restore();
-  server = installFakeServer({ "planning-center": { enabled: true, configured: true } });
-  const fake = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown, init?: { method?: string }) => {
-    if (String(input) === "/api/refresh" && init?.method === "POST") {
-      return { ok: false, status: 500, statusText: "Internal Server Error", json: async () => ({ error: HELD }) } as unknown as Response;
-    }
-    return fake(input as string, init as RequestInit);
-  }) as typeof fetch;
+test("a refresh the server refuses shows its reason, not a success", async (t) => {
+  const net = fakeNetwork({
+    "GET /api/state": DEFAULT_STAGE_STATE,
+    ...idleReads("GET /api/update/status"),
+    "GET /api/integrations": {
+      descriptors: INTEGRATION_DESCRIPTOR_FIXTURE,
+      states: INTEGRATION_DESCRIPTOR_FIXTURE.map((d) => blankState(d.id, d.id === "planning-center" ? { enabled: true, configured: true } : {})),
+    },
+    "POST /api/refresh": reply(500, { error: HELD }),
+  }, t);
   const errors: string[] = [];
   const successes: string[] = [];
   mock.method(toast, "error", (m: string) => {
@@ -59,10 +59,8 @@ test("a refresh the server refuses shows its reason, not a success", async () =>
     await settleFor(60);
     assert.deepEqual(successes, [], "a refused refresh was reported as a success");
     assert.deepEqual(errors, [`Could not refresh the plan: ${HELD}`]);
-    const logged = server.posts.filter((p) => p.path.includes("/api/log/client")).map((p) => p.body as { tag: string; message: string });
-    assert.deepEqual(logged, [{ tag: "integrations", message: `could not refresh the plan: ${HELD}` }], "the refusal never reached /log");
+    assert.deepEqual(net.logs, [{ tag: "integrations", message: `could not refresh the plan: ${HELD}` }], "the refusal never reached /log");
   } finally {
     mock.restoreAll();
-    globalThis.fetch = fake;
   }
 });

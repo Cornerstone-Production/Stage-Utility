@@ -36,10 +36,6 @@ import {
 import type { CategoryRole } from "../../main/types/servicecue-roles.js";
 import { clockParts, formatClock } from "../lib/clock-format";
 
-export function fmtSvcTime(iso: string, timeZone?: string | null): string {
-  return formatClock(iso, { timeZone });
-}
-
 /**
  * What the live feed says on this page: whether to show Live, and which row
  * Planning Center is on.
@@ -108,7 +104,7 @@ export function useServiceCueRender(
     timer,
     over: !!timer?.over,
     currentItemId,
-    svcTimes: (rundown?.serviceTimes ?? []).map((t) => fmtSvcTime(t, rundown?.timeZone)).filter(Boolean).join("  ·  "),
+    svcTimes: (rundown?.serviceTimes ?? []).map((t) => formatClock(t, { timeZone: rundown?.timeZone })).filter(Boolean).join("  ·  "),
   };
 }
 

@@ -19,7 +19,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { errorMessage } from "../errors.js";
 import { relayPlayback } from "../../types/video.js";
-import { normalizeCodecName } from "./codec-name.js";
+import { normalizeCodecName } from "./audio-listen.js";
 import { planReconcile, relayUsers } from "./reconcile-plan.js";
 import { withoutCredentials } from "./redact-url.js";
 import { RelayReconcileError, type RelayFeed, type RelayPath, type VideoRelay } from "./relay.js";

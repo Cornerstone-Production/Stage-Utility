@@ -1793,6 +1793,59 @@ describe("the device identity survives a re-run", () => {
     assert.match(r.out, /device id: aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb/);
   });
 
+  // Under root's usual umask a new file is 0644 until its chmod, and the state
+  // folder is 0755, so the token would be readable by every account for that moment.
+  it("makes the token readable only by its owner from its first write", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
+    const shims = makeShims();
+    const modes = path.join(shims.dir, "token-modes");
+    fs.writeFileSync(path.join(shims.dir, "chmod"), [
+      "#!/bin/sh",
+      `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${modes}" ;; esac`,
+      'exec /bin/chmod "$@"',
+    ].join("\n"), { mode: 0o755 });
+    const r = await sh(`umask 022; . "${SCRIPT}"; DRY=0; CONSOLE_USER=""; write_state`, {
+      STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, ...shims.env,
+    });
+    assert.equal(r.status, 0, r.out + r.err);
+    // Its mode at each chmod: the one put_file makes it 600 with, and then 640.
+    assert.deepEqual(fs.readFileSync(modes, "utf8").trim().split("\n"), ["-rw-------", "-rw-------"]);
+    assert.equal(fs.statSync(path.join(state(), "token")).mode & 0o777, 0o640);
+  });
+
+  // With nobody logged in the state folder stays root's and the token 0640 root:admin.
+  // What that leaves working differs by mode, and the installer says which.
+  describe("with nobody logged in, says when to run it again", () => {
+    const said = async (mode: string, chrome: boolean) => {
+      if (chrome) fs.mkdirSync(path.join(scratch, "Applications", "Google Chrome.app"), { recursive: true });
+      fs.mkdirSync(state(), { recursive: true });
+      fs.writeFileSync(path.join(state(), "device-id"), "aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb\n");
+      fs.writeFileSync(path.join(state(), "token"), "0123456789abcdef");
+      const r = await sh(`. "${SCRIPT}"; DRY=0; MODE=${mode}; CONSOLE_USER=""; write_state`, {
+        STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, ...makeShims().env,
+      });
+      assert.equal(r.status, 0, r.err);
+      return r.out.split("\n").filter((l) => l.startsWith("    ") && !l.includes("device id")).map((l) => l.trim());
+    };
+    it("the helper: when the account that logs in first is not an administrator", async () => {
+      assert.deepEqual(await said("helper", true), [
+        "no console user yet: the token is readable by administrators. If the account",
+        "that logs in first is not one, re-run this installer after it has.",
+      ]);
+    });
+    it("a Chrome kiosk: always, since Chrome's profile is in the folder only root can write", async () => {
+      assert.deepEqual(await said("browser", true), [
+        `no console user yet: Chrome keeps its profile in ${state()}, which only root can`,
+        "write until then. Run this installer again while the kiosk account is logged in.",
+      ]);
+    });
+    it("a Safari kiosk: when the kiosk account is not an administrator", async () => {
+      assert.deepEqual(await said("browser", false), [
+        "no console user yet: the token is readable by administrators. If the kiosk account",
+        "is not one, run this installer again while it is logged in.",
+      ]);
+    });
+  });
+
   it("makes one on a first run and keeps that one on the second", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
     assert.equal((await run()).status, 0);
     const first = fs.readFileSync(path.join(state(), "device-id"), "utf8");

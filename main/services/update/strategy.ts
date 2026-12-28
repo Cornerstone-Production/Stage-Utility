@@ -26,12 +26,24 @@ export interface ApplyOptions {
   deferRestart: boolean;
   /** Pin an exact release, or null for the newest on the track. */
   version: string | null;
+  /**
+   * The one release this run may install although it is older than the one
+   * installed: a track switch's target, which can be a lower version (beta to
+   * stable). Set by switchTrack's launch alone; null on every other run. Required,
+   * so each caller says which it is. Only the git script reads it.
+   */
+  stepDown: string | null;
   /** Protocol vars: STAGE_UPDATE_PROGRESS, _RESULT, _LOG, _SERVER_PID, and so on. */
   env: Record<string, string>;
 }
 
 export interface UpdateStrategy {
   readonly kind: InstallKind;
+  /** Whether its script asks the server to stop through POST /api/update/exit-for-update.
+   *  Only such a run is handed the token to ask with (updater.ts launch). */
+  readonly asksToStop: boolean;
+  /** False where the update restarts the server itself, so no restart can be held for the operator. */
+  readonly canDeferRestart: boolean;
   /** Check before spawning because the child is detached with stdio ignored. */
   canApply(): { ok: true } | { ok: false; reason: string };
   plan(options: ApplyOptions): SpawnPlan;

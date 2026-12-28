@@ -8,8 +8,8 @@ const NO_STATES: IntegrationState[] = [];
 const NO_LABELS: Record<string, string> = {};
 
 /**
- * The set of integration ids the operator has set up (creds/config saved, or the
- * master toggle for wireless/OSC). Hydrates from `integrations:list` on mount and
+ * The set of integration ids the operator has set up (creds/config saved, or a
+ * connection or target in a list for wireless, OSC and RossTalk). Hydrates from `integrations:list` on mount and
  * stays live via the `integrations:state-changed` channel.
  *
  * Keyed on the server's `configured` flag, NOT the live connection — so the

@@ -4,21 +4,22 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { timelineItem, timelineRecord } from "../../main/services/fixtures/history-records.js";
 import { servicePacing } from "./service-pacing.js";
 
 function item(overrides: Partial<ServiceTimelineItem> & Pick<ServiceTimelineItem, "itemId" | "startedAt">): ServiceTimelineItem {
-  return {
+  return timelineItem({
     title: overrides.itemId,
     sequence: 0,
     plannedLengthSec: null,
     endedAt: null,
     actualDurationSec: null,
     ...overrides,
-  };
+  });
 }
 
 function tl(items: ServiceTimelineItem[], pacingResetAt: string | null = null): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: "st:plan:11am",
     serviceTypeId: "st",
     planId: "plan",
@@ -31,7 +32,7 @@ function tl(items: ServiceTimelineItem[], pacingResetAt: string | null = null): 
     endedAt: null,
     pacingResetAt,
     items,
-  };
+  });
 }
 
 describe("servicePacing", () => {

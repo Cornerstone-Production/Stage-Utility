@@ -134,6 +134,11 @@ function sinceParam(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/** The API key as it goes on the wire: configure() keeps it and test() sends it through this one reading, so Test cannot pass or fail on a key the live connection would not send. A blank key is no key. */
+function bearerKey(raw: string | null | undefined): string | null {
+  return raw?.trim() || null;
+}
+
 /** Normalize a raw color value to a CSS color string, or null. Accepts hex with
  *  or without a leading "#" (3/4/6/8 digits) and passes through named colors. */
 function normalizeColor(raw: string | null): string | null {
@@ -408,7 +413,7 @@ export class ProdComService extends ConnectionLifecycle {
   configure(host: string, port: number, apiKey: string | null): void {
     this.host = host?.trim() || null;
     this.port = port > 0 ? Math.floor(port) : null;
-    this.apiKey = apiKey?.trim() || null;
+    this.apiKey = bearerKey(apiKey);
     this.reconfigure();
   }
 
@@ -976,7 +981,7 @@ export class ProdComService extends ConnectionLifecycle {
   async test(host: string, port: number, apiKey: string | null): Promise<{ ok: boolean; message?: string }> {
     let body: string;
     try {
-      body = await this.getJson(host, port, "/api/v1/status", apiKey);
+      body = await this.getJson(host, port, "/api/v1/status", bearerKey(apiKey));
     } catch (e) {
       return { ok: false, message: e instanceof HttpStatusError ? `ProdCom returned ${e.message}` : errorMessage(e) };
     }

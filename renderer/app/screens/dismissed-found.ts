@@ -25,14 +25,10 @@ export type Dismissed = ReadonlyMap<string, number>;
 
 /**
  * The dismissals in storage, aged. Empty when storage is absent, throws, or holds
- * something unreadable: a banner that cannot remember must still draw. `ok` says
- * whether storage could be read at all.
+ * something unreadable: a banner that cannot remember must still draw.
  */
-function readDismissed(now = Date.now()): { entries: Dismissed; ok: boolean } {
-  return readStored<{ entries: Dismissed; ok: boolean }>(DISMISSED_KEY, (raw) => ({ entries: parseDismissed(raw, now), ok: true }), {
-    entries: new Map<string, number>(),
-    ok: false,
-  });
+function readDismissed(now = Date.now()): Dismissed {
+  return readStored<Dismissed>(DISMISSED_KEY, (raw) => parseDismissed(raw, now), new Map<string, number>());
 }
 
 /** The stored text as dismissals, aged. Empty for nothing stored or something unreadable. */
@@ -76,13 +72,13 @@ function notify(): void {
 
 function ensure(): Dismissed {
   if (cache) return cache;
-  cache = readDismissed().entries;
+  cache = readDismissed();
   if (!listening && typeof window !== "undefined") {
     listening = true;
     // Another tab changed them. `key` is null when storage was cleared.
     window.addEventListener("storage", (e) => {
       if (e.key !== null && e.key !== DISMISSED_KEY) return;
-      cache = readDismissed().entries;
+      cache = readDismissed();
       notify();
     });
   }

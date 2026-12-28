@@ -17,12 +17,12 @@ import * as path from "node:path";
 
 import { megabytes } from "../types/limits.js";
 import { STAGEPLOT_LIMITS, type Background, type BackgroundView, type StagePlotsDoc, type StagePlotsView, type Venue, type VenueView } from "../types/stageplots.js";
-import { getUserDataPath } from "./app-paths.js";
 import { errorMessage, isNotFound } from "./errors.js";
 import { scrub } from "./scrub.js";
 import { contentName, imageDir, listImages, readImage, saveImageBytes, type ContentRule } from "./image-files.js";
 import { isPdf } from "./stageplots-convert.js";
 import { atomicWrite } from "./write-queue.js";
+import { setAsideCopies } from "./data-store.js";
 
 export const STAGEPLOT_IMAGE_DIR = "stageplot-images";
 export const STAGEPLOT_ORIGINAL_DIR = "stageplot-originals";
@@ -208,12 +208,6 @@ export async function removeUnreferenced(doc: StagePlotsDoc, now = Date.now()): 
   return { removed, failed };
 }
 
-/** Copies of a damaged stageplots.json the store moved aside (DataStore names
- *  them `stageplots.json.corrupt-<time>`). */
-async function quarantinedStores(): Promise<string[]> {
-  return ((await ifFound(fs.readdir(getUserDataPath()))) ?? []).filter((f) => f.startsWith("stageplots.json.corrupt-")).sort();
-}
-
 export type TidyResult = { skipped: string } | { removed: number; failed: string[] };
 
 /** What the tidy reads: the document, and whether it stands in for a damaged
@@ -237,25 +231,25 @@ export interface TidySource {
  * so, until that copy is moved away.
  */
 export async function tidyStagePlotFiles(store: TidySource, now = Date.now()): Promise<TidyResult> {
-  let result: TidyResult | null = null;
-  let doc: StagePlotsDoc | null = null;
+  let doc: StagePlotsDoc;
   // Read first: reading a damaged file is what moves it aside and empties the
   // document, so the checks below must come after it, not before.
   try {
     doc = await store.get();
   } catch (err) {
-    result = { skipped: `the stage plots could not be read: ${errorMessage(err)}` };
+    return saidTidy({ skipped: `the stage plots could not be read: ${errorMessage(err)}` });
   }
-  if (!result && store.loadedFromCorrupt) {
-    result = { skipped: "stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart" };
+  if (store.loadedFromCorrupt) {
+    return saidTidy({ skipped: "stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart" });
   }
-  if (!result) {
-    const quarantined = await quarantinedStores().catch((err: unknown) => [`(the data folder could not be listed: ${errorMessage(err)})`]);
-    if (quarantined.length > 0) {
-      result = { skipped: `${quarantined.join(", ")} holds what a damaged stageplots.json was; restore from it, then move it out of the data folder` };
-    }
+  const quarantined = await setAsideCopies("stageplots.json").catch((err: unknown) => [`(the data folder could not be listed: ${errorMessage(err)})`]);
+  if (quarantined.length > 0) {
+    return saidTidy({ skipped: `${quarantined.join(", ")} holds what a damaged stageplots.json was; restore from it, then move it out of the data folder` });
   }
-  result ??= await removeUnreferenced(doc!, now);
+  return saidTidy(await removeUnreferenced(doc, now));
+}
+
+function saidTidy(result: TidyResult): TidyResult {
   if ("skipped" in result) console.warn(`[stageplots] tidy skipped, nothing deleted: ${scrub(result.skipped, 600)}`);
   else {
     if (result.removed > 0) console.log(`[stageplots] removed ${scrub(result.removed)} background file(s) nothing uses`);

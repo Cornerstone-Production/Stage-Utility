@@ -12,8 +12,9 @@
 //   a failed read     is forgotten, so the next visit waits instead of drawing an
 //                     empty history as if it were one
 //
-// Driven through the real section inside the real provider, with a stubbed
-// fetch that can hold the list reads back, and a stream a test can push on.
+// Driven through the real section inside the app's own providers, History's kept lists
+// among them, with a fake network that can hold the list reads back, and a stream a
+// test can push on.
 // The stream's replay cache is cleared between visits: it replays the last
 // pushed record to the next visit's subscriber, and would otherwise supply the
 // pushed service itself, green whether the cache kept it or not.
@@ -21,8 +22,12 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineRecord, without } from "@main/services/fixtures/history-records";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installRenderDom();
 
@@ -35,32 +40,32 @@ const ELEVEN = { key: "weekend:plan-1:1100", start: "11:00:00", end: "12:20:00" 
 const FIVE = { key: "weekend:plan-1:1700", start: "17:00:00", end: "18:20:00" };
 type Service = typeof NINE;
 
-const base = (s: Service) => ({
+// What tells one service of the day from another; the rest is the builders' own.
+const occurrence = (s: Service) => ({
   serviceKey: s.key,
-  serviceTypeId: "weekend",
-  serviceTypeName: "Weekend",
-  planId: "plan-1",
-  planTitle: "Sunday",
-  seriesTitle: null,
   serviceDate: DAY,
   serviceTimeId: s.key,
   serviceTimeStartsAt: iso(s.start),
   startedAt: iso(s.start),
   endedAt: iso(s.end),
 });
-const timeline = (s: Service) => ({ ...base(s), items: [] }) as unknown as ServiceTimeline;
-const attendance = (s: Service) =>
-  ({
-    ...base(s),
-    serviceStartedAt: iso(s.start),
-    attendanceBaseline: 0,
-    totalAttendance: 300,
-    peakAttendance: 300,
-    peakOccupancy: 250,
-    minOccupancy: 10,
-    lastAttendance: 300,
-    lastOccupancy: 250,
-  }) as unknown as ServiceAttendanceSummary;
+const timeline = (s: Service) => timelineRecord({ ...occurrence(s), items: [] });
+// A list read asks for summaries: a finished record comes without its samples.
+const attendance = (s: Service): ServiceAttendanceSummary =>
+  without(
+    attendanceRecord({
+      ...occurrence(s),
+      serviceStartedAt: iso(s.start),
+      attendanceBaseline: 0,
+      totalAttendance: 300,
+      peakAttendance: 300,
+      peakOccupancy: 250,
+      minOccupancy: 10,
+      lastAttendance: 300,
+      lastOccupancy: 250,
+    }),
+    "samples",
+  );
 
 type ListRead = "timeline" | "attendance";
 /** What the stubbed server answers, and whether it is holding the list reads. */
@@ -74,44 +79,43 @@ function holdListReads(): void {
   server.held = new Promise<void>((r) => (server.release = r));
 }
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-  const list: ListRead | null =
-    url === "/api/service-timeline" ? "timeline" : url === "/api/attendance/history?summary=1" ? "attendance" : null;
-  if (list) {
-    if (server.held) await server.held;
-    if (server.failing.has(list)) throw new TypeError("fetch failed");
-    return ok(list === "timeline" ? server.services.map(timeline) : server.services.map(attendance));
-  }
-  if (url === "/api/spl/summary") return ok([]);
-  if (url === "/api/baptism/sessions") return ok([]);
-  return ok(null);
-};
+async function readList(list: ListRead) {
+  if (server.held) await server.held;
+  if (server.failing.has(list)) throw new TypeError("fetch failed");
+  return list === "timeline" ? server.services.map(timeline) : server.services.map(attendance);
+}
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline": () => readList("timeline"),
+  "GET /api/attendance/history?summary": () => readList("attendance"),
+  "GET /api/spl/history/:key": null,
+});
+
+const { render, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
-const { HistoryShownProvider } = await import("./history-shown.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
   server.release();
   server.held = null;
   server.failing.clear();
-  cleanup();
   __resetReplayCacheForTests();
 });
 
-/** The app around History: the provider stays mounted while the page comes and goes. */
-const app = (historyOpen: boolean) =>
-  React.createElement(
-    HistoryShownProvider,
-    null,
-    React.createElement(TooltipProvider, null, historyOpen ? React.createElement(ServiceHistorySection) : null),
-  );
+// The route names `summary`, not its value; the server sends every sample of every record without "1".
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
+
+/** History open or left. The app's kept lists stay mounted while the page comes and goes:
+ *  the result's rerender keeps the providers. */
+const app = (historyOpen: boolean) => (historyOpen ? <ServiceHistorySection /> : null);
 
 async function settleReads(): Promise<void> {
   for (let i = 0; i < 4; i++) await settle();

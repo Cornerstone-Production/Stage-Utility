@@ -64,8 +64,9 @@ export const PCO_DESCRIPTOR: IntegrationDescriptor = {
   ],
 };
 
-// Wireless integration descriptor — master enable toggle only.
-// Per-connection config is managed via wireless:* IPC handlers.
+// Wireless integration descriptor. No fields and no switch of its own: the
+// connections are managed via the wireless:* handlers, each with its own switch,
+// and the row is on while any one of them is.
 const WIRELESS_DESCRIPTOR: IntegrationDescriptor = {
   id: "wireless",
   kind: "wireless",
@@ -73,6 +74,7 @@ const WIRELESS_DESCRIPTOR: IntegrationDescriptor = {
   description:
     "Puts your wireless mics' RF, audio and battery on a stage display, one channel per slot. Shure and Sennheiser receivers.",
   docs: "wireless",
+  enabledByList: true,
   configSchema: [],
 };
 
@@ -384,7 +386,7 @@ const VIDEO_DESCRIPTOR: IntegrationDescriptor = {
 
 // OSC integration — sends OSC to LAN gear from custom-layout buttons and reflects
 // device state back. Targets are managed as a separate list (like wireless), so
-// the descriptor itself carries no config fields.
+// the descriptor itself carries no config fields, and no switch: each target has one.
 const OSC_DESCRIPTOR: IntegrationDescriptor = {
   id: "osc",
   kind: "control",
@@ -392,11 +394,12 @@ const OSC_DESCRIPTOR: IntegrationDescriptor = {
   description:
     "Adds layout buttons that send OSC to gear on your LAN — consoles, media servers — and reflect that gear's state back.",
   docs: "osc",
+  enabledByList: true,
   configSchema: [],
 };
 
 // RossTalk — outbound command control of Ross gear. Like OSC, targets are a
-// separately managed list, so the descriptor carries no config fields.
+// separately managed list, so the descriptor carries no config fields and no switch.
 const ROSSTALK_DESCRIPTOR: IntegrationDescriptor = {
   id: "rosstalk",
   kind: "control",
@@ -404,6 +407,7 @@ const ROSSTALK_DESCRIPTOR: IntegrationDescriptor = {
   description:
     "Sends RossTalk commands to Ross gear: custom controls and switching on a Carbonite, routing and salvos on an Ultrix.",
   docs: "rosstalk",
+  enabledByList: true,
   configSchema: [],
 };
 

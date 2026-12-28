@@ -27,7 +27,7 @@
 // a tap lists the patch channels through it for the followed plan; while the
 // patch cannot be read it shows its last name and colour and lists its inputs.
 
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useParams } from "@tanstack/react-router";
 import { PencilIcon, TriangleAlertIcon } from "lucide-react";
 
@@ -252,7 +252,10 @@ export function StagePlotsPage({ venueId, manage = false }: { venueId?: string; 
   // The address names the venue shown, however it was opened. /stageplots and
   // /stageplots/<id> are two routes, so moving between them mounts the page afresh.
   const router = useRouterHandle();
-  const goTo = (path: string, state?: Record<string, unknown>) => void router?.navigate({ to: path, search: {}, replace: true, ...(state ? { state } : {}) });
+  const goTo = useCallback(
+    (path: string, state?: Record<string, unknown>) => void router?.navigate({ to: path, search: {}, replace: true, ...(state ? { state } : {}) }),
+    [router],
+  );
   const [open, setOpen] = useState<Open>(() => {
     // The back link asks for the list in the history entry it writes, so the page that
     // mounts there skips the only-home-venue auto-open; a browser Back to that entry asks again.
@@ -267,9 +270,7 @@ export function StagePlotsPage({ venueId, manage = false }: { venueId?: string; 
   const shownSegment = shownVenue ? venueSegment(shownVenue) : null;
   useEffect(() => {
     if (shownSegment && shownSegment !== venueId) goTo(`${base}/${encodeURIComponent(shownSegment)}`);
-    // goTo changes every render; the address only needs to follow the venue shown.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shownSegment, venueId, base]);
+  }, [shownSegment, venueId, base, goTo]);
   // The app bar's Edit opens the editor on the venue shown and the plot on screen (VenuePlots
   // reports it): its address and its click alike, so a new tab opens what a click would.
   const editorLink = useEditorLink();

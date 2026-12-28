@@ -41,7 +41,26 @@ test("a non-numeric meter rate is refused", async () => {
     body: { ms: "fast" },
   });
   assert.equal(out.status, 400);
-  assert.match(String((out.json as { error: string }).error), /non-negative number/);
+  assert.match(String((out.json as { error: string }).error), /from 100 to 60000/);
+});
+
+test("a meter rate under the 100 ms the server keeps is refused with the range, and nothing is stored", async () => {
+  // Under 100 used to be saved "successfully" and stored as 100. 0 is no different:
+  // it was never "off", the setter held it to 100 like 1 to 99.
+  await wirelessManager.setMeterRate(2000);
+  for (const ms of [0, 1, 50, 99, 99.9]) {
+    const out = await callRoute(integrationRoutes, "/api/wireless/meter-rate", { method: "POST", body: { ms } });
+    assert.equal(out.status, 400, `${ms} should be refused`);
+    assert.equal((out.json as { error: string }).error, "body.ms must be a number from 100 to 60000");
+    assert.equal(wirelessManager.getMeterRate(), 2000, `${ms} changed the stored rate`);
+  }
+  for (const ms of [100, 250, 60_000]) {
+    const out = await callRoute(integrationRoutes, "/api/wireless/meter-rate", { method: "POST", body: { ms } });
+    assert.equal(out.status, 200, `${ms} should be kept`);
+    assert.deepEqual(out.json, { ms });
+    assert.equal(wirelessManager.getMeterRate(), ms);
+  }
+  await wirelessManager.setMeterRate(1000);
 });
 
 test("a negative meter rate is refused", async () => {
@@ -58,7 +77,7 @@ test("a meter rate past the ceiling is refused, not saved", async () => {
   for (const ms of [60_001, 3e9]) {
     const out = await callRoute(integrationRoutes, "/api/wireless/meter-rate", { method: "POST", body: { ms } });
     assert.equal(out.status, 400, `${ms} should be refused`);
-    assert.match(String((out.json as { error: string }).error), /at most 60000/);
+    assert.match(String((out.json as { error: string }).error), /from 100 to 60000/);
   }
   assert.equal(wirelessManager.getMeterRate(), before);
 });

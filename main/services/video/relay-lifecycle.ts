@@ -174,13 +174,8 @@ export class RelayLifecycle {
   private enqueue(fn: () => Promise<void>): void {
     this.chain = this.chain
       .then(fn)
-      .then(() => this.stepSucceeded())
+      .then(() => void this.prelaunchOutage.ok("relay-step", Date.now(), (note) => console.log(`[video] the relay's start and stop steps are working again${note}`)))
       .catch((err: unknown) => this.stepFailed(err));
-  }
-
-  private stepSucceeded(): void {
-    const recovered = this.prelaunchOutage.ok("relay-step", Date.now());
-    if (recovered.log) console.log(`[video] the relay's start and stop steps are working again${recovered.note}`);
   }
 
   /** A rejected step (see enqueue): failing with why while the relay is not
@@ -191,8 +186,7 @@ export class RelayLifecycle {
       this.failPreSupervisor(reason, "spawn", undefined, undefined);
       return;
     }
-    const decision = this.prelaunchOutage.fail("relay-step", reason, Date.now());
-    if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
+    this.prelaunchOutage.fail("relay-step", reason, Date.now(), (note) => console.warn(`[video] ${scrubCause(reason)}${scrub(note)}`));
     const delay = restartDelayMs(this.attempt);
     this.attempt++;
     this.retryTimer = cleared(this.retryTimer);
@@ -287,11 +281,12 @@ export class RelayLifecycle {
     logReason: string = reason,
   ): void {
     this.starting = false;
-    const decision = this.prelaunchOutage.fail("relay-prelaunch", reason, Date.now());
     // The full hand-place path goes to the log; the LAN status names it relative to the data folder.
     const byHand = placeArchiveAt && assetName ? ` (to place it by hand: ${assetName} in ${placeArchiveAt})` : "";
     // Wider than scrub()'s default: a checksum failure carries a path and two 64-char hashes.
-    if (decision.log) console.warn(`[video] ${scrub(logReason, LOG_REASON_MAX)}${scrub(byHand, LOG_REASON_MAX)}${scrub(decision.note)}`);
+    this.prelaunchOutage.fail("relay-prelaunch", reason, Date.now(), (note) =>
+      console.warn(`[video] ${scrub(logReason, LOG_REASON_MAX)}${scrub(byHand, LOG_REASON_MAX)}${scrub(note)}`),
+    );
     if (kind === "unsupported") {
       videoService.setPreAttachStatus({ state: "failing", reason, kind, retryAt: null, placeArchiveAt, assetName });
       return;
@@ -406,8 +401,7 @@ export class RelayLifecycle {
       this.currentPorts = ports;
       this.currentCapable = capableAtStart;
       this.starting = false;
-      const recovered = this.prelaunchOutage.ok("relay-prelaunch", Date.now());
-      if (recovered.log) console.log(`[video] the relay's pre-launch checks are passing again${recovered.note}`);
+      this.prelaunchOutage.ok("relay-prelaunch", Date.now(), (note) => console.log(`[video] the relay's pre-launch checks are passing again${note}`));
       try {
         // Set only once attachRelay() has taken it: earlier, a throw below leaves isUp() true
         // with an unattached running child, and nothing ever retries.
@@ -503,8 +497,7 @@ export class RelayLifecycle {
         await supervisor.stop();
       } catch (err) {
         const reason = `could not stop the relay: ${errorMessage(err)}`;
-        const decision = this.prelaunchOutage.fail("relay-stop", reason, Date.now());
-        if (decision.log) console.warn(`[video] ${scrubCause(reason)}${scrub(decision.note)}`);
+        this.prelaunchOutage.fail("relay-stop", reason, Date.now(), (note) => console.warn(`[video] ${scrubCause(reason)}${scrub(note)}`));
         this.stopFailed = true;
         await videoService.detachRelay();
         const delay = restartDelayMs(this.attempt);
@@ -514,8 +507,7 @@ export class RelayLifecycle {
         this.retryTimer.unref?.();
         return false;
       }
-      const recovered = this.prelaunchOutage.ok("relay-stop", Date.now());
-      if (recovered.log) console.log(`[video] stopping the relay is working again${recovered.note}`);
+      this.prelaunchOutage.ok("relay-stop", Date.now(), (note) => console.log(`[video] stopping the relay is working again${note}`));
     }
     this.supervisor = null;
     this.stopFailed = false;

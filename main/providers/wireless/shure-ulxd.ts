@@ -2,13 +2,12 @@
 // Protocol: ASCII-over-TCP on port 2202 (Shure control protocol, ULX family).
 // Init: GET 0 ALL, then SET 0 METER_RATE 1000 (1 s metering intervals).
 
+import type { ChannelState } from "./device-provider-base.js";
 import {
   ShureBaseProvider,
   normalisedDb,
   rfBarsFromDbm,
   safeInt,
-  shureNumber,
-  stripBraces,
 } from "./shure-base.js";
 
 export class ShureUlxd extends ShureBaseProvider {
@@ -19,67 +18,24 @@ export class ShureUlxd extends ShureBaseProvider {
   protected readonly defaultDeviceType = "receiver" as const;
 
 
-  protected onConnected(): void {
-    console.log(`[shure:${this.id}] sending init commands`);
-    this.send("GET 0 ALL");
-    this.send(`SET 0 METER_RATE ${this.meterRateMs}`);
-  }
-
-
-  protected handleReport(channel: number, token: string, rest: string[]): void {
-    if (channel === 0) {
-      // Device-level reports — nothing to persist at channel level.
-      console.debug(`[shure:${this.id}] device-level REP: ${token} ${rest.join(" ")}`);
-      return;
-    }
-
-    const state = this.channelStates.get(channel);
-    if (!state) return;
-
-    const value = rest.join(" ");
-
+  protected override reportField(channel: number, token: string, value: string, state: ChannelState): boolean {
     switch (token) {
-      case "CHAN_NAME": {
-        const name = stripBraces(value) || null;
-        if (name === state.name) break;
-        state.name = name;
-        console.log(`[shure:${this.id}] ch${channel} name: ${state.name ?? "(none)"}`);
-        break;
-      }
-
-      case "BATT_BARS": {
-        // The top of the byte marks no transmitter.
-        const bars = shureNumber(value, { width: 8, min: 0, max: 5 });
-        if (bars === null) {
-          state.battery = null;
-          state.online = false;
-        } else {
-          state.battery = state.battery ?? bars * 20; // fallback if no BATT_CHARGE
-          state.online = true;
-        }
+      case "BATT_BARS":
+        this.batteryFromBars(state, value);
         console.debug(`[shure:${this.id}] ch${channel} BATT_BARS: ${value}`);
-        break;
-      }
-
+        return true;
 
       case "TX_TYPE":
-      case "TX_MODEL": {
+      case "TX_MODEL":
         if (value === "UNKNOWN" || value === "UNKN") {
           state.online = false;
           console.log(`[shure:${this.id}] ch${channel} TX absent (${token}=${value})`);
         }
-        break;
-      }
+        return true;
 
       default:
-        // Tokens every family answers the same way live on the base.
-        if (!this.handleCommonReport(channel, token, value, state)) {
-          console.debug(`[shure:${this.id}] ch${channel} unrecognized field: ${token}`);
-        }
-        break;
+        return false;
     }
-
-    this.emitChannel(channel);
   }
 
   // rfRaw - 128 gives RF dBm. audioRaw - 50 gives audio dB.

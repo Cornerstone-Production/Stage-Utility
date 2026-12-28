@@ -62,8 +62,8 @@ export async function integrationRoutes(c: RouteCtx): Promise<void> {
 
     if (method === "POST" && pathname === "/api/wireless/meter-rate") {
       const body = await readJsonObject(req);
-      if (typeof body.ms !== "number" || !inRange({ min: 0, max: METER_RATE_MS.max }, body.ms)) {
-        error(res, `body.ms (non-negative number, at most ${METER_RATE_MS.max}) required`);
+      if (typeof body.ms !== "number" || !inRange(METER_RATE_MS, body.ms)) {
+        error(res, `body.ms must be a number from ${METER_RATE_MS.min} to ${METER_RATE_MS.max}`);
         return;
       }
       const result = await wirelessManager.setMeterRate(body.ms);

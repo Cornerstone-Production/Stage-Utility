@@ -68,6 +68,6 @@ waved through.
 | `editor-canvas.tsx` | canvas, drag/resize/marquee, drop targets |
 | `inspector.tsx` | the right-hand panel and per-type config |
 | `inspector-rows.tsx` | shared form primitives |
-| `palette.tsx` | the widget tile (icon, accent, drag) and the list palette used by the draw-a-box picker |
-| `widget-shelf.tsx` | the shelf under the canvas: group list, widgets, search, readout, fold |
+| `palette.tsx` | the widget tile icon and accent, and the click-only list used by the draw-a-box picker |
+| `widget-shelf.tsx` | the shelf under the canvas: group list, widgets, search, readout, fold, and the tile drag (mouse and touch) |
 | `layout-templates.ts` | starting layouts and canvas presets |

@@ -21,6 +21,6 @@ export const wirelessOffline: AttentionSource = {
         fix: { label: "Open slots", route: "/mic-slots" },
       });
     }
-    return out.sort((a, b) => a.title.localeCompare(b.title));
+    return out;
   },
 };

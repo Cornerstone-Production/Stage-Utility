@@ -31,11 +31,6 @@ function checkLine(check: ServerIdentity["check"], timeZone: string | null | und
   );
 }
 
-/** "192.168.1.60", "192.168.1.60 and 192.168.1.61": the sentence the confirm says it in. */
-function addresses(duplicates: readonly DuplicateServer[]): string {
-  return joinWithAnd(duplicates.map((d) => d.address));
-}
-
 /**
  * Give this server a new id. Offered only while another server answers with this
  * one (the server refuses it otherwise), behind a confirm that says where the
@@ -45,7 +40,7 @@ function addresses(duplicates: readonly DuplicateServer[]): string {
 function NewServerIdButton({ duplicates }: { duplicates: readonly DuplicateServer[] }) {
   const [busy, setBusy] = useState(false);
   async function run() {
-    const other = addresses(duplicates);
+    const other = joinWithAnd(duplicates.map((d) => d.address));
     if (!(await confirm({
       title: "Give this server a new id?",
       message: `The server at ${other} keeps the current id, and the screens both servers have set up stay with it. Screens set up only on this server follow the new id on their own the next time they look for their server, so leave the other server running until they have moved. Nothing restarts.`,

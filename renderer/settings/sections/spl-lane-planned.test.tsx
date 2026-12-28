@@ -19,6 +19,9 @@ import { after, afterEach, test } from "node:test";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { older, olderItem, splItem, splRecord, timelineRecord } from "@main/services/fixtures/history-records";
+
 const teardown = installRenderDom();
 
 // jsdom measures every box as 0 and the chart refuses to map a pointer against
@@ -39,23 +42,27 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-/** The plan. `plannedLengthSec` lives HERE and nowhere else. */
-const TIMELINE = {
-  serviceKey: "1:2:3",
-  items: [
-    {
-      itemId: "b",
-      title: "Message",
-      sequence: 0,
-      plannedLengthSec: 1800,
-      startedAt: new Date(T0).toISOString(),
-      endedAt: new Date(T0 + 40 * MIN).toISOString(),
-      actualDurationSec: 2400,
-    },
-  ],
-};
+/** The plan. `plannedLengthSec` lives HERE and nowhere else. Its item is an older
+ *  install's, not marked pre-service or not. */
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: "1:2:3",
+    endedAt: null,
+    items: [
+      olderItem({
+        itemId: "b",
+        title: "Message",
+        sequence: 0,
+        plannedLengthSec: 1800,
+        startedAt: new Date(T0).toISOString(),
+        endedAt: new Date(T0 + 40 * MIN).toISOString(),
+        actualDurationSec: 2400,
+      }),
+    ],
+  }),
+);
 
-const SPL = {
+const SPL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -69,7 +76,7 @@ const SPL = {
   startedAt: new Date(T0).toISOString(),
   endedAt: new Date(T0 + 60 * MIN).toISOString(),
   items: [
-    {
+    splItem({
       itemId: "b",
       title: "Message",
       sequence: 0,
@@ -79,13 +86,15 @@ const SPL = {
       sampleCount: 500,
       startedAt: new Date(T0).toISOString(),
       endedAt: new Date(T0 + 40 * MIN).toISOString(),
-    },
+    }),
   ],
-};
+});
 
 /** The 404 an old record gets, which is the per-item fallback path — the lane
  *  draws either way, and the fallback needs no series fixture. */
-const splFetch = (async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => "" })) as unknown as typeof fetch;
+fakeNetwork({
+  "GET /api/spl/history/1%3A2%3A3/series?bucketSec&metric": () => reply(404, {}),
+});
 
 const flushReact = () => sharedSettle({ turns: 10 });
 
@@ -97,35 +106,27 @@ after(async () => {
 });
 
 test("hovering a sound lane segment reads the item's PLANNED length off the timeline", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch;
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL,
-        timeline: TIMELINE,
-      }),
-    );
-    // By its label, NOT `querySelector("svg")` — the strip's Customize trigger
-    // is a lucide icon, so the first svg on the page is a glyph. The chart draws
-    // once the series read has answered (here, with a 404).
-    const svg = await eventually(() => {
-      const found = document.querySelector("svg[role='img']") as SVGSVGElement;
-      assert.ok(found, "the sound chart did not render");
-      return found;
-    });
-    await eventually(() => assert.equal(document.querySelectorAll("[data-lane-segment]").length, 1, "the lane drew no segment"));
+  await mountInAct(
+    render,
+    React.createElement(SplDetailOnPage, { detail: SPL, timeline: TIMELINE }),
+  );
+  // By its label, NOT `querySelector("svg")` — the strip's Customize trigger
+  // is a lucide icon, so the first svg on the page is a glyph. The chart draws
+  // once the series read has answered (here, with a 404).
+  const svg = await eventually(() => {
+    const found = document.querySelector("svg[role='img']") as SVGSVGElement;
+    assert.ok(found, "the sound chart did not render");
+    return found;
+  });
+  await eventually(() => assert.equal(document.querySelectorAll("[data-lane-segment]").length, 1, "the lane drew no segment"));
 
-    // A third across is inside the Message item (it runs the first two thirds of
-    // the domain); y in the lane's service row, under the plot.
-    fireEvent.pointerMove(svg, { clientX: SVG_W / 3, clientY: 205 });
-    const strip = document.querySelector("[data-history-strip]") as HTMLElement;
-    assert.equal(strip.dataset.historyStrip, "hover", `the lane hover did not register: ${strip.textContent}`);
-    assert.ok(strip.textContent?.includes("Message"), strip.textContent ?? "");
-    assert.ok(strip.textContent?.includes("Planned"), strip.textContent ?? "");
-    // 1800s. "—" here is the bug: a null planned length on every sound segment.
-    assert.ok(strip.textContent?.includes("30:00"), `PLANNED did not fill in: ${strip.textContent}`);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // A third across is inside the Message item (it runs the first two thirds of
+  // the domain); y in the lane's service row, under the plot.
+  fireEvent.pointerMove(svg, { clientX: SVG_W / 3, clientY: 205 });
+  const strip = document.querySelector("[data-history-strip]") as HTMLElement;
+  assert.equal(strip.dataset.historyStrip, "hover", `the lane hover did not register: ${strip.textContent}`);
+  assert.ok(strip.textContent?.includes("Message"), strip.textContent ?? "");
+  assert.ok(strip.textContent?.includes("Planned"), strip.textContent ?? "");
+  // 1800s. "—" here is the bug: a null planned length on every sound segment.
+  assert.ok(strip.textContent?.includes("30:00"), `PLANNED did not fill in: ${strip.textContent}`);
 });

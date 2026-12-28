@@ -10,44 +10,43 @@
 // act() and warned.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
-import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { eventually, installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, cleanup, fireEvent, screen, act } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, integrationCard, actIdle } = await import(
+const { render, fireEvent, screen, act } = await appProviders();
+const { installQuietEventSource, integrationsServer, integrationCard, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel } = await import("./integrations-panel.js");
-const { Toaster } = await import("./ui/index.js");
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
-
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => teardown());
 
 describe("a failed toggle's toast", () => {
-  test("names the integration, and never carries String(err)'s \"Error: \" prefix", async () => {
-    server = installFakeServer({}, {}, { id: "video", error: "the relay is not running" });
-    const view = render(
-      withQueryClient(
-        <>
-          <IntegrationsPanel />
-          <Toaster />
-        </>,
-      ),
+  test("names the integration, and never carries String(err)'s \"Error: \" prefix", async (t) => {
+    const server = integrationsServer();
+    let failed = false;
+    fakeNetwork(
+      {
+        ...server.routes,
+        "GET /api/state": DEFAULT_STAGE_STATE,
+        // The first enable of the video feeds fails, with the text apiFetch reads from `{ error }`.
+        "POST /api/integrations/video/enabled": (req) => {
+          if (failed) return server.routes["POST /api/integrations/:id/enabled"]!(req);
+          failed = true;
+          return reply(500, { error: "the relay is not running" });
+        },
+      },
+      t,
     );
+    const view = render(<IntegrationsPanel />);
     await actIdle();
     const card = await integrationCard(view.container, "video");
     const sw = card.querySelector<HTMLElement>('[aria-label="Enable Video feeds"]');

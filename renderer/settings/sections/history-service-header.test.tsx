@@ -15,7 +15,9 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord, without } from "@main/services/fixtures/history-records";
 import { installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
@@ -40,7 +42,7 @@ const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 /** Scheduled 20:15; the first counted item went live at 20:17:14 — 2:14 late.
  *  Three counted items, two of which ran over. */
 function timeline(overrides: Partial<ServiceTimeline> = {}): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: "gathering:plan-1:2026-09-17",
     serviceTypeId: "gathering",
     serviceTypeName: "The Gathering",
@@ -54,14 +56,14 @@ function timeline(overrides: Partial<ServiceTimeline> = {}): ServiceTimeline {
     endedAt: iso("21:45:00"),
     items: [
       // 2:14 late, 30s over its 5:00 plan.
-      { itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:14"), endedAt: iso("20:22:44"), actualDurationSec: 330, counted: true },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 0, plannedLengthSec: 300, startedAt: iso("20:17:14"), endedAt: iso("20:22:44"), actualDurationSec: 330, counted: true }),
       // 60s over its 10:00 plan.
-      { itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:44"), endedAt: iso("20:33:44"), actualDurationSec: 660, counted: true },
+      timelineItem({ itemId: "b", title: "Worship", sequence: 1, plannedLengthSec: 600, startedAt: iso("20:22:44"), endedAt: iso("20:33:44"), actualDurationSec: 660, counted: true }),
       // 30s UNDER its 30:00 plan, so the mean is (+30 +60 −30)/3 = +20.
-      { itemId: "c", title: "Message", sequence: 2, plannedLengthSec: 1800, startedAt: iso("20:33:44"), endedAt: iso("21:03:14"), actualDurationSec: 1770, counted: true },
-    ] as unknown as ServiceTimelineItem[],
+      timelineItem({ itemId: "c", title: "Message", sequence: 2, plannedLengthSec: 1800, startedAt: iso("20:33:44"), endedAt: iso("21:03:14"), actualDurationSec: 1770, counted: true }),
+    ],
     ...overrides,
-  } as ServiceTimeline;
+  });
 }
 
 /**
@@ -83,9 +85,13 @@ function timeline(overrides: Partial<ServiceTimeline> = {}): ServiceTimeline {
  * around this service", which is not a figure anyone asked for.
  */
 function attendance(): ServiceAttendance {
-  return {
+  return attendanceRecord({
     serviceKey: "gathering:plan-1:2026-09-17",
     serviceDate: DAY,
+    serviceTimeStartsAt: iso("20:15:00"),
+    startedAt: iso("19:30:00"),
+    serviceStartedAt: iso("20:15:00"),
+    endedAt: iso("21:50:00"),
     peakAttendance: 1727,
     peakOccupancy: 1196,
     minOccupancy: 933,
@@ -97,32 +103,30 @@ function attendance(): ServiceAttendance {
       { t: iso("21:20:00"), attendance: 1727, occupancy: 933 },
       { t: iso("21:50:00"), attendance: 2061, occupancy: 210, phase: "post" },
     ],
-  } as unknown as ServiceAttendance;
+  });
 }
 
 function spl(): ServiceSplHistory {
-  return {
+  return splRecord({
     serviceKey: "gathering:plan-1:2026-09-17",
     serviceDate: DAY,
+    serviceTimeStartsAt: iso("20:15:00"),
+    startedAt: iso("20:17:14"),
+    endedAt: iso("20:33:44"),
     metricKey: null,
     items: [
-      { itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso("20:17:14"), endedAt: iso("20:22:44") },
-      { itemId: "b", title: "Worship", sequence: 1, metrics: { "SPL LAeq": { max: 101.6, avg: 96, leq: 97, count: 80 } }, maxSpl: 101.6, sampleCount: 80, startedAt: iso("20:22:44"), endedAt: iso("20:33:44") },
+      splItem({ itemId: "a", title: "Welcome", sequence: 0, metrics: { "SPL LAeq": { max: 94.2, avg: 88, leq: 89, count: 40 } }, maxSpl: 94.2, sampleCount: 40, startedAt: iso("20:17:14"), endedAt: iso("20:22:44") }),
+      splItem({ itemId: "b", title: "Worship", sequence: 1, metrics: { "SPL LAeq": { max: 101.6, avg: 96, leq: 97, count: 80 } }, maxSpl: 101.6, sampleCount: 80, startedAt: iso("20:22:44"), endedAt: iso("20:33:44") }),
     ],
-  } as unknown as ServiceSplHistory;
+  });
 }
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, cleanup, act } = await appProviders();
 const { ServiceHeader, serviceKpis } = await import("./history-service-header.js");
 const { PLOT_STORAGE_KEY, usePlotPrefs, writePlotChoice } = await import("./sound-plot.js");
 type ServiceHeaderProps = import("./history-service-header.js").ServiceHeaderProps;
 
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -130,37 +134,34 @@ function noop() {}
 
 function mount(props: Partial<ServiceHeaderProps> = {}) {
   return render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(ServiceHeader, {
-        timeline: timeline(),
-        attendance: attendance(),
-        spl: spl(),
-        plot: { trends: null, chosen: null },
-        meta: "Kickoff · The Gathering · Thu, Sep 17, 2026 · 8:15 PM",
-        readOnly: false,
-        onBack: noop,
-        onEditTimes: noop,
-        onCopyReport: noop,
-        onMerge: noop,
-        onRebuild: noop,
-        onDelete: noop,
-        onResetPacing: noop,
-        ...props,
-      }),
-      // The three sections the nav observes. Real elements, because the hook
-      // looks them up by id — without them nothing is ever observed.
-      React.createElement("div", { id: "history-rundown" }),
-      React.createElement("div", { id: "history-attendance" }),
-      React.createElement("div", { id: "history-sound" }),
-    ),
+    <>
+      <ServiceHeader
+        timeline={timeline()}
+        attendance={attendance()}
+        spl={spl()}
+        plot={{ trends: null, chosen: null }}
+        meta="Kickoff · The Gathering · Thu, Sep 17, 2026 · 8:15 PM"
+        readOnly={false}
+        onBack={noop}
+        onEditTimes={noop}
+        onCopyReport={noop}
+        onMerge={noop}
+        onRebuild={noop}
+        onDelete={noop}
+        onResetPacing={noop}
+        {...props}
+      />
+      {/* The three sections the nav observes. Real elements, because the hook
+          looks them up by id — without them nothing is ever observed. */}
+      <div id="history-rundown" />
+      <div id="history-attendance" />
+      <div id="history-sound" />
+    </>,
   );
 }
 
 describe("History service header", () => {
   beforeEach(() => {
-    cleanup();
     StubObserver.last = null;
   });
 
@@ -235,9 +236,8 @@ describe("History service header", () => {
     localStorage.removeItem("spl:visibleMetrics");
 
     // A record whose items carry no metric block at all.
-    const bare = spl();
-    (bare.items as unknown as { metrics?: unknown }[]).forEach((it) => delete it.metrics);
-    assert.equal(level({ ...bare, metricKey: null } as ServiceSplHistory).sub, "no metrics recorded");
+    const bare = { ...spl(), items: spl().items.map((it) => without(it, "metrics")) } as unknown as ServiceSplHistory;
+    assert.equal(level({ ...bare, metricKey: null }).sub, "no metrics recorded");
   });
 
   test("the header follows the Sound card's metric choice", () => {
@@ -247,7 +247,7 @@ describe("History service header", () => {
     // Mounted here as the page mounts it, with `usePlotPrefs` above it; the
     // page-level wiring itself is history-sound-plot-page.test.tsx's.
     const twoMetrics = spl();
-    for (const it of twoMetrics.items as unknown as { metrics: Record<string, unknown> }[]) {
+    for (const it of twoMetrics.items) {
       it.metrics["LCeq"] = { max: 108.4, avg: 99, leq: 100, count: 60 };
     }
     // Built ONCE: the header memoises on these, and fresh objects each render
@@ -255,18 +255,24 @@ describe("History service header", () => {
     const tl = timeline();
     const att = attendance();
     function OnPage({ trendsMetric }: { trendsMetric: string | null }) {
-      return React.createElement(ServiceHeader, {
-        timeline: tl,
-        attendance: att,
-        spl: twoMetrics,
-        plot: usePlotPrefs(trendsMetric),
-        meta: "",
-        onBack: noop, onEditTimes: noop, onCopyReport: noop, onMerge: noop,
-        onRebuild: noop, onDelete: noop, onResetPacing: noop,
-      });
+      return (
+        <ServiceHeader
+          timeline={tl}
+          attendance={att}
+          spl={twoMetrics}
+          plot={usePlotPrefs(trendsMetric)}
+          meta=""
+          onBack={noop}
+          onEditTimes={noop}
+          onCopyReport={noop}
+          onMerge={noop}
+          onRebuild={noop}
+          onDelete={noop}
+          onResetPacing={noop}
+        />
+      );
     }
-    const header = (trendsMetric: string | null) =>
-      React.createElement(TooltipProvider, null, React.createElement(OnPage, { trendsMetric }));
+    const header = (trendsMetric: string | null) => <OnPage trendsMetric={trendsMetric} />;
     const view = render(header("SPL LAeq"));
     const label = () =>
       [...view.container.querySelectorAll('[data-testid="service-kpis"] [data-history-strip] > div')]
@@ -412,5 +418,56 @@ describe("History service header", () => {
     assert.equal(link("Sound").getAttribute("aria-current"), "true", "the most-visible section wins");
     assert.equal(link("Rundown").getAttribute("aria-current"), null);
     assert.equal(link("Attendance").getAttribute("aria-current"), null, "only one section is current");
+  });
+
+  // Characterisation for the action group: which handler each button calls, which ones `busy` disables,
+  // and where the hairline sits. The tests above pin the order and the destructive styling only.
+  test("each action calls its own handler, and busy disables only the ones that write", () => {
+    const calls: string[] = [];
+    const spy = (name: string) => () => void calls.push(name);
+    const view = mount({
+      timeline: timeline({ endedAt: null }),
+      onResetPacing: spy("pacing"),
+      onEditTimes: spy("edit"),
+      onCopyReport: spy("copy"),
+      onMerge: spy("merge"),
+      onRebuild: spy("rebuild"),
+      onDelete: spy("delete"),
+    });
+    const group = view.container.querySelector('[data-testid="history-actions"]')!;
+    const buttons = [...group.querySelectorAll("button")];
+    assert.deepEqual(
+      buttons.map((b) => text(b)),
+      ["Reset pacing", "Edit times", "Copy report", "Merge…", "Rebuild from raw", "Delete"],
+    );
+    for (const b of buttons) act(() => b.click());
+    assert.deepEqual(calls, ["pacing", "edit", "copy", "merge", "rebuild", "delete"]);
+    assert.ok(buttons.every((b) => !b.disabled), "nothing is disabled while idle");
+
+    const hairlines = [...group.children].filter((el) => el.tagName === "SPAN");
+    assert.equal(hairlines.length, 1, "one hairline in the group");
+    assert.equal(hairlines[0].nextElementSibling, buttons[5], "and it sits right before Delete");
+
+    view.unmount();
+    const busy = mount({ timeline: timeline({ endedAt: null }), busy: true, onMerge: noop });
+    const busyButtons = [...busy.container.querySelectorAll('[data-testid="history-actions"] button')] as HTMLButtonElement[];
+    assert.deepEqual(
+      busyButtons.map((b) => [text(b), b.disabled]),
+      [
+        ["Reset pacing", true],
+        ["Edit times", false],
+        ["Copy report", false],
+        ["Merge…", true],
+        ["Rebuild from raw", true],
+        ["Delete", true],
+      ],
+    );
+  });
+
+  test("Merge and Reset pacing are offered only when they apply", () => {
+    const view = mount({ onMerge: undefined });
+    const names = [...view.container.querySelectorAll('[data-testid="history-actions"] button')].map((b) => text(b));
+    assert.ok(!names.includes("Merge…"), "no other recording to merge into");
+    assert.ok(!names.includes("Reset pacing"), "a finished record has no pacing to reset");
   });
 });

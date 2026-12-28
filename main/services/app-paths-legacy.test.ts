@@ -4,14 +4,14 @@
 // replaced them, and the target's saved credentials could no longer be read.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, beforeEach, describe, test } from "node:test";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { beforeEach, describe, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
-const top = mkdtempSync(path.join(tmpdir(), "stage-app-paths-legacy-"));
-after(() => rmSync(top, { recursive: true, force: true }));
+const said = recordConsole();
+const top = scratchDir();
 
 const { migrateLegacyData, withoutDataDir } = await import("./app-paths.js");
 
@@ -42,8 +42,11 @@ function holds(name: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
+/** Run the migration and return what it said, and only that. */
 function migrate(): string[] {
-  return captureConsoleDuring(["log", "warn", "error"], () => migrateLegacyData(target));
+  said.lines.length = 0;
+  migrateLegacyData(target);
+  return said.text("log", "warn", "error");
 }
 
 describe("the legacy data-dir migration", () => {
@@ -88,10 +91,9 @@ describe("the legacy data-dir migration", () => {
     // the order a copy that does not stage reaches them on macOS.
     chmodSync(path.join(source, "slots.json"), 0o000);
     t.after(() => chmodSync(path.join(source, "slots.json"), 0o600));
-    let failed: unknown = null;
-    const lines = captureConsoleDuring(["log", "warn", "error"], () => {
-      failed = migrateLegacyData(target);
-    });
+    said.lines.length = 0;
+    const failed = migrateLegacyData(target);
+    const lines = said.text("error");
     assert.deepEqual(["settings.json", "secrets.bin", "encryption.key"].map(holds), [null, null, null], "nothing landed");
     assert.ok(failed, "the failure is returned");
     assert.ok(lines.some((l) => l.includes("so the next start tries again")), lines.join("\n"));
@@ -119,7 +121,7 @@ describe("the legacy data-dir migration", () => {
     writeFileSync(path.join(target, "encryption.key"), "own key");
     chmodSync(path.join(source, "slots.json"), 0o000);
     t.after(() => chmodSync(path.join(source, "slots.json"), 0o600));
-    assert.ok(captureConsoleDuring(["log", "warn", "error"], () => migrateLegacyData(target)));
+    assert.ok(migrateLegacyData(target), "the failure is returned");
     chmodSync(path.join(source, "slots.json"), 0o600);
     migrate();
     assert.deepEqual(["secrets.bin", "encryption.key", "settings.json"].map(holds), ["own secrets", "own key", "{}"]);
@@ -146,10 +148,10 @@ describe("the legacy data-dir migration", () => {
 });
 
 describe("withoutDataDir", () => {
-  test("takes out a real path that holds the configured one whole, not cut in two", () => {
+  test("takes out a real path that holds the configured one whole, not cut in two", (t) => {
     // /tmp/x is /private/tmp/x on macOS: the real path holds the configured one.
     // Built here so Linux, with no such link, sees the same shape.
-    const base = realpathSync(mkdtempSync(path.join(top, "real-")));
+    const base = scratchDir(t);
     const configured = path.join(base, "x");
     const real = path.join(base, "P" + base, "x");
     mkdirSync(real, { recursive: true });

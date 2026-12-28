@@ -4,8 +4,9 @@
 // ground below it) is driven in a browser, not here.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, mock, test } from "node:test";
 
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
 import { attentionInput, integration, mic } from "./test-input.js";
 
@@ -15,7 +16,6 @@ const { render, screen, cleanup, fireEvent, act } = await import("@testing-libra
 const React = await import("react");
 const { AttentionView } = await import("./attention-card.js");
 const { ACTION_NOTE_MS } = await import("../card-actions.js");
-const { HomeEditing } = await import("../home-editing.js");
 const { RouterContextProvider, createRootRoute, createRouter, createMemoryHistory } = await import("@tanstack/react-router");
 
 after(() => unmountAndTeardown(cleanup, teardown));
@@ -29,24 +29,20 @@ const stateOf = (outputs: unknown[]) =>
   ({ pcoConfigured: true, planId: "p", views: [{ id: "home" }, { id: "a" }, { id: "b" }], outputs }) as unknown as StageState;
 
 type Snooze = import("@main/types/home-snoozes").HomeSnooze;
-type On = { interactive?: boolean; editing?: boolean; snooze?: (key: string, sev: string) => Promise<unknown>; unsnooze?: (key: string) => Promise<unknown> };
+type On = { interactive?: boolean; snooze?: (key: string, sev: string) => Promise<unknown>; unsnooze?: (key: string) => Promise<unknown> };
 
 /** The card as a test draws it, so a test can draw it again with new input. */
 function card(over: Parameters<typeof attentionInput>[0], snoozes: Snooze[] = [], on: On = {}) {
   return React.createElement(
     RouterContextProvider as never,
     { router },
-    React.createElement(
-      HomeEditing,
-      { value: on.editing ?? false },
-      React.createElement(AttentionView, {
-        input: attentionInput(over),
-        snoozes,
-        interactive: on.interactive ?? true,
-        onSnooze: (i: { key: string; severity: string }) => (on.snooze ?? (async () => {}))(i.key, i.severity),
-        onUnsnooze: on.unsnooze ?? (async () => {}),
-      }),
-    ),
+    React.createElement(AttentionView, {
+      input: attentionInput(over),
+      snoozes,
+      interactive: on.interactive ?? true,
+      onSnooze: (i: { key: string; severity: string }) => (on.snooze ?? (async () => {}))(i.key, i.severity),
+      onUnsnooze: on.unsnooze ?? (async () => {}),
+    }),
   );
 }
 
@@ -260,19 +256,12 @@ test("'+N more' counts the problems left out, not the snoozed ones", async () =>
   assert.equal(screen.getByRole("dialog").querySelectorAll('button[aria-label^="Snooze"]').length, 4);
 });
 
-test("while Home is being arranged '+N more' is a count, so Tab cannot open the overlay under the editor", async () => {
-  const { container } = view({ mood: "idle", state: stateOf(OUTPUTS), onlineOutputIds: [] }, [], { editing: true });
-  await settle();
-  assert.ok(/\+2 more/.test(text(container)), text(container));
-  assert.ok(screen.queryByRole("button", { name: "+2 more" }) === null, "a control to Tab to while editing");
-});
-
 // The overlay grows out of the card (useExpand's FLIP starts from the section,
 // which is its tileRef). Not tested here: jsdom has no layout, so the panel
 // measures 0x0 and the FLIP returns before it moves anything. It is driven in a
 // browser, reading the panel's transform as it opens.
 
-test("off Home '+N more' stays a count, with no control and no overlay", async () => {
+test("off Home, and while Home is being arranged, '+N more' stays a count, with no control and no overlay", async () => {
   const { container } = view({ mood: "idle", state: stateOf(OUTPUTS), onlineOutputIds: [] }, [], { interactive: false });
   await settle();
   assert.ok(/\+2 more/.test(text(container)));
@@ -388,39 +377,28 @@ test("buttons go compact, then to the fix alone, then away, as the box narrows",
   assert.deepEqual(await at(200), { snooze: false, small: false, any: false });
 });
 
-// What the stubbed command route answers the next press.
+// What the command route answers the next press.
 let answer: Record<string, unknown> = { ok: true, detail: "record" };
 let answerStatus = 200;
 
-test("an in-place fix (Start recording) presses its command and does not navigate", async () => {
-  const posted: unknown[] = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => {
-    if (String(url).includes("/api/cues/")) posted.push(String(url).slice(String(url).lastIndexOf("/") + 1));
-    return new Response(JSON.stringify(answer), { status: answerStatus, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  try {
-    view({
-      mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
-      integrations: [integration("reaper")], integrationLabels: { reaper: "REAPER" },
-      reaper: { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
-    });
-    // Inside act, awaited: the press posts, and the answer redraws the card after it.
-    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Start recording" })));
-    await settle();
-    assert.deepEqual(posted, ["reaper_record_on"]);
-  } finally {
-    globalThis.fetch = orig;
-  }
+/** The pressed command's name, from the path of each press. */
+const pressed = (net: ReturnType<typeof fakeNetwork>) => net.sent("POST /api/cues/:name").map((r) => r.path.slice(r.path.lastIndexOf("/") + 1));
+
+test("an in-place fix (Start recording) presses its command and does not navigate", async (t) => {
+  const net = fakeNetwork({ "POST /api/cues/:name": () => reply(answerStatus, answer) }, t);
+  view({
+    mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
+    integrations: [integration("reaper")], integrationLabels: { reaper: "REAPER" },
+    reaper: { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
+  });
+  // Inside act, awaited: the press posts, and the answer redraws the card after it.
+  await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Start recording" })));
+  await settle();
+  assert.deepEqual(pressed(net), ["reaper_record_on"]);
 });
 
-test("a Start recording that Simulate stops says so on the card", async () => {
-  const posted: unknown[] = [];
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async (url: string) => {
-    if (String(url).includes("/api/cues/")) posted.push(String(url).slice(String(url).lastIndexOf("/") + 1));
-    return new Response(JSON.stringify(answer), { status: answerStatus, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
+test("a Start recording that Simulate stops says so on the card", async (t) => {
+  const net = fakeNetwork({ "POST /api/cues/:name": () => reply(answerStatus, answer) }, t);
   answer = { ok: true, detail: "would send record", simulated: true };
   try {
     view({
@@ -430,19 +408,15 @@ test("a Start recording that Simulate stops says so on the card", async () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
     await eventually(() => assert.match(screen.getByRole("alert").textContent ?? "", /Start recording failed/));
-    assert.deepEqual(posted, ["reaper_record_on"]);
+    assert.deepEqual(pressed(net), ["reaper_record_on"]);
     assert.match(screen.getByRole("alert").textContent ?? "", /Start recording failed: Simulated: nothing was sent/);
   } finally {
-    globalThis.fetch = orig;
     answer = { ok: true, detail: "record" };
   }
 });
 
-test("a failed fix's note clears itself", async () => {
-  const orig = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ ok: true, detail: "x", simulated: true }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
-  const { mock } = await import("node:test");
+test("a failed fix's note clears itself", async (t) => {
+  fakeNetwork({ "POST /api/cues/:name": { ok: true, detail: "x", simulated: true } }, t);
   try {
     view({
       mood: "live", state: stateOf([OUTPUTS[0]]), onlineOutputIds: ["o0"],
@@ -451,7 +425,6 @@ test("a failed fix's note clears itself", async () => {
     });
     mock.timers.enable({ apis: ["setTimeout"] });
     // The click inside the scope, so the press's whole promise chain lands in it.
-    const { act } = await import("@testing-library/react");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start recording" })); });
     // Mocked setTimeout would stall settle(); eventually() polls on the real timer it
     // captured at load, so it waits out the response without it.
@@ -460,7 +433,6 @@ test("a failed fix's note clears itself", async () => {
     assert.ok(screen.queryByRole("alert") === null, "the note must not outlive its moment");
   } finally {
     mock.timers.reset();
-    globalThis.fetch = orig;
   }
 });
 

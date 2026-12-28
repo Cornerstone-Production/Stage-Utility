@@ -169,8 +169,7 @@ function playbackProgress(video: HTMLVideoElement): { read: () => number; byPosi
 
 function stopActiveSession(session: ActiveSession | null): void {
   if (!session) return;
-  if (session.kind === "webrtc") void session.s.stop();
-  else session.s.stop();
+  void session.s.stop();
 }
 
 export type PlaybackAttemptChoice =

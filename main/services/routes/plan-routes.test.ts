@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test, beforeEach, afterEach } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { setPcoAccount } from "../fixtures/pco-request.js";
 
@@ -208,15 +209,12 @@ describe("POST /api/views/import takes both body shapes", () => {
 
   describe("when the running server cannot re-read the views it was just given", () => {
     const real = stageController.reloadViews.bind(stageController);
-    const warned: string[] = [];
-    const realWarn = console.warn;
-    beforeEach(() => {
-      warned.length = 0;
-      console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
+    let said: ReturnType<typeof recordConsole>;
+    beforeEach((t) => {
+      said = recordConsole(t);
       stageController.reloadViews = async () => { throw new Error("views.json is unreadable"); };
     });
     afterEach(() => {
-      console.warn = realWarn;
       stageController.reloadViews = real;
     });
 
@@ -224,7 +222,7 @@ describe("POST /api/views/import takes both body shapes", () => {
       const r = await callRoute(viewRoutes, "/api/views/import", { method: "POST", body: planFile() });
       assert.equal(r.status, 200);
       assert.match(((r.json as { skipped: string[] }).skipped).join("\n"), /did not pick the views up: views\.json is unreadable/);
-      assert.ok(warned.some((l) => /^\[view-import\] .*views\.json is unreadable/.test(l)), `no tagged line: ${warned.join(" | ")}`);
+      assert.ok(said.text("warn").some((l) => /^\[view-import\] .*views\.json is unreadable/.test(l)), `no tagged line: ${said.text("warn").join(" | ")}`);
     });
 
     test("a refused import says so too, not only why it was refused", async () => {
@@ -232,7 +230,7 @@ describe("POST /api/views/import takes both body shapes", () => {
       assert.equal(r.status, 400, JSON.stringify(r.json));
       const message = (r.json as { error: string }).error;
       assert.match(message, /did not pick the views up: views\.json is unreadable/, "the failed reload was swallowed");
-      assert.ok(warned.some((l) => /^\[view-import\] /.test(l)), "no tagged line");
+      assert.ok(said.text("warn").some((l) => /^\[view-import\] /.test(l)), "no tagged line");
     });
   });
 

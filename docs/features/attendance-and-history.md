@@ -45,6 +45,11 @@ week creates nothing.
 | **SPL** | max and Leq per plan item, per metric |
 | **Timeline** | when each item actually started and ended, against the plan |
 
+An item's start in the timeline is the live-start time Planning Center sends, kept as
+Planning Center spells it. One that cannot be read as a time is not stored: the item
+is stamped with the moment it went live here instead, so its length can be measured,
+and `[service-timeline]` says so once per record. The recording carries on.
+
 Baptism sessions are stamped with the service that was open when they started, so
 they land on the right occurrence.
 
@@ -876,7 +881,21 @@ rolled its tail into the next occurrence — can be merged back together, in eit
 direction. Attendance is stored per-service, so the two curves are re-expressed
 against a common start before they are joined; the merged trend reads as one
 continuous service rather than restarting at the seam. Each merged record ends
-at the later of the two recordings' ends.
+at the later of the two recordings' ends. The baptism sessions of the recording
+merged away move with it, the one the Baptisms timer is still running included:
+it finishes under the recording it was merged into, and a save-failure note for
+it offers Rebuild from raw for that one. The log says so on a `[baptism]` line.
+
+A merge is refused while either recording is live, or still open with no update
+from Planning Center (see
+[Editing a recording in History](../data-archive.md#editing-a-recording-in-history)).
+After a restart History allows the merge, and a service still running in
+Planning Center then records as a new recording under its own key. If Planning Center brings
+either occurrence live while a merge is running, the recorders wait for it to
+finish and pick the service up on their next tick: the one merged away starts
+as a new recording rather than resuming the one just removed. Each recorder
+says so on its own line (`... was changed in History while it was being
+resumed; read again on the next tick`).
 
 A recording with no start count (one older than start counts) holds the raw
 daily counts. Merged with a recording that has one, whichever way round, the
@@ -956,6 +975,21 @@ live, has no average rather than the ramp's.
 Where two services are close enough that one's taper overlaps the next one's
 ramp, the ramp wins — the room is filling for the next service, not emptying
 from the last.
+
+Editing a service in History during its taper does not end it. The recorder lets
+go of its copy while the edit runs, so it cannot save an older one over the
+change, then takes the edited record back and keeps sampling into it until the
+taper's end, as it stood when the edit began. An edit that moves the service's
+end earlier shortens the taper to the new end plus the window; a later end does
+not lengthen it. Window, Recalculate, Rebuild from raw and the item edits all do
+this, and so does an edit that is refused or fails. A taper already over when the
+edit finishes, or a recorder holding another recording by then, is not picked back
+up. Deleting the service or merging it ends the taper. Each says so on an
+`[attendance-recorder]` line, a delete or merge and a taper carried on with the
+minutes left, a taper not picked back up with the reason. If the edit saved but
+the record could not be read back, its reply carries a `taperNotResumed` note
+saying the change was saved and that the people count is not sampled for the rest
+of the window.
 
 A service shows up in History as soon as its attendance recording begins — up to
 60 minutes before the scheduled start by default (the arrival-ramp window above)

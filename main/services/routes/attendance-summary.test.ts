@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { attendanceRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-attendance-summary-", { home: true });
@@ -19,35 +20,19 @@ const { historyRoutes } = await import("./history-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { attendanceStore } = await import("../attendance-store.js");
 
-function record(serviceKey: string, endedAt: string | null): ServiceAttendance {
-  return {
+const record = (serviceKey: string, endedAt: string | null) =>
+  attendanceRecord({
     serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "p1",
-    planTitle: "Sunday",
-    seriesTitle: null,
-    serviceDate: "2026-09-20",
-    serviceTimeId: serviceKey,
-    serviceTimeStartsAt: null,
-    startedAt: "2026-09-20T15:00:00.000Z",
-    serviceStartedAt: "2026-09-20T15:10:00.000Z",
     endedAt,
     samples: [
-      { t: "2026-09-20T15:00:00.000Z", attendance: 10, occupancy: 10 },
-      { t: "2026-09-20T15:00:15.000Z", attendance: 24, occupancy: 22 },
+      { t: "2026-10-04T14:00:00.000Z", attendance: 10, occupancy: 10 },
+      { t: "2026-10-04T14:00:15.000Z", attendance: 24, occupancy: 22 },
     ],
-    attendanceBaseline: 0,
-    totalAttendance: 24,
-    peakAttendance: 24,
     peakOccupancy: 22,
-    minOccupancy: 10,
-    lastAttendance: 24,
     lastOccupancy: 22,
-  } as ServiceAttendance;
-}
+  });
 
-await attendanceStore.upsert(record("st1:p1:done", "2026-09-20T16:20:00.000Z"));
+await attendanceStore.upsert(record("st1:p1:done", "2026-10-04T15:20:00.000Z"));
 await attendanceStore.upsert(record("st1:p1:live", null));
 
 const byKey = (rows: unknown) => new Map((rows as ServiceAttendance[]).map((r) => [r.serviceKey, r]));

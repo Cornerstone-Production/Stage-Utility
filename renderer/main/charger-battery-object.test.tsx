@@ -16,24 +16,27 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
-import { eventually, installRenderDom, isPlumbing, readLedger, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork, ok, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, readLedger, unmountAndTeardown } from "../test-dom.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom();
 
 // The widget draws the render context's bays until `wireless:chargers` answers,
 // and its read of /api/integrations/wireless/chargers answers the same bays, as
-// the server would. Everything else this reaches is answered empty.
+// the server would. The stage state it reads as the page mounts carries them too.
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 let served: ChargerBayDTO[] = [];
 const reads = readLedger();
-(globalThis as { fetch?: unknown }).fetch = async (input: unknown) => {
-  // The live-update subscription posts on its own schedule; it is not a read the widget waits on.
-  if (isPlumbing(String(input))) return { ok: true, status: 200, statusText: "OK", json: async () => ({}), text: async () => "{}" };
-  reads.begin(String(input));
-  const body = String(input).includes("/api/integrations/wireless/chargers") ? served : {};
-  return reads.answer({ ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) });
+/** A read answered with `body()` and counted by the ledger. */
+const read = (body: () => unknown) => (req: FakeRequest) => {
+  reads.begin(req.url);
+  return reads.answer(ok(body()));
 };
+fakeNetwork({
+  "GET /api/state": read(() => ({ ...DEFAULT_STAGE_STATE, chargerBays: served })),
+  "GET /api/integrations/wireless/chargers": read(() => served),
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = await import("react");

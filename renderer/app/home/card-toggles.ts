@@ -19,12 +19,11 @@
 // missing from the menu. A second copy of the inspector's per-type switch would
 // have had the same failure the first time somebody added a widget.
 
-import type { LayoutObject, LayoutObjectConfig, PvpNowLayout } from "@main/types/views";
+import type { LayoutObject, LayoutObjectConfig, PvpNowLayout, TimerSource } from "@main/types/views";
 
 import { LOUDEST_METER, RECORDER_FOR, STREAMER_FOR } from "../recording-status";
 import { DEFAULT_PVP_NOW_LABEL, PVP_NOW_LABEL_OPTIONS, type PvpNowConfig } from "../../main/pvp-now";
 import { TIMER_SOURCE_INFO, readTimerObject, timerSource } from "../../main/timer-config";
-import type { TimerSource } from "@main/types/views";
 import { PVP_NOW_LAYOUT_OPTIONS, pvpNowLayout, pvpNowRowStates, withPvpNowLayout } from "../../main/pvp-now-config";
 
 /** The members of the config union that declare `K`, by their `type`. */

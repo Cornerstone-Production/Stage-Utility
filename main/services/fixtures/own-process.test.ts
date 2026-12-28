@@ -6,11 +6,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
 import { killIfStillOurs, ownProcess, pidOrThrow, readPidFile } from "./own-process.js";
+import { scratchDir } from "./scratch-dir.js";
 
 function sleeper() {
   const p = spawn("sleep", ["30"], { stdio: "ignore" });
@@ -57,12 +57,10 @@ describe("a pid that is not one", () => {
 });
 
 describe("readPidFile", () => {
-  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "own-process-"));
-
   // What `echo $$ > file` does under load: the file exists, empty, before the
   // number is written. A read as soon as it exists finds "" and makes it 0.
   it("waits past a pid file that exists but is still empty, and reads the pid written to it", async () => {
-    const file = path.join(dir(), "stand-in.pid");
+    const file = path.join(scratchDir(), "stand-in.pid");
     const p = spawn("bash", ["-c", `: > "${file}"; sleep 0.2; echo $$ > "${file}"; sleep 30`], { stdio: "ignore" });
     const exited = new Promise((r) => p.once("exit", r));
     try {
@@ -74,13 +72,13 @@ describe("readPidFile", () => {
   });
 
   it("does not take a number the writer has not finished", async () => {
-    const file = path.join(dir(), "half.pid");
+    const file = path.join(scratchDir(), "half.pid");
     fs.writeFileSync(file, "12");
     await assert.rejects(readPidFile(file, 100), /timed out waiting for a whole pid/);
   });
 
   it("throws on a whole number that is not a pid", async () => {
-    const file = path.join(dir(), "zero.pid");
+    const file = path.join(scratchDir(), "zero.pid");
     fs.writeFileSync(file, "0\n");
     await assert.rejects(readPidFile(file, 100), /not a pid a test may signal: 0/);
   });

@@ -8,9 +8,10 @@
 //     replaced by this one
 //   - the kiosk discovery port is moved in settings.json before start, so the Mac
 //     output helper's probes on UDP 8789 are never answered
-//   - it is stopped by port, never by pattern
+//   - it is stopped by its own pid, on SIGTERM and SIGINT and on exit, never by
+//     pattern and never by whatever holds the port
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,14 +47,21 @@ export function portHolder(port: number): number[] {
   }
 }
 
-export function killByPort(port: number): void {
-  for (const pid of portHolder(port)) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      /* already gone */
-    }
+/**
+ * Make sure `child` dies with this process: on SIGTERM and SIGINT (after `stop`
+ * has had its turn) and on any exit, by the child's own pid. A process that dies
+ * on a signal runs no `finally`, which is how a killed run left its server up.
+ */
+export function guardChild(child: ChildProcess, stop: () => Promise<void>): void {
+  const alive = () => child.exitCode === null && child.signalCode === null;
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    process.once(signal, () => {
+      stop().finally(() => process.exit(code));
+    });
   }
+  process.on("exit", () => {
+    if (alive()) child.kill("SIGKILL");
+  });
 }
 
 async function waitFor<T>(fn: () => T | Promise<T>, what: string, ms = 60_000): Promise<NonNullable<T>> {
@@ -71,7 +79,30 @@ async function waitFor<T>(fn: () => T | Promise<T>, what: string, ms = 60_000): 
   throw new Error(`timed out waiting for ${what}${last ? `: ${(last as Error).message}` : ""}`);
 }
 
-export async function startServer(opts: { dataDir: string; port: number; now: Date; stateFile: string; logFile: string; preload?: boolean }) {
+/** What startServer calls out to. A test replaces them: no real server, and a record of what was guarded. */
+export interface StartDeps {
+  spawnServer: (opts: { dataDir: string; port: number; now: Date; stateFile: string; log: number }) => ChildProcess;
+  guard: typeof guardChild;
+}
+
+const spawnRealServer: StartDeps["spawnServer"] = ({ dataDir, port, now, stateFile, log }) =>
+  spawn(process.execPath, ["--import", "tsx", "--import", path.join(here, "../preload.ts"), path.join(REPO_ROOT, "server.ts")], {
+    cwd: REPO_ROOT,
+    stdio: ["ignore", log, log],
+    env: {
+      ...process.env,
+      STAGE_UTILITY_DATA: dataDir,
+      STAGE_UTILITY_PORT: String(port),
+      STAGE_UTILITY_FRIENDLY_PORT: "0",
+      DOCS_SHOT_NOW: now.toISOString(),
+      DOCS_SHOT_STATE_FILE: stateFile,
+    },
+  });
+
+export async function startServer(
+  opts: { dataDir: string; port: number; now: Date; stateFile: string; logFile: string; preload?: boolean },
+  deps: StartDeps = { spawnServer: spawnRealServer, guard: guardChild },
+) {
   const { dataDir, port, now, stateFile, logFile } = opts;
   if (portHolder(port).length > 0) {
     throw new Error(`port ${port} is already in use; stop whatever holds it (by port) or pass --port`);
@@ -88,26 +119,19 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
   }
   const log = fs.openSync(logFile, "a");
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--import", path.join(here, "../preload.ts"), path.join(REPO_ROOT, "server.ts")],
-    {
-      cwd: REPO_ROOT,
-      stdio: ["ignore", log, log],
-      env: {
-        ...process.env,
-        STAGE_UTILITY_DATA: dataDir,
-        STAGE_UTILITY_PORT: String(port),
-        STAGE_UTILITY_FRIENDLY_PORT: "0",
-        DOCS_SHOT_NOW: now.toISOString(),
-        DOCS_SHOT_STATE_FILE: stateFile,
-      },
-    },
-  );
+  const child = deps.spawnServer({ dataDir, port, now, stateFile, log });
   let exited = false;
   child.on("exit", () => {
     exited = true;
   });
+
+  const stop = async () => {
+    if (exited) return;
+    child.kill("SIGTERM");
+    await waitFor(() => exited, "the server to exit", 15_000).catch(() => child.kill("SIGKILL"));
+  };
+  // From here on the server cannot outlive this process, whatever happens next.
+  deps.guard(child, stop);
 
   const base = `http://127.0.0.1:${port}`;
   const version = await waitFor(async () => {
@@ -118,16 +142,8 @@ export async function startServer(opts: { dataDir: string; port: number; now: Da
   // Verify the server before writing: it must be the one we just started, on the
   // scratch directory, not something that was already on the port.
   if (fs.realpathSync(version.dataDir) !== fs.realpathSync(dataDir)) {
-    child.kill("SIGTERM");
+    await stop();
     throw new Error(`the server on ${port} uses ${version.dataDir}, not ${dataDir}; refusing to write to it`);
   }
-  return {
-    base,
-    port,
-    child,
-    stop: async () => {
-      child.kill("SIGTERM");
-      await waitFor(() => portHolder(port).length === 0, "the port to free", 15_000).catch(() => killByPort(port));
-    },
-  };
+  return { base, port, child, stop };
 }

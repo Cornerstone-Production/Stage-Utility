@@ -60,8 +60,15 @@ function prune(map: Map<string, Set<string>>): void {
 async function ensureLoaded(): Promise<void> {
   if (loaded) return;
   loading ??= (async () => {
-    const file = await store.load();
-    cache = new Map(Object.entries(file).map(([plan, keys]) => [plan, new Set(keys)]));
+    // A plan whose ticks are not a list (a hand edit) is read as none ticked and
+    // left out by the next save: these are observations, not the operator's work.
+    // Making a Set of an object made every boot exit.
+    const plans = Object.entries(await store.load());
+    const read = plans.filter(([, keys]) => Array.isArray(keys));
+    if (read.length < plans.length) {
+      console.warn(`[checklist] checklist-ticks.json: ${scrub(plans.length - read.length)} plan(s) whose ticks are not a list, read as none ticked; the next save leaves them out`);
+    }
+    cache = new Map(read.map(([plan, keys]) => [plan, new Set(keys)]));
     loaded = true;
   })();
   try {

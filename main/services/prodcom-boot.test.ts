@@ -56,5 +56,13 @@ test("a failed ProdCom start at boot is the ProdCom row's, not an unhandled reje
   assert.deepEqual(escaped, [], "ProdCom's start failed as an unhandled rejection");
   const row = integrationManager.getStates().find((s) => s.id === "prodcom");
   assert.equal(row?.connection, "error", "the ProdCom row did not say its start failed");
-  assert.ok(logs.some((l) => l.includes("[integration-manager] ProdCom did not start")), "the failure was not logged");
+  assert.ok(logs.some((l) => l.includes("[integration-manager] prodcom did not start")), "the failure was not logged");
+
+  // Applied again once the cause is gone (a config save, a switch), it has
+  // started: the row stops saying it did not.
+  store.getSecrets = real;
+  await integrationManager.setEnabled("prodcom", true);
+  const again = integrationManager.getStates().find((s) => s.id === "prodcom");
+  assert.doesNotMatch(again?.message ?? "", /did not start/, "the boot's failure outlived a start that went through");
+  assert.notEqual(again?.connection, "error");
 });

@@ -17,7 +17,7 @@ const { videoRoutes } = await import("./video-routes.js");
 const { secretsStore } = await import("../secrets.js");
 const { videoService } = await import("../video/video-service.js");
 const { videoFeedsStore } = await import("../video/feed-store.js");
-const { ffmpegPathStore } = await import("../video/ffmpeg-path-store.js");
+const { ffmpegPathStore } = await import("../video/ffmpeg-system.js");
 
 const PULL = { name: "BOX", source: { kind: "pull", url: "rtsp://192.0.2.31:554/box", username: "admin" }, password: "cam-pass-1" };
 const PUSH = { name: "OBS Lobby", source: { kind: "push", protocol: "srt" } };
@@ -321,7 +321,7 @@ test("a replaced feed with no password in the file keeps this server's, unless i
 
   const toEmbed = bundleOf([{ id: box, name: "BOX", source: EMBED.source }]);
   await apply({ bundle: toEmbed });
-  assert.equal(await pwOf(box), undefined, "an embed feed keeps no secret (updateFeedSecret's rule)");
+  assert.equal(await pwOf(box), undefined, "an embed feed keeps no secret (feed-secrets.ts's rule)");
 
   const toPush = bundleOf([{ id: box, name: "BOX", source: PUSH.source }]);
   const r = (await apply({ bundle: toPush })).json as Json;

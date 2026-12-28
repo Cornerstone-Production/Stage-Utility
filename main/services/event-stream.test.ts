@@ -13,14 +13,13 @@ import assert from "node:assert/strict";
 import * as http from "node:http";
 import { after, before, test } from "node:test";
 
-import { tcpPort } from "./fixtures/free-port.js";
 import { createSseReader } from "./sse-reader.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { until } from "./fixtures/within.js";
 
 tempDataDir("stage-event-stream-", { home: true });
-const port = await tcpPort();
-process.env.STAGE_UTILITY_PORT = String(port);
+// Bound before remote-server.ts reads it, and handed to its listen.
+const { port } = await import("./fixtures/held-port.js");
 process.env.STAGE_UTILITY_FRIENDLY_PORT = "0";
 
 const { RemoteServer } = await import("./remote-server.js");

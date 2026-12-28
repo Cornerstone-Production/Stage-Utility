@@ -22,7 +22,7 @@ import { GitStrategy } from "./git-strategy.js";
 // brew command refused to run — including `brew services restart`, AFTER
 // bootout had already unregistered the label. Keg upgraded, service gone.
 
-const base = { track: "main", checkout: false, deferRestart: false, version: null, env: {} };
+const base = { track: "main", checkout: false, deferRestart: false, version: null, stepDown: null, env: {} };
 const brewAt = (want: string) => (p: string) => p === want;
 
 /** Every packaged strategy, with the platform it would run on. */

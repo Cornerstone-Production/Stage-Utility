@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MODULE = path.join(HERE, "app-root.ts");
@@ -52,14 +53,13 @@ function warningsFrom(dir: string, env: Record<string, string> = {}): string {
   return `${res.stderr ?? ""}${res.stdout ?? ""}`;
 }
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "app-root-"));
-// macOS puts temp dirs behind a /var -> /private/var symlink. The module returns a
-// resolved path, not a real path, so both sides are normalised before comparing.
+// The module returns a resolved path, not a real path, so both sides are normalised
+// before comparing.
 const same = (a: string, b: string) => assert.equal(fs.realpathSync(a), fs.realpathSync(b));
 
 test("an explicit override wins over anything on disk", () => {
-  const dir = tmp();
-  const want = fs.mkdtempSync(path.join(os.tmpdir(), "override-"));
+  const dir = scratchDir();
+  const want = scratchDir();
   // The override must look like an app root to be believed — see below. This
   // used to pass with an empty directory.
   fs.writeFileSync(path.join(want, "VERSION"), "1.0.0\n");
@@ -77,8 +77,8 @@ test("an explicit override wins over anything on disk", () => {
 // variable would take a display wall down for a typo.
 
 test("an override that is not a directory is ignored, not obeyed", () => {
-  const dir = tmp();
-  const file = path.join(tmp(), "not-a-dir");
+  const dir = scratchDir();
+  const file = path.join(scratchDir(), "not-a-dir");
   fs.writeFileSync(file, "");
   const out = resolveFrom(dir, { STAGE_UTILITY_ROOT: file });
   assert.notEqual(fs.realpathSync(out), fs.realpathSync(file));
@@ -86,8 +86,8 @@ test("an override that is not a directory is ignored, not obeyed", () => {
 });
 
 test("an override that does not exist at all is ignored", () => {
-  const dir = tmp();
-  const missing = path.join(tmp(), "no", "such", "place");
+  const dir = scratchDir();
+  const missing = path.join(scratchDir(), "no", "such", "place");
   const out = resolveFrom(dir, { STAGE_UTILITY_ROOT: missing });
   assert.notEqual(fs.realpathSync(out), path.resolve(missing));
   assert.ok(fs.existsSync(out), "the fallback must be a real directory");
@@ -96,15 +96,15 @@ test("an override that does not exist at all is ignored", () => {
 test("an override with no app marker in it is ignored", () => {
   // The case that matters most: a real, readable directory that simply is not
   // this app. Pointing the updater at it would spawn a script that is not ours.
-  const dir = tmp();
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "not-the-app-"));
+  const dir = scratchDir();
+  const elsewhere = scratchDir();
   const out = resolveFrom(dir, { STAGE_UTILITY_ROOT: elsewhere });
   assert.notEqual(fs.realpathSync(out), fs.realpathSync(elsewhere));
 });
 
 test("and it says so, rather than falling back silently", () => {
-  const dir = tmp();
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "not-the-app-"));
+  const dir = scratchDir();
+  const elsewhere = scratchDir();
   const err = warningsFrom(dir, { STAGE_UTILITY_ROOT: elsewhere });
   assert.match(err, /ignoring STAGE_UTILITY_ROOT/, `expected a warning, got: ${err}`);
   // The value itself must NOT be echoed: this module has no scrub() and an
@@ -113,7 +113,7 @@ test("and it says so, rather than falling back silently", () => {
 });
 
 test("a relative override is resolved to an absolute path", () => {
-  const dir = tmp();
+  const dir = scratchDir();
   const out = resolveFrom(dir, { STAGE_UTILITY_ROOT: "." });
   assert.ok(path.isAbsolute(out), `expected absolute, got ${out}`);
 });
@@ -131,14 +131,14 @@ test("the checkout's own root is found from a nested module", () => {
 });
 
 test("a VERSION file marks the root, for a packaged install with no package.json", () => {
-  const root = tmp();
+  const root = scratchDir();
   fs.writeFileSync(path.join(root, "VERSION"), "1.9.2\n");
   const nested = path.join(root, "a", "b");
   same(resolveFrom(nested), root);
 });
 
 test("the nearest marker wins, not the highest", () => {
-  const outer = tmp();
+  const outer = scratchDir();
   fs.writeFileSync(path.join(outer, "VERSION"), "outer");
   const inner = path.join(outer, "app");
   fs.mkdirSync(inner, { recursive: true });
@@ -149,7 +149,7 @@ test("the nearest marker wins, not the highest", () => {
 test("with no marker anywhere it falls back to the working directory", () => {
   // Under a temp dir with no package.json or VERSION above it, the walk runs out
   // and must still answer rather than throw.
-  const dir = tmp();
+  const dir = scratchDir();
   const out = resolveFrom(dir);
   assert.ok(path.isAbsolute(out));
   assert.ok(fs.existsSync(out), "the fallback must be a real directory");

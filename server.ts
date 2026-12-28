@@ -26,7 +26,7 @@ import { initLogPersistence } from "./main/services/log-persist.js";
 initLogPersistence();
 
 import { initUpdateLog } from "./main/services/update-log.js";
-import { exitForRestart } from "./main/services/update/relaunch.js";
+import { exitOnCrash } from "./main/services/update/relaunch.js";
 // Replay the last update's persisted activity into the /log buffer (and trim the
 // on-disk log) so an update that just restarted us is still visible at /log.
 initUpdateLog();
@@ -48,29 +48,21 @@ initUpdateLog();
 //
 //   uncaughtException — exit. A synchronous throw can leave a lock held or a
 //   socket unpaused, so resuming risks a process that is alive and quietly wrong,
-//   and it would stop the supervisor restarting something genuinely wedged. This
-//   exists only so the crash reaches /log first.
+//   and it would stop the supervisor restarting something genuinely wedged.
+//   exitOnCrash (update/relaunch.ts) says it on /log, then leaves through the way
+//   out a SIGTERM takes, so the archive's rows are written first.
 process.on("unhandledRejection", (reason) => {
   console.error("[server] unhandled rejection (kept running):", scrubError(reason));
 });
-process.on("uncaughtException", (err) => {
-  console.error("[server] uncaught exception — exiting so the supervisor restarts us:", scrubError(err));
-  // Through exitForRestart, not a bare exit: "the supervisor restarts us" is not
-  // true on launchd, which parks the respawn of a background job that exits
-  // ("pended nondemand spawn = inefficient") and leaves the box dark until a
-  // human runs kickstart. Same pairing the update and restart paths use.
-  //
-  // The return value (RelaunchPrep) is ignored here on purpose: there is no
-  // operator to tell and no reply to carry it, and a failure to arrange a
-  // relaunch is already on the log as [relaunch] before the process goes.
-  exitForRestart(100, 1);
-});
+exitOnCrash();
 
 import { getUserDataPath } from "./main/services/app-paths.js";
 import { EncryptionKeyUnavailable, ensureEncryptionKey } from "./main/services/encryption.js";
 import { SYSTEM_DATA_DIRS, wrongDataDirWarning } from "./main/services/port-holder.js";
 import { deviceManager } from "./main/services/device-manager.js";
 import { baptismTimerService } from "./main/services/baptism-timer-service.js";
+import { sampleArchive } from "./main/services/archive/sample-archive.js";
+import { exitOnSignals } from "./main/services/shutdown.js";
 import { messagesService } from "./main/services/messages-service.js";
 import { homeSnoozes } from "./main/services/home-snoozes.js";
 import { trendsPrefs } from "./main/services/trends-prefs.js";
@@ -96,7 +88,6 @@ import { cacheMaintenance } from "./main/services/cache-maintenance.js";
 import { calendarBroadcaster } from "./main/services/calendar-broadcaster.js";
 import { reconcileAtBoot } from "./main/services/boot-reconcile.js";
 import { updater } from "./main/services/updater.js";
-import { videoService } from "./main/services/video/video-service.js";
 import { servicecuePublisher } from "./main/services/servicecue-publisher-instance.js";
 import { stageplotsPublisher } from "./main/services/stageplots-publish-instance.js";
 
@@ -142,15 +133,16 @@ try {
 // reconcileOpenRecords below makes.
 await configSnapshot.checkOnDisk().catch((err) => console.error("[config-snapshot] the start-up check of the config files failed:", scrubError(err)));
 
+// Rows the last shutdown could not confirm written, kept beside the archive:
+// written into their services' files before anything records into them. Says
+// on [archive] lines what it wrote and what it could not; the server starts either
+// way, which is why a failure of the recovery itself is logged here, as the
+// config check's is above.
+await sampleArchive.recoverExitRows().catch((err) => console.error("[archive] recovering the rows left from the last shutdown failed:", scrubError(err)));
+
 console.log("[server] initialising services...");
 await streamStartStore.init();
 await stageController.init();
-// Before integrationManager: its own init() calls applyVideo() (fire-and-
-// forget, but still synchronous up to that call), which reads
-// videoService.current() for the "configured" badge's feed count — that
-// must already be the real snapshot, not the pre-init default, and
-// loadSeen() must have already run before anything can attach a relay.
-await videoService.init();
 await integrationManager.init();
 await baptismTimerService.init();
 // Stage messages: load the day's thread, clear it if the date has moved on while
@@ -210,8 +202,9 @@ console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl(
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
-async function shutdown(signal: string): Promise<void> {
-  console.log(`[server] received ${scrub(signal)}, shutting down...`);
+// What stops the services. shutdown.ts calls it first on the way out, writes what
+// the archive holds beside it, bounds every step, and exits.
+exitOnSignals(async () => {
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();
@@ -228,25 +221,8 @@ async function shutdown(signal: string): Promise<void> {
   tslService.stop();
   oscManager.stop();
   messagesService.stop();
-  try {
-    await remoteServer.stop();
-    await deviceManager.stop();
-  } finally {
-    // A press in the last 800ms is still waiting on the timer's debounced save.
-    // Last, once nothing can press anything, and even if a stop above threw. A
-    // deliberate exception to the catch-rethrows-or-returns rule, like the
-    // timer's own emitRaw(): shutdown has to reach process.exit, so the failure
-    // is said on /log and shutdown carries on.
-    await baptismTimerService.flush().catch((err) => {
-      console.error("[baptism-timer] state not saved before shutdown:", scrubError(err));
-    });
-  }
-  console.log("[server] shutdown complete");
-  process.exit(0);
-}
-
-const shutdownFailed = (err: unknown): void => console.error("[server] shutdown failed:", scrubError(err));
-process.on("SIGTERM", () => { shutdown("SIGTERM").catch(shutdownFailed); });
-process.on("SIGINT",  () => { shutdown("SIGINT").catch(shutdownFailed); });
+  await remoteServer.stop();
+  await deviceManager.stop();
+});
 
 // Crash handlers are registered at the top of this file, above the awaits.

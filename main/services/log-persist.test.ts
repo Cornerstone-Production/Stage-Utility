@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import { test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("log-persist-");
@@ -97,18 +97,14 @@ test("the tail is bounded by the requested line count", () => {
   assert.equal(tail.at(-1)?.msg, "line 49");
 });
 
-test("reading before anything is persisted returns nothing rather than throwing", async () => {
-  const prev = process.env.STAGE_UTILITY_DATA;
-  tempDataDir("log-persist-empty-");
-  // app-paths memoises, so this still points at the original dir — the real
-  // guarantee under test is that a missing file yields [] rather than an throw.
-  process.env.STAGE_UTILITY_DATA = prev;
-  assert.ok(Array.isArray(readServerLogTail()));
+test("reading before anything is persisted returns nothing rather than throwing", () => {
+  fs.rmSync(serverLogPath(), { force: true });
+  assert.deepEqual(readServerLogTail(), []);
 });
 
 test("a write that fails is kept for the next flush and reported once per outage", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 20, 15) });
-  const lines = captureConsole(t, "error", "log");
+  const said = recordConsole(t);
   // A directory where the file should be: the append fails with EISDIR.
   fs.rmSync(serverLogPath(), { force: true });
   fs.mkdirSync(serverLogPath());
@@ -122,9 +118,9 @@ test("a write that fails is kept for the next flush and reported once per outage
     // Ends the outage whatever the asserts below find.
     fs.rmdirSync(serverLogPath());
   }
-  const said = lines.filter((l) => l.includes("[log-persist] could not write server.log:"));
-  assert.equal(said.length, 1, `once per outage, not once per flush: ${lines.join(" | ")}`);
-  assert.match(said[0]!, /EISDIR/, "the cause is named");
+  const failures = said.lines.filter((l) => l.text.includes("[log-persist] could not write server.log:"));
+  assert.deepEqual(failures.map((l) => l.level), ["error"], `once per outage, not once per flush: ${said.text().join(" | ")}`);
+  assert.match(failures[0]!.text, /EISDIR/, "the cause is named");
 
   flushLogQueue();
   assert.deepEqual(readServerLogTail().map((l) => l.msg), ["held one", "held two"], "the failed lines were dropped, not kept");
@@ -132,5 +128,5 @@ test("a write that fails is kept for the next flush and reported once per outage
   t.mock.timers.tick(3 * 60_000);
   persistLogLine(line("after"));
   flushLogQueue();
-  assert.equal(lines.filter((l) => l.includes("[log-persist] could not write server.log: recovered")).length, 1, `no recovery line: ${lines.join(" | ")}`);
+  assert.deepEqual(said.lines.filter((l) => l.text.includes("[log-persist] could not write server.log: recovered")).map((l) => l.level), ["log"], `no recovery line: ${said.text().join(" | ")}`);
 });

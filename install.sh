@@ -18,6 +18,16 @@
 #
 set -euo pipefail
 
+# Take the token the server made for this update (main/services/update/exit-for-update.ts)
+# out of the environment, into a shell variable that is not exported, so nothing this
+# script starts inherits it. Called first thing, before anything is started.
+take_exit_token() {
+  EXIT_TOKEN="${STAGE_UPDATE_EXIT_TOKEN:-}"
+  unset STAGE_UPDATE_EXIT_TOKEN
+}
+
+take_exit_token
+
 # Also spelled in main/services/github-repo.ts and the other installers.
 REPO="${STAGE_REPO:-Cornerstone-Production/Stage-Utility}"
 TRACK="${STAGE_TRACK:-main}"
@@ -43,6 +53,9 @@ else C_INFO=""; C_WARN=""; C_ERR=""; C_OFF=""; fi
 say()  { printf '%s==>%s %s\n' "$C_INFO" "$C_OFF" "$*"; }
 warn() { printf '%s warn%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
 die()  { printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; write_result false "$*"; exit 1; }
+# A read or download that failed before anything was changed: the release was not tried,
+# and the app tries it again at its next scheduled time ("untried" in the result).
+die_untried() { printf '%serror%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; write_result false "$*" untried; exit 1; }
 
 # ── Update protocol (optional) ────────────────────────────────────────────────
 # When the app drives this script it passes these paths and reads them back to
@@ -73,7 +86,7 @@ _json_escape() {
 }
 write_result() {
   [ -n "${STAGE_UPDATE_RESULT:-}" ] || return 0
-  printf '{"ok":%s,"finishedAt":"%s","log":"%s"}' "$1" "$(_now)" "$(_json_escape "${2:-}")" \
+  printf '{"ok":%s,"finishedAt":"%s","log":"%s"%s}' "$1" "$(_now)" "$(_json_escape "${2:-}")" "${3:+,\"untried\":true}" \
     >"$STAGE_UPDATE_RESULT" 2>/dev/null || true
 }
 # Any unexpected failure reports too, so the UI can never wait forever on a run
@@ -148,6 +161,123 @@ may_restart() {
   echo "could not ask the server whether it may restart ($why) and its process (pid $pid) has exited; restarting, since nothing is running to interrupt"
   return 0
 }
+
+# The server's start time and command line. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is signalled. Empty when no such process runs. On
+# Linux the start time is /proc's count of clock ticks since boot (field 22 of stat,
+# counted after the command name, which may hold spaces), which no change of the
+# clock moves; elsewhere it is ps's, which macOS reads from the kernel and prints in
+# local time, so it is printed in UTC: a change of the system time zone mid-update
+# would otherwise make the server fail its own match.
+server_identity() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" stat rest
+  local -a fields
+  [ -n "$pid" ] || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    rest="${stat##*) }"
+    read -r -a fields <<<"$rest"
+    printf '%s %s\n' "${fields[19]:-}" "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")"
+  else
+    TZ=UTC ps -o lstart=,command= -p "$pid" 2>/dev/null || true
+  fi
+}
+
+# Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
+# loopback address, with this update's token), so it leaves through its way out and
+# writes what it holds. The token reaches curl as a config line on its standard
+# input, never as an argument `ps` would show. Prints "asked|" (a 2xx whose JSON says
+# exiting is true, the only answer that counts), "held|<why>" (a 409 whose reason is
+# restart-held) or "unasked|<why>" (anything else: a 409 for no update running, a 404
+# from a server too old to have the route).
+request_server_exit() {
+  local out rc=0 code
+  if [ -z "${EXIT_TOKEN:-}" ] || [ -z "${STAGE_UPDATE_SERVER_URL:-}" ] || [ -z "${STAGE_UPDATE_EXIT_WAIT_SEC:-}" ]; then
+    echo "unasked|this server gave the update no way to ask it to stop"
+    return 0
+  fi
+  out="$(printf 'header = "X-Stage-Update-Token: %s"\n' "$EXIT_TOKEN" | curl -s -K - -X POST --max-time 10 -w '\n%{http_code}' "$STAGE_UPDATE_SERVER_URL/api/update/exit-for-update" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "unasked|the server did not answer the request to stop (curl exit $rc)"
+    return 0
+  fi
+  code="${out##*$'\n'}"
+  case "$code" in
+    2??)
+      if grep -Eq '"exiting"[[:space:]]*:[[:space:]]*true' <<<"${out%$'\n'*}"; then echo "asked|"; else echo "unasked|the server answered the request to stop without agreeing (HTTP $code)"; fi ;;
+    409)
+      # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+      if grep -Eq '"reason"[[:space:]]*:[[:space:]]*"restart-held"' <<<"${out%$'\n'*}"; then
+        echo "held|restart held: the server would not stop for the update while a restart is held (HTTP 409)"
+      else
+        echo "unasked|the server says it is not running this update (HTTP 409)"
+      fi ;;
+    404) echo "unasked|the server is too old to be asked to stop (HTTP 404)" ;;
+    *) echo "unasked|the server refused the request to stop (HTTP $code)" ;;
+  esac
+}
+
+# Stop the server for its restart, only while its pid still names the process this
+# update started beside ($SERVER_ID, read by server_identity when the script started).
+# One that could not be read then is not stopped either. It is asked first
+# (request_server_exit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
+# EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit;
+# only one still running then is killed (SIGKILL). One that could not be asked is
+# signalled (SIGTERM), which on Linux and macOS runs the same way out. The pid's
+# identity is read again right before any signal. A restart the server holds (a 409
+# whose reason is restart-held), and whatever is not stopped, leaves the restart pending, so a
+# server still running offers it in Settings rather than waiting on a restart that is
+# not coming. stop_note, which each script defines, says it is waiting before it does.
+# The same functions are in scripts/update.sh and install.sh, and their PowerShell
+# twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair
+# to the same text and runs all four. Returns 0 when it stopped the server, printing
+# how; otherwise prints why not, and says so when the marker could not be written.
+stop_server() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" why asked start polls
+  if [ -z "$SERVER_ID" ]; then
+    why="restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled"
+  elif [ "$(server_identity)" != "$SERVER_ID" ]; then
+    why="not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+  else
+    asked="$(request_server_exit)"
+    case "$asked" in
+      "asked|"*)
+        stop_note "asked the server (pid $pid) to stop for the restart; waiting up to $STAGE_UPDATE_EXIT_WAIT_SEC s for it to exit"
+        # Counted in polls, not SECONDS, which ticks in whole seconds and would cut the wait short.
+        start=$SECONDS polls=$((STAGE_UPDATE_EXIT_WAIT_SEC * 5))
+        while kill -0 "$pid" 2>/dev/null && [ "$polls" -gt 0 ]; do sleep 0.2; polls=$((polls - 1)); done
+        if ! kill -0 "$pid" 2>/dev/null; then
+          echo "the server (pid $pid) exited within $((SECONDS - start + 1)) s of being asked to stop"
+          return 0
+        fi
+        # Read again just before the signal: in the wait the server may have gone and
+        # its number passed to another process.
+        if [ "$(server_identity)" != "$SERVER_ID" ]; then
+          echo "the server (pid $pid) was asked to stop, and $STAGE_UPDATE_EXIT_WAIT_SEC s later that pid is not the server this update started beside; not forcing it"
+          return 0
+        fi
+        kill -9 "$pid" 2>/dev/null
+        echo "the server (pid $pid) was still running $STAGE_UPDATE_EXIT_WAIT_SEC s after it was asked to stop; forced it to stop (SIGKILL), and anything it had not written is lost"
+        return 0 ;;
+      "held|"*) why="${asked#held|}" ;;
+      *)
+        if kill "$pid" 2>/dev/null; then
+          echo "${asked#unasked|}; signalled it to stop (SIGTERM) instead"
+          return 0
+        fi
+        why="${asked#unasked|}; could not signal the server (pid $pid)" ;;
+    esac
+  fi
+  local pending="the new build is installed and waits for a restart from Settings"
+  if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+  fi
+  echo "$why; $pending"
+  return 1
+}
+SERVER_ID="$(server_identity)"
 
 # ── Where things go ───────────────────────────────────────────────────────────
 case "$(uname -s)" in
@@ -244,9 +374,9 @@ else
   say "Finding the newest ${TRACK} release"
   # `beta` takes prereleases and releases both; `main` takes only full releases.
   if [ "$TRACK" = beta ]; then
-    RELEASE_JSON=$(api "releases?per_page=20")
+    RELEASE_JSON=$(api "releases?per_page=20") || die_untried "Could not read the ${TRACK} releases. Is the repository reachable?"
   else
-    RELEASE_JSON=$(api "releases/latest")
+    RELEASE_JSON=$(api "releases/latest") || die_untried "Could not read the ${TRACK} releases. Is the repository reachable?"
   fi
   # A here-string, not `printf … |`: the beta response is ~275 KB, far past the
   # 64 KB pipe buffer, and `head -1` stops reading after the first match. The
@@ -254,7 +384,7 @@ else
   # install. A here-string is backed by a temp file, so nothing can SIGPIPE.
   TAG=$(grep -o '"tag_name": *"[^"]*"' <<<"$RELEASE_JSON" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 fi
-[ -n "${TAG:-}" ] || die "Could not determine a release to install. Is the repository reachable?"
+[ -n "${TAG:-}" ] || die_untried "Could not determine a release to install. Is the repository reachable?"
 VERSION="${TAG#v}"
 ARCHIVE="stage-utility-${VERSION}-${PLATFORM}.tar.gz"
 BASE="https://github.com/${REPO}/releases/download/${TAG}"
@@ -272,7 +402,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 log "downloading to $WORK/$ARCHIVE"
 curl -fsSL --retry 3 -o "$WORK/$ARCHIVE" "$BASE/$ARCHIVE" \
-  || die "No build for ${PLATFORM} in ${TAG}. Check that the release publishes ${ARCHIVE}."
+  || die_untried "No build for ${PLATFORM} in ${TAG}. Check that the release publishes ${ARCHIVE}."
 log "downloaded $(wc -c < "$WORK/$ARCHIVE" | tr -d " ") bytes"
 
 # The expected hash comes from the releases API, not from anything inside the
@@ -283,7 +413,7 @@ log "downloaded $(wc -c < "$WORK/$ARCHIVE" | tr -d " ") bytes"
 # fetched above is then the wrong one (or absent).
 if [ -z "${RELEASE_JSON:-}" ]; then
   RELEASE_JSON=$(api "releases/tags/${TAG}") \
-    || die "Could not read release ${TAG} to verify the download."
+    || die_untried "Could not read release ${TAG} to verify the download."
 fi
 
 write_progress install
@@ -332,7 +462,7 @@ release_digest() {
 WANT=$(release_digest "$ARCHIVE" "$RELEASE_JSON")
 
 [ -n "${WANT:-}" ] \
-  || die "Release ${TAG} publishes no checksum for ${ARCHIVE}; refusing to install unverified."
+  || die_untried "Release ${TAG} publishes no checksum for ${ARCHIVE}; refusing to install unverified."
 
 GOT=$(cd "$WORK" && $SHASUM "$ARCHIVE" | cut -d" " -f1)
 log "checksum expected=${WANT}"
@@ -444,10 +574,13 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
   write_progress restarting
   write_result true ""
   if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
-    log "signalling server pid ${STAGE_UPDATE_SERVER_PID} to exit for restart"
+    log "stopping server pid ${STAGE_UPDATE_SERVER_PID} for the restart"
     sleep 1  # let the HTTP response that triggered this flush first
-    kill "$STAGE_UPDATE_SERVER_PID" 2>/dev/null \
-      || log "WARNING: could not signal pid ${STAGE_UPDATE_SERVER_PID}; it may have already exited"
+    # [update], so a server that is still running forwards it to /log. stop_server's
+    # own note, written while its output is captured, goes out on stderr.
+    stop_note() { echo "[update] $*" >&2; }
+    STOPPED="$(stop_server)" || true
+    [ -z "$STOPPED" ] || echo "[update] $STOPPED"
   else
     log "WARNING: no STAGE_UPDATE_SERVER_PID given - the new build is in place but nothing was restarted"
   fi

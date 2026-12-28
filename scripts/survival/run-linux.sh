@@ -27,7 +27,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 NODE="$(command -v node)"
 UNIT="stage-survival-test"
 
-# wait_for_spawn / report_no_spawn — shared with run-macos.sh.
+# wait_for_spawn / wait_for_finish / report_no_spawn — shared with run-macos.sh.
 # shellcheck source=scripts/survival/lib.sh
 . "$HERE/lib.sh"
 
@@ -60,7 +60,9 @@ run_case() { # $1 = swap|stopfirst   $2 = expected yes|no
   if [ "$mode" = stopfirst ]; then
     sudo systemctl stop "$UNIT" >/dev/null 2>&1 || true
   fi
-  sleep 14
+  # Until the worker has finished or is gone; at the deadline it is still running
+  # and the verdict below reads the log as it stands.
+  wait_for_finish "$log" || true
 
   got=no
   grep -q FINISHED "$log" 2>/dev/null && got=yes

@@ -15,6 +15,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
@@ -71,11 +72,7 @@ const STATUS: ScoresStatusDTO = {
   error: null,
 };
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  const body = url.includes("/api/scores/status") ? STATUS : {};
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({ "GET /api/scores/status": STATUS });
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

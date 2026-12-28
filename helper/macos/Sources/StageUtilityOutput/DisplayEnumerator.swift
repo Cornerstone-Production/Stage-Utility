@@ -2,12 +2,6 @@ import AppKit
 import DeckLinkKit
 import StageUtilityOutputCore
 
-/// A display the Mac has right now, with the screen to put a window on.
-struct ConnectedDisplay {
-  var descriptor: OutputDescriptor
-  var screen: NSScreen
-}
-
 /// An output the helper can drive now: a display, with the screen its window goes
 /// on, or a card port, which has none.
 struct PresentOutput {
@@ -22,13 +16,11 @@ struct PresentOutput {
     self.screen = screen
     self.card = card
   }
-
-  init(display: ConnectedDisplay) { self.init(descriptor: display.descriptor, screen: display.screen) }
 }
 
 enum DisplayEnumerator {
   /// Every screen macOS lists, as outputs of kind "display".
-  static func current() -> [ConnectedDisplay] {
+  static func current() -> [PresentOutput] {
     let screens = NSScreen.screens
     // screens[0] is the screen with the menu bar.
     return screens.enumerated().compactMap { index, screen in
@@ -38,7 +30,7 @@ enum DisplayEnumerator {
       }
       let key = DeviceIdentity.outputKey(displayUUID: uuid)
       let names = OutputNaming.display(connector: connector(of: screen), index: index + 1, localizedName: screen.localizedName)
-      return ConnectedDisplay(
+      return PresentOutput(
         descriptor: OutputDescriptor(kind: .display, key: key, name: names.name, port: names.port, isMain: index == 0),
         screen: screen)
     }

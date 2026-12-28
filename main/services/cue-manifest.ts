@@ -36,6 +36,7 @@
 import {
   cuePairs,
   distinctSpokenNames,
+  hasSpokenName,
   isHiddenFromHome,
   isPairHalfName,
   isTogglePair,
@@ -245,7 +246,7 @@ export async function cueManifest(opts: { includeHidden?: boolean } = {}): Promi
       hidden += 1;
       if (!opts.includeHidden) continue;
     }
-    const own = rule.ownedBy && !String(rule.trigger.params.says ?? "").trim() ? rule.name.trim() : "";
+    const own = rule.ownedBy && !hasSpokenName(rule.trigger.params) ? rule.name.trim() : "";
     if (own) ownNames.add(cue);
     buttons.push({
       ...(hiddenButton ? { hiddenFromHome: true as const } : {}),

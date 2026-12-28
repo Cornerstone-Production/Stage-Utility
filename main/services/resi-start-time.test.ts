@@ -15,9 +15,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-", { home: true });
+
+/** Resi never answers: configure() starts a poll, and nothing here may reach the network. */
+const held = (): Promise<never> => new Promise(() => {});
+let signIn: () => Promise<never> = held;
+fakeNetwork({ "POST https://central.resi.io/api/v3/auth/token": () => signIn() });
 
 const { resiService } = await import("./resi-service.js");
 const { streamStartStore } = await import("./stream-start-store.js");
@@ -132,14 +138,10 @@ describe("a start time Resi itself reports", () => {
 });
 
 describe("an off-air sighting the integration did not keep watching", () => {
-  const realFetch = globalThis.fetch;
-  /** Resi never answers: configure() starts a poll, and nothing here may reach the network. */
-  const silent = (async () => new Promise<Response>(() => {})) as typeof fetch;
   beforeEach(() => {
-    globalThis.fetch = silent;
+    signIn = held;
   });
   afterEach(() => {
-    globalThis.fetch = realFetch;
     resiService.stop();
   });
 
@@ -153,9 +155,7 @@ describe("an off-air sighting the integration did not keep watching", () => {
   test("does not survive a failed poll", async () => {
     resiService.configure("a@example.invalid", "pw");
     inner.startedFor(NONE);
-    globalThis.fetch = (async () => {
-      throw new Error("connect ECONNREFUSED");
-    }) as typeof fetch;
+    signIn = () => Promise.reject(new Error("connect ECONNREFUSED"));
     await inner.connect();
     assert.equal(inner.startedFor(LIVE), null, "a stream that began during an outage was timed from the reconnect");
   });

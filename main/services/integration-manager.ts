@@ -4,7 +4,8 @@
 
 import { errorMessage } from "./errors.js";
 import { replyText } from "./reply-error.js";
-import type { IntegrationDescriptor, IntegrationState } from "../types/integrations.js";
+import { hasEnableSwitch, type IntegrationDescriptor, type IntegrationState } from "../types/integrations.js";
+import { Refused } from "./refused.js";
 import { DESCRIPTORS, PCO_DESCRIPTOR, PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF } from "./integration-descriptors.js";
 
 export { PRODCOM_REDACT_KEY, PRODCOM_REDACT_OFF, PRODCOM_REDACT_ON } from "./integration-descriptors.js";
@@ -129,6 +130,11 @@ function withNote(message: string | null, note: string | undefined): string | nu
 /**
  * Is this integration on, at load?
  *
+ * One whose own list is its switch (`enabledByList`) is off until that list is
+ * read, and then follows it (see setListRow): a stored value is never its
+ * answer. Those rows carried a switch that gated nothing, so whatever it left
+ * in settings.json says nothing about what is running. It stays on disk unread.
+ *
  * An INBOUND one always is: the server listens whether or not anything is
  * stored, so honouring a saved false would put the app's own record out of step
  * with what it is actually doing. That false exists on real installs — the row
@@ -140,9 +146,10 @@ function withNote(message: string | null, note: string | undefined): string | nu
  * the whole manager.
  */
 export function enabledFor(
-  descriptor: Pick<IntegrationDescriptor, "id" | "inbound">,
+  descriptor: Pick<IntegrationDescriptor, "id" | "inbound" | "enabledByList">,
   stored: Record<string, boolean> | undefined,
 ): boolean {
+  if (descriptor.enabledByList === true) return false;
   return descriptor.inbound === true || (stored?.[descriptor.id] ?? false);
 }
 
@@ -440,6 +447,16 @@ class IntegrationManager {
    * test can drive it.
    */
   private migrationNotes = new Map<string, string>();
+  /**
+   * Integration id → why its start threw at boot. Composed onto the row as an
+   * error by getStates, as migrationNotes are, so a later report on the row cannot
+   * paint over it. Kept until the integration is applied again and that goes
+   * through (a config change, a switch), or for the OSC, RossTalk and wireless
+   * lists, whose start is what reads them, until the server restarts.
+   */
+  private startFailures = new Map<string, string>();
+  /** Of those, the ones applying the integration again does not clear. */
+  private readonly failedUntilRestart = new Set<string>();
   /** The removed ProPresenter poll interval is reported once per run; see noteRemovedPollInterval. */
   private pollRemovalNoted = false;
 
@@ -448,6 +465,101 @@ class IntegrationManager {
   async init(): Promise<void> {
     console.log("[integration-manager] init");
     propresenterManager.init();
+    await this.loadStates();
+    // The video service's snapshot first: applyVideo() and the row's "configured"
+    // read it. A start that throws (a feed it cannot read) is the video row's.
+    await this.startIntegration("video", () => videoService.init(), { untilRestart: true });
+
+    // Each integration's start through startIntegration(): one that throws is that
+    // integration's failure, and the rest still start and the server listens.
+    await this.startIntegration("planning-center", () => this.startPco());
+
+    // Start auto-refresh with the persisted interval (defaults to 60 min).
+    stageController.startAutoRefresh(this.getPcoRefreshIntervalMs());
+
+    // Initialize wireless connections manager (loads persisted connections,
+    // connects enabled real-driver ones).
+    await this.startIntegration("wireless", () => wirelessManager.init());
+
+    // Start the ProPresenter poller if it's enabled + configured.
+    await this.startIntegration("propresenter", () => this.applyPropresenter());
+    // Start the ProdCom transcript stream if enabled + configured.
+    await this.startIntegration("prodcom", () => this.applyProdcom());
+    // Start the Smaart SPL connection if enabled + configured.
+    await this.startIntegration("smaart", () => this.applySmaart());
+    // Start the OBS connection if enabled + configured.
+    await this.startIntegration("obs", () => this.applyObs());
+    // Start the REAPER web-interface poller if enabled + configured.
+    await this.startIntegration("reaper", () => this.applyReaper());
+    // Start the ProVideoPlayer poller if enabled + configured.
+    await this.startIntegration("pvp", () => this.applyPvp());
+    // Start the ESPN scores poller if enabled + at least one team is followed.
+    await this.startIntegration("scores", () => this.applyScores());
+    await this.startIntegration("resi", () => this.applyResi());
+    await this.startIntegration("youtube", () => this.applyYouTube());
+    // Start (or leave off) the video relay, per its own enabled flag and
+    // whatever pull/push feeds already exist. applyVideo() itself returns at
+    // once and the relay comes up (or doesn't) in the background — see its own
+    // comment.
+    await this.startIntegration("video", () => this.applyVideo());
+    // Start the OSC manager (UDP send + feedback listener; per-target enable).
+    await this.startIntegration("osc", () => oscManager.init());
+    await this.startIntegration("rosstalk", () => rosstalkManager.init());
+    // Start the SenSource Vea poller if it's enabled + has credentials.
+    await this.startIntegration("sensource", () => this.applySensource());
+    this.followBroadcasts();
+    // Then the Ross TSL sender, which the people counts above now reach.
+    await this.startIntegration("ross-tsl", () => this.applyRossTsl());
+
+    // Last, so the engine's seeding sees a settled system. Its own seeding guard
+    // means these first snapshots cannot fire anything regardless.
+    const { automationEngine } = await import("./automation-engine.js");
+    await automationEngine.init();
+
+    // Now that the rules are loaded, check that each cue's Companion button is
+    // still where it was. Only with a host configured: without one there is
+    // nothing to read, and a timer would ask a service that is switched off.
+    // Dynamically imported for the same reason automation-engine is — it reaches
+    // back through the engine, and a static import would close a cycle.
+    if (this.getCompanionTarget()) {
+      const { runCompanionReconcile, startCompanionReconcile } = await import("./companion-reconcile.js");
+      // Not awaited: it dials Companion, and boot must not wait on a box that
+      // may be off. Its own failure is reported on a [companion] line.
+      void runCompanionReconcile().catch((err) =>
+        console.error("[companion] reconcile failed:", scrubError(err)),
+      );
+      startCompanionReconcile(true);
+    }
+
+    console.log("[integration-manager] init complete", scrub(Array.from(this.states.keys()).join(", ")));
+  }
+
+  /**
+   * One integration's start at boot, so one that throws (a bug, or something it
+   * read that it cannot use) is that integration's failure, said on a line and on
+   * its row, while every other integration still starts and the server listens,
+   * which keeps /log reachable. Only for an integration's own start: settings
+   * (loadStates) and what every page needs (the controller, before init) still
+   * stop the start, since nothing would work without them.
+   */
+  private async startIntegration(id: string, run: () => unknown, { untilRestart = false } = {}): Promise<void> {
+    try {
+      await run();
+    } catch (err) {
+      const why = errorMessage(err);
+      console.error(`[integration-manager] ${scrub(id)} did not start: ${scrubCause(why)}`);
+      this.startFailures.set(id, `did not start: ${scrub(replyText(why), 200)}. See /log, and restart once it is fixed`);
+      // A start that reads what the integration runs on (the video service's
+      // feeds) is not run again by applying it: only a restart clears it.
+      if (untilRestart) this.failedUntilRestart.add(id);
+    }
+  }
+
+  /**
+   * Build the state map from settings.json, moving any credential still in it to
+   * secrets.bin first. The first step of boot; starts nothing.
+   */
+  private async loadStates(): Promise<void> {
     const settings = await settingsStore.load();
     // Anything still holding a credential in settings.json moves to secrets.bin
     // before the state map is built from it — see planSecretMigration.
@@ -483,72 +595,6 @@ class IntegrationManager {
         config: maskSecrets(descriptor.id, savedConfig, secrets),
       });
     }
-
-    await this.startPco();
-
-    // Start auto-refresh with the persisted interval (defaults to 60 min).
-    stageController.startAutoRefresh(this.getPcoRefreshIntervalMs());
-
-    // Initialize wireless connections manager (loads persisted connections,
-    // connects enabled real-driver ones).
-    await wirelessManager.init();
-
-    // Start the ProPresenter poller if it's enabled + configured.
-    this.applyPropresenter();
-    // Start the ProdCom transcript stream if enabled + configured. A failure is
-    // the ProdCom row's: init() rejecting would stop the server coming up.
-    await this.applyProdcom().catch((err: unknown) => {
-      const why = errorMessage(err);
-      console.error(`[integration-manager] ProdCom did not start: ${scrub(why)}`);
-      this.setConnectionState("prodcom", "error", why);
-    });
-    // Start the Smaart SPL connection if enabled + configured.
-    await this.applySmaart();
-    // Start the OBS connection if enabled + configured.
-    await this.applyObs();
-    // Start the REAPER web-interface poller if enabled + configured.
-    await this.applyReaper();
-    // Start the ProVideoPlayer poller if enabled + configured.
-    await this.applyPvp();
-    // Start the ESPN scores poller if enabled + at least one team is followed.
-    await this.applyScores();
-    await this.applyResi();
-    await this.applyYouTube();
-    // Start (or leave off) the video relay, per its own enabled flag and
-    // whatever pull/push feeds already exist. Not awaited: applyVideo()
-    // itself returns at once and the relay comes up (or doesn't) in the
-    // background — see its own comment.
-    this.applyVideo();
-    // Start the OSC manager (UDP send + feedback listener; per-target enable).
-    await oscManager.init();
-    await rosstalkManager.init();
-    // Start the SenSource Vea poller if it's enabled + has credentials.
-    await this.applySensource();
-    this.followBroadcasts();
-    // Then the Ross TSL sender, which the people counts above now reach.
-    await this.applyRossTsl();
-
-    // Last, so the engine's seeding sees a settled system. Its own seeding guard
-    // means these first snapshots cannot fire anything regardless.
-    const { automationEngine } = await import("./automation-engine.js");
-    await automationEngine.init();
-
-    // Now that the rules are loaded, check that each cue's Companion button is
-    // still where it was. Only with a host configured: without one there is
-    // nothing to read, and a timer would ask a service that is switched off.
-    // Dynamically imported for the same reason automation-engine is — it reaches
-    // back through the engine, and a static import would close a cycle.
-    if (this.getCompanionTarget()) {
-      const { runCompanionReconcile, startCompanionReconcile } = await import("./companion-reconcile.js");
-      // Not awaited: it dials Companion, and boot must not wait on a box that
-      // may be off. Its own failure is reported on a [companion] line.
-      void runCompanionReconcile().catch((err) =>
-        console.error("[companion] reconcile failed:", scrubError(err)),
-      );
-      startCompanionReconcile(true);
-    }
-
-    console.log("[integration-manager] init complete", scrub(Array.from(this.states.keys()).join(", ")));
   }
 
   // ── Public API ─────────────────────────────────────────────────────────
@@ -561,15 +607,19 @@ class IntegrationManager {
     // Read the out-of-band lists ONCE, not per integration: each read copies its
     // whole list, and this runs on every broadcast.
     const setup = this.outOfBandSetup();
-    return Array.from(this.states.values()).map((s) => ({
-      ...s,
-      // Composed here, not stored: see secretMigrationNotes. Empty for every
-      // integration on every box where the boot migration did its job, which is
-      // all of them.
-      message: withNote(s.message, this.migrationNotes.get(s.id)),
-      configured: configuredFor(s, setup, inboundIds.has(s.id)),
-      ...(inboundIds.has(s.id) ? { inbound: true as const } : null),
-    }));
+    return Array.from(this.states.values()).map((s) => {
+      const failed = this.startFailures.get(s.id);
+      return {
+        ...s,
+        ...(failed ? { connection: "error" as const } : null),
+        // Composed here, not stored: see secretMigrationNotes and startFailures.
+        // Empty for every integration on every box where the boot migration did
+        // its job and every start went through, which is all of them.
+        message: withNote(withNote(s.message, this.migrationNotes.get(s.id)), failed),
+        configured: configuredFor(s, setup, inboundIds.has(s.id)),
+        ...(inboundIds.has(s.id) ? { inbound: true as const } : null),
+      };
+    });
   }
 
   /** The sizes of the operator's own lists, for the integrations whose setup does
@@ -686,7 +736,13 @@ class IntegrationManager {
       sensource: () => this.applySensource(),
       "ross-tsl": () => this.applyRossTsl(),
     };
-    await appliers[id as ConnectionManagedId]?.();
+    const apply = appliers[id as ConnectionManagedId];
+    if (!apply) return;
+    await apply();
+    // Started now, whatever the boot's start did. The three list rows have no
+    // applier, and the video service's start is not run again here: their start
+    // reads what they run on, so only a restart starts them again.
+    if (!this.failedUntilRestart.has(id)) this.startFailures.delete(id);
   }
 
   async setConfig(
@@ -934,6 +990,16 @@ class IntegrationManager {
     console.log(`[integration-manager] setEnabled ${scrub(id)} → ${scrub(enabled)}`);
     const state = this.states.get(id);
     if (!state) throw new Error(`Unknown integration: ${id}`);
+    // Refused, not ignored: an answer of 200 would tell the caller its switch
+    // took. Nothing is written, so a value stored by an older release stays.
+    const descriptor = DESCRIPTORS.find((d) => d.id === id);
+    if (descriptor && !hasEnableSwitch(descriptor)) {
+      const why = descriptor.inbound
+        ? "the other end connects to this server, so there is nothing here to switch"
+        : "each of its connections or targets has its own switch, and the row is on while any one is";
+      console.warn(`[integration-manager] refused to switch ${scrub(id)} ${scrub(enabled ? "on" : "off")}: ${scrub(why)}`);
+      throw new Refused(`${descriptor.label} has no switch of its own: ${why}.`, 409);
+    }
 
     // Merged inside the write queue, for the reason spelled out in the config
     // save above: a nested spread built from a load() outside the queue is a
@@ -942,12 +1008,6 @@ class IntegrationManager {
     // After the save, so a failed one leaves the switch the disk has. Read again,
     // not the row read above: the row may have moved while the save was out.
     this.states.set(id, { ...(this.states.get(id) ?? state), enabled });
-
-    if (id === "wireless") {
-      // Master toggle: re-apply connections without reloading from disk.
-      await wirelessManager.reapply();
-      this.refreshWirelessSummary();
-    }
 
     // Both ways: off clears the credentials, and on has to load them again, or the
     // tile's Test (which reads the stored credentials itself) passes while every
@@ -974,8 +1034,7 @@ class IntegrationManager {
         }
         // Test by listing service types — minimal request.
         const msg = `Connected — found ${await pcoServicesApi.checkCredentials(appId, secret)} service type(s)`;
-        this.setConnectionState("planning-center", "connected", msg);
-        this.broadcastStates();
+        this.recordTest("planning-center", "connected", msg);
         return { ok: true, message: msg };
       }
 
@@ -1095,7 +1154,8 @@ class IntegrationManager {
       }
 
       if (id === "scores") {
-        return this.reportTest("scores", await scoresService.test());
+        // The saved teams, as applyScores reads them: the poller's own list can be older than the store.
+        return this.reportTest("scores", await scoresService.test((await scoresFavourites.load()).favourites));
       }
 
       if (id === "resi") {
@@ -1155,8 +1215,7 @@ class IntegrationManager {
       // relay status itself changes, so a row wrongly set here could stay
       // wrong for hours. Test still answers the caller with the failure; it
       // just never touches the row for id === "video".
-      if (id !== "video") this.setConnectionState(id, "error", msg);
-      this.broadcastStates();
+      if (id !== "video") this.recordTest(id, "error", msg);
       return { ok: false, message: msg };
     }
   }
@@ -1165,9 +1224,28 @@ class IntegrationManager {
 
   /** Put a Test's answer on the integration's row, and hand it back to the caller. */
   private reportTest<T extends { ok: boolean; message?: string }>(id: string, result: T): T {
-    this.setConnectionState(id, result.ok ? "connected" : "error", result.message ?? null);
-    this.broadcastStates();
+    this.recordTest(id, result.ok ? "connected" : "error", result.message ?? null);
     return result;
+  }
+
+  /**
+   * A Test is a one-shot question: its answer always goes back to the caller. On
+   * the row, a failure is written whether or not the integration is switched on (an
+   * operator fills in, saves and Tests before switching on, and the card is where the
+   * reason stays), and a pass is written only while it is on. A pass while it is off
+   * writes the plain off state, what switching it off writes, so the row never reads
+   * "Connected" (nor counts toward the connected total) over a link nobody holds, and
+   * an earlier failure is cleared. Read at the moment of the answer, not at the start
+   * of the Test: the switch may move while it is out.
+   */
+  private recordTest(id: string, connection: IntegrationState["connection"], message: string | null): void {
+    if (connection === "connected" && !this.states.get(id)?.enabled) {
+      console.log(`[integration-manager] test ${scrub(id)} passed; the integration is switched off, so its row is not marked connected`);
+      this.setConnectionState(id, "disconnected", null);
+    } else {
+      this.setConnectionState(id, connection, message);
+    }
+    this.broadcastStates();
   }
 
   private setConnectionState(
@@ -1426,8 +1504,8 @@ class IntegrationManager {
   /**
    * One of those lists changed: re-derive, then send the states frame.
    *
-   * Both halves matter. The summary is the badge ("2 of 3 target(s)"), which
-   * only init and the master toggle used to refresh; the broadcast is what
+   * Both halves matter. The summary is the badge ("2 of 3 target(s)") and, for
+   * these rows, `enabled`; the broadcast is what
    * carries `configured`, which follows the list length, so adding the first
    * receiver or target has to reach the page that is showing "Not set up".
    * Unconditional rather than change-gated: adding a target that is switched off
@@ -1720,6 +1798,8 @@ class IntegrationManager {
         pcoHttp.configure(null, null);
         this.setConnectionState("planning-center", "disconnected", null);
       }
+      // Started now, whatever the boot's start did.
+      this.startFailures.delete("planning-center");
       return on;
     });
   }
@@ -1799,25 +1879,22 @@ class IntegrationManager {
   }
 
   /**
-   * Refresh the master wireless IntegrationState to reflect an aggregated
+   * Refresh the Wireless Gear row to reflect an aggregated
    * summary of all connections managed by WirelessManager.
    */
   private refreshWirelessSummary(): void {
     const connections = wirelessManager.listConnections();
+    const on = connections.some((c) => c.enabled);
     const connected = connections.filter((c) => c.connection === "connected").length;
     if (connected > 0) {
-      this.setConnectionState(
-        "wireless",
-        "connected",
-        `${connected} of ${connections.length} connection(s) connected`,
-      );
+      this.setListRow("wireless", on, "connected", `${connected} of ${connections.length} connection(s) connected`);
     } else {
-      this.setConnectionState("wireless", "disconnected", null);
+      this.setListRow("wireless", on, "disconnected", null);
     }
   }
 
   /**
-   * Reflect the RossTalk targets on the master "rosstalk" row. Unlike OSC this is
+   * Reflect the RossTalk targets on the "rosstalk" row. Unlike OSC this is
    * TCP, so "connected" here means a socket is genuinely open — and the message
    * carries simulate mode, because a connected badge would otherwise imply commands
    * are reaching the device when they are being swallowed.
@@ -1827,24 +1904,42 @@ class IntegrationManager {
     const enabled = targets.filter((t) => t.enabled);
     const connected = enabled.filter((t) => t.connection === "connected").length;
     const sim = rosstalkManager.getSimulate() ? " — simulate mode" : "";
-    if (enabled.length === 0) {
-      this.setConnectionState("rosstalk", "disconnected", targets.length ? `${targets.length} target(s)` : null);
+    const on = enabled.length > 0;
+    if (!on) {
+      this.setListRow("rosstalk", on, "disconnected", targets.length ? `${targets.length} target(s)` : null);
     } else if (connected > 0) {
-      this.setConnectionState("rosstalk", "connected", `${connected} of ${enabled.length} target(s)${sim}`);
+      this.setListRow("rosstalk", on, "connected", `${connected} of ${enabled.length} target(s)${sim}`);
     } else {
-      this.setConnectionState("rosstalk", "error", `0 of ${enabled.length} target(s) reachable${sim}`);
+      this.setListRow("rosstalk", on, "error", `0 of ${enabled.length} target(s) reachable${sim}`);
     }
   }
 
-  /** Reflect an aggregated summary of OSC targets on the master "osc" state. */
+  /** Reflect an aggregated summary of OSC targets on the "osc" row. */
   private refreshOscSummary(): void {
     const targets = oscManager.listTargets();
     const enabled = targets.filter((t) => t.enabled).length;
     if (enabled > 0) {
-      this.setConnectionState("osc", "connected", `${enabled} target(s) active`);
+      this.setListRow("osc", true, "connected", `${enabled} target(s) active`);
     } else {
-      this.setConnectionState("osc", "disconnected", targets.length ? `${targets.length} target(s)` : null);
+      this.setListRow("osc", false, "disconnected", targets.length ? `${targets.length} target(s)` : null);
     }
+  }
+
+  /**
+   * A row whose own list is its switch (`enabledByList`): on while any one entry
+   * is, written with the summary so the two cannot disagree in a frame. These
+   * refreshes run on every change to the list, an entry switched on or off
+   * included, and the caller broadcasts after.
+   */
+  private setListRow(
+    id: "wireless" | "osc" | "rosstalk",
+    enabled: boolean,
+    connection: IntegrationState["connection"],
+    message: string | null,
+  ): void {
+    const state = this.states.get(id);
+    if (state) this.states.set(id, { ...state, enabled });
+    this.setConnectionState(id, connection, message);
   }
 
   private broadcastStates(): void {

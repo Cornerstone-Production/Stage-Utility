@@ -60,9 +60,17 @@ export const DialogContent = React.forwardRef<
       {...props}
     >
       {children}
+      {/* The drawn X is 16px and stays so. Its hit area is a ::before, so neither the focus ring nor the layout moves: the
+          button's own box plus 12px up and 12px right, a 28px square that reaches into the dialog's padding and never
+          toward the content. Not `touch-target`: that area is centred and 44px, so it would also reach 14-22px left and
+          down of the X, over whatever sits under it (the Companion button picker's Refresh, the Enable switch in an
+          integration's header), and a tap on the corner of those would close the dialog instead. */}
       <DialogPrimitive.Close
         aria-label="Close"
-        className="absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className={cn(
+          "absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+          "before:absolute before:bottom-0 before:left-0 before:-right-3 before:-top-3",
+        )}
       >
         <XIcon className="size-4" />
         <span className="sr-only">Close</span>

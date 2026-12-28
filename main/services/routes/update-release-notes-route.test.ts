@@ -10,8 +10,9 @@
 // which is whatever package.json says. This is a public repository.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { beforeEach, describe, it } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
+import { fakeNetwork } from "../fixtures/fake-network.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("su-release-notes-route-", { home: true });
@@ -21,9 +22,15 @@ const { callRoute } = await import("./route-harness.js");
 const { updateNoticesStore } = await import("../update-notices-store.js");
 const { clearReleaseCache } = await import("../update/release-check.js");
 const { pkgVersion } = await import("../updater.js");
+const { GITHUB_API_REPO } = await import("../github-repo.js");
 
 const RUNNING = `v${pkgVersion()}`;
-const realFetch = globalThis.fetch;
+// GitHub is never reachable here: every answer below comes from the store, or from this.
+fakeNetwork({
+  [`GET ${GITHUB_API_REPO}/releases?per_page`]: () => {
+    throw new Error("getaddrinfo ENOTFOUND api.github.com");
+  },
+});
 
 const notice = {
   version: RUNNING,
@@ -44,20 +51,19 @@ const whatsNew = async () => {
 
 beforeEach(async (t) => {
   clearReleaseCache();
-  // GitHub is never reachable here: every answer below comes from the store.
-  globalThis.fetch = (async () => {
-    throw new Error("getaddrinfo ENOTFOUND api.github.com");
-  }) as typeof fetch;
-  captureConsole(t, "warn");
-  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null });
-});
-afterEach(() => {
-  globalThis.fetch = realFetch;
+  recordConsole(t);
+  await updateNoticesStore.save({ announcedTag: null, justUpdated: null, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
 });
 
 describe("the update-notice routes What's new uses", () => {
+  it("GET notices drops a notice for a version that is not running", async () => {
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: { ...notice, version: "v999.0.0" }, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
+    assert.equal(await notices(), null, "the dialog would say Updated to a version that is not running");
+    assert.equal((await updateNoticesStore.load()).justUpdated, null);
+  });
+
   it("POST dismiss answers 200, clears the notice and leaves its notes for the read", async () => {
-    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     const dismissed = await callRoute(systemRoutes, "/api/update/notices/dismiss", { method: "POST", body: {} });
     assert.equal(dismissed.status, 200);
     assert.equal(await notices(), null);
@@ -67,7 +73,7 @@ describe("the update-notice routes What's new uses", () => {
   });
 
   it("GET release-notes before Dismiss does not acknowledge the notice", async () => {
-    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null });
+    await updateNoticesStore.save({ announcedTag: null, justUpdated: notice, releaseNotes: null, lastAttempt: null, attempted: [], lastRunAt: null, recordLost: false });
     assert.ok((await whatsNew()).ok);
     assert.ok(await notices(), "What's new spent the after-update dialog");
   });

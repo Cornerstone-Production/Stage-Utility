@@ -456,7 +456,9 @@ test("a round that cannot read the feeds warns once, and says so once when check
       t.mock.timers.tick(15_000);
       await r.tick();
     }
-    assert.equal(lines.filter((l) => l.includes("checking the pulled feeds is working again")).length, 1);
+    assert.deepEqual(lines.filter((l) => l.includes("checking the pulled feeds is working again")), [
+      "[video] checking the pulled feeds is working again after 4 failed attempts (2 min)",
+    ]);
   } finally {
     videoFeedsStore.load = realLoad;
     r.restore();

@@ -38,7 +38,7 @@ import {
 } from "@main/services/sidebar-arrangement";
 import { toast } from "../components/ui";
 import { useStageState } from "../main/use-stage-state";
-import { dropPoint } from "./drag-geometry";
+import { activatorPoint } from "./drag-geometry";
 import { CustomizeContext, useCustomize, type CustomizeTab, type CustomizeValue } from "./customize-context";
 import { sidebarListIo } from "./set-sidebar";
 import { revisionOf, useSavedList } from "./use-saved-list";
@@ -87,7 +87,7 @@ export function useResolvedSidebar(): ResolvedSidebar {
  */
 const besidePointer: Modifier = ({ activatorEvent, draggingNodeRect, transform }) => {
   if (!activatorEvent || !draggingNodeRect) return transform;
-  const start = dropPoint({ activatorEvent, delta: { x: 0, y: 0 } });
+  const start = activatorPoint(activatorEvent);
   if (!start) return transform;
   return {
     ...transform,

@@ -9,7 +9,8 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -19,22 +20,19 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { STAGE_STATE_KEY, shareStageState, __resetForTests } = await import("../../main/use-stage-state.js");
 const { useSavedColors } = await import("./use-saved-colors.js");
 
-const STATE = { savedColors: ["#111111"] } as unknown as StageState;
+const STATE: StageState = { ...DEFAULT_STAGE_STATE, savedColors: ["#111111"] };
 let release = () => {};
 const held = new Promise<void>((r) => (release = r));
-const stub = stubFetchWithLog(async (url, init) => {
-  if (url.includes("/api/saved-colors")) {
+fakeNetwork({
+  "GET /api/state": STATE,
+  "POST /api/saved-colors": async (req) => {
     await held;
-    const { color } = JSON.parse(String(init?.body)) as { color: string };
-    return ok({ ...STATE, savedColors: [color, ...STATE.savedColors] });
-  }
-  return ok(url.includes("/api/state") ? STATE : {});
+    const { color } = req.body as { color: string };
+    return { ...STATE, savedColors: [color, ...STATE.savedColors] };
+  },
 });
 
-after(() => {
-  stub.restore();
-  unmountAndTeardown(cleanup, teardown);
-});
+after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => {
   cleanup();
   __resetForTests();

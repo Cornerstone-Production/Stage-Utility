@@ -158,7 +158,8 @@ describe("settings.json restore check", () => {
     { field: "iconColors", stored: { "tools/clock": "orange", "tools/ok": "#00ff00" }, bad: "iconColors.tools/clock", value: '"orange"' },
     { field: "iconGlyphs", stored: { "../x": "Clock", "tools/ok": "Clock" }, bad: "iconGlyphs.../x", value: '"Clock"' },
     { field: "integrationEnabled", stored: { obs: "yes", atem: true }, bad: "integrationEnabled.obs", value: '"yes"' },
-    { field: "integrationConfigs", stored: { obs: 5, atem: { host: "192.0.2.4" } }, bad: "integrationConfigs.obs", value: "5" },
+    // An integration's config can hold a credential: named, never shown.
+    { field: "integrationConfigs", stored: { obs: 5, atem: { host: "192.0.2.4" } }, bad: "integrationConfigs.obs", value: "(content not shown)" },
   ];
   for (const { field, stored, bad, value } of BAD_ENTRY) {
     test(`${field}: one bad entry is dropped with one line, not a refusal`, async (t) => {

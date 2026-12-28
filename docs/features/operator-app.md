@@ -219,7 +219,7 @@ holds wherever it is placed, on Home or on a layout.
 | Duplicate server id | Another server answers discovery with this server's id, one row per address: screens bound here can switch between the two. Found by the server itself (see [Two servers with one id](../kiosk-devices.md#two-servers-with-one-id)) | Warn; critical while live | **Open setting** (the Server id field on Advanced → Network) |
 | Screen offline | A screen with a view and no browser attached, with when it was last seen | Warn; critical while live | **Open screen** (the screen's card) |
 | Recorder idle | The service is live and an enabled, connected REAPER or OBS is not recording | Warn | **Start recording**, which presses the built-in recording command in place, so Simulate and Disarm apply as they do to the Recording tile |
-| Integration down | An enabled integration in error or disconnected for more than 30 seconds, as this browser has seen it | Warn; critical for Planning Center while live | **Open integration** (its card) |
+| Integration down | An enabled integration in error or disconnected for more than 30 seconds, as this browser has seen it (Wireless Gear, OSC and RossTalk are enabled while any one connection or target is) | Warn; critical for Planning Center while live | **Open integration** (its card) |
 | Note categories | Planning Center note categories, on the ServiceCue landing page's service types, that no category role claims, so no layout can show them as a column: "2 note categories are in no column". Counted as the **Categories in no role** list on the ServiceCue layouts page counts them: over the landing types, each name once (the notice at the top of that page names each once too, under every service type it is in). Not shown before any role exists, or when no landing type is ticked | Warn | **Open roles** (the Category roles section of the ServiceCue layouts page) |
 
 The note-categories row reads ServiceCue's roles and the landing types' categories when Home opens and again when the
@@ -325,6 +325,10 @@ exactly, and a Large leaves a gap two stacked Smalls complete.
 | **Rest of the week** | only while one is not |
 
 ### Placement and gaps
+
+While the page is being edited its widgets are pictures of themselves: nothing on
+one sends, from a tap or a key, and a tile that has buttons only in use (Start,
+Prev and Next, Snooze) draws without them.
 
 A widget with no cell of its own flows into the first gap that fits. Drag one
 and it takes a cell — and so does everything else on the page at that moment, so
@@ -493,6 +497,12 @@ Only a view with something to operate can be a control surface: a custom view
 (its buttons, faders and fields) or a calendar (its month chevrons, which a wall
 display does not draw). A slot board, dashboard, stage, transcription, script or
 SPL view is never made one.
+
+**Dashboard and Stage are the exception on a wall.** The **Previous**, **Next** and
+**Reset pacing** buttons those two built-in views draw work on a screen showing the
+view itself, for anyone at it, although the screen reads as a wall display. They do
+nothing in a preview, or where the view is a tile in a wall layout. For a wall
+within reach of passers-by, use a custom layout without those buttons.
 
 ### View settings
 

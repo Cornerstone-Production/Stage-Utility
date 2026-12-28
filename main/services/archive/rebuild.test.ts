@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { splRecord } from "../fixtures/history-records.js";
 
 tempDataDir("rebuild-");
 
@@ -154,13 +156,9 @@ test("samples inside one run stay in one entry however many there are", async ()
 
 /** A stored record with `items`, for the rebuildSplRecord cases below. */
 function priorRecord(ctx: { serviceKey: string; serviceDate: string }, items: unknown[]) {
-  return {
+  return splRecord({
     serviceKey: ctx.serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
     planTitle: "A Plan",
-    seriesTitle: null,
     serviceDate: ctx.serviceDate,
     serviceTimeId: "t1",
     serviceTimeStartsAt: null,
@@ -168,8 +166,8 @@ function priorRecord(ctx: { serviceKey: string; serviceDate: string }, items: un
     metricKey: "SPL A Slow",
     startedAt: "2026-09-18T23:23:00.000Z",
     endedAt: null,
-    items,
-  };
+    items: items as never,
+  });
 }
 
 function priorItem(over: Record<string, unknown>) {
@@ -191,7 +189,7 @@ function priorItem(over: Record<string, unknown>) {
 test("a rebuilt re-run keeps a unique sequence even when the prior record had one entry", async () => {
   const ctx = { serviceKey: "st1:rerun:t1", serviceDate: "2026-09-18" };
   const record = priorRecord(ctx, [priorItem({ sequence: 0 })]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].itemType, "item", "the first run pairs with the prior entry");
   assert.equal(out.items[0].sequence, 0);
@@ -211,7 +209,7 @@ test("a second run takes its own prior entry's item type, not the first run's", 
     // what a reprise of a song inside a media block looks like.
     priorItem({ sequence: 1, itemType: "media" }),
   ]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].itemType, "item");
   assert.equal(out.items[1].itemType, "media", "the second run was given the first run's item type");
@@ -228,7 +226,7 @@ test("runs are numbered in the order they happened, whatever the prior record nu
     priorItem({ sequence: 9 }),
     priorItem({ sequence: 4 }),
   ]);
-  const out = (await rebuildSplRecord(record as never))!;
+  const out = (await rebuildSplRecord(record))!;
   assert.deepEqual(
     out.items.map((i) => i.sequence),
     [0, 1],
@@ -244,13 +242,9 @@ test("a service with no archive rebuilds to null rather than an empty record", a
 });
 
 test("rebuilding a record keeps its identity and the fields samples cannot carry", async () => {
-  const record = {
+  const record = splRecord({
     serviceKey: CTX.serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Sunday",
-    planId: "p1",
     planTitle: "A Plan",
-    seriesTitle: null,
     serviceDate: CTX.serviceDate,
     serviceTimeId: "t9",
     serviceTimeStartsAt: null,
@@ -260,9 +254,9 @@ test("rebuilding a record keeps its identity and the fields samples cannot carry
     endedAt: "2026-07-26T10:15:00.000Z",
     items: [
       { itemId: "i1", title: "Welcome", itemType: "song", sequence: 0, metrics: {}, maxSpl: null, avgSpl: null, sampleCount: 0, startedAt: "", endedAt: null },
-    ],
-  };
-  const out = (await rebuildSplRecord(record as never))!;
+    ] as never,
+  });
+  const out = (await rebuildSplRecord(record))!;
   assert.equal(out.planTitle, "A Plan", "identity is not in the samples and is preserved");
   assert.equal(out.serviceTimeId, "t9");
   assert.equal(out.items[0].itemType, "song", "item type comes from the plan, carried from the prior record");
@@ -291,8 +285,7 @@ test("rows are folded in time order, not the order of the files they are in", as
 test("a sample row whose stamp cannot be read starts and ends no item, and is counted", async (t) => {
   // Taken as it was, a torn stamp became an item's endedAt (the last row of
   // a run) or its startedAt (the first), which every chart then placed nowhere.
-  const warned: string[] = [];
-  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(String(args[0])));
+  const said = recordConsole(t);
   const ctx = { serviceKey: "st1:pTorn:t9", serviceDate: "2026-07-26" };
   await writeSplCsv(ctx, [
     { at: "2026-07-26T09:00:0", itemId: "i1", item: "Welcome", v: 70 },
@@ -305,5 +298,41 @@ test("a sample row whose stamp cannot be read starts and ends no item, and is co
     items.map((i) => [i.startedAt, i.endedAt, i.metrics["SPL A Slow"]!.count]),
     [["2026-07-26T09:00:01.000Z", "2026-07-26T09:00:02.000Z", 2]],
   );
-  assert.deepEqual(warned, ["[spl-history] rebuild of st1:pTorn:t9: skipped 2 sample row(s) with an unreadable timestamp"]);
+  assert.deepEqual(said.text("warn"), ["[spl-history] rebuild of st1:pTorn:t9: skipped 2 sample row(s) with an unreadable timestamp"]);
+});
+
+// A 1 Hz meter writes 120,000 rows in about 33 hours, and a merged target holds
+// both services' rows in one file. Rows spread into a call's arguments overflow
+// the stack well before that (a 200,000-row spl.csv failed to rebuild on resume).
+test("a rebuild reads a raw file of 300,000 rows", async () => {
+  const ctx = { serviceKey: "st1:big:t1", serviceDate: "2026-07-26" };
+  const dir = serviceDirPath(ctx.serviceKey, ctx.serviceDate);
+  await fs.mkdir(dir, { recursive: true });
+  const start = Date.parse("2026-07-26T00:00:00.000Z");
+  const lines = ["at,itemId,item,SPL A Slow"];
+  for (let i = 0; i < 300_000; i++) lines.push(`${new Date(start + i * 1000).toISOString()},i1,Song,90`);
+  await fs.writeFile(path.join(dir, "spl.csv"), lines.join("\n") + "\n", "utf8");
+
+  const rebuilt = await rebuildSplRecord({
+    serviceKey: ctx.serviceKey,
+    serviceDate: ctx.serviceDate,
+    metricKey: "SPL A Slow",
+    items: [],
+  } as unknown as Parameters<typeof rebuildSplRecord>[0]);
+  const counted = (rebuilt?.items ?? []).reduce((n, it) => n + (it.metrics["SPL A Slow"]?.count ?? 0), 0);
+  assert.equal(counted, 300_000);
+});
+
+test("a rebuild from fewer readings than the record holds keeps the record and says so", async (t) => {
+  const said = recordConsole(t);
+  const ctx = { serviceKey: "st1:shrunk:t1", serviceDate: "2026-09-19" };
+  await writeSplCsv(ctx, [{ at: "2026-09-19T14:00:00.000Z", itemId: "song", item: "Song", v: 90 }]);
+  const stat = (count: number) => ({ "SPL A Slow": { max: 95, avg: null, leq: 92, count } });
+  // The record holds the earlier item too, whose rows are no longer in this folder.
+  const earlier = priorItem({ itemId: "doors", metrics: stat(40), sampleCount: 40 });
+  const later = priorItem({ itemId: "song", title: "Song", sequence: 1, metrics: stat(1), sampleCount: 1 });
+  assert.equal(await rebuildSplRecord(priorRecord(ctx, [earlier, later])), null, "rebuilt from fewer readings than stored");
+  assert.match(said.text("warn").join("\n"), /st1:shrunk:t1: its raw rows hold 1 reading\(s\), fewer than the 41 its record holds/);
+  // As many as stored, or more: rebuilt.
+  assert.ok(await rebuildSplRecord(priorRecord(ctx, [later])), "a rebuild from as many readings was refused");
 });

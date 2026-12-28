@@ -26,37 +26,43 @@
 // lists (they need a Companion export) and Home's Presses sheet.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-command-wording-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
 const { cueRoutes } = await import("../../../main/services/routes/cue-routes.js");
-const { viewRoutes } = await import("../../../main/services/routes/view-routes.js");
 const { stateRoutes } = await import("../../../main/services/routes/state-routes.js");
 const { callRoute } = await import("../../../main/services/routes/route-harness.js");
 const { automationEngine } = await import("../../../main/services/automation-engine.js");
 const { stageController } = await import("../../../main/services/stage-controller.js");
-const { installRealRoutesFetch } = await import("../../test-fixtures/real-routes-fetch.js");
+const { answerFrom } = await import("../../test-fixtures/real-routes-fetch.js");
 
-installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/views", handler: viewRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-  ],
-  callRoute,
-);
+// The routes the pages read are the real ones; what is configured elsewhere answers empty.
+fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/osc/targets"),
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "GET /api/cues/tokens": answerFrom(callRoute, cueRoutes),
+  "GET /api/cues/usage": answerFrom(callRoute, cueRoutes),
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": answerFrom(callRoute, stateRoutes),
+});
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { AutomationSection } = await import("./automation-section.js");
 const { ButtonInspector } = await import("../../editor/button-inspector.js");
 const { manifest } = await import("../../test-fixtures/button-server.js");
@@ -90,17 +96,8 @@ function assertNoCue(where: string): void {
   assert.deepEqual(found, [], `"cue" is on screen in ${where}`);
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-const client_ = () => (client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-
 async function mountTab(tab: "commands" | "access") {
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client: client_() },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+  const view = render(React.createElement(AutomationSection, { tab }));
   await settle();
   await settle();
   await settle();
@@ -121,12 +118,7 @@ const button = (text: string): HTMLButtonElement | null =>
 before(async () => {
   await automationEngine.init();
 });
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async () => {
   for (const r of automationEngine.listRules()) await automationEngine.removeRule(r.id);
   ctl.state = { ...ctl.state, views: [] };
@@ -139,11 +131,6 @@ beforeEach(async () => {
     cooldownSec: 2,
     oncePerService: false,
   });
-});
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
 });
 
 describe("no cue on screen", () => {
@@ -204,7 +191,6 @@ describe("no cue on screen", () => {
   });
 
   test("the Button inspector's A command pane", async () => {
-    const qc = client_();
     const Harness = () =>
       React.createElement(ButtonInspector as never, {
         c: { type: "cue-button", cue: "stage_reset", showDevice: true },
@@ -215,7 +201,7 @@ describe("no cue on screen", () => {
         draftObjects: [],
         onConfig: () => {},
       });
-    render(React.createElement(QueryClientProvider as never, { client: qc }, React.createElement(Harness)));
+    render(React.createElement(Harness));
     await settle();
     const seg = [...document.querySelectorAll('[aria-label="Presses"] button')].find((b) => b.textContent === "A command");
     await press(seg, "A command");

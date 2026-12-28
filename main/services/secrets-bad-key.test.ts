@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-secrets-bad-key-", { home: true });
@@ -21,14 +21,13 @@ delete process.env.STAGE_UTILITY_KEY_FILE;
 
 const { secretsStore } = await import("./secrets.js");
 
-test("a secret saved while the key is short fails with the reason, and secrets.bin and the key are untouched", async () => {
-  await captureConsoleDuringAsync(["log", "warn", "error"], async () => {
-    assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "secrets read as unset");
-    await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => {
-      assert.match(err.message, /^Saved secrets are unavailable: the encryption key file is 10 bytes, not 32/);
-      assert.ok(!err.message.includes(TMP), "the reply names no path on the server");
-      return true;
-    });
+test("a secret saved while the key is short fails with the reason, and secrets.bin and the key are untouched", async (t) => {
+  recordConsole(t);
+  assert.deepEqual(await secretsStore.getSecrets("obs"), {}, "secrets read as unset");
+  await assert.rejects(secretsStore.setSecrets("obs", { password: "new" }), (err: Error) => {
+    assert.match(err.message, /^Saved secrets are unavailable: the encryption key file is 10 bytes, not 32/);
+    assert.ok(!err.message.includes(TMP), "the reply names no path on the server");
+    return true;
   });
   assert.deepEqual(await fs.readFile(BIN), STORED, "secrets.bin was replaced");
   assert.deepEqual((await fs.readdir(TMP)).filter((f) => f.startsWith("secrets.bin.")), [], "secrets.bin was set aside");

@@ -91,7 +91,8 @@ Note the device's IP address; the port is 7788.
 target** → name it, set host and port, choose **Carbonite switcher** or **Ultrix
 router**, enable it, and press **Test**.
 
-The integration ships **disabled**, so nothing is dialled until you turn a target on.
+A new target is made switched off, so nothing is dialled until you turn one on. The
+integration has no switch of its own: it is on while any one target is.
 
 **On a layout:** add object → **Control → RossTalk button**. Choose the target, then a
 command; the parameter fields follow the command you picked. The button only fires on a

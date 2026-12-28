@@ -46,8 +46,8 @@ interface Held {
   turn: number;
   /** The rev the server answered with, once it has. */
   answeredRev: number | null;
-  /** The channel frame on screen when the choice was first rendered;
-   *  undefined until then. */
+  /** The channel frame on screen when the choice was first rendered; undefined
+   *  until then. */
   base?: TrendsPrefsState | null;
 }
 

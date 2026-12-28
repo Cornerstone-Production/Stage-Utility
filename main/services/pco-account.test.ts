@@ -12,6 +12,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { fakeNetwork, reply, type FakeRequest } from "./fixtures/fake-network.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-pco-account-", { home: true });
@@ -23,7 +25,6 @@ const { secretsStore } = await import("./secrets.js");
 const { pcoServicesApi } = await import("./pco-services-api.js");
 const { pcoCalendarService } = await import("./pco-calendar-service.js");
 const { livePoller } = await import("./live-poller.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { serviceWindow } = await import("./service-window.js");
 
 const SERVICE_AT = new Date(Math.ceil(Date.now() / 60_000) * 60_000 + 2 * 60 * 60_000).toISOString();
@@ -36,15 +37,12 @@ const im = integrationManager as unknown as {
   reconcilePco(): Promise<boolean>;
 };
 
-/** Every request: the account it carried (its App ID), its method and url. */
-let asked: { account: string; method: string; url: string }[] = [];
 /** A request held until released, by a piece of its url. */
 let hold: { match: string; released: Promise<void>; entered: () => void } | null = null;
-const realFetch = globalThis.fetch;
 
 /** The App ID and secret a request carried. */
-function credentialsOf(init?: RequestInit): [string, string] {
-  const auth = new Headers(init?.headers).get("Authorization") ?? "";
+function credentialsOf(headers: Headers): [string, string] {
+  const auth = headers.get("Authorization") ?? "";
   const [appId, secret = ""] = Buffer.from(auth.replace(/^Basic /, ""), "base64").toString().split(":");
   return [appId, secret];
 }
@@ -87,6 +85,8 @@ function bodyFor(account: string, url: string): unknown {
   if (url.includes("/calendar/v2/calendars")) {
     return { data: [{ id: "1", type: "Calendar", attributes: { name: `${account} calendar` } }] };
   }
+  // The organization, with no time zone set.
+  if (url.endsWith("/services/v2")) return { data: { id: "1", type: "Organization", attributes: { time_zone: null } } };
   return { data: [] };
 }
 
@@ -95,30 +95,48 @@ before(async () => {
   im.states.set("planning-center", { id: "planning-center", enabled: true, connection: "connected", message: null, config: {} });
 });
 
+/** Every request: the account it carried (its App ID), its method and url. */
+const asked = (): { account: string; method: string; url: string }[] =>
+  net.requests.map((req) => ({ account: credentialsOf(req.headers)[0], method: req.method, url: req.url }));
+
+/** Answers a request by the account it carries. Each account's secret is `<App ID>-secret`; any other is refused, as Planning Center would. */
+async function serve(req: FakeRequest): Promise<unknown> {
+  const [account, secret] = credentialsOf(req.headers);
+  if (secret !== `${account}-secret`) return reply(401, {});
+  if (hold && req.url.includes(hold.match)) {
+    const { released, entered } = hold;
+    hold = null;
+    entered();
+    await released;
+  }
+  return bodyFor(account, req.url);
+}
+
+const API = "https://api.planningcenteronline.com";
+const net = fakeNetwork({
+  [`GET ${API}/services/v2/service_types?per_page`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/plans/:plan/live?include`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/plans/:plan/all_attachments?per_page`]: serve,
+  [`POST ${API}/services/v2/service_types/:type/plans/:plan/all_attachments/:id/open`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/plans/:plan/plan_times?per_page`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/plans/:plan/items?include&per_page`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/plans?filter&order&per_page`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/teams?include&per_page`]: serve,
+  [`GET ${API}/services/v2/service_types/:type/item_note_categories?per_page`]: serve,
+  [`GET ${API}/services/v2`]: serve,
+  [`GET ${API}/calendar/v2/calendars?per_page`]: serve,
+  [`GET ${API}/calendar/v2/tags?include&order&per_page`]: serve,
+});
+
 beforeEach(() => {
-  asked = [];
+  net.requests.length = 0;
   hold = null;
   type1Plans = null;
   pcoServicesApi.clearCache();
   pcoCalendarService.clearCache();
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const [account, secret] = credentialsOf(init);
-    asked.push({ account, method: init?.method ?? "GET", url });
-    // Each account's secret is `<App ID>-secret`; any other is refused, as Planning Center would.
-    if (secret !== `${account}-secret`) return new Response("{}", { status: 401, headers: { "Content-Type": "application/json" } });
-    if (hold && url.includes(hold.match)) {
-      const { released, entered } = hold;
-      hold = null;
-      entered();
-      await released;
-    }
-    return new Response(JSON.stringify(bodyFor(account, url)), { status: 200, headers: { "Content-Type": "application/json" } });
-  }) as typeof fetch;
 });
 
 after(() => {
-  globalThis.fetch = realFetch;
   livePoller.stop();
   stageController.stopAutoRefresh();
 });
@@ -153,8 +171,8 @@ describe("with no Planning Center account", () => {
     await switchOff();
     // The switch-off's own background work settles before the reads are counted.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    asked = [];
-    const lines = captureConsole(t, "log");
+    net.requests.length = 0;
+    const said = recordConsole(t);
     const threw = { threw: NOT_CONFIGURED };
     const cases: [string, () => Promise<unknown> | unknown, unknown][] = [
       ["listServiceTypes", () => stageController.listServiceTypes(), threw],
@@ -200,10 +218,10 @@ describe("with no Planning Center account", () => {
       assert.deepEqual(await answerOf(read), expected, what);
     }
     assert.ok(
-      lines.includes("[servicecue] made no roles for service type 1: Planning Center is not connected"),
+      said.text("log").includes("[servicecue] made no roles for service type 1: Planning Center is not connected"),
       "seeding roles with no account says so",
     );
-    assert.deepEqual(asked, [], "a read with no account asked Planning Center");
+    assert.deepEqual(asked(), [], "a read with no account asked Planning Center");
   });
 });
 
@@ -266,18 +284,18 @@ describe("the credential check", () => {
     // Stored but not applied: the tile's Test reads what is saved.
     await settingsStore.patchIntegrationConfig("planning-center", { appId: "app-b" });
     await secretsStore.setSecrets("planning-center", { secret: "app-b-secret" });
-    asked = [];
+    net.requests.length = 0;
     const result = await integrationManager.test("planning-center");
     assert.deepEqual(result, { ok: true, message: "Connected — found 2 service type(s)" });
-    assert.deepEqual(asked.map((a) => a.account), ["app-b"], "the check did not ask with the stored credentials");
+    assert.deepEqual(asked().map((a) => a.account), ["app-b"], "the check did not ask with the stored credentials");
 
-    asked = [];
+    net.requests.length = 0;
     assert.deepEqual(
       (await stageController.listServiceTypes()).map((t) => t.name),
       ["app-a type"],
       "the check changed the account the app reads with",
     );
-    assert.deepEqual(asked, [], "the account in use lost its cached read to the check");
+    assert.deepEqual(asked(), [], "the account in use lost its cached read to the check");
   });
 
   it("a wrong secret for the App ID in use is refused, not answered from the account's cached read", async () => {
@@ -287,10 +305,10 @@ describe("the credential check", () => {
     // The service-types cache is keyed by App ID alone: a check through it was answered
     // "Connected" from app-a's cached types without asking, whatever the secret.
     await secretsStore.setSecrets("planning-center", { secret: "not-app-a-secret" });
-    asked = [];
+    net.requests.length = 0;
     const result = await integrationManager.test("planning-center");
     assert.equal(result.ok, false, `the check answered ${JSON.stringify(result)} from the account's cache`);
-    assert.deepEqual(asked.map((a) => a.account), ["app-a"], "the check did not ask Planning Center");
+    assert.deepEqual(asked().map((a) => a.account), ["app-a"], "the check did not ask Planning Center");
     assert.notEqual((im.states.get("planning-center") as { connection: string }).connection, "connected");
   });
 
@@ -324,7 +342,7 @@ describe("the live reading", () => {
     release();
     return reading;
   }
-  const planReads = () => asked.filter((a) => a.url.includes("/plans/21/"));
+  const planReads = () => asked().filter((a) => a.url.includes("/plans/21/"));
 
   it("makes every request of one reading with the account it started under", async () => {
     await applyAccount("app-a");
@@ -339,10 +357,10 @@ describe("the live reading", () => {
 
   it("finishes a reading started before Planning Center was switched off, and says nothing about it", async (t) => {
     await applyAccount("app-a");
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await liveAcross(() => switchOff());
     assert.deepEqual([...new Set(planReads().map((a) => a.account))], ["app-a"]);
-    assert.deepEqual(lines.filter((l) => l.startsWith("[pco]")), [], "a switch-off mid-reading was logged as a failed read");
+    assert.deepEqual(said.text("warn").filter((l) => l.startsWith("[pco]")), [], "a switch-off mid-reading was logged as a failed read");
   });
 
   it("counts down to the plan's start, or to the service time when that is saved", async () => {
@@ -366,8 +384,8 @@ describe("a read started before Planning Center was switched off", () => {
     // The switch-on's background reads settle first, and nothing they cached answers below.
     await new Promise((resolve) => setTimeout(resolve, 100));
     pcoServicesApi.clearCache();
-    asked = [];
-    const warned = captureConsole(t as never, "warn");
+    net.requests.length = 0;
+    const said = recordConsole(t as never);
     let entered!: () => void;
     const started = new Promise<void>((resolve) => (entered = resolve));
     let release!: () => void;
@@ -376,13 +394,13 @@ describe("a read started before Planning Center was switched off", () => {
     await started;
     await switchOff();
     release();
-    return { out: await out, warned: warned.filter((l) => l.startsWith("[pco]") || l.startsWith("[plans]")) };
+    return { out: await out, warned: said.text("warn").filter((l) => l.startsWith("[pco]") || l.startsWith("[plans]")) };
   }
 
   it("finishes a ServiceCue rundown with the account it started under, and says nothing", async (t) => {
     const { out, warned } = await across("/service_types/2/plans?filter=future", () => stageController.getServiceCueRundown("2"), t);
     assert.equal((out as { planId?: string }).planId, "22", JSON.stringify(out));
-    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
+    assert.deepEqual([...new Set(asked().map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
     assert.deepEqual(warned, [], "a rundown started before the switch-off logged its parts as failed reads");
   });
 
@@ -390,21 +408,21 @@ describe("a read started before Planning Center was switched off", () => {
     // A plan asked for that is not upcoming is looked up in the last 30 days, a read of its own.
     const { out, warned } = await across("/service_types/2/plans?filter=future", () => stageController.getServiceCueRundown("2", "24"), t);
     assert.equal((out as { planId?: string }).planId, "24", JSON.stringify(out));
-    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
+    assert.deepEqual([...new Set(asked().map((a) => a.account))], ["app-a"], "the rundown asked with no account, or another one");
     assert.deepEqual(warned, []);
   });
 
   it("finishes the auto plan scan with the account it started under, and says nothing", async (t) => {
     type1Plans = "past";
     const { warned } = await across("/service_types/1/plans?filter=future", () => stageController.selectGlobalNextPlan(), t);
-    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the scan asked with no account, or another one");
+    assert.deepEqual([...new Set(asked().map((a) => a.account))], ["app-a"], "the scan asked with no account, or another one");
     assert.deepEqual(warned, [], "the scan started before the switch-off logged a failed read");
   });
 
   it("finishes every service type's team positions with the account it started under", async (t) => {
     const { out, warned } = await across("/service_types?", () => stageController.listAllTeamPositions(), t);
     assert.deepEqual((out as { failed?: string[] }).failed, [], JSON.stringify(out));
-    assert.deepEqual([...new Set(asked.map((a) => a.account))], ["app-a"], "the positions asked with no account, or another one");
+    assert.deepEqual([...new Set(asked().map((a) => a.account))], ["app-a"], "the positions asked with no account, or another one");
     assert.deepEqual(warned, [], "positions started before the switch-off logged a failed read");
   });
 });
@@ -423,10 +441,10 @@ describe("reconnect windows read under an account no longer in use", () => {
     await applyAccount("app-a");
     await started;
     await meanwhile();
-    const said = captureConsole(t as never, "log", "warn");
+    const said = recordConsole(t as never);
     release();
     await new Promise((resolve) => setTimeout(resolve, 100));
-    return said.filter((l) => l.startsWith("[stage-controller] reconnect windows"));
+    return said.text("log", "warn").filter((l) => l.startsWith("[stage-controller] reconnect windows"));
   }
 
   it("are not applied over Planning Center being switched off", async (t) => {
@@ -439,12 +457,12 @@ describe("reconnect windows read under an account no longer in use", () => {
   it("are not applied over another account's, and never ask it about the last one's plans", async (t) => {
     await heldWindowsRead(t, () => applyAccount("app-b"));
     assert.deepEqual(
-      asked.filter((a) => a.account === "app-b" && a.url.includes("/plans/11/")),
+      asked().filter((a) => a.account === "app-b" && a.url.includes("/plans/11/")),
       [],
       "the last account's read asked the new account about its plans",
     );
     assert.ok(
-      asked.some((a) => a.account === "app-a" && a.url.includes("/plans/11/plan_times")),
+      asked().some((a) => a.account === "app-a" && a.url.includes("/plans/11/plan_times")),
       "the last account's read went on with the new account",
     );
     // app-b lists two service types with a plan each, app-a one: two windows are app-b's.

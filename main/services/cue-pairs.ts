@@ -468,6 +468,10 @@ export function humaniseCueName(cue: string): string {
     .join(" ");
 }
 
+export function hasSpokenName(params: Record<string, string | number>): boolean {
+  return String(params.says ?? "").trim() !== "";
+}
+
 /**
  * What a person calls a cue: on a screen and in the manifest Home Assistant reads.
  * Not in the YAML pasted into Home Assistant, which keeps the naming it shipped

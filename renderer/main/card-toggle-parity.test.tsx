@@ -33,7 +33,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installDom, isPlumbing, readLedger, settle } from "../test-dom.js";
+import { fakeNetwork, ok, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, older, olderItem, timelineRecord } from "@main/services/fixtures/history-records";
+import { eventually, installDom, readLedger, settle } from "../test-dom.js";
 
 const teardown = installDom();
 
@@ -114,27 +116,28 @@ const SCORES_IDLE: ScoresStatusDTO = { ...SCORES_LIVE, games: [], scoreRev: 0, f
  * about — the levels are far apart so a metric swap cannot come out the same.
  */
 const WEEKENDS = ["2026-08-16", "2026-08-23", "2026-08-30"];
-const attendance = (day: string, peak: number): ServiceAttendance => ({
-  serviceKey: `st-1:plan-${day}:${day}`,
-  serviceTypeId: "st-1",
-  serviceTypeName: "Weekend",
-  planId: `plan-${day}`,
-  planTitle: "Sample plan",
-  seriesTitle: null,
-  serviceDate: day,
-  serviceTimeId: null,
-  serviceTimeStartsAt: `${day}T15:00:00.000Z`,
-  startedAt: `${day}T15:00:00.000Z`,
-  endedAt: `${day}T16:30:00.000Z`,
-  samples: [],
-  attendanceBaseline: 0,
-  totalAttendance: peak,
-  peakAttendance: peak,
-  peakOccupancy: peak,
-  minOccupancy: 0,
-  lastAttendance: peak,
-  lastOccupancy: peak,
-});
+const attendance = (day: string, peak: number): ServiceAttendance =>
+  attendanceRecord({
+    serviceKey: `st-1:plan-${day}:${day}`,
+    serviceTypeId: "st-1",
+    serviceTypeName: "Weekend",
+    planId: `plan-${day}`,
+    planTitle: "Sample plan",
+    seriesTitle: null,
+    serviceDate: day,
+    serviceTimeId: null,
+    serviceTimeStartsAt: `${day}T15:00:00.000Z`,
+    startedAt: `${day}T15:00:00.000Z`,
+    endedAt: `${day}T16:30:00.000Z`,
+    samples: [],
+    attendanceBaseline: 0,
+    totalAttendance: peak,
+    peakAttendance: peak,
+    peakOccupancy: peak,
+    minOccupancy: 0,
+    lastAttendance: peak,
+    lastOccupancy: peak,
+  });
 const ATTENDANCE: ServiceAttendance[] = [
   attendance(WEEKENDS[0], 210),
   attendance(WEEKENDS[1], 245),
@@ -265,22 +268,24 @@ const PCO_LIVE = {
 
 /** A service running four minutes behind, so `service-pacing` has a drift to
  *  report and its two display modes cannot come out the same. */
-const TIMELINE: ServiceTimeline = {
-  serviceKey: "st-1:plan-1:2026-08-31",
-  serviceTypeId: "st-1",
-  planId: "plan-1",
-  planTitle: "Sample plan",
-  seriesTitle: null,
-  serviceDate: "2026-08-31",
-  serviceTimeId: null,
-  serviceTimeStartsAt: null,
-  startedAt: new Date(NOW - 900_000).toISOString(),
-  endedAt: null,
-  items: [
-    { itemId: "i1", title: "Opener", sequence: 1, plannedLengthSec: 300, startedAt: new Date(NOW - 900_000).toISOString(), endedAt: new Date(NOW - 600_000).toISOString(), actualDurationSec: 300 },
-    { itemId: "i2", title: "Message", sequence: 2, plannedLengthSec: 360, startedAt: new Date(NOW - 600_000).toISOString(), endedAt: null, actualDurationSec: null },
-  ],
-};
+const TIMELINE: ServiceTimeline = older(
+  timelineRecord({
+    serviceKey: "st-1:plan-1:2026-08-31",
+    serviceTypeId: "st-1",
+    planId: "plan-1",
+    planTitle: "Sample plan",
+    seriesTitle: null,
+    serviceDate: "2026-08-31",
+    serviceTimeId: null,
+    serviceTimeStartsAt: null,
+    startedAt: new Date(NOW - 900_000).toISOString(),
+    endedAt: null,
+    items: [
+      olderItem({ itemId: "i1", title: "Opener", sequence: 1, plannedLengthSec: 300, startedAt: new Date(NOW - 900_000).toISOString(), endedAt: new Date(NOW - 600_000).toISOString(), actualDurationSec: 300 }),
+      olderItem({ itemId: "i2", title: "Message", sequence: 2, plannedLengthSec: 360, startedAt: new Date(NOW - 600_000).toISOString(), endedAt: null, actualDurationSec: null }),
+    ],
+  }),
+);
 
 /** What the hooks a HOME card opens for itself are answered with. Home cards
  *  subscribe on their own — StreamingCard reaches for Resi, YouTube and OBS, the
@@ -292,32 +297,31 @@ let happening = true;
  * `countStills` needs a STILL with content to show any difference at all — see
  * `PVP_LIVE_STILL`'s own comment — and every other PVP setting needs `LAYER`,
  * the shared video. `draw()` sets this before each render so both halves of the
- * fixture (this fetch stub, for the Home cards, and `ctxFor`, for the wall
+ * fixture (the network below, for the Home cards, and `ctxFor`, for the wall
  * objects) agree on which one is up.
  */
 let activePvpLive: PvpStatusDTO = PVP_LIVE;
 /** A card is only worth comparing once every one of its reads has been received. */
 const reads = readLedger();
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  // The live-update subscription posts on its own schedule and lands whenever it
-  // likes; it is neither a read the page waits on nor one of these counts.
-  if (isPlumbing(String(input))) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  const url = String(input);
-  reads.begin(url);
-  const pick = <T,>(live: T, idle: T): T => (happening ? live : idle);
-  const body =
-    url.includes("/api/obs/status") ? pick(OBS_LIVE, OBS_IDLE)
-    : url.includes("/api/reaper/status") ? pick(REAPER_LIVE, REAPER_IDLE)
-    : url.includes("/api/resi/status") || url.includes("/api/youtube/status") ? pick(STREAM_LIVE, STREAM_IDLE)
-    : url.includes("/api/pvp/status") ? pick(activePvpLive, PVP_IDLE)
-    : url.includes("/api/spl/metrics") ? pick(SPL_LIVE, SPL_IDLE)
-    : url.includes("/api/scores/status") ? pick(SCORES_LIVE, SCORES_IDLE)
-    : url.includes("/api/attendance/history") ? ATTENDANCE
-    : url.includes("/api/spl/summary") ? SPL_SUMMARY
-    : url.includes("/api/service-timeline") ? []
-    : {};
-  return reads.answer({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
+const pick = <T,>(live: T, idle: T): T => (happening ? live : idle);
+/** A read answered with `body()` as it stands when the card asks, and counted by the ledger. */
+const read = (body: () => unknown) => (req: FakeRequest) => {
+  reads.begin(req.url);
+  return reads.answer(ok(body()));
 };
+fakeNetwork({
+  "GET /api/obs/status": read(() => pick(OBS_LIVE, OBS_IDLE)),
+  "GET /api/reaper/status": read(() => pick(REAPER_LIVE, REAPER_IDLE)),
+  "GET /api/resi/status": read(() => pick(STREAM_LIVE, STREAM_IDLE)),
+  "GET /api/youtube/status": read(() => pick(YT_LIVE, YT_IDLE)),
+  "GET /api/pvp/status": read(() => pick(activePvpLive, PVP_IDLE)),
+  "GET /api/spl/metrics": read(() => pick(SPL_LIVE, SPL_IDLE)),
+  "GET /api/scores/status": read(() => pick(SCORES_LIVE, SCORES_IDLE)),
+  // A finished record without its samples, as ?summary=1 sends it.
+  "GET /api/attendance/history?summary": read(() => ATTENDANCE.map((r) => ({ ...r, samples: undefined }))),
+  "GET /api/spl/summary": read(() => SPL_SUMMARY),
+  "GET /api/service-timeline": read(() => []),
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

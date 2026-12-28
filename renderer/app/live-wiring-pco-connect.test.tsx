@@ -15,35 +15,26 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
+import { installRenderDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 
+const said = recordConsole();
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
-/** Every read of the stage state, by the key it is kept under. */
-let refetched: string[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  if (String(url).endsWith("/api/state")) refetched.push("stage:getState");
-  return { ok: true, status: 200, json: async () => ({}) };
-};
+const net = fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, act } = await appProviders();
 const { useStageLiveWiring } = await import("./live-wiring.js");
 const { QUERY_KEYS } = await import("./queries.js");
 const { __resetReplayCacheForTests } = await import("../lib/api.js");
 const { __resetForTests: resetStageState } = await import("../main/use-stage-state.js");
 
-/** Every client a case made, cleared at the end: a live one holds cache timers
- *  that keep the process from exiting after the last case. */
-const clients: InstanceType<typeof QueryClient>[] = [];
-after(() => {
-  for (const qc of clients) qc.clear();
-  unmountAndTeardown(cleanup, teardown);
-});
+after(teardown);
 beforeEach(() => {
-  cleanup();
   resetStageState();
   __resetReplayCacheForTests();
 });
@@ -54,12 +45,12 @@ const states = (pco: "connected" | "disconnected", otherMessage = "ok") => [
   { id: "companion", enabled: true, connection: "error", message: otherMessage, config: {} },
 ];
 
-/** Mount the wiring with a query client whose invalidations are counted. */
+/** Mount the wiring, counting the client's invalidations. */
 function mount(serviceTypesLoaded: boolean) {
-  const qc = new QueryClient();
-  clients.push(qc);
+  const qc = client();
   if (serviceTypesLoaded) qc.setQueryData(QUERY_KEYS.serviceTypes, [{ id: "41227", name: "Weekend" }]);
-  const invalidated: string[] = (refetched = []);
+  net.requests.length = 0;
+  const invalidated: string[] = [];
   const real = qc.invalidateQueries.bind(qc);
   qc.invalidateQueries = ((filters?: { queryKey?: readonly unknown[] }) => {
     invalidated.push(String(filters?.queryKey?.[0]));
@@ -69,55 +60,51 @@ function mount(serviceTypesLoaded: boolean) {
     useStageLiveWiring();
     return null;
   }
-  render(React.createElement(QueryClientProvider, { client: qc }, React.createElement(Wired)));
-  return { invalidated, qc };
+  render(<Wired />);
+  /** What was refetched: each invalidated key, and each read of the stage state by the key it is kept under. */
+  const refetched = () => [...invalidated, ...net.sent("GET /api/state").map(() => "stage:getState")];
+  return { refetched };
 }
 
 const push = (payload: unknown) => act(async () => FakeEventSource.last?.push("integrations:state-changed", payload));
 
 test("messages while PCO stays connected refetch nothing", async () => {
-  const { invalidated } = mount(true);
+  const { refetched } = mount(true);
   await settle();
   for (let i = 0; i < 5; i++) await push(states("connected", `change ${i}`));
-  assert.deepEqual(invalidated, []);
+  assert.deepEqual(refetched(), []);
 });
 
 test("PCO connecting refetches the stage state, the service types and the plans once", async () => {
-  const { invalidated } = mount(true);
+  const { refetched } = mount(true);
   await settle();
   await push(states("disconnected"));
   await push(states("connected"));
   await push(states("connected", "later change"));
-  assert.deepEqual(invalidated.sort(), ["stage:getState", "stage:listPlans", "stage:listServiceTypes"].sort());
+  assert.deepEqual(refetched().sort(), ["stage:getState", "stage:listPlans", "stage:listServiceTypes"].sort());
 });
 
 test("a page that opened while PCO was down refetches on the first message saying it is up", async () => {
   // The first message a page hears cannot say whether PCO JUST connected; a
   // page holding no service types opened without it.
-  const { invalidated } = mount(false);
+  const { refetched } = mount(false);
   await settle();
   await push(states("connected"));
-  assert.equal(invalidated.length, 3);
+  assert.equal(refetched().length, 3);
 });
 
 test("a malformed frame on either channel is skipped: nothing thrown, nothing cached", async () => {
   // fanOut (lib/api.ts) already contains a handler's throw, so what a bad frame
   // costs is the console line and, for update:status, a null in the cache.
-  const { invalidated, qc } = mount(true);
+  const { refetched } = mount(true);
   await settle();
-  const errors: string[] = [];
-  const realError = console.error;
-  console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
-  try {
-    await act(async () => FakeEventSource.last?.push("update:status", null));
-    for (const bad of [null, {}, [null], "connected"]) await push(bad);
-  } finally {
-    console.error = realError;
-  }
-  assert.equal(qc.getQueryData(QUERY_KEYS.updateStatus), undefined, "a null status was cached");
-  assert.deepEqual(errors, []);
+  said.lines.length = 0;
+  await act(async () => FakeEventSource.last?.push("update:status", null));
+  for (const bad of [null, {}, [null], "connected"]) await push(bad);
+  assert.equal(client().getQueryData(QUERY_KEYS.updateStatus), undefined, "a null status was cached");
+  assert.deepEqual(said.text(), []);
   // And the channel still works after them.
   await push(states("disconnected"));
   await push(states("connected"));
-  assert.equal(invalidated.length, 3);
+  assert.equal(refetched().length, 3);
 });

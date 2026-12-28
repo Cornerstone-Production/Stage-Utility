@@ -11,9 +11,11 @@
 // which is why it gets its own file rather than a line in the embed suite.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
@@ -77,53 +79,38 @@ const ROUTED_VIEW: View = {
   },
 };
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render } = await appProviders();
 const React = (await import("react")).default;
 const { act, useEffect } = await import("react");
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { RenderObject } = await import("./layout-renderer.js");
 const { makeRenderCtx, DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 const { useDisplayPresenceStatus } = await import("./use-display-presence.js");
 
 const STATE: StageState = { ...DEFAULT_STAGE_STATE, views: [ROUTED_VIEW], outputs: [] };
 
-/** Every path a render touches, plus a settable presence answer. */
+/** A settable presence answer. */
 let presence: { connected: string[]; rev: number } = { connected: [], rev: 0 };
-let presenceReads: string[] = [];
 /** When set, the presence read hangs until this resolves — so a test can land a
  *  pushed frame while the read is genuinely in flight. */
 let holdPresence: Promise<void> | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-  const u = String(url);
-  const isPresence = u.includes("/api/displays/presence");
-  if (isPresence) presenceReads.push(u);
-  const body = isPresence
-    ? presence
-    : u.includes("/api/state")
-      ? STATE
-      : u.includes("transcript")
-        ? []
-        : {};
-  return {
-    ok: true,
-    status: 200,
-    // apiFetch returns res.json(), so a pending json() defers the whole read.
-    json: async () => {
-      if (isPresence && holdPresence) await holdPresence;
-      return isPresence ? presence : body;
-    },
-    text: async () => JSON.stringify(body),
-  };
-};
+/** When set, the presence read fails as a dead network does. */
+let presenceDown = false;
+const net = fakeNetwork({
+  "GET /api/displays/presence": async () => {
+    if (presenceDown) throw new Error("offline");
+    if (holdPresence) await holdPresence;
+    return { ...presence, lastSeen: [] };
+  },
+});
+const presenceReads = () => net.sent("GET /api/displays/presence");
 
 after(async () => { await settle(); teardown(); });
-beforeEach(() => { cleanup(); presenceReads = []; holdPresence = null; });
-afterEach(async () => { cleanup(); await settle(); });
+beforeEach(() => { net.requests.length = 0; holdPresence = null; presenceDown = false; });
 
 async function draw(element: React.ReactElement) {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await settle();
   });
   return container;
@@ -203,7 +190,7 @@ describe("useDisplayPresenceStatus", () => {
     presence = { connected: ["out-1", "out-9"], rev: 3 };
     const container = await draw(React.createElement(Probe, { enabled: true, onIds: () => {} }));
     await eventually(() => assert.equal(container.textContent, "out-1,out-9"));
-    await eventually(() => assert.equal(presenceReads.length, 1, "the hook did not read presence on mount"));
+    await eventually(() => assert.equal(presenceReads().length, 1, "the hook did not read presence on mount"));
   });
 
   test("disabled, it subscribes to nothing and reports nothing", async () => {
@@ -213,24 +200,16 @@ describe("useDisplayPresenceStatus", () => {
     presence = { connected: ["out-1"], rev: 3 };
     const container = await draw(React.createElement(Probe, { enabled: false, onIds: () => {} }));
     assert.equal(container.textContent, "");
-    assert.equal(presenceReads.length, 0, "a disabled hook still asked the server for presence");
+    assert.equal(presenceReads().length, 0, "a disabled hook still asked the server for presence");
   });
 
   test("a failed read reports nothing, never a stale everything", async () => {
     // "We do not know" has to read as NOT connected. The one direction a failure
     // must never fall is the reassuring one.
     presence = { connected: ["out-1"], rev: 3 };
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-      if (String(url).includes("/api/displays/presence")) throw new Error("offline");
-      return (realFetch as (u: unknown) => Promise<unknown>)(url);
-    };
-    try {
-      const container = await draw(React.createElement(Probe, { enabled: true, onIds: () => {} }));
-      assert.equal(container.textContent, "");
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    presenceDown = true;
+    const container = await draw(React.createElement(Probe, { enabled: true, onIds: () => {} }));
+    assert.equal(container.textContent, "");
   });
 });
 
@@ -285,23 +264,14 @@ describe("useDisplayPresenceStatus stays live after the first read", () => {
     // renders as Connected on the strength of a read that just failed.
     presence = { connected: ["out-1"], rev: 30 };
     let result!: { rerender: (el: React.ReactElement) => void; container: HTMLElement };
-    const probe = (enabled: boolean) =>
-      React.createElement(TooltipProvider as never, null, React.createElement(Probe, { enabled, onIds: () => {} }));
+    const probe = (enabled: boolean) => React.createElement(Probe, { enabled, onIds: () => {} });
     await act(async () => { result = render(probe(true)) as never; await settle(); });
     await eventually(() => assert.equal(result.container.textContent, "out-1"));
 
     await act(async () => { result.rerender(probe(false)); await settle(); });
 
-    const realFetch = (globalThis as unknown as { fetch: unknown }).fetch;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
-      if (String(url).includes("/api/displays/presence")) throw new Error("offline");
-      return (realFetch as (u: unknown) => Promise<unknown>)(url);
-    };
-    try {
-      await act(async () => { result.rerender(probe(true)); await settle(); });
-      assert.equal(result.container.textContent, "", "a failed re-read left the old set lit");
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    presenceDown = true;
+    await act(async () => { result.rerender(probe(true)); await settle(); });
+    assert.equal(result.container.textContent, "", "a failed re-read left the old set lit");
   });
 });

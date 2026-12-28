@@ -68,6 +68,22 @@ test("a channel that is not one whole number on the rack is flagged before Apply
   assert.equal(byIndex.get(4), "Tom", "a label around one number still names that channel");
 });
 
+test("Apply updates the endpoint already at that rack, side and channel in place, keeping its other fields", async () => {
+  const calls = await importCsv(["Ch,Source", "3,Snare"].join("\n"));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Apply import" }));
+  });
+  const start: PatchEndpoint[] = [
+    { rackId: "rack", dir: "out", index: 3, label: "Other side" },
+    { rackId: "rack", dir: "in", index: 3, label: "Old", notes: "keep me" },
+  ];
+  const after = calls.reduce<PatchEndpoint[]>((acc, c) => (typeof c === "function" ? c(acc) : c), start);
+  assert.equal(after.length, 2, "the same channel was added twice");
+  const inputs = after.filter((e) => e.dir === "in");
+  assert.deepEqual(inputs.map((e) => [e.label, e.notes]), [["Snare", "keep me"]]);
+  assert.equal(after.find((e) => e.dir === "out")?.label, "Other side");
+});
+
 test("control: a file whose channels are all usable flags nothing", async () => {
   await importCsv(["Ch,Source", "1,Kick", "2,Snare"].join("\n"));
   assert.doesNotMatch(document.body.textContent ?? "", /skipped/);

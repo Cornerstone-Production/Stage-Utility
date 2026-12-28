@@ -15,15 +15,12 @@ import { HOME_VIEW_ID } from "@main/services/home-view";
 
 import { ObjectContent, boxStyle, statusCtx, useLayoutData } from "../../main/layout-renderer";
 import type { LayoutRenderCtx } from "../../main/layout-renderer";
-import { COLUMNS, SIZES, sizeOf } from "./home-cards";
+import { COLUMNS, SIZES, cardLabel, sizeOf } from "./home-cards";
 import { boxesForPage, rowsNeeded, type Box } from "./home-placement";
 import { useSlideOnMove } from "../../lib/use-slide-on-move";
 import { useContextMenuTrigger } from "../../components/ui/context-menu-trigger";
 import { useCoarsePointer } from "../../lib/use-media-query";
-import { LAYOUT_OBJECTS } from "../../main/layout-objects";
-import { displayType } from "../../main/timer-config";
 import { ExpandableTile } from "./expanded/expandable-tile";
-import { HomeEditing } from "./home-editing";
 
 /**
  * The widget's own styling MINUS everything Home supplies itself: the frame AND
@@ -206,6 +203,7 @@ function useHomeCtx(
     screen: null,
     H: NOMINAL_H,
     // Home is the operator's own screen: controls fire and drill-downs work.
+    // HomeGridView turns this off while the page is being arranged.
     interactive: true,
     // And it IS Home — the flag the streaming cards read to know they are tiles
     // on a page of tiles rather than widgets on a wall.
@@ -295,7 +293,7 @@ export function HomeCardCell({
       {isCoarse && onCardContextMenu && (
         <button
           type="button"
-          aria-label={`${LAYOUT_OBJECTS[displayType(card.config) as keyof typeof LAYOUT_OBJECTS]?.label ?? card.config.type} options`}
+          aria-label={`${cardLabel(card)} options`}
           className="absolute right-1 top-1 z-[1] grid size-11 shrink-0 place-items-center rounded-md text-fg-subtle opacity-80 hover:bg-fill-active hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={(e) => {
             e.stopPropagation();
@@ -371,6 +369,10 @@ export function HomeGridView({
   // The editor (chrome present) draws the full grid, spare rows included, so a
   // card can still be dropped into one. A drag preview is only ever drawn there.
   const editing = !!chrome;
+  // While arranging, a card is a picture of itself. The editor's overlay stops a
+  // pointer only: Tab still reached a card's Next, its Start and its buttons
+  // underneath, and Enter sent them.
+  const cardCtx = editing ? { ...ctx, interactive: false } : ctx;
   const boxes = boxesOverride ?? boxesForPage(cards, editing);
   const byId = new Map(boxes.map((b) => [b.id, b]));
   // A signature rather than the array: the effect must run when a card MOVES,
@@ -401,7 +403,6 @@ export function HomeGridView({
         // surface to land on.
         style={{ gridTemplateRows: `repeat(${rowsNeeded(boxes, editing ? 2 : 0)}, ${ROW_PX}px)` }}
       >
-        <HomeEditing value={editing}>
         {cards.map((o) => {
           const { w, h } = SIZES[sizeOf(o)];
           const box = byId.get(o.id);
@@ -416,14 +417,13 @@ export function HomeGridView({
               chrome={chrome}
             >
               <CardFrame o={o}>
-                <ExpandableTile o={o} ctx={ctx} editing={editing}>
-                  <ObjectContent o={o} ctx={ctx} />
+                <ExpandableTile o={o} ctx={cardCtx}>
+                  <ObjectContent o={o} ctx={cardCtx} />
                 </ExpandableTile>
               </CardFrame>
             </HomeCardCell>
           );
         })}
-        </HomeEditing>
       </div>
       <style>{`
         /* A widget is a fixed box. It does not scroll — a tile you can scroll

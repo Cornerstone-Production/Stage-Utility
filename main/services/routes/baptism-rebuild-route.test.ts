@@ -12,6 +12,7 @@ import { after, beforeEach, describe, it } from "node:test";
 import { captureConsole } from "../fixtures/capture-console.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("stage-baptism-rebuild-route-", { home: true });
@@ -28,22 +29,8 @@ const { baptismSessionId } = await import("../../types/stage.js");
 const KEY = "st1:plan-1:bap-route";
 const DATE = "2026-09-20";
 
-function timeline() {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle: "Sunday Gathering",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t-1",
-    serviceTimeStartsAt: null,
-    startedAt: `${DATE}T09:00:00.000Z`,
-    endedAt: `${DATE}T10:30:00.000Z`,
-    items: [],
-  };
-}
+const timeline = () =>
+  timelineRecord({ serviceKey: KEY, planTitle: "Sunday Gathering", serviceDate: DATE, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:30:00.000Z`, items: [] });
 
 const BAPTISM_CSV = [
   "at,event,mode,phase,personNumber,baptismIndex,segmentMs,itemId,item,detail",
@@ -60,7 +47,7 @@ after(async () => {
 describe("POST /api/baptism/rebuild", () => {
   beforeEach(async () => {
     serviceTimelineRecorder.forget(KEY);
-    await serviceTimelineStore.upsert(timeline() as never);
+    await serviceTimelineStore.upsert(timeline());
     for (const s of (await baptismStore.listSessions()).filter((s) => s.serviceKey === KEY)) {
       await baptismStore.deleteSession(s.id);
     }

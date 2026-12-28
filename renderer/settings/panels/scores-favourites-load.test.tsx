@@ -4,14 +4,14 @@
 // loaded, or after the read failed, the list it edited was `[]`, so one click
 // saved `[team]` over every team the operator follows. Found the next Sunday.
 //
-// Driven through the real panel and the real api.ts client; only `fetch` is
-// stubbed. Every team and id below is INVENTED. This is a public repository.
+// Driven through the real panel and the real api.ts client; only the network is
+// stood in for. Every team and id below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -38,26 +38,30 @@ const THIRD = team("903", "Summit Pass Wardens");
 /** How the stored list's read answers. */
 type Read = "pending" | "fails" | "loads" | "then-fails";
 
-function stub(read: Read) {
-  const posts: string[][] = [];
-  let gets = 0;
-  const f = stubFetchWithLog((url, init) => {
-    if (url.startsWith("/api/scores/teams")) return ok([STORED, OTHER, THIRD]);
-    if (url.startsWith("/api/scores/favourites")) {
-      if (init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { favourites: ScoreFavourite[] };
-        posts.push(body.favourites.map((x) => x.teamId));
-        if (read === "then-fails") return reply(500, { error: "disk full" });
-        return ok(body);
-      }
-      gets++;
-      if (read === "pending") return new Promise(() => {});
-      if (read === "fails" || (read === "then-fails" && gets > 1)) return reply(500, { error: "disk unreadable" });
-      return ok({ favourites: [STORED] });
-    }
-    return ok({});
-  });
-  return { ...f, posts, gets: () => gets };
+let read: Read = "loads";
+
+const net = fakeNetwork({
+  "GET /api/scores/teams?league": () => [STORED, OTHER, THIRD],
+  "GET /api/scores/favourites": () => {
+    if (read === "pending") return new Promise(() => {});
+    if (read === "fails" || (read === "then-fails" && net.sent("GET /api/scores/favourites").length > 1)) return reply(500, { error: "disk unreadable" });
+    return { favourites: [STORED] };
+  },
+  "POST /api/scores/favourites": (req) => (read === "then-fails" ? reply(500, { error: "disk full" }) : req.body),
+});
+
+function stub(next: Read) {
+  read = next;
+  net.requests.length = 0;
+  return {
+    get logs() {
+      return net.logs;
+    },
+    get posts() {
+      return net.sent("POST /api/scores/favourites").map((r) => (r.body as { favourites: ScoreFavourite[] }).favourites.map((x) => x.teamId));
+    },
+    gets: () => net.sent("GET /api/scores/favourites").length,
+  };
 }
 
 function mount() {
@@ -81,44 +85,32 @@ async function tryToggle(): Promise<void> {
 describe("followed teams are only edited once they have been read", () => {
   test("a toggle before the stored list loads writes nothing", async () => {
     const f = stub("pending");
-    try {
-      mount();
-      await settle();
-      await tryToggle();
-      assert.deepEqual(f.posts, [], `a toggle before the read saved ${JSON.stringify(f.posts)} over the stored list`);
-      assert.equal(screen.getByRole("button", { name: "Add a team" }).hasAttribute("disabled"), true, "the picker is open to edits before the read");
-    } finally {
-      f.restore();
-    }
+    mount();
+    await settle();
+    await tryToggle();
+    assert.deepEqual(f.posts, [], `a toggle before the read saved ${JSON.stringify(f.posts)} over the stored list`);
+    assert.equal(screen.getByRole("button", { name: "Add a team" }).hasAttribute("disabled"), true, "the picker is open to edits before the read");
   });
 
   test("a toggle after a failed read writes nothing, and the failure offers a retry", async () => {
     const f = stub("fails");
-    try {
-      mount();
-      // The query retries once of its own accord; wait for both reads to have failed.
-      await eventually(() => assert.ok(f.gets() >= 2, `${f.gets()} reads so far`));
-      await settle({ ms: 20 });
-      await tryToggle();
-      assert.deepEqual(f.posts, [], `a toggle after a failed read saved ${JSON.stringify(f.posts)} over the stored list`);
-      assert.equal(Boolean(screen.queryByText(/No teams followed yet/)), false, "a failed read is drawn as an empty list");
-      await eventually(() => assert.ok(screen.queryByRole("button", { name: "Retry" }), "no Retry beside the failed read"));
-      assert.ok(f.logs.some((l) => l.tag === "scores"), "the failed read never reached /log");
-    } finally {
-      f.restore();
-    }
+    mount();
+    // The query retries once of its own accord; wait for both reads to have failed.
+    await eventually(() => assert.ok(f.gets() >= 2, `${f.gets()} reads so far`));
+    await settle({ ms: 20 });
+    await tryToggle();
+    assert.deepEqual(f.posts, [], `a toggle after a failed read saved ${JSON.stringify(f.posts)} over the stored list`);
+    assert.equal(Boolean(screen.queryByText(/No teams followed yet/)), false, "a failed read is drawn as an empty list");
+    await eventually(() => assert.ok(screen.queryByRole("button", { name: "Retry" }), "no Retry beside the failed read"));
+    assert.ok(f.logs.some((l) => l.tag === "scores"), "the failed read never reached /log");
   });
 
   test("control: a toggle after a good load adds to the stored list", async () => {
     const f = stub("loads");
-    try {
-      mount();
-      await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
-      await tryToggle();
-      await eventually(() => assert.deepEqual(f.posts, [["901", "902"]]));
-    } finally {
-      f.restore();
-    }
+    mount();
+    await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
+    await tryToggle();
+    await eventually(() => assert.deepEqual(f.posts, [["901", "902"]]));
   });
 });
 
@@ -127,19 +119,15 @@ describe("followed teams are only edited once they have been read", () => {
 // is still clickable then, so it is the writer that must refuse the edit.
 test("a toggle in an open picker after the list became unreadable writes nothing", async () => {
   const f = stub("then-fails");
-  try {
-    mount();
-    await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
-    await tryToggle();
-    // The refused save, then the read-back and its one retry, both failing.
-    await eventually(() => assert.ok(f.gets() >= 3, `${f.gets()} reads so far`));
-    await settle({ ms: 20 });
-    const third = screen.queryByRole("option", { name: new RegExp(THIRD.displayName) });
-    assert.ok(third, "the picker closed, so this test no longer reaches the writer");
-    fireEvent.click(third);
-    await settle({ ms: 20 });
-    assert.deepEqual(f.posts, [["901", "902"]], `a toggle on an unread list saved ${JSON.stringify(f.posts.slice(1))} over the stored list`);
-  } finally {
-    f.restore();
-  }
+  mount();
+  await eventually(() => assert.ok(screen.queryByRole("button", { name: `Stop following ${STORED.displayName}` })));
+  await tryToggle();
+  // The refused save, then the read-back and its one retry, both failing.
+  await eventually(() => assert.ok(f.gets() >= 3, `${f.gets()} reads so far`));
+  await settle({ ms: 20 });
+  const third = screen.queryByRole("option", { name: new RegExp(THIRD.displayName) });
+  assert.ok(third, "the picker closed, so this test no longer reaches the writer");
+  fireEvent.click(third);
+  await settle({ ms: 20 });
+  assert.deepEqual(f.posts, [["901", "902"]], `a toggle on an unread list saved ${JSON.stringify(f.posts.slice(1))} over the stored list`);
 });

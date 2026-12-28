@@ -13,22 +13,16 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
 
 const teardown = installDom();
 
-let logged: { tag: string; message: string }[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  const json = (v: unknown) => ({ ok: true, status: 200, json: async () => v, text: async () => JSON.stringify(v) });
-  if (url === "/api/log/client") {
-    logged.push(JSON.parse(String(init?.body)));
-    return json({ ok: true });
-  }
-  if (url === "/api/cues/tokens" && init?.method === "POST") return json({ secret: "tokentoken", id: "t1" });
-  if (url === "/api/cues/tokens") return json({ tokens: [] });
-  if (url === "/api/cues/home-assistant.yaml") return json({});
-  throw new Error(`unexpected request ${url}`);
-};
+const net = fakeNetwork({
+  "GET /api/cues/tokens": { tokens: [] },
+  "POST /api/cues/tokens": { secret: "tokentoken", id: "t1" },
+});
 class FakeEventSource {
   static readonly CLOSED = 2;
   readyState = 1;
@@ -49,7 +43,7 @@ const { withQueryClient, actUntil } = await import("../../test-fixtures/integrat
 const text = () => document.body.textContent ?? "";
 
 beforeEach(() => {
-  logged = [];
+  net.requests.length = 0;
   Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
   delete (navigator as { clipboard?: unknown }).clipboard;
 });
@@ -82,11 +76,11 @@ describe("copying the minted token", () => {
     assert.equal(/Copied/.test(text()), false, "said Copied for a copy that did not happen");
     assert.ok(text().includes("tokentoken"), "the one-time token left the screen after a failed copy");
     assert.ok(
-      logged.some((l) => l.tag === "companion" && /could not copy/.test(l.message)),
+      net.logs.some((l) => l.tag === "companion" && /could not copy/.test(l.message)),
       "the failed copy never reached /log",
     );
     assert.equal(
-      logged.some((l) => l.message.includes("tokentoken")),
+      net.logs.some((l) => l.message.includes("tokentoken")),
       false,
       "the minted token was written to the log",
     );
@@ -95,6 +89,6 @@ describe("copying the minted token", () => {
   test("a copy that worked says Copied and logs nothing", async () => {
     await mintAndCopy(true);
     await actUntil(() => /Copied/.test(text()), () => "a good copy never said so");
-    assert.deepEqual(logged, []);
+    assert.deepEqual(net.logs, []);
   });
 });

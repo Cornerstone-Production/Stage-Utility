@@ -36,6 +36,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -123,33 +125,14 @@ const pageView = (page: number) => ({
 let CUSTOM_VARIABLES: string[] = [];
 let ok = true;
 
-/** Every request the stub was handed, so the payload can be read back. */
-let requests: { url: string; method: string; body: string | null }[] = [];
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  if (url.includes("/api/events/subscribe")) {
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }
-  requests.push({
-    url,
-    method: init?.method ?? "GET",
-    body: typeof init?.body === "string" ? init.body : null,
-  });
-  let body: unknown = {};
-  if (url.includes("/api/companion/pairs")) {
-    body = ok
-      ? { ok: true, pairs: PAIRS, buttons: SINGLES, customVariables: CUSTOM_VARIABLES }
-      : { ok: false, reason: "EHOSTUNREACH", pairs: [], buttons: [] };
-  } else if (url.includes("/api/companion/buttons")) {
-    body = { ok: true, buttons: [], pages: PAGE_LIST };
-  } else if (url.includes("/api/companion/pages/")) {
-    body = pageView(Number(/pages\/(\d+)/.exec(url)![1]));
-  } else if (url.includes("import-pairs")) {
-    body = { created: ["x"], skipped: [] };
-  }
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({
+  "GET /api/companion/buttons": () => ({ ok: true, buttons: [], pages: PAGE_LIST }),
+  "GET /api/companion/pages/:page": (req) => pageView(Number(req.path.split("/").pop())),
+  "GET /api/companion/pairs": () => ok
+    ? { ok: true, pairs: PAIRS, buttons: SINGLES, customVariables: CUSTOM_VARIABLES }
+    : { ok: false, reason: "EHOSTUNREACH", pairs: [], buttons: [] },
+  "POST /api/automation/rules/import-pairs": { created: ["x"], skipped: [] },
+});
 
 const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -191,7 +174,7 @@ async function mount(view: "page" | "list" = "list") {
 }
 
 beforeEach(() => {
-  requests = [];
+  net.requests.length = 0;
   ok = true;
   CUSTOM_VARIABLES = [];
   SINGLES = [
@@ -390,9 +373,9 @@ describe("the import dialog", () => {
     });
     await settle();
 
-    const post = requests.find((r) => r.url.includes("import-pairs"));
+    const post = net.sent("POST /api/automation/rules/import-pairs")[0];
     assert.ok(post, "the import was never posted");
-    const body = JSON.parse(post.body ?? "{}") as {
+    const body = post.body as {
       pairs: { slug: string }[];
       buttons: { slug: string; page: number; row: number; col: number }[];
     };
@@ -437,7 +420,7 @@ describe("the import dialog", () => {
         .click();
     });
     await settle();
-    const body = JSON.parse(requests.find((r) => r.url.includes("import-pairs"))!.body ?? "{}") as {
+    const body = net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       pairs: unknown[];
       buttons: { slug: string }[];
     };
@@ -611,7 +594,7 @@ describe("the per-pair State select", () => {
         .click();
     });
     await settle();
-    return JSON.parse(requests.find((r) => r.url.includes("import-pairs"))!.body ?? "{}") as {
+    return net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       pairs: { slug: string; stateVariable?: string }[];
     };
   };
@@ -741,7 +724,7 @@ describe("the per-button Toggle select", () => {
         .click();
     });
     await settle();
-    return JSON.parse(requests.find((r) => r.url.includes("import-pairs"))!.body ?? "{}") as {
+    return net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       buttons: { slug: string; stateVariable?: string }[];
     };
   };
@@ -887,7 +870,7 @@ describe("a button's own inferred state source", () => {
         .click();
     });
     await settle();
-    return JSON.parse(requests.find((r) => r.url.includes("import-pairs"))!.body ?? "{}") as {
+    return net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       pairs: { slug: string; stateVariable?: string; stateOnValue?: string; stateOffValue?: string }[];
       buttons: { slug: string; stateVariable?: string; stateOnValue?: string; stateOffValue?: string }[];
     };
@@ -1105,7 +1088,7 @@ describe("Pick by page", () => {
   const pickedCount = () => document.querySelector("[data-picked-count]")?.textContent;
   const importNow = async () => {
     await click([...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").startsWith("Import")));
-    return JSON.parse(requests.find((r) => r.url.includes("import-pairs"))!.body ?? "{}") as {
+    return net.sent("POST /api/automation/rules/import-pairs")[0]!.body as {
       pairs: { slug: string }[];
       buttons: { slug: string }[];
     };

@@ -16,8 +16,7 @@ export function Sparkline({
   height = 28,
   label,
   /** The service type's own colour — the SAME one its line, its legend entry
-   *  and its milestones take. A tile drawn in a colour its line does not use is
-   *  a tile that belongs to nothing. */
+   *  and its milestones take. */
   color = "var(--color-green-9)",
 }: {
   values: number[];

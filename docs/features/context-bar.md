@@ -66,7 +66,8 @@ Red is deliberately scarce. An idle bar is gray, so red on this strip always
 means something wants you.
 
 **Integration health** counts only integrations you have set up and enabled — one
-you never configured is absent, not disconnected. When something is down the
+you never configured is absent, not disconnected. Wireless Gear, OSC and RossTalk
+count as enabled while any one of their connections or targets is switched on. When something is down the
 count becomes a button: it names them, and clicking one opens its card on the
 Integrations page.
 

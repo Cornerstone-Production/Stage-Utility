@@ -30,7 +30,9 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   the same trust domain as the service user.
 
   **What this protects against:** plaintext credentials in config files, accidental commits,
-  and config-snapshot exports (secrets are excluded from export/import). Encryption-at-rest is
+  and config-snapshot exports (credentials are excluded from export/import; the one secret an
+  export carries is each published stage plot venue's link, so anyone holding an export can
+  open those plots, see [Where your data lives](docs/ops/reliability.md#where-your-data-lives)). Encryption-at-rest is
   *not* a defense against an attacker who already has filesystem read access as the service
   user — anyone with both the key and `secrets.bin` can decrypt. That case is not solvable by
   app-level crypto for an unattended service; see OS-level hardening below.
@@ -209,6 +211,18 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   helper bug, say). It can never make it install bytes CI did not sign. This is
   deliberate: a legitimate track switch from beta to main lowers the version, so a
   machine cannot refuse to go down.
+
+  A server installed as a git checkout checks its own updates the same way. Each
+  release also publishes `release-commit.txt`, one line naming its tag and commit, signed
+  with the same key. Before the checkout moves, the update script verifies that
+  signature against the public key in the tree it already runs, never one that came
+  with the fetch, and requires the line to name the tag at the commit it fetched. A
+  missing, invalid or mismatched manifest, or one that cannot be downloaded, refuses the
+  update with nothing changed. A checkout also refuses a version older than the one it
+  runs, except on the track switch an operator pressed, and then only to the newest
+  release on that track as the server worked it out from GitHub's release list; a
+  rollback otherwise needs `STAGE_UPDATE_ALLOW_UNSIGNED=1` set by hand. See
+  [A release must be signed](docs/ops/updates-and-logs.md#a-release-must-be-signed).
 
   The first install is the exception: the installer and the key it installs come from
   the server, over plain HTTP, so `curl ... | sudo sh` and `irm ... | iex` trust that

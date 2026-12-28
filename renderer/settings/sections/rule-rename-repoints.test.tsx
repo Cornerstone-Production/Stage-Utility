@@ -21,13 +21,16 @@
 // dialog and where it sits against the scrolling body. jsdom loads no stylesheet.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { captureConsole } from "../../../main/services/fixtures/capture-console.js";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
+
+import { recordConsole, type ConsoleRecord } from "@main/services/fixtures/console-record";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 tempDataDir("su-rename-", { home: true });
 
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 const teardown = installRenderDom();
 
 const { automationRoutes } = await import("../../../main/services/routes/automation-routes.js");
@@ -41,23 +44,31 @@ const { automationLog } = await import("../../../main/services/automation-log.js
 const { stageController } = await import("../../../main/services/stage-controller.js");
 const { viewsStore } = await import("../../../main/services/views-store.js");
 
-const { installRealRoutesFetch } = await import("../../test-fixtures/real-routes-fetch.js");
-const bridge = installRealRoutesFetch(
-  [
-    { prefix: "/api/automation/", handler: automationRoutes },
-    { prefix: "/api/cues", handler: cueRoutes },
-    { prefix: "/api/views", handler: viewRoutes },
-    { prefix: "/api/state", handler: stateRoutes },
-    { prefix: "/api/log/client", handler: clientLogRoutes },
-  ],
-  callRoute,
-);
+const { answerFrom } = await import("../../test-fixtures/real-routes-fetch.js");
+let usageUnavailable = false;
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+// These answers come from the real server handlers without a socket.
+const cueUsage = answerFrom(callRoute, cueRoutes);
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-instances": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/propresenter-macros": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/registry": answerFrom(callRoute, automationRoutes),
+  "GET /api/automation/rules": answerFrom(callRoute, automationRoutes),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": (req) => usageUnavailable ? reply(503, { error: "views.json could not be read" }) : cueUsage(req),
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": answerFrom(callRoute, stateRoutes),
+  "PATCH /api/automation/rules/:id": answerFrom(callRoute, automationRoutes),
+  "PATCH /api/views/:id": answerFrom(callRoute, viewRoutes),
+  "POST /api/log/client": answerFrom(callRoute, clientLogRoutes),
+});
+
+const { render, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 const { consoleButtonDeps } = await import("../../lib/console-cue-buttons.js");
 const { resetClientLogLimits } = await import("../../../main/services/routes/client-log-routes.js");
@@ -121,17 +132,9 @@ function cuesIn(viewId: string): Record<string, string> {
 }
 
 const rules = (): Rule[] => automationEngine.listRules();
-let client: InstanceType<typeof QueryClient> | null = null;
 
 async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "commands" }), React.createElement(ConfirmHost, {})),
-    ),
-  );
+  render(<AutomationSection tab="commands" />);
   for (let i = 0; i < 4; i++) await settle();
 }
 async function press(el: Element | null | undefined, what: string) {
@@ -166,25 +169,18 @@ async function rename(to: string) {
  * in the browser, so counting console lines in this one process would count each
  * twice. The wire is the honest place to count.
  */
-let warned: string[] = [];
+let said: ConsoleRecord;
 const automationLines = (): string[] =>
-  bridge.writes
-    .filter((w) => w.url === "/api/log/client")
-    .map((w) => JSON.parse(w.body ?? "{}") as { tag: string; message: string })
+  net.logs
     .filter((l) => l.tag === "automation")
     .map((l) => `[${l.tag}] ${l.message}`);
 /** The same line, as the server's own log received it. */
-const serverLogged = (): boolean => warned.some((l) => l.startsWith("[automation] renamed take_screens"));
+const serverLogged = (): boolean => said.text("warn").some((l) => l.startsWith("[automation] renamed take_screens"));
 
 before(async () => {
   await automationEngine.init();
 });
-after(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-  teardown();
-});
+after(teardown);
 beforeEach(async (t) => {
   for (const r of rules()) await automationEngine.removeRule(r.id);
   await automationLog.clear();
@@ -201,15 +197,11 @@ beforeEach(async (t) => {
   await seedViews();
   Object.assign(consoleButtonDeps, realDeps);
   resetClientLogLimits();
-  bridge.writes.length = 0;
-  warned = captureConsole(t, "warn");
+  net.requests.length = 0;
+  said = recordConsole(t);
 });
-afterEach(async () => {
-  mock.restoreAll();
+afterEach(() => {
   Object.assign(consoleButtonDeps, realDeps);
-  cleanup();
-  client?.clear();
-  await settle();
 });
 
 describe("renaming a command", () => {
@@ -223,7 +215,7 @@ describe("renaming a command", () => {
     assert.match(text, /FOH · Screens follows the new name/);
     assert.match(text, /Booth follows the new name/);
     assert.match(text, /Home follows the new name/);
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "a view was written before Save");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "a view was written before Save");
 
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false, "the dialog did not close"));
@@ -240,8 +232,8 @@ describe("renaming a command", () => {
     await rename("take_the_screens");
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
-    const viewWrites = bridge.writes.filter((w) => w.url.startsWith("/api/views"));
-    const byView = new Map(viewWrites.map((w) => [w.url.split("/").pop(), JSON.parse(w.body ?? "{}").layoutRev]));
+    const viewWrites = net.sent("PATCH /api/views/:id");
+    const byView = new Map(viewWrites.map((w) => [w.url.split("/").pop(), (w.body as { layoutRev: number }).layoutRev]));
     assert.deepEqual([...byView].sort(), [["booth", 1], ["foh", 4], ["home", 1]]);
   });
 
@@ -251,7 +243,7 @@ describe("renaming a command", () => {
     await rename("take_the_screens");
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
-    await eventually(() => assert.equal(automationLines().length, 1, `lines: ${JSON.stringify(warned)}`));
+    await eventually(() => assert.equal(automationLines().length, 1, `lines: ${JSON.stringify(said.text("warn"))}`));
     const line = automationLines()[0]!;
     assert.match(line, /renamed take_screens to take_the_screens; repointed 4 buttons on Booth, FOH, Home/);
     assert.doesNotMatch(line, /refused/);
@@ -320,22 +312,18 @@ describe("renaming a command", () => {
     await mount();
     await openRow("Take screens");
     await rename("take_the_screens");
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-      if (String(input).startsWith("/api/cues/usage")) return { ok: false, status: 503, statusText: "503", json: async () => ({ error: "views.json could not be read" }), text: async () => "" };
-      return real(input as never, init);
-    }) as typeof fetch;
+    usageUnavailable = true;
     try {
       await press(button("Save"), "Save");
       await eventually(() => assert.ok(document.querySelector("[data-repoint-unread]"), "the unread usage is not said"));
     } finally {
-      globalThis.fetch = real;
+      usageUnavailable = false;
     }
     assert.equal(editorOpen(), true, "the dialog closed over Buttons that were not repointed");
     assert.match(document.querySelector("[data-repoint-unread]")?.textContent ?? "", /could not be read: views\.json could not be read/);
     assert.equal(rules()[0]!.trigger.params.name, "take_the_screens");
     assert.equal(String(rules()[0]!.trigger.params.aliases), "take_screens");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0);
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0);
     assert.ok(automationLines().some((l) => /could not read where it is used, so no button was repointed/.test(l)), JSON.stringify(automationLines()));
   });
 
@@ -348,7 +336,7 @@ describe("renaming a command", () => {
     await press(button("Save"), "Save");
     await eventually(() => assert.equal(editorOpen(), false));
     assert.equal(rules()[0]!.trigger.params.name, "take_the_screens");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0);
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0);
     assert.deepEqual(automationLines(), []);
   });
 
@@ -367,7 +355,7 @@ describe("renaming a command", () => {
     await rename("taken_name");
     await press(button("Save"), "Save");
     assert.equal(editorOpen(), true, "a refused save closed the dialog");
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "Buttons were pointed at a name the server refused");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "Buttons were pointed at a name the server refused");
     assert.deepEqual(cuesIn("booth"), { b1: "take_screens" });
   });
 });
@@ -424,7 +412,7 @@ describe("Make it automatic", () => {
     });
     await press([...ask.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Save anyway"), "Save anyway");
     await eventually(() => assert.equal(editorOpen(), false));
-    assert.equal(bridge.writes.filter((w) => w.url.startsWith("/api/views")).length, 0, "Make it automatic wrote a view");
+    assert.equal(net.sent("PATCH /api/views/:id").length, 0, "Make it automatic wrote a view");
     assert.deepEqual(cuesIn("booth"), { b1: "take_screens" }, "a Button was repointed at a command that no longer exists");
     assert.deepEqual(automationLines(), []);
   });

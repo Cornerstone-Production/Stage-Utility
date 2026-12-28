@@ -16,6 +16,8 @@
 // colour for a zero-length item.
 
 import assert from "node:assert/strict";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
+import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
@@ -34,6 +36,7 @@ const AT = Date.parse(LIVE_START) + 120_000; // 2:00 into the item
 interface State {
   itemTimeId: string;
   liveStartAt: string;
+  /** Seconds an operator added in Live; negative for a cut. */
   lengthOffset: number;
   /** Item.length on the plan rundown. */
   itemLength: number;
@@ -43,44 +46,39 @@ interface State {
 }
 
 let st: State;
-const realFetch = globalThis.fetch;
 let plan = 0;
 let planId = "";
 
-function body(url: string): unknown {
-  if (url.includes("/live")) {
-    return {
-      data: { id: "live-1", type: "Live", attributes: {}, relationships: { current_item_time: { data: { id: st.itemTimeId, type: "ItemTime" } } } },
-      included: [
-        {
-          id: st.itemTimeId,
-          type: "ItemTime",
-          attributes: { length: 0, live_start_at: st.liveStartAt, length_offset: st.lengthOffset },
-          relationships: { item: { data: { id: st.liveItem, type: "Item" } } },
-        },
-      ],
-    };
-  }
-  if (url.includes("/plan_times")) {
-    return { data: [{ id: "pt-1", type: "PlanTime", attributes: { time_type: "service", starts_at: SERVICE_START, ends_at: null } }] };
-  }
-  if (url.includes("/items")) {
-    return {
-      data: [
-        { id: "item-1", type: "Item", attributes: { title: "Welcome", item_type: "item", length: 120, sequence: 0 } },
-        { id: "item-2", type: "Item", attributes: { title: st.title, item_type: "item", length: st.itemLength, sequence: 1 } },
-        { id: "item-3", type: "Item", attributes: { title: "Message", item_type: "item", length: 1800, sequence: 2 } },
-      ],
-      included: [],
-    };
-  }
-  return { data: [], included: [] };
-}
+const PLANS = "https://api.planningcenteronline.com/services/v2/service_types/11/plans";
+fakeNetwork({
+  [`GET ${PLANS}/:plan/live?include`]: () => ({
+    data: { id: "live-1", type: "Live", attributes: {}, relationships: { current_item_time: { data: { id: st.itemTimeId, type: "ItemTime" } } } },
+    included: [
+      {
+        id: st.itemTimeId,
+        type: "ItemTime",
+        attributes: { length: 0, live_start_at: st.liveStartAt, length_offset: st.lengthOffset * 1000 }, // milliseconds, as PCO sends it
+        relationships: { item: { data: { id: st.liveItem, type: "Item" } } },
+      },
+    ],
+  }),
+  [`GET ${PLANS}/:plan/plan_times?per_page`]: () => ({
+    data: [{ id: "pt-1", type: "PlanTime", attributes: { time_type: "service", starts_at: SERVICE_START, ends_at: null } }],
+  }),
+  [`GET ${PLANS}/:plan/items?include&per_page`]: () => ({
+    data: [
+      { id: "item-1", type: "Item", attributes: { title: "Welcome", item_type: "item", length: 120, sequence: 0 } },
+      { id: "item-2", type: "Item", attributes: { title: st.title, item_type: "item", length: st.itemLength, sequence: 1 } },
+      { id: "item-3", type: "Item", attributes: { title: "Message", item_type: "item", length: 1800, sequence: 2 } },
+    ],
+    included: [],
+  }),
+});
 
-let lines: string[] = [];
-const orig = { log: console.log, warn: console.warn, error: console.error };
+let said: ConsoleRecord;
 
-beforeEach(() => {
+beforeEach((t) => {
+  said = recordConsole(t);
   // The server's clock, 2:00 into the item: the [pco] line's pacing shift is
   // measured from it.
   mock.timers.enable({ apis: ["Date"], now: AT });
@@ -90,23 +88,10 @@ beforeEach(() => {
   // A plan of its own per test, so no reading carries over between them.
   planId = String(9000 + ++plan);
   st = { itemTimeId: "it-77", liveStartAt: LIVE_START, lengthOffset: 0, itemLength: 300, title: "Announcements", liveItem: "item-2" };
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const text = JSON.stringify(body(String(input)));
-    return new Response(text, { status: 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  lines = [];
-  const capture = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
-  console.log = capture;
-  console.warn = capture;
-  console.error = capture;
 });
 
 afterEach(() => {
   mock.timers.reset();
-  console.log = orig.log;
-  console.warn = orig.warn;
-  console.error = orig.error;
-  globalThis.fetch = realFetch;
   pcoServicesApi.clearCache();
 });
 
@@ -119,7 +104,7 @@ async function poll() {
   return { dto, a, b, rising: b.seconds > a.seconds };
 }
 
-const lengthLines = () => lines.filter((l) => l.startsWith("[pco] live item"));
+const lengthLines = () => said.text().filter((l) => l.startsWith("[pco] live item"));
 
 describe("a live item's length changed in Planning Center Live", () => {
   test("a cut to exactly 0:00 counts down into over, not up", async () => {
@@ -158,6 +143,24 @@ describe("a live item's length changed in Planning Center Live", () => {
     const { dto, a, rising } = await poll();
     assert.equal(dto.lengthSec, 420);
     assert.deepEqual([a.countUp, a.over, a.seconds, rising], [false, false, 300, false]);
+  });
+
+  test("Planning Center's length_offset is milliseconds: two real edits of a 35:00 item", async () => {
+    // Recorded from a live service as 243000, then 307000. Read as seconds they
+    // made a 35:00 item 68 hours long, and the timer showed days, like the wait
+    // for the next service.
+    st.itemLength = 2100;
+    await poll();
+    st.lengthOffset = 243;
+    const first = await poll();
+    assert.deepEqual([first.dto.lengthSec, first.a.seconds, first.a.over], [2343, 2223, false]);
+    st.lengthOffset = 307;
+    const second = await poll();
+    assert.deepEqual([second.dto.lengthSec, second.a.seconds, second.a.over], [2407, 2287, false]);
+    assert.deepEqual(lengthLines(), [
+      '[pco] live item "Announcements" length 35:00 -> 39:03 (Item.length 35:00, Live offset 0:00 -> +4:03); pacing +4:03',
+      '[pco] live item "Announcements" length 39:03 -> 40:07 (Item.length 35:00, Live offset +4:03 -> +5:07); pacing +1:04',
+    ]);
   });
 
   test("the common case: a 30:00 item cut again from -1:00 to -4:00 counts down from 25:00", async () => {
@@ -246,6 +249,6 @@ describe("the [pco] line for a live length change", () => {
     st.lengthOffset = -60;
     await poll();
     assert.equal(lengthLines().length, 1);
-    for (const l of lines) assert.ok(!l.includes("\n"), `a log line carried a raw newline: ${JSON.stringify(l)}`);
+    for (const l of said.text()) assert.ok(!l.includes("\n"), `a log line carried a raw newline: ${JSON.stringify(l)}`);
   });
 });

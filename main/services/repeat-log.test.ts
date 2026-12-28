@@ -147,4 +147,28 @@ describe("OutageLog", () => {
     assert.equal(o.failing("kept"), true, "forgetting one key dropped another's run");
     assert.equal(o.fail("gone", "refused", T0 + 1000).log, true, "a new run for the forgotten key was swallowed as a repeat");
   });
+
+  it("hands the callback the note exactly when it says log: a first failure, a reminder, a settled recovery, never a repeat", () => {
+    const o = new OutageLog();
+    const said: string[] = [];
+    const say = (note: string) => said.push(note);
+
+    assert.equal(o.fail("k", "refused", T0, say).log, true);
+    assert.deepEqual(said, [""], "a first failure says its line, with no tail");
+
+    assert.equal(o.fail("k", "refused", T0 + MIN, say).log, false);
+    assert.deepEqual(said, [""], "a repeat is silent");
+
+    o.fail("k", "refused", T0 + 15 * MIN, say);
+    assert.deepEqual(said.slice(1), [" — still failing after 3 attempts (15 min)"]);
+
+    assert.equal(o.ok("k", T0 + 15 * MIN + MIN, say).log, false);
+    assert.equal(said.length, 2, "a success inside the settle window is not a recovery");
+
+    o.ok("k", T0 + 15 * MIN + 3 * MIN, say);
+    assert.deepEqual(said.slice(2), [" after 3 failed attempts (18 min)"]);
+
+    o.ok("k", T0 + 40 * MIN, say);
+    assert.equal(said.length, 3, "a success with nothing to recover from says nothing");
+  });
 });

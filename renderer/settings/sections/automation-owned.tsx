@@ -59,6 +59,11 @@ function titleOf(rule: RuleWithIssues): string {
   return label || rule.name;
 }
 
+const ORPHAN_TEXT: Record<OrphanKind, string> = {
+  removed: "Button removed",
+  repointed: "No longer used by its button",
+};
+
 function OwnedRow({
   rule,
   usage,
@@ -75,16 +80,10 @@ function OwnedRow({
 
   // The row says where the Button is while it is held, and what happened to it when it is not.
   let where: React.ReactNode;
-  if (kind === "removed") {
+  if (kind !== null) {
     where = (
-      <span data-owner-state="removed" className="inline-flex items-center rounded-[4px] border border-amber-7 px-1.5 text-caption2 leading-4 text-amber-11">
-        Button removed
-      </span>
-    );
-  } else if (kind === "repointed") {
-    where = (
-      <span data-owner-state="repointed" className="inline-flex items-center rounded-[4px] border border-amber-7 px-1.5 text-caption2 leading-4 text-amber-11">
-        No longer used by its button
+      <span data-owner-state={kind} className="inline-flex items-center rounded-[4px] border border-amber-7 px-1.5 text-caption2 leading-4 text-amber-11">
+        {ORPHAN_TEXT[kind]}
       </span>
     );
   } else {
@@ -101,17 +100,19 @@ function OwnedRow({
     );
   }
 
-  async function listIt() {
+  async function act(what: string, run: () => Promise<unknown>) {
     setBusy(true);
     try {
-      await invoke("automation:updateRule", { id: rule.id, patch: { ownedBy: null } });
+      await run();
     } catch (e) {
-      reportFailure("automation", `list ${cue || rule.name}`, e);
+      reportFailure("automation", `${what} ${cue || rule.name}`, e);
     } finally {
       setBusy(false);
       onChanged();
     }
   }
+
+  const listIt = () => act("list", () => invoke("automation:updateRule", { id: rule.id, patch: { ownedBy: null } }));
 
   async function remove() {
     const ok = await confirm({
@@ -121,15 +122,7 @@ function OwnedRow({
       destructive: true,
     });
     if (!ok) return;
-    setBusy(true);
-    try {
-      await invoke("automation:removeRule", { id: rule.id });
-    } catch (e) {
-      reportFailure("automation", `delete ${cue || rule.name}`, e);
-    } finally {
-      setBusy(false);
-      onChanged();
-    }
+    await act("delete", () => invoke("automation:removeRule", { id: rule.id }));
   }
 
   return (

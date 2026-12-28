@@ -14,10 +14,24 @@
 #   STAGE_UPDATE_BRANCH      branch to pull (default: current branch)
 #   STAGE_UPDATE_TAG         release tag to land on; empty = follow the branch tip
 #   STAGE_UPDATE_TAG_COMMIT  the commit GitHub names for that tag; empty = unchecked
+#   STAGE_UPDATE_STEP_DOWN   a track switch's target, which may be older than the
+#                            installed version (set by the server's switchTrack only)
+#   STAGE_UPDATE_ALLOW_UNSIGNED  1 = allow a tag older than the installed version or
+#                            than the first signed release (set by hand, never by the server)
 #   STAGE_UPDATE_NODE_DIR    dir holding node/npm, prepended to PATH
-#   STAGE_UPDATE_SERVER_PID  server pid to kill on success
+#   STAGE_UPDATE_SERVER_PID  server pid to signal on success, while it is still that process
 #   STAGE_UPDATE_RESULT      path to write the JSON result file
 set -uo pipefail
+
+# Take the token the server made for this update (main/services/update/exit-for-update.ts)
+# out of the environment, into a shell variable that is not exported, so nothing this
+# script starts inherits it. Called first thing, before anything is started.
+take_exit_token() {
+  EXIT_TOKEN="${STAGE_UPDATE_EXIT_TOKEN:-}"
+  unset STAGE_UPDATE_EXIT_TOKEN
+}
+
+take_exit_token
 
 REPO="${STAGE_UPDATE_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 [ -n "${STAGE_UPDATE_NODE_DIR:-}" ] && PATH="${STAGE_UPDATE_NODE_DIR}:${PATH}"
@@ -108,10 +122,130 @@ may_restart() {
   return 0
 }
 
+# The server's start time and command line. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is signalled. Empty when no such process runs. On
+# Linux the start time is /proc's count of clock ticks since boot (field 22 of stat,
+# counted after the command name, which may hold spaces), which no change of the
+# clock moves; elsewhere it is ps's, which macOS reads from the kernel and prints in
+# local time, so it is printed in UTC: a change of the system time zone mid-update
+# would otherwise make the server fail its own match.
+server_identity() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" stat rest
+  local -a fields
+  [ -n "$pid" ] || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    rest="${stat##*) }"
+    read -r -a fields <<<"$rest"
+    printf '%s %s\n' "${fields[19]:-}" "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")"
+  else
+    TZ=UTC ps -o lstart=,command= -p "$pid" 2>/dev/null || true
+  fi
+}
+
+# Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
+# loopback address, with this update's token), so it leaves through its way out and
+# writes what it holds. The token reaches curl as a config line on its standard
+# input, never as an argument `ps` would show. Prints "asked|" (a 2xx whose JSON says
+# exiting is true, the only answer that counts), "held|<why>" (a 409 whose reason is
+# restart-held) or "unasked|<why>" (anything else: a 409 for no update running, a 404
+# from a server too old to have the route).
+request_server_exit() {
+  local out rc=0 code
+  if [ -z "${EXIT_TOKEN:-}" ] || [ -z "${STAGE_UPDATE_SERVER_URL:-}" ] || [ -z "${STAGE_UPDATE_EXIT_WAIT_SEC:-}" ]; then
+    echo "unasked|this server gave the update no way to ask it to stop"
+    return 0
+  fi
+  out="$(printf 'header = "X-Stage-Update-Token: %s"\n' "$EXIT_TOKEN" | curl -s -K - -X POST --max-time 10 -w '\n%{http_code}' "$STAGE_UPDATE_SERVER_URL/api/update/exit-for-update" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "unasked|the server did not answer the request to stop (curl exit $rc)"
+    return 0
+  fi
+  code="${out##*$'\n'}"
+  case "$code" in
+    2??)
+      if grep -Eq '"exiting"[[:space:]]*:[[:space:]]*true' <<<"${out%$'\n'*}"; then echo "asked|"; else echo "unasked|the server answered the request to stop without agreeing (HTTP $code)"; fi ;;
+    409)
+      # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+      if grep -Eq '"reason"[[:space:]]*:[[:space:]]*"restart-held"' <<<"${out%$'\n'*}"; then
+        echo "held|restart held: the server would not stop for the update while a restart is held (HTTP 409)"
+      else
+        echo "unasked|the server says it is not running this update (HTTP 409)"
+      fi ;;
+    404) echo "unasked|the server is too old to be asked to stop (HTTP 404)" ;;
+    *) echo "unasked|the server refused the request to stop (HTTP $code)" ;;
+  esac
+}
+
+# Stop the server for its restart, only while its pid still names the process this
+# update started beside ($SERVER_ID, read by server_identity when the script started).
+# One that could not be read then is not stopped either. It is asked first
+# (request_server_exit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
+# EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit;
+# only one still running then is killed (SIGKILL). One that could not be asked is
+# signalled (SIGTERM), which on Linux and macOS runs the same way out. The pid's
+# identity is read again right before any signal. A restart the server holds (a 409
+# whose reason is restart-held), and whatever is not stopped, leaves the restart pending, so a
+# server still running offers it in Settings rather than waiting on a restart that is
+# not coming. stop_note, which each script defines, says it is waiting before it does.
+# The same functions are in scripts/update.sh and install.sh, and their PowerShell
+# twins in update.ps1 and install.ps1; scripts/update-scripts.test.ts holds each pair
+# to the same text and runs all four. Returns 0 when it stopped the server, printing
+# how; otherwise prints why not, and says so when the marker could not be written.
+stop_server() {
+  local pid="${STAGE_UPDATE_SERVER_PID:-}" why asked start polls
+  if [ -z "$SERVER_ID" ]; then
+    why="restart held: the server's process (pid $pid) could not be identified when this update started, so it is not signalled"
+  elif [ "$(server_identity)" != "$SERVER_ID" ]; then
+    why="not signalling pid $pid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+  else
+    asked="$(request_server_exit)"
+    case "$asked" in
+      "asked|"*)
+        stop_note "asked the server (pid $pid) to stop for the restart; waiting up to $STAGE_UPDATE_EXIT_WAIT_SEC s for it to exit"
+        # Counted in polls, not SECONDS, which ticks in whole seconds and would cut the wait short.
+        start=$SECONDS polls=$((STAGE_UPDATE_EXIT_WAIT_SEC * 5))
+        while kill -0 "$pid" 2>/dev/null && [ "$polls" -gt 0 ]; do sleep 0.2; polls=$((polls - 1)); done
+        if ! kill -0 "$pid" 2>/dev/null; then
+          echo "the server (pid $pid) exited within $((SECONDS - start + 1)) s of being asked to stop"
+          return 0
+        fi
+        # Read again just before the signal: in the wait the server may have gone and
+        # its number passed to another process.
+        if [ "$(server_identity)" != "$SERVER_ID" ]; then
+          echo "the server (pid $pid) was asked to stop, and $STAGE_UPDATE_EXIT_WAIT_SEC s later that pid is not the server this update started beside; not forcing it"
+          return 0
+        fi
+        kill -9 "$pid" 2>/dev/null
+        echo "the server (pid $pid) was still running $STAGE_UPDATE_EXIT_WAIT_SEC s after it was asked to stop; forced it to stop (SIGKILL), and anything it had not written is lost"
+        return 0 ;;
+      "held|"*) why="${asked#held|}" ;;
+      *)
+        if kill "$pid" 2>/dev/null; then
+          echo "${asked#unasked|}; signalled it to stop (SIGTERM) instead"
+          return 0
+        fi
+        why="${asked#unasked|}; could not signal the server (pid $pid)" ;;
+    esac
+  fi
+  local pending="the new build is installed and waits for a restart from Settings"
+  if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+  fi
+  echo "$why; $pending"
+  return 1
+}
+SERVER_ID="$(server_identity)"
+
+# `write_result true unchanged`: finished, and nothing was moved, installed or restarted.
+# `write_result false untried`: a read that failed before anything changed (the fetch):
+# the release was not tried, and the app tries it again at its next scheduled time.
 write_result() {
-  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log}))' \
-    "$1" "$RESULT" "$LOG" 2>/dev/null || true
-  persist_run "$([ "$1" = "true" ] && echo success || echo FAILED)"
+  node -e 'const fs=require("fs");let log="";try{log=fs.readFileSync(process.argv[3],"utf8").slice(-4000)}catch{}fs.writeFileSync(process.argv[2],JSON.stringify({ok:process.argv[1]==="true",finishedAt:new Date().toISOString(),log,...(process.argv[4]==="unchanged"?{unchanged:true}:{}),...(process.argv[4]==="untried"?{untried:true}:{})}))' \
+    "$1" "$RESULT" "$LOG" "${2:-}" 2>/dev/null || true
+  persist_run "$([ "$1" = "true" ] && { [ "${2:-}" = unchanged ] && echo "nothing to do" || echo success; } || echo FAILED)"
 }
 
 {
@@ -119,41 +253,118 @@ write_result() {
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. TAG is resolved by the
   # server, which orders versions properly — a shell `sort -V` ranks a prerelease
-  # above its own release. Empty TAG = the track has never released, so follow the
-  # tip rather than refusing to update at all. A TAG that is set and missing fails.
+  # above its own release. Empty TAG = the server pinned no release: the tip is followed
+  # only by a hand run with the override (scripts/update-gate.ts). A TAG that is set
+  # and missing fails.
   TAG="${STAGE_UPDATE_TAG:-}"
   echo "[update] git fetch --tags --force origin $BRANCH"
-  git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false; exit 1; }
+  git fetch --tags --force origin "$BRANCH" || { echo "[update] git fetch failed (offline?)"; write_result false untried; exit 1; }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on: the release the server pinned, or the tip a
+  # hand run with the override follows. Resolved once, here. Every check below (the
+  # commit GitHub names, the release check, the signature) is of this commit, and the
+  # move goes to it by sha, never by name: a name is read again at the move, and a
+  # concurrent `git fetch --tags --force` (the server's own update check, or a second
+  # run) can move a tag in between, which would install a commit nothing checked.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
-  if [ -n "$TAG" ] && ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-    echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
-    write_result false; exit 1
+  if [ -n "$TAG" ]; then
+    TARGET="$TAG"
+    WANT="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" || {
+      echo "[update] release tag $TAG is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed"
+      write_result false; exit 1
+    }
+  else
+    TARGET="origin/$BRANCH"
+    WANT="$(git rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}")" || {
+      echo "[update] $TARGET does not name a commit after the fetch - refusing; nothing was changed"
+      write_result false; exit 1
+    }
   fi
   # `fetch --tags --force` takes whatever origin says the tag is, so the commit
   # GitHub names for it (passed by the server when it could read it) has the
   # final say. A mismatch is a tag moved or served from somewhere else.
   TAG_COMMIT="${STAGE_UPDATE_TAG_COMMIT:-}"
-  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ]; then
-    HAVE="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"
-    if [ "$HAVE" != "$TAG_COMMIT" ]; then
-      echo "[update] release tag $TAG is at ${HAVE:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
-      write_result false; exit 1
+  if [ -n "$TAG" ] && [ -n "$TAG_COMMIT" ] && [ "$WANT" != "$TAG_COMMIT" ]; then
+    echo "[update] release tag $TAG is at ${WANT:0:12} after the fetch, but GitHub names ${TAG_COMMIT:0:12} for it - refusing; nothing was changed"
+    write_result false; exit 1
+  fi
+  # A checkout already past the newest release (commits on top of it, none released
+  # yet) has nothing to install: a fast-forward cannot go back, and this is not a
+  # failure. Told from a rollback by the installed version (HEAD:package.json, the tree
+  # the box runs now): past the release it is still that release's version, while a
+  # rollback runs a newer one.
+  if [ -n "$TAG" ] && [ -z "${STAGE_UPDATE_CHECKOUT:-}" ] && [ "$(git rev-parse HEAD)" != "$WANT" ] &&
+    git merge-base --is-ancestor "$WANT" HEAD; then
+    RUNNING="$(git show HEAD:package.json 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).version??""))}catch{}})' 2>/dev/null)"
+    if [ -n "$RUNNING" ] && [ "v${RUNNING#v}" = "$TAG" ]; then
+      echo "[update] this install is newer than $TAG, the latest release; it will update at the next one - nothing was changed"
+      write_result true unchanged; exit 0
     fi
   fi
-  TARGET="${TAG:-origin/$BRANCH}"
+  # May this box move to $TAG at all (scripts/update-gate.ts: no older version, no
+  # unsigned release, no unverified tip without the override), and is it ours?
+  # Any doubt refuses: there is no path past a check that could not be made.
+  if GATE="$(node --no-warnings "$REPO/scripts/update-gate.ts" "$BRANCH" "$TAG" 2>&1)"; then GATE_RC=0; else GATE_RC=$?; fi
+  [ -z "$GATE" ] || printf '%s\n' "$GATE"
+  # Only a decision goes ahead: 0 (verify the release) or 3 (unverified, saying why on a
+  # line that starts with "[update] ", as update.ps1 requires too). A refusal (1) says
+  # why the same way. Anything else, either of those silent, or any other status (a
+  # node too old to run it, a crash), is a check that did not decide, and refuses on a
+  # line /log shows.
+  case "$GATE_RC" in
+    0) ;;
+    1 | 3) [[ $'\n'$GATE == *$'\n[update] '* ]] || GATE_RC="undecided $GATE_RC" ;;
+    *) GATE_RC="undecided $GATE_RC" ;;
+  esac
+  # Fail closed: an unverified go-ahead is only ever for a hand run with the override,
+  # a pinned release and a branch tip alike. Any other run installs what verifies or
+  # nothing, whatever the release check said.
+  if [ "$GATE_RC" = 3 ] && [ "${STAGE_UPDATE_ALLOW_UNSIGNED:-}" != 1 ]; then
+    echo "[update] the release check (scripts/update-gate.ts) let $TARGET through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed"
+    write_result false; exit 1
+  fi
+  case "$GATE_RC" in
+    0)
+      # Is it ours? Its signed manifest must verify against the release signing key
+      # of the tree installed now and name $TAG at $WANT, the commit this run moves to
+      # (scripts/verify-release.ts, run from this working tree, which the fetch has
+      # not touched). Only its own exit 0 goes ahead.
+      if WHY="$(node --no-warnings "$REPO/scripts/verify-release.ts" "$TAG" "$WANT" 2>/dev/null)"; then VERIFY_RC=0; else VERIFY_RC=$?; fi
+      if [ "$VERIFY_RC" = 0 ] && [ -n "$WHY" ]; then
+        echo "[update] $WHY"
+      else
+        if [ "$VERIFY_RC" != 1 ] || [ -z "$WHY" ]; then
+          WHY="the signature check (scripts/verify-release.ts) exited $VERIFY_RC without deciding"
+        fi
+        echo "[update] ${WHY%%$'\n'*} - refusing $TAG; nothing was changed"
+        write_result false; exit 1
+      fi
+      ;;
+    3) ;;
+    1) write_result false; exit 1 ;;
+    *)
+      echo "[update] the release check (scripts/update-gate.ts) exited ${GATE_RC#undecided } without deciding - refusing; nothing was changed"
+      write_result false; exit 1
+      ;;
+  esac
 
   if [ -n "${STAGE_UPDATE_CHECKOUT:-}" ]; then
     # Switching tracks: point the local branch at the target, wherever it was.
-    echo "[update] git checkout -B $BRANCH $TARGET"
-    git checkout -B "$BRANCH" "$TARGET" || { echo "[update] git checkout failed"; write_result false; exit 1; }
+    echo "[update] git checkout -B $BRANCH $WANT ($TARGET)"
+    git checkout -B "$BRANCH" "$WANT" || { echo "[update] git checkout failed"; write_result false; exit 1; }
   else
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    echo "[update] git merge --ff-only $TARGET"
-    git merge --ff-only "$TARGET" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
+    echo "[update] git merge --ff-only $WANT ($TARGET)"
+    git merge --ff-only "$WANT" || { echo "[update] git merge failed (diverged or offline)"; write_result false; exit 1; }
+  fi
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$WANT" ]; then
+    echo "[update] the checkout is not at $TARGET (${WANT:0:12}) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing"
+    write_result false; exit 1
   fi
   [ -n "$TAG" ] && echo "[update] now on release $TAG"
   # Decide what's actually needed. The backend runs via tsx (no build), so a
@@ -291,8 +502,15 @@ fi
 write_progress restarting
 write_result true
 
-# Let the HTTP response flush, then restart by exiting the server.
+# Let the HTTP response flush, then restart by stopping the server (stop_server). Its
+# lines go to update.log as well as /log: the server they would reach /log through
+# is stopping, or already gone.
+stop_note() {
+  echo "[update] $*" >>"$LOG" 2>&1
+  [ -z "$ULOG" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [update.sh] $*" >>"$ULOG" 2>/dev/null || true
+}
 sleep 2
 if [ -n "${STAGE_UPDATE_SERVER_PID:-}" ]; then
-  kill "$STAGE_UPDATE_SERVER_PID" 2>/dev/null || true
+  STOPPED="$(stop_server)" || true
+  [ -z "$STOPPED" ] || stop_note "$STOPPED"
 fi

@@ -8,14 +8,17 @@
 // dialog instead.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
+import { fakeNetwork, type Route } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom, unmountAndTeardown } from "../test-dom.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, assertAbsent, settleFor, actIdle } = await import(
+const { installQuietEventSource, integrationsServer, withQueryClient, assertAbsent, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const flashModule = await import("../app/flash.js");
@@ -26,35 +29,29 @@ const { readinessChecks } = await import("../app/home/readiness.js");
 /** Like the shared settle(), but for a wait that needs a specific real-world
  *  duration. */
 
-let server = installFakeServer();
+installQuietEventSource();
 
-beforeEach(() => {
-  cleanup();
-  server.restore();
-});
+beforeEach(() => cleanup());
 
-after(() =>
-  unmountAndTeardown(cleanup, () => {
-    server.restore();
-    teardown();
-  }),
-);
+after(() => unmountAndTeardown(cleanup, teardown));
 
 /** Two animation frames before flashTarget's first look, then it clears. */
 const RESOLVE_MS = 120;
 
 const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('[role="dialog"]');
 
-async function panel() {
-  server = installFakeServer();
+/** `reads`: what the page reads beside its list and the stage state. A dialog that opens reads the update status. */
+async function panel(t: TestContext, reads: Record<string, Route> = idleReads("GET /api/update/status")) {
+  const server = integrationsServer();
+  fakeNetwork({ ...server.routes, "GET /api/state": DEFAULT_STAGE_STATE, ...reads }, t);
   const c = render(withQueryClient(<IntegrationsPanel />));
   await actIdle();
   return c;
 }
 
 describe("a reveal opens the named integration", () => {
-  test("flashTarget on a configured integration opens its dialog", async () => {
-    await panel();
+  test("flashTarget on a configured integration opens its dialog", async (t) => {
+    await panel(t);
     act(() => flashModule.flashTarget(integrationFlashId("obs")));
     // Long enough for flashTarget's own retry loop to find the card and clear
     // its pending target. Left set, it seeds the NEXT panel this file mounts and
@@ -64,19 +61,19 @@ describe("a reveal opens the named integration", () => {
     assert.match(dialog()?.textContent ?? "", /OBS Studio/);
   });
 
-  test("the literal 'pco-credentials' opens Planning Center", async () => {
+  test("the literal 'pco-credentials' opens Planning Center", async (t) => {
     // Three call sites hardcode this string rather than deriving it.
-    await panel();
+    await panel(t);
     act(() => flashModule.flashTarget("pco-credentials"));
     await settleFor(RESOLVE_MS);
     assert.match(dialog()?.textContent ?? "", /Planning Center/);
   });
 
-  test("a not-set-up integration needs no expanding first", async () => {
+  test("a not-set-up integration needs no expanding first", async (t) => {
     // The case the nonce existed for: on a fresh install everything is dormant.
     // Its card is already in the DOM, so the highlight has something to land on
     // and the dialog opens with no reveal step at all.
-    const c = await panel();
+    const c = await panel(t);
     const card = c.container.querySelector<HTMLElement>('[data-integration-card="reaper"]');
     assert.ok(card, "the dormant card is not in the DOM before the reveal");
     assert.equal(card.getAttribute("data-flash-id"), integrationFlashId("reaper"));
@@ -86,8 +83,8 @@ describe("a reveal opens the named integration", () => {
     assert.match(dialog()?.textContent ?? "", /REAPER/);
   });
 
-  test("an unknown flash id opens nothing and does not throw", async () => {
-    await panel();
+  test("an unknown flash id opens nothing and does not throw", async (t) => {
+    await panel(t, {});
     act(() => flashModule.flashTarget("something-else-entirely"));
     await settleFor();
     assertAbsent(dialog(), "an unknown flash id opened a dialog");

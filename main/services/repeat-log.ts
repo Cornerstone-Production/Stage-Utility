@@ -101,7 +101,11 @@ export class OutageLog {
    *
    * @returns whether to write a line, and the tail to append if it is a reminder.
    */
-  fail(key: string, kind: string, now: number): OutageDecision {
+  fail(key: string, kind: string, now: number, say?: (note: string) => void): OutageDecision {
+    return speak(this.decideFail(key, kind, now), say);
+  }
+
+  private decideFail(key: string, kind: string, now: number): OutageDecision {
     const run = this.runs.get(key);
     if (!run) {
       this.runs.set(key, {
@@ -143,7 +147,11 @@ export class OutageLog {
    * @returns a recovery decision only once the run has genuinely settled; a
    *   success inside `settleMs` of the last failure is a gap in a flapping outage.
    */
-  ok(key: string, now: number): OutageDecision {
+  ok(key: string, now: number, say?: (note: string) => void): OutageDecision {
+    return speak(this.decideOk(key, now), say);
+  }
+
+  private decideOk(key: string, now: number): OutageDecision {
     const run = this.runs.get(key);
     if (!run) return QUIET;
     if (now - run.lastFailAt < this.settleMs) return QUIET;
@@ -168,6 +176,11 @@ export class OutageLog {
     if (key === undefined) this.runs.clear();
     else this.runs.delete(key);
   }
+}
+
+function speak(decision: OutageDecision, say: ((note: string) => void) | undefined): OutageDecision {
+  if (decision.log) say?.(decision.note);
+  return decision;
 }
 
 /** Note that `kind` has just been written, against its own slot or against the

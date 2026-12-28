@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { after, afterEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -300,25 +301,20 @@ test("with no scrolling ancestor the observer's root is the viewport", async () 
 // draw. The fade waited on it, so a preview that could not load faded in a picture
 // of a failure, and one that loaded and never drew sat black for good.
 
+// The preview asks the server for nothing; what it sends is its log lines, which the base
+// answers and records.
+const net = fakeNetwork({});
+
 /** Lines logToServer sent while `run` ran. */
 async function logged(run: () => Promise<void>): Promise<string[]> {
-  const lines: string[] = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (String(url).includes("/api/log/client")) {
-      const { tag, message } = JSON.parse(String(init?.body)) as { tag: string; message: string };
-      lines.push(`[${tag}] ${message}`);
-    }
-    return new Response("{}");
-  }) as typeof fetch;
+  net.requests.length = 0;
   const warn = mock.method(console, "warn", () => {});
   try {
     await run();
   } finally {
-    globalThis.fetch = real;
     warn.mock.restore();
   }
-  return lines;
+  return net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
 }
 
 test("the iframe's load event alone does not fade the preview in", async () => {

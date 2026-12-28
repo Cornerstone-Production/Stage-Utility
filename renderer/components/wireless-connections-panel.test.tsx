@@ -8,60 +8,60 @@
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND (see test-dom.ts).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { tempDataDir } from "../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("su-wireless-panel-", { home: true });
 
-const { eventually, installRenderDom, settle, unmountAndTeardown } = await import("../test-dom.js");
+const { eventually, installRenderDom, settle } = await import("../test-dom.js");
 const teardown = installRenderDom();
 
 const { integrationRoutes } = await import("../../main/services/routes/integration-routes.js");
 const { clientLogRoutes } = await import("../../main/services/routes/client-log-routes.js");
 const { callRoute } = await import("../../main/services/routes/route-harness.js");
 const { wirelessManager } = await import("../../main/services/wireless-manager.js");
+const { METER_RATE_MS } = await import("../../main/services/meter-rate-range.js");
 const { wirelessSecretSlot } = await import("../../main/services/wireless-credentials.js");
 const { secretsStore } = await import("../../main/services/secrets.js");
 const { FORM_MASK } = await import("../../main/services/mask.js");
-const { installRealRoutesFetch } = await import("../test-fixtures/real-routes-fetch.js");
-const bridge = installRealRoutesFetch(
-  [
-    { prefix: "/api/wireless/", handler: integrationRoutes },
-    { prefix: "/api/log/client", handler: clientLogRoutes },
-  ],
-  callRoute,
-);
+const { answerFrom } = await import("../test-fixtures/real-routes-fetch.js");
+const { fakeNetwork, reply } = await import("../../main/services/fixtures/fake-network.js");
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("./ui/index.js");
+// Every request the panel makes goes to the real routes; what a test adds is the one save it holds.
+const wireless = answerFrom(callRoute, integrationRoutes);
+/** When set, a connection's save is held after it has landed, until the test lets it go. */
+let saveHeld: Promise<void> | null = null;
+/** When set, the save of this rate is held until the test answers it. */
+let stalledRate: { ms: number; answer: Promise<unknown> } | null = null;
+const net = fakeNetwork({
+  "GET /api/wireless/providers": wireless,
+  "GET /api/wireless/connections": wireless,
+  "GET /api/wireless/meter-rate": wireless,
+  "PATCH /api/wireless/connections/:id": async (req) => {
+    const out = await wireless(req);
+    await saveHeld;
+    return out;
+  },
+  "POST /api/log/client": answerFrom(callRoute, clientLogRoutes),
+  "POST /api/wireless/meter-rate": (req) => (stalledRate !== null && req.init?.body === JSON.stringify({ ms: stalledRate.ms }) ? stalledRate.answer : wireless(req)),
+});
+const saves = () => net.sent("PATCH /api/wireless/connections/:id");
+
+const { appProviders } = await import("../test-fixtures/app-providers.js");
+const { render, screen, fireEvent, act } = await appProviders();
 const { WirelessConnectionsPanel, draftOr, settleDraft } = await import("./wireless-connections-panel.js");
 
-after(async () => {
-  await unmountAndTeardown(cleanup, teardown);
+after(teardown);
+beforeEach(() => {
+  net.requests.length = 0;
 });
-const clients: InstanceType<typeof QueryClient>[] = [];
 afterEach(() => {
-  cleanup();
-  // A client left holding its cache keeps a timer, and the file never exits. clear() is
-  // not enough on its own: a save answering after the unmount still sets a query, and
-  // that query would schedule its five-minute garbage collection (see gcTime in mount).
-  for (const c of clients.splice(0)) c.clear();
-  bridge.holdWritesTo = null;
+  saveHeld = null;
+  stalledRate = null;
 });
 
 async function mount(): Promise<void> {
-  // gcTime Infinity: a query built after the test ends (a late save reply) schedules no collection timer to hold the process open.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-  clients.push(client);
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(WirelessConnectionsPanel), React.createElement(Toaster)),
-    ),
-  );
+  render(<WirelessConnectionsPanel />);
   await settle();
 }
 
@@ -92,7 +92,7 @@ describe("a Spectera connection edited in the panel", () => {
 
     // Every save lands on the server at once; its answer is held until all three are out.
     let release = () => {};
-    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    saveHeld = new Promise<void>((r) => (release = r));
     commit(host, "spectera-b.example");
     await settle();
     commit(port, "8443");
@@ -103,15 +103,15 @@ describe("a Spectera connection edited in the panel", () => {
 
     // The last save's password lands after a disk write, so wait for what the
     // server holds rather than a count of turns.
-    const saves = bridge.writes.filter((w) => w.method === "PATCH");
+    const sent = saves();
     await eventually(async () => {
-      assert.equal(saves.length, 3, JSON.stringify(saves));
+      assert.equal(sent.length, 3, JSON.stringify(sent.map((w) => w.body)));
       const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
       const stored = (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
       assert.deepEqual(
         { host: config.host, port: config.port, password: stored },
         { host: "spectera-b.example", port: 8443, password: "entered-for-b" },
-        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+        `the server was sent: ${sent.map((w) => JSON.stringify(w.body)).join(" then ")}`,
       );
     });
   });
@@ -131,7 +131,7 @@ describe("a Spectera connection edited in the panel", () => {
     const port = screen.getAllByRole("textbox", { name: "HTTPS Port" }).at(-1)!;
 
     let release = () => {};
-    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    saveHeld = new Promise<void>((r) => (release = r));
     commit(host, "spectera-b.example");
     await settle();
     fireEvent.focus(port);
@@ -139,18 +139,18 @@ describe("a Spectera connection edited in the panel", () => {
     // The host's save answers while the port is still being typed.
     release();
     await settle({ turns: 3 });
-    bridge.holdWritesTo = null;
+    saveHeld = null;
     fireEvent.blur(port);
     await settle({ turns: 3 });
 
     // The answer to a save is read on a later turn, on a loaded machine: wait for the wanted state, which a wrong one never reaches.
-    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
+    const sent = saves().slice(-2);
     await eventually(() => {
       const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
       assert.deepEqual(
         { host: config.host, port: config.port },
         { host: "spectera-b.example", port: 8443 },
-        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+        `the server was sent: ${sent.map((w) => JSON.stringify(w.body)).join(" then ")}`,
       );
     });
   });
@@ -165,7 +165,7 @@ describe("a Spectera connection edited in the panel", () => {
     fireEvent.click(expand[expand.length - 1]!);
     const host = (await eventually(() => screen.getAllByPlaceholderText("192.168.1.130"))).at(-1) as HTMLInputElement;
     let release = () => {};
-    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    saveHeld = new Promise<void>((r) => (release = r));
     commit(host, "spectera-b.example");
     await settle();
     // Typed again while the first save is out: its answer must not take this away.
@@ -173,7 +173,7 @@ describe("a Spectera connection edited in the panel", () => {
     fireEvent.change(host, { target: { value: "spectera-c.example" } });
     release();
     await settle({ turns: 3 });
-    bridge.holdWritesTo = null;
+    saveHeld = null;
     assert.equal(host.value, "spectera-c.example", "a save answering put back what was typed after it");
 
   });
@@ -190,7 +190,7 @@ describe("a Spectera connection edited in the panel", () => {
     const host = await eventually(() => screen.getByPlaceholderText("192.168.1.120"));
 
     let release = () => {};
-    bridge.holdWritesTo = { prefix: "/api/wireless/connections/", until: new Promise<void>((r) => (release = r)) };
+    saveHeld = new Promise<void>((r) => (release = r));
     t.after(() => release());
     commit(host, "ewdx-b.example");
     await settle();
@@ -202,14 +202,14 @@ describe("a Spectera connection edited in the panel", () => {
     release();
     await settle({ turns: 3 });
 
-    const saves = bridge.writes.filter((w) => w.method === "PATCH").slice(-2);
-    assert.equal(saves.length, 2, JSON.stringify(saves));
+    const sent = saves().slice(-2);
+    assert.equal(sent.length, 2, JSON.stringify(sent.map((w) => w.body)));
     await eventually(() => {
       const config = wirelessManager.listConnections().find((c) => c.id === id)!.config;
       assert.deepEqual(
         { host: config.host, model: config.model },
         { host: "ewdx-b.example", model: "EM2" },
-        `the server was sent: ${saves.map((w) => w.body).join(" then ")}`,
+        `the server was sent: ${sent.map((w) => JSON.stringify(w.body)).join(" then ")}`,
       );
     });
   });
@@ -233,17 +233,15 @@ describe("a stored password in the panel", () => {
   }
 
   const storedNow = async (id: string) => (await secretsStore.getSecrets(wirelessSecretSlot(id))).password;
-  const patches = (from: number) => bridge.writes.slice(from).filter((w) => w.method === "PATCH");
 
   test("starts empty with the mask as its placeholder, and left alone sends nothing", async () => {
     const { id, field } = await storedPassword("Masked untouched");
     assert.equal(field.value, "", "the stored mask is the field's value, so typing appends to it");
     assert.equal(field.placeholder, FORM_MASK);
-    const before = bridge.writes.length;
     fireEvent.focus(field);
     fireEvent.blur(field);
     await settle({ turns: 3 });
-    assert.deepEqual(patches(before), [], "an untouched password field sent something");
+    assert.deepEqual(saves(), [], "an untouched password field sent something");
     assert.equal(await storedNow(id), "working-secret");
   });
 
@@ -266,15 +264,76 @@ describe("a stored password in the panel", () => {
   test("a value holding the mask's bullets is refused by the server, and the stored one kept", async () => {
     // Pasted from somewhere that copied the bullets: the server's refusal is what stops it now.
     const { id, field } = await storedPassword("Masked pasted");
-    const before = bridge.writes.length;
     fireEvent.focus(field);
     fireEvent.change(field, { target: { value: `${FORM_MASK}typed` } });
     fireEvent.blur(field);
     await settle({ turns: 3 });
-    assert.equal(patches(before).length, 1);
+    assert.equal(saves().length, 1);
     assert.equal(await storedNow(id), "working-secret", "the mask with text replaced the stored password");
     await eventually(() => assert.equal(field.value, "", "the refused draft stayed in the field"));
     assert.equal(field.placeholder, FORM_MASK);
+  });
+});
+
+describe("the polling interval field offers only what the server keeps", () => {
+  // The server holds a rate to METER_RATE_MS and refuses one outside it. The field
+  // reads the same constant, so what it can send is what the server keeps.
+  // (jsdom loads no stylesheet and no layout, so how the field looks is not checked here.)
+  async function field(): Promise<HTMLInputElement> {
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    return eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+  }
+  const meterWrites = () => net.sent("POST /api/wireless/meter-rate").map((w) => (w.body as { ms: number }).ms);
+
+  test("a rate under the minimum is raised to it before it is sent, never sent and refused", async () => {
+    const input = await field();
+    commit(input, "50");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), METER_RATE_MS.min));
+    assert.deepEqual(meterWrites(), [METER_RATE_MS.min], "the field sent a rate the server would not keep");
+    assert.equal(input.value, String(METER_RATE_MS.min));
+  });
+
+  test("0 is raised the same way: it was never an off switch", async () => {
+    const input = await field();
+    commit(input, "0");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), METER_RATE_MS.min));
+    assert.deepEqual(meterWrites(), [METER_RATE_MS.min]);
+  });
+
+  test("a rate in range is stored as typed", async () => {
+    const input = await field();
+    commit(input, "250");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 250));
+    assert.equal(input.value, "250");
+  });
+});
+
+describe("two polling interval saves out at once", () => {
+  test("a save that fails after a later one landed shows the rate that one stored", async () => {
+    // Deferred reply, no sleeps: 1500 is out and stalls, 2500 saves and is stored, then 1500 fails.
+    await wirelessManager.setMeterRate(1000);
+    await mount();
+    const input = await eventually(() => {
+      const all = screen.getAllByLabelText("Polling interval in milliseconds") as HTMLInputElement[];
+      assert.equal(all.at(-1)!.value, "1000");
+      return all.at(-1)!;
+    });
+    let failFirst: (r: unknown) => void = () => {};
+    stalledRate = { ms: 1500, answer: new Promise((r) => (failFirst = r)) };
+    commit(input, "1500");
+    await settle({ turns: 3 });
+    commit(input, "2500");
+    await eventually(() => assert.equal(wirelessManager.getMeterRate(), 2500));
+    await settle({ turns: 3 });
+    failFirst(reply(500, { error: "timed out" }));
+    await eventually(() => assert.ok(screen.getByText(/Failed to set polling interval: timed out/)));
+    await settle({ turns: 3 });
+    assert.equal(input.value, "2500", "the field went back to the rate from before the later save");
   });
 });
 
@@ -333,7 +392,6 @@ describe("a wireless connection's number fields while unset", () => {
     assert.deepEqual([port.value, channels.value], ["", ""], "an unset number showed a value");
     assert.deepEqual([port.placeholder, channels.placeholder], ["2202", "4"]);
 
-    const before = bridge.writes.length;
     for (const input of [port, channels]) {
       fireEvent.focus(input);
       fireEvent.blur(input);
@@ -344,7 +402,7 @@ describe("a wireless connection's number fields while unset", () => {
     fireEvent.change(port, { target: { value: "" } });
     fireEvent.blur(port);
     await settle();
-    assert.equal(bridge.writes.slice(before).filter((w) => w.method === "PATCH").length, 0, "an unset field left unset was saved");
+    assert.equal(saves().length, 0, "an unset field left unset was saved");
     const config = () => wirelessManager.listConnections().find((c) => c.id === id)!.config;
     assert.ok(config().port == null || config().port === "", `port stored as ${String(config().port)}`);
 

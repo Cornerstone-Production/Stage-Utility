@@ -238,13 +238,6 @@ export function tenMinuteDomainEnd(startMs: number, lastMs: number): number {
   return startMs + steps * TEN_MINUTES_MS;
 }
 
-/** A domain shorter than this gets a tick every ten minutes; longer, every
- *  thirty, then every hour, then whole days, each step taken only once the one
- *  before would carry more than MAX_TIME_TICKS. A service is ticked every ten or
- *  thirty minutes; the wider steps are for a record that ran on for days. */
-export const TICK_FINE_DOMAIN_MS = 90 * 60_000;
-export const TICK_FINE_MS = 10 * 60_000;
-export const TICK_COARSE_MS = 30 * 60_000;
 const HOUR_MS = 60 * 60_000;
 /** The most ticks a time axis carries, whatever its span. */
 export const MAX_TIME_TICKS = 40;
@@ -283,7 +276,11 @@ export function timeTicks(startMs: number, endMs: number, tz: TimeZone = display
     while (ticks.length > MAX_TIME_TICKS) ticks = midnightTicks(startMs, endMs, ++days, tz);
     return ticks;
   }
-  const step = span < TICK_FINE_DOMAIN_MS ? TICK_FINE_MS : fits(span, TICK_COARSE_MS) ? TICK_COARSE_MS : HOUR_MS;
+  // A domain shorter than 90 minutes gets a tick every ten minutes; longer, every
+  // thirty, then every hour, then whole days, each step taken only once the one
+  // before would carry more than MAX_TIME_TICKS. A service is ticked every ten or
+  // thirty minutes; the wider steps are for a record that ran on for days.
+  const step = span < 90 * 60_000 ? TEN_MINUTES_MS : fits(span, 30 * 60_000) ? 30 * 60_000 : HOUR_MS;
   const out: number[] = [];
   for (let t = Math.ceil(startMs / step) * step; t <= endMs; t += step) out.push(t);
   return out;
@@ -356,14 +353,13 @@ export function splitRuns(points: ChartPoint[], gapMs: number): ChartPoint[][] {
 
 export type Project = (p: ChartPoint) => { x: number; y: number };
 
+const xy = (p: { x: number; y: number }) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+
 /** `d` for a polyline through `points`. A single point still draws (a zero-length
  *  line to itself) so the first sample of a live service is visible. */
 export function linePathD(points: ChartPoint[], project: Project): string {
   if (!points.length) return "";
-  const at = (p: ChartPoint) => {
-    const q = project(p);
-    return `${q.x.toFixed(1)},${q.y.toFixed(1)}`;
-  };
+  const at = (p: ChartPoint) => xy(project(p));
   if (points.length === 1) return `M${at(points[0])}L${at(points[0])}`;
   return `M${at(points[0])}${points.slice(1).map((p) => `L${at(p)}`).join("")}`;
 }
@@ -372,14 +368,8 @@ export function linePathD(points: ChartPoint[], project: Project): string {
  *  ends rather than the chart's, so a sampling gap reads as absent, not as zero. */
 export function areaPathD(points: ChartPoint[], project: Project, baseY: number): string {
   if (points.length < 2) return "";
-  const first = project(points[0]);
-  const last = project(points[points.length - 1]);
-  return `M${first.x.toFixed(1)},${baseY.toFixed(1)}`
-    + points.map((p) => {
-      const q = project(p);
-      return `L${q.x.toFixed(1)},${q.y.toFixed(1)}`;
-    }).join("")
-    + `L${last.x.toFixed(1)},${baseY.toFixed(1)}Z`;
+  const q = points.map(project);
+  return `M${xy({ x: q[0].x, y: baseY })}${q.map((p) => `L${xy(p)}`).join("")}L${xy({ x: q[q.length - 1].x, y: baseY })}Z`;
 }
 
 /**

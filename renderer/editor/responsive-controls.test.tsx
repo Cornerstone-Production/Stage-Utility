@@ -68,3 +68,26 @@ describe("the pin grid", () => {
     cleanup();
   });
 });
+
+describe("the width limits", () => {
+  const FIELDS = [
+    ["Min width", "Minimum width in pixels", "minPx"],
+    ["Max width", "Maximum width in pixels", "maxPx"],
+  ] as const;
+  for (const [label, aria, key] of FIELDS) {
+    test(`${label} is named, shows what is set, and writes only its own key`, () => {
+      const patches: object[] = [];
+      const { container, getByLabelText } = render(
+        <ResponsiveControls settings={{ [key]: { w: 120, h: 30 } }} onChange={(p) => patches.push(p)} />,
+      );
+      assert.ok(container.textContent?.includes(label), `no "${label}" caption`);
+      const field = getByLabelText(aria) as HTMLInputElement;
+      assert.equal(field.value, "120");
+      fireEvent.change(field, { target: { value: "200" } });
+      assert.deepEqual(patches.at(-1), { [key]: { w: 200, h: 30 } }, "the other axis was dropped, or the wrong key was written");
+      fireEvent.change(field, { target: { value: "0" } });
+      assert.deepEqual(patches.at(-1), { [key]: { w: undefined, h: 30 } }, "clearing the field did not unset the width");
+      cleanup();
+    });
+  }
+});

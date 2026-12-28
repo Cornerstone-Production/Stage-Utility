@@ -1,6 +1,7 @@
 import { FORM_MASK, isMask } from "@main/services/mask";
 import { sameJson } from "@main/services/canonical-json";
 import { errorMessage } from "@main/services/errors";
+import { METER_RATE_MS } from "@main/services/meter-rate-range";
 import { TARGET_NAME_MAX, TARGET_TEXT_MAX, WIRELESS_CONFIG_RULES } from "@main/services/target-list";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification } from "../lib/api";
 import type { ConfigField } from "@main/types/integrations";
@@ -509,9 +510,10 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
   });
 
   async function commitMeterRate(ms: number) {
-    // No `ms < 0` check: the bound NumberInput declares `min={0}` and clamps
-    // before it calls onChange, so a negative cannot reach this state at all —
-    // not by typing and not by a stepper press.
+    // No range check: the bound NumberInput declares the server's own range and
+    // clamps before it calls onChange, so a number outside that range cannot
+    // reach this state — not by typing, not by a stepper press. (The server still
+    // takes a fraction and keeps its whole part.)
     if (ms === meterData?.ms) return;
     try {
       const next = await ipc<{ ms: number }>("wireless:setMeterRate", { ms });
@@ -521,7 +523,9 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
     } catch (err) {
       toast.error(`Failed to set polling interval: ${errorMessage(err)}`);
       logFailure("wireless", "set polling interval", err);
-      setMeterInput(meterData?.ms ?? 1000);
+      // The rate stored NOW, as the cache holds it at this moment: another save may have
+      // landed while this one was out, and `meterData` is from when this one started.
+      setMeterInput(queryClient.getQueryData<{ ms: number }>(["wireless:getMeterRate"])?.ms ?? 1000);
     }
   }
 
@@ -560,8 +564,8 @@ export function WirelessConnectionsPanel({ className }: WirelessConnectionsPanel
         onChange={setMeterInput}
         onCommit={commitMeterRate}
         step={100}
-        min={0}
-        max={60_000}
+        min={METER_RATE_MS.min}
+        max={METER_RATE_MS.max}
         suffix="ms"
         className="w-44"
         aria-label="Polling interval in milliseconds"

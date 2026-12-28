@@ -7,12 +7,16 @@ import { strict as assert } from "node:assert";
 import { mkdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { test, type TestContext } from "node:test";
+import { beforeEach, test } from "node:test";
 
 import { deflateSync, strToU8, zipSync } from "fflate";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { attendanceRecord as attendanceHistoryRecord, splRecord as splHistoryRecord, without } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+// One recorder for the file: `refused` runs more than once in a test, and a second recorder in it would throw.
+const heard = recordConsole();
+beforeEach(() => void (heard.lines.length = 0));
 const dataDir = tempDataDir("archive-refusals-");
 
 const { ARCHIVE_KIND, buildArchive, exportArchive, importArchive, inspectArchive } = await import("./archive-bundle.js");
@@ -40,37 +44,31 @@ function manifest(services: unknown = [{ serviceKey: KEY, serviceDate: DATE, dir
   return strToU8(JSON.stringify({ kind: ARCHIVE_KIND, version: 1, appVersion: "0", createdAt: `${DATE}T00:00:00.000Z`, services }));
 }
 
+/** What names the service KEY on DATE, whichever store holds it: the builders' record, moved to that day. */
+const ON_DATE = { serviceKey: KEY, planId: "pR", serviceDate: DATE, serviceTimeStartsAt: null, startedAt: `${DATE}T09:00:00.000Z`, endedAt: `${DATE}T10:00:00.000Z` };
+
+/** A record as an older install kept it, without the two fields added since. */
+const older = (record: { serviceTypeName?: unknown; openingItemId?: unknown }) => without(record, "serviceTypeName", "openingItemId");
+
+/** `over` is not typed, so a test can put a field in that is not what the store keeps. */
 function splRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    serviceKey: KEY,
-    serviceTypeId: "st1",
-    planId: "pR",
-    planTitle: "Plan",
-    seriesTitle: null,
-    serviceDate: DATE,
-    serviceTimeId: "t1",
-    serviceTimeStartsAt: null,
-    meterId: null,
-    metricKey: null,
-    startedAt: `${DATE}T09:00:00.000Z`,
-    endedAt: `${DATE}T10:00:00.000Z`,
-    items: [],
-    ...over,
-  };
+  return { ...older(splHistoryRecord({ ...ON_DATE, meterId: null, metricKey: null, items: [] })), ...over };
 }
 
 function attendanceRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
-  const { items: _items, ...rest } = splRecord();
   return {
-    ...rest,
-    samples: [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }],
-    attendanceBaseline: 0,
-    totalAttendance: 10,
-    peakAttendance: 10,
-    peakOccupancy: 9,
-    minOccupancy: 9,
-    lastAttendance: 10,
-    lastOccupancy: 9,
+    ...older(attendanceHistoryRecord({
+      ...ON_DATE,
+      serviceStartedAt: `${DATE}T09:00:00.000Z`,
+      samples: [{ t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 }],
+      attendanceBaseline: 0,
+      totalAttendance: 10,
+      peakAttendance: 10,
+      peakOccupancy: 9,
+      minOccupancy: 9,
+      lastAttendance: 10,
+      lastOccupancy: 9,
+    })),
     ...over,
   };
 }
@@ -97,12 +95,14 @@ async function everything(): Promise<string> {
 
 /** Both routes refuse it, with a reason matching `reason`, on an [archive] line,
  *  and nothing is written. */
-async function refused(t: TestContext, zip: Uint8Array, reason: RegExp): Promise<void> {
-  const lines = captureConsole(t, "warn", "error");
+async function refused(zip: Uint8Array, reason: RegExp): Promise<void> {
+  // A test may call this again: read only what this call says.
+  heard.lines.length = 0;
   const before = await everything();
   await assert.rejects(() => inspectArchive(zip), reason);
   await assert.rejects(() => importArchive(zip, { mode: "replace" }), reason);
   assert.equal(await everything(), before, "nothing was written");
+  const lines = heard.text("warn", "error");
   const said = lines.filter((l) => l.startsWith("[archive] refused"));
   assert.equal(said.length, 2, lines.join("\n"));
   assert.match(said[0]!, reason);
@@ -159,18 +159,18 @@ function lyingBomb(inflates: number): Uint8Array {
 
 // ── Size ──
 
-test("an archive claiming to unpack past the total cap is refused before anything is inflated", async (t) => {
+test("an archive claiming to unpack past the total cap is refused before anything is inflated", async () => {
   // Twelve entries, each under the per-entry cap, together over the total.
   const files: Record<string, Uint8Array> = { "manifest.json": manifest() };
   for (let i = 0; i < 12; i++) files[`archive/x/f${i}.csv`] = strToU8("at\n");
   const perEntry = Math.floor(ARCHIVE_UNZIP_LIMITS.total / 11);
   assert.ok(perEntry < ARCHIVE_UNZIP_LIMITS.entry);
-  await refused(t, claiming(files, perEntry), /the sizes it lists are impossible/);
+  await refused(claiming(files, perEntry), /the sizes it lists are impossible/);
 });
 
-test("an entry claiming to unpack past the per-entry cap is refused, naming it", async (t) => {
+test("an entry claiming to unpack past the per-entry cap is refused, naming it", async () => {
   const zip = claiming({ "manifest.json": manifest(), "archive/x/spl.csv": strToU8("at\n") }, ARCHIVE_UNZIP_LIMITS.entry + 1);
-  await refused(t, zip, /the sizes it lists are impossible/);
+  await refused(zip, /the sizes it lists are impossible/);
 });
 
 test("an entry that lies about its size is stopped at the cap, not inflated to the end", () => {
@@ -197,13 +197,13 @@ test("an entry that packs far tighter than real data is stopped while it inflate
   assert.throws(() => unzipBounded(lyingBomb(64 * MB), scratch(), big), /spl\.csv in that archive packs more tightly than any real one/);
 });
 
-test("eight entries just under the per-entry cap, 1 MB zipped, are refused before they reach 1 GB", async (t) => {
+test("eight entries just under the per-entry cap, 1 MB zipped, are refused before they reach 1 GB", async () => {
   // Deflated once and listed eight times, each claiming its true 127 MB.
   const zeros = deflateSync(new Uint8Array(127 * MB));
   const zip = deflatedZip(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`archive/x/f${i}.csv`, zeros])), 127 * MB);
   assert.ok(zip.length < 2 * MB, `${zip.length}`);
   const before = process.memoryUsage().arrayBuffers;
-  await refused(t, zip, /f0\.csv in that archive packs more tightly than any real one/);
+  await refused(zip, /f0\.csv in that archive packs more tightly than any real one/);
   assert.ok(process.memoryUsage().arrayBuffers - before < 256 * MB, "it unpacked most of a gigabyte first");
 });
 
@@ -234,16 +234,16 @@ test("an archive under the caps unpacks byte for byte", () => {
 
 // ── Manifest ──
 
-test("a null manifest is refused with a reason, not a TypeError", async (t) => {
-  await refused(t, zipSync({ "manifest.json": strToU8("null") }), /manifest/i);
+test("a null manifest is refused with a reason, not a TypeError", async () => {
+  await refused(zipSync({ "manifest.json": strToU8("null") }), /manifest/i);
 });
 
-test("a manifest whose services are not a list is refused", async (t) => {
-  await refused(t, zipSync({ "manifest.json": manifest({ [KEY]: {} }) }), /manifest\.json: services is not a list/);
+test("a manifest whose services are not a list is refused", async () => {
+  await refused(zipSync({ "manifest.json": manifest({ [KEY]: {} }) }), /manifest\.json: services is not a list/);
 });
 
-test("a numeric serviceKey in the manifest is refused, not reported as added", async (t) => {
-  await refused(t, zipSync({ "manifest.json": manifest([{ serviceKey: 42, serviceDate: DATE, dir: null }]) }), /services\[0\]\.serviceKey is not a nonempty string/);
+test("a numeric serviceKey in the manifest is refused, not reported as added", async () => {
+  await refused(zipSync({ "manifest.json": manifest([{ serviceKey: 42, serviceDate: DATE, dir: null }]) }), /services\[0\]\.serviceKey is not a nonempty string/);
 });
 
 // ── Records ──
@@ -259,15 +259,16 @@ function withSpl(record: Record<string, unknown>): Uint8Array {
  *  matching `reason`, named on an [archive] line. */
 /** Imported, with `key`'s record in `file` written as it came and flagged for
  *  a reason matching `reason`, on an [archive] line. */
-async function flagged(t: TestContext, zip: Uint8Array, file: string, key: string, reason: RegExp) {
-  const lines = captureConsole(t, "warn", "error");
+async function flagged(zip: Uint8Array, file: string, key: string, reason: RegExp) {
   await inspectArchive(zip);
   const res = await importArchive(zip, { mode: "replace" });
   assert.deepEqual(res.recordsFlagged.map((f) => [f.file, f.key]), [[file, key]]);
   assert.match(res.recordsFlagged[0]!.reason, reason);
   const said = `[archive] import: ${key} in ${file} is written as it is, though ${res.recordsFlagged[0]!.reason}.`;
+  const lines = heard.text("warn", "error");
   assert.ok(lines.includes(said), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.startsWith("[archive] refused")), lines.join("\n"));
+  // At every level, not only warn and error: no line may say the import refused.
+  assert.ok(!heard.text().some((l) => l.startsWith("[archive] refused")), heard.text().join("\n"));
   return res;
 }
 
@@ -277,51 +278,51 @@ async function forget(...keys: string[]): Promise<void> {
 
 // Refused: what would corrupt a store or break what reads it.
 
-test("a record with an empty serviceKey is refused, naming the file", async (t) => {
-  await refused(t, withSpl(splRecord({ serviceKey: "" })), /spl-history\.json, service st1:pR:t1: serviceKey is not a nonempty string/);
+test("a record with an empty serviceKey is refused, naming the file", async () => {
+  await refused(withSpl(splRecord({ serviceKey: "" })), /spl-history\.json, service st1:pR:t1: serviceKey is not a nonempty string/);
 });
 
-test("a record whose items are there and not a list is refused", async (t) => {
-  await refused(t, withSpl(splRecord({ items: { 0: {} } })), /items is not a list/);
+test("a record whose items are there and not a list is refused", async () => {
+  await refused(withSpl(splRecord({ items: { 0: {} } })), /items is not a list/);
 });
 
-test("an attendance record whose samples are there and not a list is refused", async (t) => {
+test("an attendance record whose samples are there and not a list is refused", async () => {
   const zip = zipSync({
     "manifest.json": manifest(),
     "stores/attendance-history.json": strToU8(JSON.stringify({ services: { [KEY]: attendanceRecord({ samples: "lots" }) } })),
   });
-  await refused(t, zip, /attendance-history\.json, service st1:pR:t1: samples is not a list/);
+  await refused(zip, /attendance-history\.json, service st1:pR:t1: samples is not a list/);
 });
 
-test("a key that reaches the prototype chain is refused, anywhere in a record", async (t) => {
+test("a key that reaches the prototype chain is refused, anywhere in a record", async () => {
   // Written as text: JSON.parse makes "__proto__" an own key, as an upload would.
   const text = JSON.stringify({ services: { [KEY]: splRecord() } }).replace('"items":[]', '"items":[{"__proto__":{"polluted":true}}]');
-  await refused(t, zipSync({ "manifest.json": manifest(), "stores/spl-history.json": strToU8(text) }), /items\[0\]\.__proto__ is not a key allowed in a record/);
+  await refused(zipSync({ "manifest.json": manifest(), "stores/spl-history.json": strToU8(text) }), /items\[0\]\.__proto__ is not a key allowed in a record/);
   assert.equal(({} as { polluted?: unknown }).polluted, undefined);
 });
 
-test("a service filed under constructor is refused", async (t) => {
+test("a service filed under constructor is refused", async () => {
   const zip = zipSync({ "manifest.json": manifest(), "stores/spl-history.json": strToU8(JSON.stringify({ services: { constructor: splRecord() } })) });
-  await refused(t, zip, /spl-history\.json: a service is filed under a key not allowed in a record/);
+  await refused(zip, /spl-history\.json: a service is filed under a key not allowed in a record/);
 });
 
-test("a baptism session whose people are there and not a list is refused", async (t) => {
+test("a baptism session whose people are there and not a list is refused", async () => {
   const session = { id: "bap-1", startedAt: `${DATE}T09:00:00.000Z`, finishedAt: `${DATE}T09:30:00.000Z`, people: 3, title: null, serviceTypeId: null, planId: null };
   const zip = zipSync({ "manifest.json": manifest(), "stores/baptism.json": strToU8(JSON.stringify({ current: null, sessions: [session] })) });
-  await refused(t, zip, /baptism\.json, session bap-1: people is not a list/);
+  await refused(zip, /baptism\.json, session bap-1: people is not a list/);
 });
 
-test("a timeline whose items or time edits are there and not lists is refused", async (t) => {
+test("a timeline whose items or time edits are there and not lists is refused", async () => {
   const tl = (over: Record<string, unknown>) =>
     zipSync({ "manifest.json": manifest(), "stores/service-timeline.json": strToU8(JSON.stringify({ services: { [KEY]: splRecord(over) } })) });
-  await refused(t, tl({ items: "many" }), /service-timeline\.json, service st1:pR:t1: items is not a list/);
-  await refused(t, tl({ itemTimeEdits: { 0: {} } }), /service-timeline\.json, service st1:pR:t1: itemTimeEdits is not a list/);
+  await refused(tl({ items: "many" }), /service-timeline\.json, service st1:pR:t1: items is not a list/);
+  await refused(tl({ itemTimeEdits: { 0: {} } }), /service-timeline\.json, service st1:pR:t1: itemTimeEdits is not a list/);
 });
 
-test("a key that reaches the prototype chain is refused in a timeline's time edits", async (t) => {
+test("a key that reaches the prototype chain is refused in a timeline's time edits", async () => {
   const text = JSON.stringify({ services: { [KEY]: splRecord({ itemTimeEdits: [{ itemId: "i1", sequence: 0, editedAt: `${DATE}T11:00:00.000Z` }] }) } })
     .replace('"itemId":"i1"', '"itemId":"i1","constructor":{"prototype":{}}');
-  await refused(t, zipSync({ "manifest.json": manifest(), "stores/service-timeline.json": strToU8(text) }), /itemTimeEdits\[0\]\.constructor is not a key allowed in a record/);
+  await refused(zipSync({ "manifest.json": manifest(), "stores/service-timeline.json": strToU8(text) }), /itemTimeEdits\[0\]\.constructor is not a key allowed in a record/);
 });
 
 /** A zip64 of `count` empty stored entries, written by hand: zipSync takes
@@ -375,21 +376,21 @@ function emptyEntries(count: number, listed = count): Uint8Array {
   return out;
 }
 
-test("300,000 entries its directory does not list are refused at once", async (t) => {
+test("300,000 entries its directory does not list are refused at once", async () => {
   // The directory lists one; the body holds 300,000 local headers, which the
   // streaming pass would read every one of.
   const zip = emptyEntries(300_000, 1);
   const started = performance.now();
-  await refused(t, zip, /That archive holds entries its directory does not list/);
+  await refused(zip, /That archive holds entries its directory does not list/);
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
 });
 
-test("an archive of 300,000 empty entries is refused at once", async (t) => {
+test("an archive of 300,000 empty entries is refused at once", async () => {
   const zip = emptyEntries(300_000);
   // Readable as a zip, so the refusal is the count's and not a parse failure.
   assert.equal(unzipBounded(emptyEntries(50), scratch(), { ...ARCHIVE_UNZIP_LIMITS }).size, 50);
   const started = performance.now();
-  await refused(t, zip, /That archive holds more than 10000 files/);
+  await refused(zip, /That archive holds more than 10000 files/);
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
 });
 
@@ -402,28 +403,27 @@ test("a directory claiming more packed bytes than the zip holds is refused", () 
   assert.throws(() => unzipBounded(zip, scratch()), /invalid zip data/);
 });
 
-test("a key that reaches the prototype chain in the manifest is refused", async (t) => {
+test("a key that reaches the prototype chain in the manifest is refused", async () => {
   const text = JSON.stringify({ kind: ARCHIVE_KIND, version: 1, services: [{ serviceKey: KEY, serviceDate: DATE, dir: null }] })
     .replace('"dir":null', '"dir":null,"__proto__":{"polluted":true}');
-  await refused(t, zipSync({ "manifest.json": strToU8(text) }), /manifest\.json: services\[0\]\.__proto__ is not a key allowed in a manifest/);
+  await refused(zipSync({ "manifest.json": strToU8(text) }), /manifest\.json: services\[0\]\.__proto__ is not a key allowed in a manifest/);
 });
 
-test("an export says when an import would refuse it for its file count, and still exports", async (t) => {
-  const lines = captureConsole(t, "warn");
+test("an export says when an import would refuse it for its file count, and still exports", async () => {
   const was = ARCHIVE_UNZIP_LIMITS.entries;
   ARCHIVE_UNZIP_LIMITS.entries = 1;
   try {
     const { zip, findings } = await exportArchive();
     assert.ok(zip.length > 0);
     assert.ok(findings.some((f) => /it holds \d+ files, and an import refuses more than 1$/.test(f)), findings.join("\n"));
+    const lines = heard.text("warn");
     assert.ok(lines.some((l) => /^\[archive\] export: it holds \d+ files/.test(l)), lines.join("\n"));
   } finally {
     ARCHIVE_UNZIP_LIMITS.entries = was;
   }
 });
 
-test("an export says when a file in it is past the per-entry cap, and still exports", async (t) => {
-  captureConsole(t, "warn");
+test("an export says when a file in it is past the per-entry cap, and still exports", async () => {
   const was = ARCHIVE_UNZIP_LIMITS.entry;
   ARCHIVE_UNZIP_LIMITS.entry = 10;
   try {
@@ -434,8 +434,7 @@ test("an export says when a file in it is past the per-entry cap, and still expo
   }
 });
 
-test("an export says when its files together pass the total cap, and still exports", async (t) => {
-  captureConsole(t, "warn");
+test("an export says when its files together pass the total cap, and still exports", async () => {
   const was = ARCHIVE_UNZIP_LIMITS.total;
   ARCHIVE_UNZIP_LIMITS.total = 100;
   try {
@@ -447,8 +446,7 @@ test("an export says when its files together pass the total cap, and still expor
   }
 });
 
-test("the export route counts its findings in X-Archive-Findings", async (t) => {
-  captureConsole(t, "warn", "log", "error");
+test("the export route counts its findings in X-Archive-Findings", async () => {
   const { archiveRoutes } = await import("../routes/archive-routes.js");
   const { callRoute } = await import("../routes/route-harness.js");
   const key = "st1:pHeader:t1";
@@ -464,8 +462,7 @@ test("the export route counts its findings in X-Archive-Findings", async (t) => 
   }
 });
 
-test("the import route refuses an X-Archive-Mode it does not know, before it reads the zip", async (t) => {
-  captureConsole(t, "warn", "log", "error");
+test("the import route refuses an X-Archive-Mode it does not know, before it reads the zip", async () => {
   const { archiveRoutes } = await import("../routes/archive-routes.js");
   const { callRoute } = await import("../routes/route-harness.js");
   for (const mode of ["Replace", "overwrite", "merge, merge", ""]) {
@@ -482,7 +479,7 @@ test("the import route refuses an X-Archive-Mode it does not know, before it rea
 
 // Flagged: written as it came, as the import always did, and named.
 
-test("a record taken whole keeps samples that are not readings as they were, and flags them", async (t) => {
+test("a record taken whole keeps samples that are not readings as they were, and flags them", async () => {
   const samples = [
     { t: `${DATE}T09:01:00.000Z`, attendance: 10, occupancy: 9 },
     { t: `${DATE}T09:02:00.000Z`, attendance: "11", occupancy: 9 },
@@ -490,14 +487,14 @@ test("a record taken whole keeps samples that are not readings as they were, and
     null,
   ];
   const zip = zipSync({ "manifest.json": manifest(), "stores/attendance-history.json": strToU8(JSON.stringify({ services: { [KEY]: attendanceRecord({ samples }) } })) });
-  const res = await flagged(t, zip, "attendance-history.json", KEY, /^samples\[1\]\.attendance is not a finite number$/);
+  const res = await flagged(zip, "attendance-history.json", KEY, /^samples\[1\]\.attendance is not a finite number$/);
   assert.deepEqual(res.added, [KEY]);
   assert.deepEqual(res.samplesLeftOut, []);
   assert.deepEqual((await attendanceStore.get(KEY))?.samples, samples);
   await forget(KEY);
 });
 
-test("a record whose time does not parse is written as it came and flagged, beside a good one", async (t) => {
+test("a record whose time does not parse is written as it came and flagged, beside a good one", async () => {
   const other = "st1:pGood:t1";
   const zip = zipSync({
     "manifest.json": manifest([
@@ -506,7 +503,7 @@ test("a record whose time does not parse is written as it came and flagged, besi
     ]),
     "stores/spl-history.json": strToU8(JSON.stringify({ services: { [other]: splRecord({ serviceKey: other }), [KEY]: splRecord({ startedAt: "around nine" }) } })),
   });
-  await flagged(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
+  await flagged(zip, "spl-history.json", KEY, /^startedAt is not a time$/);
   assert.ok(await splHistoryStore.get(other));
   assert.equal((await splHistoryStore.get(KEY))?.startedAt, "around nine");
   await forget(other, KEY);
@@ -543,7 +540,7 @@ test("an imported record's times are stored as the instant, flagged or not", asy
       JSON.stringify({ services: { [other]: attendanceRecord({ serviceKey: other, samples: [{ t: new Date(`${DATE}T09:01:00.000Z`).toUTCString(), attendance: 10, occupancy: 9 }] }) } }),
     ),
   });
-  await flagged(t, zip, "spl-history.json", KEY, /^startedAt is not a time$/);
+  await flagged(zip, "spl-history.json", KEY, /^startedAt is not a time$/);
   const good = (await splHistoryStore.get(other))!;
   assert.deepEqual(
     [good.startedAt, good.items[0]?.startedAt, good.items[0]?.endedAt, (await attendanceStore.get(other))?.samples[0]?.t],
@@ -555,30 +552,29 @@ test("an imported record's times are stored as the instant, flagged or not", asy
   await forget(other, KEY);
 });
 
-test("a reason names a metric by position and cuts a long key, quoting nothing else of the record", async (t) => {
+test("a reason names a metric by position and cuts a long key, quoting nothing else of the record", async () => {
   const long = `st1:${"p".repeat(200)}:t1`;
   const item = { itemId: "i1", title: "Welcome", sequence: 0, metrics: { "Secret Metric": { max: "loud" } }, startedAt: `${DATE}T09:00:00.000Z` };
   const zip = zipSync({
     "manifest.json": manifest([{ serviceKey: long, serviceDate: DATE, dir: null }]),
     "stores/spl-history.json": strToU8(JSON.stringify({ services: { [long]: splRecord({ serviceKey: long, items: [item] }) } })),
   });
-  const res = await flagged(t, zip, "spl-history.json", `st1:${"p".repeat(76)}…`, /^items\[0\]\.metrics\[0\]\.max is not a finite number$/);
+  const res = await flagged(zip, "spl-history.json", `st1:${"p".repeat(76)}…`, /^items\[0\]\.metrics\[0\]\.max is not a finite number$/);
   assert.ok(!JSON.stringify(res.recordsFlagged).includes("Secret"));
   await forget(long);
 });
 
-test("a baptism session that is not a session is written as it came and flagged", async (t) => {
+test("a baptism session that is not a session is written as it came and flagged", async () => {
   const session = { id: "bap-2", startedAt: "later", finishedAt: `${DATE}T09:30:00.000Z`, people: [], title: null, serviceTypeId: null, planId: null };
   const zip = zipSync({ "manifest.json": manifest([]), "stores/baptism.json": strToU8(JSON.stringify({ current: null, sessions: [session] })) });
-  const res = await flagged(t, zip, "baptism.json", "bap-2", /^startedAt is not a time$/);
+  const res = await flagged(zip, "baptism.json", "bap-2", /^startedAt is not a time$/);
   assert.equal(res.baptismSessionsAdded, 1);
 });
 
 // Everything a box writes into its own history imports back, flagged where its
 // fields are odd, and its export says so first.
 
-test("a box's own odd records, as the boot repair and an older Rebuild over a torn row left them, import back as they were", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+test("a box's own odd records, as the boot repair and an older Rebuild over a torn row left them, import back as they were", async () => {
   const keys = ["st1:pOdd1:t1", "st1:pOdd2:t1", "st1:pOdd3:t1", "st1:pOdd4:t1", "st1:pRebuilt:t1"];
   // Closed items, so the gap repair an import runs leaves them alone.
   const it = (itemId: string, startedAt: string) => ({ itemId, title: itemId, itemType: null, sequence: 0, metrics: {}, maxSpl: null, sampleCount: 0, startedAt, endedAt: `${DATE}T09:30:00.000Z` });
@@ -608,6 +604,7 @@ test("a box's own odd records, as the boot repair and an older Rebuild over a to
   for (const [file, key, reason] of expected) {
     const said = `${key} in ${file} is written as it is, though ${reason}.`;
     assert.ok(findings.includes(said), findings.join("\n"));
+    const lines = heard.text("log", "warn", "error");
     assert.ok(lines.includes(`[archive] export: ${said}`), lines.join("\n"));
   }
   const now = async () => JSON.stringify(await Promise.all(keys.map(async (k) => [await splHistoryStore.get(k), await attendanceStore.get(k), await serviceTimelineStore.get(k)])));
@@ -622,8 +619,7 @@ test("a box's own odd records, as the boot repair and an older Rebuild over a to
   await forget(...keys);
 });
 
-test("odd values imported, exported and imported again are never refused", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+test("odd values imported, exported and imported again are never refused", async () => {
   const a = "st1:pRound1:t1";
   const b = "st1:pRound2:t1";
   // Two services, so the export sorts them by a serviceDate that is a number.
@@ -694,8 +690,7 @@ test("a real archive still imports as it did", async () => {
 
 // ── Raw rows ──
 
-test("columns named __proto__, constructor and prototype go through import, Rebuild and export without touching Object.prototype", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+test("columns named __proto__, constructor and prototype go through import, Rebuild and export without touching Object.prototype", async () => {
   const key = "st1:pProto:t1";
   const { serviceDirName } = await import("./archive-paths.js");
   const { rebuildServiceRecords } = await import("../history-edit.js");
@@ -758,10 +753,9 @@ test("a CSV column named __proto__ or constructor is read as a column, on a row 
   assert.equal(({} as Record<string, unknown>).constructor, Object, "Object.prototype untouched");
 });
 
-test("a history merge keeps a column named __proto__ in the file it rewrites", async (t) => {
+test("a history merge keeps a column named __proto__ in the file it rewrites", async () => {
   // Left out when the rows were read, the column was gone from the target's
   // rewritten file, and the source holding it was deleted after.
-  captureConsole(t, "log", "warn", "error");
   const { sampleArchive } = await import("./sample-archive.js");
   const { serviceDirPath } = await import("./archive-paths.js");
   const src = { serviceKey: "st1:pMergeProto:9am", serviceDate: DATE };

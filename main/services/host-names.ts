@@ -25,8 +25,9 @@
 import * as os from "node:os";
 
 import { broadcast } from "./broadcaster.js";
-import { DataStore } from "./data-store.js";
-import { asArray, asObject, checked, optional, refuse } from "./restore-check.js";
+import { DataStore, keepUnreadableEntriesIn } from "./data-store.js";
+import { isRecord } from "../types/is-record.js";
+import { asArray, asObject, checked, optional, refuse, restoreKept } from "./restore-check.js";
 import { HOST_NAMES_CHANNEL, alwaysAnswered, listableName } from "./host-name-rules.js";
 import { hostnameOf } from "./http-origin.js";
 import { plural } from "./plural.js";
@@ -180,8 +181,8 @@ export class HostNames {
     const unreadable = this.configStore.unreadable();
     this.config = {
       enforce: cfg.enforce === true ? true : undefined,
-      accepted: Array.isArray(cfg.accepted) ? cfg.accepted.filter((a) => typeof a?.name === "string") : [],
-      dismissed: Array.isArray(cfg.dismissed) ? cfg.dismissed.filter((d) => typeof d === "string") : [],
+      accepted: Array.isArray(cfg.accepted) ? cfg.accepted : [],
+      dismissed: Array.isArray(cfg.dismissed) ? cfg.dismissed : [],
     };
     const seen = await this.seenStore.load();
     this.seen.clear();
@@ -573,7 +574,7 @@ export class HostNames {
  * MAX_LISTED of each. This list decides which names the server answers to, so
  * a restore must not be a way onto it that the card is not.
  */
-const restoreCheck = checked((raw) => {
+const restoreCheck = checked((raw, _leaveOut, kept) => {
   const cfg = asObject(raw, "the host names");
   optional(cfg.enforce, "boolean", "enforce");
   const accepted = asArray(cfg.accepted ?? [], "the accepted host names");
@@ -593,17 +594,28 @@ const restoreCheck = checked((raw) => {
   };
   const seenAccepted = new Set<string>();
   const seenDismissed = new Set<string>();
+  // A name the store keeps aside (KEPT) is restored as it is: see restoreKept.
   return {
     ...cfg,
-    accepted: accepted.map((a, i) => {
-      const entry = asObject(a, `accepted host name ${i + 1}`);
+    accepted: restoreKept(accepted, "host-names.json's accepted", "security", KEPT.accepted, kept, (a) => {
+      const entry = a as Record<string, unknown>;
       return { ...entry, name: listable(entry.name, "accepted", seenAccepted) };
     }),
-    dismissed: dismissed.map((d) => listable(d, "dismissed", seenDismissed)),
+    dismissed: restoreKept(dismissed, "host-names.json's dismissed", "security", KEPT.dismissed, kept, (d) => listable(d, "dismissed", seenDismissed)),
   };
 });
 
-export const hostNamesConfigStore = new DataStore<HostNamesConfig>("host-names.json", { accepted: [], dismissed: [] }, "config", { restoreCheck });
+/** Why a stored name is not one the lists can show, or null: its store keeps it aside. */
+const KEPT = {
+  accepted: (a: unknown) => (isRecord(a) && typeof a.name === "string" ? null : "no name"),
+  dismissed: (d: unknown) => (typeof d === "string" ? null : "not text"),
+};
+
+export const hostNamesConfigStore = new DataStore<HostNamesConfig>("host-names.json", { accepted: [], dismissed: [] }, "config", {
+  restoreCheck,
+  // A name no list can show is kept in the file, not dropped by the next save.
+  keep: keepUnreadableEntriesIn("host-names.json", "security", KEPT),
+});
 export const hostNamesSeenStore = new DataStore<{ names: SeenName[] }>("host-names-seen.json", { names: [] }, "runtime");
 
 export const hostNames = new HostNames(hostNamesConfigStore, hostNamesSeenStore);

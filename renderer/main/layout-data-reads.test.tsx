@@ -24,42 +24,29 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import type { CueManifest } from "@main/services/cue-manifest";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 // One that delivers, so a case can push a live frame. None of the others do.
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-/** Every request path, query stripped, in order. */
-let reads: string[] = [];
-const count = (path: string) => reads.filter((p) => p === path).length;
-/** Each channel set the client reported, oldest first. */
-let reports: string[][] = [];
-
 let STATE: StageState;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown, init?: RequestInit) => {
-  const path = String(url).split("?")[0];
-  if (path === "/api/events/subscribe") {
-    reports.push((JSON.parse(String(init?.body)) as { channels: string[] }).channels);
-  } else {
-    reads.push(path);
-  }
-  const body =
-    path === "/api/state"
-      ? STATE
-      : path === "/api/integrations"
-        ? { descriptors: [], states: [] }
-        : path === "/api/propresenter/instances"
-          ? { list: [], status: {}, conn: {} }
-          : path.includes("transcript")
-            ? []
-            : // Null for everything else: every hook here takes an empty answer as
-              // "nothing yet", where a bare {} is a malformed manifest to some.
-              null;
-  return { ok: true, status: 200, statusText: "OK", json: async () => body, text: async () => JSON.stringify(body) };
-};
+// What the surfaces here read between them: the stage state, the transcript, and every
+// integration read the layout editor opens. A test counts the ones it is about.
+const net = fakeNetwork({
+  ...layoutEditorReads(),
+  "GET /api/cues/manifest?all": { version: 1, server: { name: "Stage", lanUrl: null }, switches: [], buttons: [] } satisfies CueManifest,
+  "GET /api/state": () => STATE,
+});
+/** How many times a path was read, whatever its query. */
+const count = (path: string) => net.requests.filter((r) => r.path === path).length;
+/** Each channel set the client reported, oldest first. */
+const reports = () => net.sent("POST /api/events/subscribe").map((r) => (r.body as { channels: string[] }).channels);
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -83,8 +70,9 @@ async function subscribed(): Promise<Set<string>> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 230));
   });
-  assert.ok(reports.length > 0, "the client never reported its channels — nothing below would mean anything");
-  return new Set(reports[reports.length - 1]);
+  const sent = reports();
+  assert.ok(sent.length > 0, "the client never reported its channels — nothing below would mean anything");
+  return new Set(sent[sent.length - 1]);
 }
 
 /** Render a component that only calls `useHooks`, and let its reads land. */
@@ -110,8 +98,7 @@ async function mount(useHooks: (layout?: LayoutDTO) => void, layout?: LayoutDTO)
 }
 
 beforeEach(() => {
-  reads = [];
-  reports = [];
+  net.requests.length = 0;
   STATE = DEFAULT_STAGE_STATE;
 });
 afterEach(async () => {

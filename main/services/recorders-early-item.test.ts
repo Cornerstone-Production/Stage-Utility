@@ -21,7 +21,9 @@ import { describe, it, beforeEach, afterEach, mock, type TestContext } from "nod
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { PcoLiveDTO } from "../types/stage.js";
+import type { PcoLiveDTO, ServiceAttendance } from "../types/stage.js";
+import { attendanceRecord, older } from "./fixtures/history-records.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { readForState } from "./fixtures/live-dto.js";
 
@@ -34,7 +36,6 @@ const { stageController } = await import("./stage-controller.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Rec = { serviceKey: string; endedAt: string | null };
 type Held = {
@@ -53,6 +54,14 @@ const RECORDERS: [string, Held][] = [
   ["attendance-recorder", attendanceRecorder as unknown as Held],
   ["service-timeline-recorder", serviceTimelineRecorder as unknown as Held],
 ];
+
+/** A stored attendance record of a service the 9am's recorder has not reached, as an older install kept it:
+ *  no opening item yet. Which service, when and the people counted are the test's own. */
+function storedRamp(over: Partial<ServiceAttendance>): ServiceAttendance {
+  return older(attendanceRecord({
+    serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Early", seriesTitle: null, serviceDate: "2026-11-08", ...over,
+  }));
+}
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -121,12 +130,13 @@ const rolling = (atMs: number) => (atMs < NINE + 60 * MIN ? "occ-a" : "occ-b");
 describe("after a service ends, before the next one", () => {
   let planId = "";
   let n = 0;
-  let lines: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
+  const lines = () => said.text("log", "warn", "error");
   const keyFor = (occ: string) => `75953:${planId}:${occ}`;
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+    said = recordConsole(t);
     planId = `early-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",
@@ -174,8 +184,8 @@ describe("after a service ends, before the next one", () => {
       assert.equal(first?.endedAt, iso(end), `${name}: the 9am's record was reopened`);
     }
     assert.ok(
-      lines.some((l) => l.includes("[service-recorder]") && l.includes("walk-in") && l.includes(keyFor("occ-a"))),
-      `no [service-recorder] line says why the early item opened a new record:\n${lines.join("\n")}`,
+      lines().some((l) => l.includes("[service-recorder]") && l.includes("walk-in") && l.includes(keyFor("occ-a"))),
+      `no [service-recorder] line says why the early item opened a new record:\n${lines().join("\n")}`,
     );
   });
 
@@ -354,8 +364,8 @@ describe("after a service ends, before the next one", () => {
     assert.equal(await RECORDERS[1]![1].getRecord(keyFor("occ-b")), null, "an emptied ramp record was kept");
     assert.deepEqual(pushes.filter((p) => p.serviceKey === keyFor("occ-b") && (p.samples?.length ?? 0) === 0), [], "History was shown an empty 11am");
     // /log says the counts went back, not that the 11am stopped.
-    assert.ok(lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`went back to it from ${keyFor("occ-b")}`)), lines.join("\n"));
-    assert.ok(!lines.some((l) => l.includes(`after ${keyFor("occ-b")} stopped`)), lines.join("\n"));
+    assert.ok(lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`went back to it from ${keyFor("occ-b")}`)), lines().join("\n"));
+    assert.ok(!lines().some((l) => l.includes(`after ${keyFor("occ-b")} stopped`)), lines().join("\n"));
   });
 
   // A record joined without aligning (attendanceUnaligned: an archive import or
@@ -374,12 +384,11 @@ describe("after a service ends, before the next one", () => {
       { t: iso(NINE + 65 * MIN), attendance: 4, occupancy: 150, phase: "pre" as const },
       { t: iso(NINE + 66 * MIN), attendance: 9, occupancy: 155, phase: "pre" as const },
     ];
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 65 * MIN), endedAt: iso(NINE + 66 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 65 * MIN), endedAt: iso(NINE + 66 * MIN),
       serviceStartedAt: null, samples: structuredClone(imported), attendanceBaseline: 900, attendanceUnaligned: true, totalAttendance: 0,
       peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 9, lastOccupancy: 155,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     await airs(NINE + 2 * MIN, NINE + 30 * MIN, rolling, "song");
     const messageLive = NINE + 32 * MIN;
@@ -414,8 +423,8 @@ describe("after a service ends, before the next one", () => {
     // The lull's counts stayed, so the end and the day's total they set stay too.
     assert.deepEqual([left.endedAt, left.totalAttendance], [iso(NINE + 90 * MIN), 1080], "the unaligned record kept the lull's counts but not their end and day's total");
     assert.ok(
-      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`left in ${keyFor("occ-b")}`) && l.includes(keyFor("occ-a")) && l.includes("without aligning")),
-      lines.join("\n"),
+      lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`left in ${keyFor("occ-b")}`) && l.includes(keyFor("occ-a")) && l.includes("without aligning")),
+      lines().join("\n"),
     );
   });
 
@@ -471,12 +480,11 @@ describe("after a service ends, before the next one", () => {
     const rawAt = (ms: number) => 1000 + (10 * (ms - NINE)) / MIN;
     t.mock.method(sensourceService, "getLatest", () => ({ connected: true, total: { attendance: rawAt(Date.now()), occupancy: 200 } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [], attendanceBaseline: null, totalAttendance: 0, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -505,12 +513,11 @@ describe("after a service ends, before the next one", () => {
       { t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const },
       { t: iso(NINE + 51 * MIN), attendance: 6, occupancy: 95, phase: "pre" as const },
     ];
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: structuredClone(own), attendanceBaseline: 1500, totalAttendance: 1506, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -530,8 +537,8 @@ describe("after a service ends, before the next one", () => {
     assert.deepEqual(kept.samples.map((x) => [x.t, x.attendance, x.phase]), own.map((x) => [x.t, x.attendance, x.phase]), "the 11am's own counts changed");
     assert.equal(kept.attendanceBaseline, 1500, "the 11am's baseline changed");
     assert.ok(
-      lines.some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held from before ${keyFor("occ-a")} was stopped stay there`)),
-      lines.join("\n"),
+      lines().some((l) => l.includes("[attendance-recorder]") && l.includes(`2 arrival count(s) ${keyFor("occ-b")} held from before ${keyFor("occ-a")} was stopped stay there`)),
+      lines().join("\n"),
     );
   });
 
@@ -553,15 +560,14 @@ describe("after a service ends, before the next one", () => {
       collecting = false;
     });
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [
         { t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const },
         { t: iso(NINE + 51 * MIN), attendance: 6, occupancy: 95, phase: "pre" as const },
       ], attendanceBaseline: 1500, totalAttendance: 1506, peakAttendance: 0, peakOccupancy: 0,
       minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -595,12 +601,11 @@ describe("after a service ends, before the next one", () => {
       collecting = false;
     });
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -644,12 +649,11 @@ describe("after a service ends, before the next one", () => {
       ];
       const { attendanceStore } = await import("./attendance-store.js");
       for (const occ of stored) {
-        await attendanceStore.upsert({
-          serviceKey: keyFor(occ), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-          serviceDate: "2026-11-08", serviceTimeId: occ, serviceTimeStartsAt: iso(START.get(occ)!), startedAt: iso(NINE + 50 * MIN),
+        await attendanceStore.upsert(storedRamp({
+          serviceKey: keyFor(occ), planId, serviceTimeId: occ, serviceTimeStartsAt: iso(START.get(occ)!), startedAt: iso(NINE + 50 * MIN),
           endedAt: iso(NINE + 51 * MIN), serviceStartedAt: null, samples: structuredClone(own), attendanceBaseline: 1500, totalAttendance: 1506,
           peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-        });
+        }));
       }
       await tick(NINE, "occ-a", "welcome");
       const songLive = NINE + 2 * MIN;
@@ -673,15 +677,15 @@ describe("after a service ends, before the next one", () => {
       const lull = [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN));
       assert.deepEqual(eleven?.samples.map((x) => x.t), [...(stored.includes("occ-b") ? own.map((x) => x.t) : []), ...lull], "the 11am's ramp record's counts moved");
       assert.ok(
-        lines.some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
-        lines.join("\n"),
+        lines().some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
+        lines().join("\n"),
       );
-      assert.ok(lines.some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines.join("\n"));
+      assert.ok(lines().some((l) => l.includes(`came back on the airing ${keyFor("occ-a")} stopped on`)), lines().join("\n"));
       // The announcement of the second split names the service that stopped, not the 11am's ramp record.
-      assert.ok(!lines.some((l) => l.includes(`the service in ${keyFor("occ-b")} stopped`)), lines.join("\n"));
+      assert.ok(!lines().some((l) => l.includes(`the service in ${keyFor("occ-b")} stopped`)), lines().join("\n"));
       assert.ok(
-        lines.some((l) => l.includes(`the service in ${keyFor("occ-a")} stopped`) && l.includes(`closing ${keyFor("occ-b")} and opening`)),
-        lines.join("\n"),
+        lines().some((l) => l.includes(`the service in ${keyFor("occ-a")} stopped`) && l.includes(`closing ${keyFor("occ-b")} and opening`)),
+        lines().join("\n"),
       );
     });
   }
@@ -701,8 +705,8 @@ describe("after a service ends, before the next one", () => {
     const eleven = (await RECORDERS[1]![1].getRecord(keyFor("occ-b"))) as unknown as { samples: { t: string }[] } | null;
     assert.deepEqual(eleven?.samples.map((x) => x.t), [76, 78, 80, 82, 84, 86, 88].map((m) => iso(NINE + m * MIN)), "the 11am's ramp record's counts moved");
     assert.ok(
-      lines.some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
-      lines.join("\n"),
+      lines().some((l) => l.includes(`${keyFor("occ-b")} split off while ${keyFor("occ-a")} could still come back; if it does, the counts ${keyFor("occ-b")} took stay in it`)),
+      lines().join("\n"),
     );
   });
 
@@ -714,12 +718,11 @@ describe("after a service ends, before the next one", () => {
     let counting = true;
     t.mock.method(sensourceService, "getLatest", () => (counting ? { connected: true, total: { attendance: 1000, occupancy: 200 } } : { connected: false, total: { attendance: null, occupancy: null } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -744,12 +747,11 @@ describe("after a service ends, before the next one", () => {
     let counting = true;
     t.mock.method(sensourceService, "getLatest", () => (counting ? { connected: true, total: { attendance: 1000, occupancy: 200 } } : { connected: false, total: { attendance: null, occupancy: null } }));
     const { attendanceStore } = await import("./attendance-store.js");
-    await attendanceStore.upsert({
-      serviceKey: keyFor("occ-b"), serviceTypeId: "75953", serviceTypeName: "Service", planId, planTitle: "Early", seriesTitle: null,
-      serviceDate: "2026-11-08", serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
+    await attendanceStore.upsert(storedRamp({
+      serviceKey: keyFor("occ-b"), planId, serviceTimeId: "occ-b", serviceTimeStartsAt: iso(ELEVEN), startedAt: iso(NINE + 50 * MIN), endedAt: iso(NINE + 51 * MIN),
       serviceStartedAt: null, samples: [{ t: iso(NINE + 50 * MIN), attendance: 0, occupancy: 90, phase: "pre" as const }], attendanceBaseline: 1500,
       totalAttendance: 1500, peakAttendance: 0, peakOccupancy: 0, minOccupancy: null, lastAttendance: 0, lastOccupancy: 0,
-    });
+    }));
     await tick(NINE, "occ-a", "welcome");
     const songLive = NINE + 2 * MIN;
     await airs(songLive, NINE + 74 * MIN, rolling, "song");
@@ -789,6 +791,19 @@ describe("after a service ends, before the next one", () => {
     await tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive });
 
     assert.notEqual(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "went back to a record deleted in History");
+  });
+
+  it("does not go back to a record a History merge is working on", async () => {
+    await tick(NINE, "occ-a", "welcome");
+    const songLive = NINE + 2 * MIN;
+    await airs(songLive, NINE + 74 * MIN, rolling, "song");
+    for (let at = NINE + 76 * MIN; at <= NINE + 88 * MIN; at += 2 * MIN) await tickNoItem(at, "occ-b");
+    // The go-back lands while a merge has the stopped service marked (history-edit's
+    // merge marks both keys for as long as it runs).
+    const { whileMerging } = await import("./service-recorder.js");
+    await whileMerging([keyFor("occ-a")], () => tick(NINE + 90 * MIN, "occ-b", "song", { since: songLive }));
+    assert.notEqual(RECORDERS[1]![1].current?.serviceKey, keyFor("occ-a"), "went back to a record a merge was working on");
+    assert.ok(lines().some((l) => l.includes(keyFor("occ-a")) && l.includes("read again on the next tick")), lines().join("\n"));
   });
 
   it("does not make up the stopped service's record when it is gone by the time it is resumed", async (t) => {
@@ -945,7 +960,7 @@ describe("silence is not an end", () => {
 
   beforeEach((t) => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    captureConsole(t as TestContext, "log", "warn", "error");
+    recordConsole(t);
     planId = `silent-${++n}`;
     (stageController as unknown as { getState(): unknown }).getState = () => ({
       serviceTypeId: "75953",

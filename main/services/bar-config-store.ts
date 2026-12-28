@@ -3,7 +3,7 @@
 
 import { DataStore, type KeepAside } from "./data-store.js";
 import { scrub } from "./scrub.js";
-import { asObject, boundedNames, checked, optional, restoredAround } from "./restore-check.js";
+import { asObject, boundedNames, checked, NOT_SHOWN, optional, restoredAround } from "./restore-check.js";
 import { toError } from "./errors.js";
 
 export interface BarConfig {
@@ -32,7 +32,7 @@ const restoreCheck = checked((raw) => {
   for (const k of ["items", "mobileItems"] as const) {
     if (file[k] === undefined) continue;
     if (Array.isArray(file[k])) file[k] = boundedNames(file[k], `the bar's ${k}`, MAX_BAR_ITEMS, MAX_BAR_ITEM_LENGTH, "bar-config");
-    else restoredAround("bar-config", `the bar's ${k}`, file[k], "kept as it is and read as no items, until the bar is next saved");
+    else restoredAround("bar-config", `the bar's ${k}`, NOT_SHOWN, "not a list; kept as it is and read as no items, until the bar is next saved");
   }
   optional(file.schema, "number", "the bar's schema");
   return file;

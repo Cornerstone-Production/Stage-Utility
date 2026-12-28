@@ -19,6 +19,8 @@ import { errorMessage } from "@main/services/errors";
 import { logReadFailure } from "../lib/client-log";
 import { logFailure } from "../lib/report-failure";
 
+const NO_PICKS = { testimonyItemId: "", baptismItemId: "" };
+
 /**
  * Which items in THIS plan start each phase of the timer.
  *
@@ -33,8 +35,8 @@ import { logFailure } from "../lib/report-failure";
 export function BaptismTriggersPanel() {
   const plan = usePlanItems();
   const auto = useStageState().state?.baptismAutoStart ?? null;
-  const [testimonyItemId, setTestimony] = useState<string>("");
-  const [baptismItemId, setBaptism] = useState<string>("");
+  const [picks, setPicks] = useState(NO_PICKS);
+  const { testimonyItemId, baptismItemId } = picks;
   const [loaded, setLoaded] = useState(false);
   // True only once THIS plan's saved bindings have been read. A pick posts both
   // bindings, so before then (or after a failed read) it would write "none" over
@@ -66,8 +68,7 @@ export function BaptismTriggersPanel() {
   // its read answers (for good if that read fails), and a pick on it posts the old
   // plan's other binding onto the new one.
   useResyncOn([planId], () => {
-    setTestimony("");
-    setBaptism("");
+    setPicks(NO_PICKS);
     setLoaded(false);
     setBound(false);
   });
@@ -78,8 +79,7 @@ export function BaptismTriggersPanel() {
     invoke<{ testimonyItemId?: string | null; baptismItemId?: string | null }>("baptism:getTriggers", { planId })
       .then((t) => {
         if (cancelled) return;
-        setTestimony(t?.testimonyItemId ?? "");
-        setBaptism(t?.baptismItemId ?? "");
+        setPicks({ testimonyItemId: t?.testimonyItemId ?? "", baptismItemId: t?.baptismItemId ?? "" });
         setBound(true);
         setLoaded(true);
       })
@@ -96,7 +96,7 @@ export function BaptismTriggersPanel() {
     };
   }, [planId]);
 
-  async function save(next: { testimonyItemId: string; baptismItemId: string }) {
+  async function save(next: typeof NO_PICKS) {
     if (!planId) return;
     try {
       await invoke("baptism:setTriggers", {
@@ -126,18 +126,15 @@ export function BaptismTriggersPanel() {
   const baptismItem = options.find((i) => i.id === baptismItemId);
   const armed = !!testimonyItem;
 
-  const picker = (value: string, onPick: (v: string) => void, label: string) => (
+  const picker = (field: keyof typeof NO_PICKS) => (
     <Select
-      value={value}
+      value={picks[field]}
       disabled={!bound}
       onValueChange={(v: string) => {
         if (!bound) return;
-        const id = v === "__none__" ? "" : v;
-        onPick(id);
-        void save({
-          testimonyItemId: label === "testimony" ? id : testimonyItemId,
-          baptismItemId: label === "baptism" ? id : baptismItemId,
-        });
+        const next = { ...picks, [field]: v === "__none__" ? "" : v };
+        setPicks(next);
+        void save(next);
       }}
     >
       <SelectTrigger className="w-full sm:w-64">
@@ -216,11 +213,11 @@ export function BaptismTriggersPanel() {
 
       <div className="mt-1 flex flex-col gap-2 sm:flex-row sm:items-center">
         <span className="w-32 shrink-0 text-caption1 text-gray-11">Testimonies</span>
-        {picker(testimonyItemId, setTestimony, "testimony")}
+        {picker("testimonyItemId")}
       </div>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <span className="w-32 shrink-0 text-caption1 text-gray-11">Baptisms</span>
-        {picker(baptismItemId, setBaptism, "baptism")}
+        {picker("baptismItemId")}
       </div>
       {loaded && !baptismItemId && testimonyItemId && (
         <span className="text-caption2 text-amber-11">

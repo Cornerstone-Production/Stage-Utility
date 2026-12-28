@@ -14,7 +14,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "@renderer/lib/use-latest-ref";
-import { observeResize } from "../lib/use-element-size";
+import { useElementSize } from "../lib/use-element-size";
 
 /** Halvings of the search range: the answer is within a fraction of a unit. */
 const FIT_STEPS = 12;
@@ -67,18 +67,14 @@ export function boxFits(wrap: HTMLElement, content: HTMLElement): boolean {
 export function useBoxFit<T extends HTMLElement = HTMLElement>(opts: BoxFit<T>) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<T | null>(null);
-  const [box, setBox] = useState({ w: 0, h: 0 });
+  const box = useElementSize(wrapRef);
   const [fonts, setFonts] = useState(0);
   const [value, setValue] = useState<number | null>(null);
   // The latest callbacks, without making each render a reason to measure again.
   const latest = useLatestRef(opts);
 
   useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const measure = () => setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
-    measure();
-    const stop = observeResize(el, measure);
+    if (!wrapRef.current) return;
     let live = true;
     // `document.fonts` is absent in some embedded browsers; there, nothing to wait for.
     void document.fonts?.ready.then(() => {
@@ -86,7 +82,6 @@ export function useBoxFit<T extends HTMLElement = HTMLElement>(opts: BoxFit<T>) 
     });
     return () => {
       live = false;
-      stop();
     };
   }, []);
 

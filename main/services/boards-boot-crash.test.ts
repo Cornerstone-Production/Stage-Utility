@@ -16,10 +16,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
+
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
@@ -88,11 +89,6 @@ interface Seen {
   pointers: Record<string, string | null | undefined>;
   log: string[];
 }
-
-const dirs: string[] = [];
-after(async () => {
-  for (const d of dirs) await fs.rm(d, { recursive: true, force: true });
-});
 
 /**
  * One boot in its own process. With `killAfter`, the process SIGKILLs itself
@@ -170,8 +166,7 @@ process.exit(0);
 }
 
 async function freshDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stage-boards-crash-"));
-  dirs.push(dir);
+  const dir = scratchDir();
   await fs.writeFile(path.join(dir, "settings.json"), JSON.stringify(SETTINGS), "utf8");
   await fs.writeFile(path.join(dir, "views.json"), JSON.stringify(VIEWS), "utf8");
   await fs.writeFile(path.join(dir, "slots.json"), JSON.stringify(SLOTS), "utf8");

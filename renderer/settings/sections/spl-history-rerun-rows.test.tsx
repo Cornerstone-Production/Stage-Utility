@@ -26,11 +26,13 @@ import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, pinPageClock } from "../../test-dom.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { splItem, splRecord } from "@main/services/fixtures/history-records";
 
 const teardown = installRenderDom();
 
 const { render, screen, cleanup, act, within } = await import("@testing-library/react");
-const React = await import("react");
 const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 
 afterEach(cleanup);
@@ -42,7 +44,7 @@ after(() => {
 const METRIC = "SPL A Slow";
 
 function run(sequence: number, max: number, leq: number) {
-  return {
+  return splItem({
     itemId: "doors",
     title: "Doors",
     itemType: "item",
@@ -53,11 +55,11 @@ function run(sequence: number, max: number, leq: number) {
     sampleCount: 40,
     startedAt: "2026-09-18T23:23:46.000Z",
     endedAt: "2026-09-18T23:32:03.000Z",
-  };
+  });
 }
 
 /** Two runs of one item, as the recorder writes them. */
-const DETAIL = {
+const DETAIL = splRecord({
   serviceKey: "st1:plan:occ-1",
   serviceTypeId: "st1",
   serviceTypeName: "Sunday",
@@ -72,52 +74,39 @@ const DETAIL = {
   startedAt: "2026-09-18T23:23:46.000Z",
   endedAt: null,
   items: [run(0, 104, 101), run(1, 78, 74)],
-};
+});
 
-test("two runs of one item are two rows, with no duplicate-key warning", async () => {
+test("two runs of one item are two rows, with no duplicate-key warning", async (t) => {
   // The record is open, so its chart runs its axis to the page's clock: pinned to
   // the record's evening, or the axis reaches back to it from the host's today.
   await pinPageClock(Date.parse("2026-09-18T23:40:00.000Z"));
-  const beforeFetch = globalThis.fetch;
-  // Routed by URL. A single catch-all answer handed the SERIES route the
-  // visible-metrics body, and the section then read `.buckets` off it — a
-  // stub that answers everything with one shape tests the stub.
-  globalThis.fetch = (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/series")) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
-    return { ok: true, status: 200, json: async () => ({ metrics: [METRIC] }) };
-  }) as unknown as typeof fetch;
-  const errors: string[] = [];
-  const beforeError = console.error;
-  console.error = (...args: unknown[]) => {
-    errors.push(args.map(String).join(" "));
-  };
+  // The series read fails (404): the chart has no curve, and the table is what is
+  // asserted. Nothing is being recorded, so the open record is not live.
+  fakeNetwork(
+    {
+      "GET /api/spl/history/:key/series?bucketSec&metric": () => reply(404, {}),
+      "GET /api/spl/history/current": null,
+    },
+    t,
+  );
+  const said = recordConsole(t);
 
-  try {
-    const r = render(
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: DETAIL,
-      }),
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
+  const r = render(<SplDetailOnPage detail={DETAIL} />);
+  await act(async () => {
+    await Promise.resolve();
+  });
 
-    // Scoped to the TABLE. The section now draws the chart module above it, and
-    // the chart names items too — in its lane and in its stat strip — so a
-    // page-wide query counts a title three times and says nothing about rows.
-    const table = within(screen.getByRole("table"));
-    assert.equal(table.queryAllByText("Doors").length, 2, "the two runs are not both on screen");
-    assert.equal(table.queryAllByText("104 dB").length, 1, "the first run's peak is missing");
-    assert.equal(table.queryAllByText("78 dB").length, 1, "the re-run's own peak is missing");
-    assert.deepEqual(
-      errors.filter((e) => e.includes("same key")),
-      [],
-      "the table keys its rows on an item id two runs share",
-    );
-    r.unmount();
-  } finally {
-    console.error = beforeError;
-    globalThis.fetch = beforeFetch;
-  }
+  // Scoped to the TABLE. The section now draws the chart module above it, and
+  // the chart names items too — in its lane and in its stat strip — so a
+  // page-wide query counts a title three times and says nothing about rows.
+  const table = within(screen.getByRole("table"));
+  assert.equal(table.queryAllByText("Doors").length, 2, "the two runs are not both on screen");
+  assert.equal(table.queryAllByText("104 dB").length, 1, "the first run's peak is missing");
+  assert.equal(table.queryAllByText("78 dB").length, 1, "the re-run's own peak is missing");
+  assert.deepEqual(
+    said.text("error").filter((e) => e.includes("same key")),
+    [],
+    "the table keys its rows on an item id two runs share",
+  );
+  r.unmount();
 });

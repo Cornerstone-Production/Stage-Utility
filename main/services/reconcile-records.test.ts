@@ -23,7 +23,8 @@
 // case through the real recorders' onLiveTick.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
+import { describe, it, beforeEach, afterEach, mock } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
 
 import type {
@@ -31,8 +32,11 @@ import type {
   ServiceSplHistory,
   ServiceTimeline,
 } from "../types/stage.js";
+import { attendanceRecord, splItem, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+// Every test here has the boot-time close say its decisions; none reads them.
+recordConsole();
 tempDataDir("stage-reconcile-", { home: true });
 
 const { settingsStore } = await import("./settings-store.js");
@@ -45,7 +49,6 @@ const { serviceTimelineStore } = await import("./service-timeline-store.js");
 const { stageController } = await import("./stage-controller.js");
 const { serviceTimelineRecorder } = await import("./service-timeline-recorder.js");
 const { splRecorder } = await import("./spl-recorder.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const MIN = 60_000;
 const HOUR_MS = 60 * MIN;
@@ -64,60 +67,60 @@ function identity(): { serviceKey: string; planId: string } {
   return { serviceKey: `75953:${planId}:occ-a`, planId };
 }
 
-function base(id: { serviceKey: string; planId: string }) {
-  return {
-    serviceKey: id.serviceKey,
-    serviceTypeId: "75953",
-    serviceTypeName: "Service",
-    planId: id.planId,
-    planTitle: "Crash",
-    seriesTitle: null,
-    serviceDate: "2026-11-08",
-    serviceTimeId: "occ-a",
-    serviceTimeStartsAt: iso(T0),
-    startedAt: iso(T0),
-    endedAt: null,
-  };
-}
+/** What each of the service's records says of which service it is, and when it started. */
+const service = (id: { serviceKey: string; planId: string }) => ({
+  ...id, serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Crash", seriesTitle: null,
+  serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0),
+});
 
 function openTimeline(id: { serviceKey: string; planId: string }): ServiceTimeline {
-  return {
-    ...base(id),
-    items: [
-      { itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 },
-      { itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: null, actualDurationSec: null },
-    ],
-  };
+  return older(
+    timelineRecord({
+      ...service(id), endedAt: null,
+      items: [
+        olderItem({ itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 }),
+        olderItem({ itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: null, actualDurationSec: null }),
+      ],
+    }),
+  );
 }
 
 function openSpl(id: { serviceKey: string; planId: string }): ServiceSplHistory {
-  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => ({
-    itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
-    startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
-  });
-  return { ...base(id), meterId: null, metricKey: null, items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)] };
+  /** An SPL item as an older install kept it: no equivalent level yet. */
+  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => {
+    return without(splItem({
+      itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
+      startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
+    }), "leqSpl");
+  };
+  return older(
+    splRecord({
+      ...service(id), endedAt: null,
+      meterId: null, metricKey: null, items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)],
+    }),
+  );
 }
 
 function openAttendance(id: { serviceKey: string; planId: string }, lastInServiceAt: number): ServiceAttendance {
   const samples = [{ t: iso(T0 - 20 * MIN), attendance: 10, occupancy: 10, phase: "pre" as const }];
   for (let at = T0; at <= lastInServiceAt; at += 5 * MIN) samples.push({ t: iso(at), attendance: 200, occupancy: 180 } as never);
-  return {
-    ...base(id),
-    serviceStartedAt: iso(T0),
-    samples,
-    attendanceBaseline: 0,
-    totalAttendance: 200,
-    peakAttendance: 200,
-    peakOccupancy: 180,
-    minOccupancy: 180,
-    lastAttendance: 200,
-    lastOccupancy: 180,
-  };
+  return older(
+    attendanceRecord({
+      ...service(id), endedAt: null,
+      serviceStartedAt: iso(T0),
+      samples,
+      attendanceBaseline: 0,
+      totalAttendance: 200,
+      peakAttendance: 200,
+      peakOccupancy: 180,
+      minOccupancy: 180,
+      lastAttendance: 200,
+      lastOccupancy: 180,
+    }),
+  );
 }
 
 describe("closing a crashed service's records at boot", () => {
-  beforeEach((t) => captureConsole(t as TestContext, "log", "warn", "error"));
-
   it("closes an SPL record's items, not only the record", async () => {
     const id = identity();
     await splHistoryStore.upsert(openSpl(id));
@@ -179,8 +182,6 @@ describe("closing a crashed service's records at boot", () => {
 });
 
 describe("what counts as the service running", () => {
-  beforeEach((t) => captureConsole(t as TestContext, "log", "warn", "error"));
-
   it("measures a pre-roll item above SERVICE START that attendance saw run", async () => {
     // Attendance tags its samples "pre" on an item above SERVICE START as well
     // as on the arrival ramp; the timeline records that item like any other.
@@ -234,8 +235,7 @@ describe("what counts as the service running", () => {
 describe("a service still live after the boot-time close", () => {
   let id = identity();
 
-  beforeEach((t) => {
-    captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(() => {
     mock.timers.enable({ apis: ["Date", "setTimeout"] });
     id = identity();
     (stageController as unknown as { getState(): unknown }).getState = () => ({

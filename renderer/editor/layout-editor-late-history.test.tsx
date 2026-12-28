@@ -11,8 +11,9 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, reply, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { NoStream } from "../test-fixtures/no-stream.js";
+import { idleReads, layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
@@ -42,71 +43,77 @@ afterEach(async () => {
 const settleAct = async () => act(async () => settle());
 
 describe("a Button pick, landing after the operator typed", () => {
-  test("one Undo takes back what was typed and not the pick, which the server has already bound", async () => {
+  test("one Undo takes back what was typed and not the pick, which the server has already bound", async (t) => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
-    const f = stubFetchWithLog((url, init) => {
-      if (url.includes("/api/automation/registry")) {
-        return ok({ triggers: [], conditions: [], actions: [{ id: "display.refresh", label: "Refresh displays", params: [] }] });
-      }
-      if (url.endsWith("/api/automation/owned-press") && init?.method === "POST") {
+    fakeNetwork(
+      {
+        ...layoutEditorReads(),
+        ...idleReads("GET /api/osc/targets"),
+        "GET /api/state": DEFAULT_STAGE_STATE,
+        "GET /api/cues/manifest?all": { version: 1, switches: [], buttons: [] },
+        "GET /api/layout-groups": [],
+        // What the App action picker lists once open: nothing to pick.
+        "GET /api/automation/plan-items": { items: [] },
+        "GET /api/automation/propresenter-instances": { items: [] },
+        "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
+        "GET /api/companion/buttons": { ok: true, buttons: [], pages: [], cachedAt: 0 },
+        "GET /api/messaging": { version: 0, groups: [], quickMessages: [], quickReplies: [] },
+        "GET /api/rosstalk/commands": [],
+        "GET /api/rosstalk/targets": { targets: [], simulate: true },
+        "GET /api/automation/registry": { triggers: [], conditions: [], actions: [{ id: "display.refresh", label: "Refresh displays", params: [] }] },
         // The server makes the Button's command in this one request; held until the test lets it land.
-        const body = JSON.parse(String(init.body)) as { target: { action: unknown } };
-        const rule = {
-          id: "rule-1", name: "Refresh displays", enabled: true, conditions: [], cooldownSec: 0, oncePerService: false, issues: [],
-          trigger: { id: "call.by-name", params: { name: "btn_refresh_displays" } }, action: body.target.action,
-        };
-        return gate.then(() => reply(201, { cue: "btn_refresh_displays", rule }));
-      }
-      // Not the rule just written: this read is not what the test is about.
-      if (url.endsWith("/api/automation/rules")) return ok({ rules: [], settings: {} });
-      return url.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
-        : url.includes("/api/propresenter/instances") ? ok({ list: [], conn: {}, status: {} })
-        : url.includes("/api/cues/manifest") ? ok({ version: 1, switches: [], buttons: [] })
-        : url.includes("/api/layout-groups") ? ok([]) : ok({});
-    });
+        "POST /api/automation/owned-press": (req) => {
+          const body = req.body as { target: { action: unknown } };
+          const rule = {
+            id: "rule-1", name: "Refresh displays", enabled: true, conditions: [], cooldownSec: 0, oncePerService: false, issues: [],
+            trigger: { id: "call.by-name", params: { name: "btn_refresh_displays" } }, action: body.target.action,
+          };
+          return gate.then(() => reply(201, { cue: "btn_refresh_displays", rule }));
+        },
+        // Not the rule just written: this read is not what the test is about.
+        "GET /api/automation/rules": { rules: [], settings: { simulate: false, disarmed: false } },
+      },
+      t,
+    );
     const saved: { objects: { config: Record<string, unknown> }[] }[] = [];
     const view = {
       id: "wall", name: "Test", kind: "custom", createdAt: new Date().toISOString(),
       layout: { version: 1, canvas: { width: 1920, height: 1080, background: null }, objects: [{ id: "o1", x: 0.1, y: 0.1, w: 0.3, h: 0.3, z: 1, config: { type: "cue-button", cue: "", showDevice: true }, style: {} }] },
     };
-    try {
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-      render(
-        React.createElement(RouterContextProvider as never, { router },
-          React.createElement(QueryClientProvider, { client },
-            React.createElement(TooltipProvider, null,
-              React.createElement(LayoutEditor as never, {
-                view, templates: [], startEditing: true,
-                onSave: async (l: never) => { saved.push(l); },
-                onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
-              })))),
-      );
-      await settleAct();
-      await settleAct();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      React.createElement(RouterContextProvider as never, { router },
+        React.createElement(QueryClientProvider, { client },
+          React.createElement(TooltipProvider, null,
+            React.createElement(LayoutEditor as never, {
+              view, templates: [], startEditing: true,
+              onSave: async (l: never) => { saved.push(l); },
+              onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
+            })))),
+    );
+    await settleAct();
+    await settleAct();
 
-      fireEvent.click(screen.getByRole("button", { name: "App action" }));
-      const refresh = () => screen.getByRole("option", { name: "Refresh displays" });
-      await eventually(() => refresh());
-      fireEvent.click(refresh());
-      await settleAct();
-      fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Walk" } });
-      await settleAct();
-      release();
-      await eventually(() => assert.ok(screen.queryByText(/Fires the command/) !== null, "the rebind never landed"));
-      await settleAct();
+    fireEvent.click(screen.getByRole("button", { name: "App action" }));
+    const refresh = () => screen.getByRole("option", { name: "Refresh displays" });
+    await eventually(() => refresh());
+    fireEvent.click(refresh());
+    await settleAct();
+    fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Walk" } });
+    await settleAct();
+    release();
+    await eventually(() => assert.ok(screen.queryByText(/Fires the command/) !== null, "the rebind never landed"));
+    await settleAct();
 
-      fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
-      await settleAct();
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      await settleAct();
+    fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+    await settleAct();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settleAct();
 
-      // The label typed is taken back. The pick is not an edit of the layout: the server has
-      // bound the stored Button, and an Undo that put the old command back would have this Save
-      // unbind it.
-      assert.deepEqual(saved.at(-1)!.objects[0].config, { type: "cue-button", cue: "btn_refresh_displays", showDevice: true });
-    } finally {
-      f.restore();
-    }
+    // The label typed is taken back. The pick is not an edit of the layout: the server has
+    // bound the stored Button, and an Undo that put the old command back would have this Save
+    // unbind it.
+    assert.deepEqual(saved.at(-1)!.objects[0].config, { type: "cue-button", cue: "btn_refresh_displays", showDevice: true });
   });
 });

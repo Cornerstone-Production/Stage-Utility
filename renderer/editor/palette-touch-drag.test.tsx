@@ -12,7 +12,7 @@ import { installDom, unmountAndTeardown } from "../test-dom.js";
 const teardown = installDom();
 const { render, cleanup, fireEvent } = await import("@testing-library/react");
 const React = await import("react");
-const { Palette } = await import("./palette.js");
+const { WidgetShelf } = await import("./widget-shelf.js");
 const { PALETTE_GROUPS } = await import("../main/layout-objects.js");
 
 afterEach(() => cleanup());
@@ -21,23 +21,33 @@ after(() => unmountAndTeardown(cleanup, teardown));
 const ALL_TYPES = PALETTE_GROUPS.flatMap((g) => g.types);
 const noop = () => {};
 
+function Shelf({ onAdd }: { onAdd: (t: string) => void }) {
+  const ref = React.useRef<HTMLInputElement | null>(null);
+  return React.createElement(WidgetShelf, {
+    types: ALL_TYPES,
+    dimmed: new Set(),
+    hideUnconfigured: false,
+    onToggleHideUnconfigured: noop,
+    onAdd,
+    onDragStart: noop,
+    onDragEnd: noop,
+    onDropAt: noop,
+    folded: false,
+    onFoldedChange: noop,
+    focusSignal: 0,
+    searchRef: ref,
+  } as never);
+}
+
 function mount() {
   const added: string[] = [];
-  const view = render(
-    React.createElement(Palette as never, {
-      types: ALL_TYPES,
-      onAdd: (t: string) => added.push(t),
-      onDragStart: noop,
-      onDragEnd: noop,
-      onDropAt: noop,
-    }),
-  );
+  const view = render(React.createElement(Shelf, { onAdd: (t: string) => added.push(t) }));
   const tile = view.container.querySelector("button[draggable]") as HTMLElement;
   return { added, tile };
 }
 const touch = (id = 1) => ({ pointerId: id, pointerType: "touch", isPrimary: true, button: 0 });
 
-describe("a palette tile after a touch drag", () => {
+describe("a widget shelf tile after a touch drag", () => {
   test("a drag the system cancels leaves Enter on the tile adding the widget", () => {
     const { added, tile } = mount();
     fireEvent.pointerDown(tile, { ...touch(), clientX: 10, clientY: 10 });

@@ -13,8 +13,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
 const teardown = installRenderDom({ clientHeight: 240 });
@@ -23,18 +25,14 @@ for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const)
 }
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act, cleanup } = await appProviders();
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../components/ui/tooltip-provider.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 const { HomeGrid } = await import("../app/home/home-grid.js");
 const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(() => resetClientCaches());
 
 /** An item with ten minutes, two in: eight left. Stamped with the real clock when
  *  served, because the server clock is anchored to the stamp and ticks from there. */
@@ -47,19 +45,15 @@ const pcoLive = () => {
     serviceTimeId: null, serviceTimeStartsAt: null,
   };
 };
-const PRO = { connected: true, timers: [{ name: "Stage", time: "00:03:00", state: "running" }] };
+const PRO = { ...idleReads("GET /api/propresenter/status")["GET /api/propresenter/status"], connected: true, timers: [{ name: "Stage", time: "00:03:00", state: "running" as const }] };
 
-function serve() {
-  return stubFetchWithLog((url) => {
-    const path = url.split("?")[0];
-    return path.endsWith("/api/state") ? ok(DEFAULT_STAGE_STATE)
-      : path.endsWith("/api/pco/live") ? ok(pcoLive())
-      : path.endsWith("/api/propresenter/status") ? ok(PRO)
-      : path.endsWith("/api/propresenter/instances") ? ok({ list: [{ id: "default", name: "Main" }], conn: {}, status: { default: PRO } })
-      : path.endsWith("/api/integrations") ? ok({ descriptors: [], states: [{ id: "propresenter", enabled: true, configured: true, connection: "connected", message: null, config: {} }] })
-      : ok(null);
-  });
-}
+fakeNetwork({
+  "GET /api/state": () => DEFAULT_STAGE_STATE,
+  "GET /api/pco/live": () => pcoLive(),
+  "GET /api/propresenter/status": () => PRO,
+  "GET /api/propresenter/instances": () => ({ list: [{ id: "default", name: "Main" }], conn: {}, status: { default: PRO } }),
+  "GET /api/integrations": () => ({ descriptors: [], states: [{ id: "propresenter", enabled: true, configured: true, connection: "connected", message: null, config: {} }] }),
+});
 
 const EIGHT_MINUTES = /(8:00|7:5\d)/;
 const object = (id: string, config: Record<string, unknown>) =>
@@ -68,7 +62,7 @@ const object = (id: string, config: Record<string, unknown>) =>
 async function draw(element: React.ReactElement): Promise<HTMLElement> {
   let container!: HTMLElement;
   await act(async () => {
-    container = render(React.createElement(TooltipProvider as never, null, element)).container;
+    container = render(element).container;
     await settle();
     await settle();
   });
@@ -79,23 +73,13 @@ describe("the real LayoutRenderer", () => {
   const layout = (...objects: unknown[]) => ({ version: 1, canvas: { width: 1920, height: 1080, background: null }, objects }) as never;
 
   test("draws a service Timer's time from pco:live", async () => {
-    const f = serve();
-    try {
-      const c = await draw(React.createElement(LayoutRenderer, { layout: layout(object("a", { type: "timer", source: "service" })) } as never));
-      await eventually(() => assert.match(c.textContent ?? "", EIGHT_MINUTES, `the service Timer never drew its time: "${c.textContent}"`));
-    } finally {
-      f.restore();
-    }
+    const c = await draw(React.createElement(LayoutRenderer, { layout: layout(object("a", { type: "timer", source: "service" })) } as never));
+    await eventually(() => assert.match(c.textContent ?? "", EIGHT_MINUTES, `the service Timer never drew its time: "${c.textContent}"`));
   });
 
   test("draws a ProPresenter Timer's time from the reported timers", async () => {
-    const f = serve();
-    try {
-      const c = await draw(React.createElement(LayoutRenderer, { layout: layout(object("b", { type: "timer", source: "propresenter" })) } as never));
-      await eventually(() => assert.match(c.textContent ?? "", /00:03:00/, `the ProPresenter Timer never drew its time: "${c.textContent}"`));
-    } finally {
-      f.restore();
-    }
+    const c = await draw(React.createElement(LayoutRenderer, { layout: layout(object("b", { type: "timer", source: "propresenter" })) } as never));
+    await eventually(() => assert.match(c.textContent ?? "", /00:03:00/, `the ProPresenter Timer never drew its time: "${c.textContent}"`));
   });
 });
 
@@ -107,22 +91,12 @@ describe("the real HomeGrid", () => {
     } as never);
 
   test("draws a service Timer card's time", async () => {
-    const f = serve();
-    try {
-      const c = await draw(home(object("a", { type: "timer", source: "service", nextItem: true })));
-      await eventually(() => assert.match(c.textContent ?? "", EIGHT_MINUTES, `the Home Timer never drew its time: "${c.textContent}"`));
-    } finally {
-      f.restore();
-    }
+    const c = await draw(home(object("a", { type: "timer", source: "service", nextItem: true })));
+    await eventually(() => assert.match(c.textContent ?? "", EIGHT_MINUTES, `the Home Timer never drew its time: "${c.textContent}"`));
   });
 
   test("draws a ProPresenter Timer card's time", async () => {
-    const f = serve();
-    try {
-      const c = await draw(home(object("b", { type: "timer", source: "propresenter" })));
-      await eventually(() => assert.match(c.textContent ?? "", /00:03:00/, `the Home ProPresenter Timer never drew its time: "${c.textContent}"`));
-    } finally {
-      f.restore();
-    }
+    const c = await draw(home(object("b", { type: "timer", source: "propresenter" })));
+    await eventually(() => assert.match(c.textContent ?? "", /00:03:00/, `the Home ProPresenter Timer never drew its time: "${c.textContent}"`));
   });
 });

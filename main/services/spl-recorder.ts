@@ -11,7 +11,7 @@
 import type { ServiceSplHistory, SplItemHistory, SplMetricsDTO } from "../types/stage.js";
 import { rebuildSplRecord } from "./archive/rebuild.js";
 import { sampleArchive } from "./archive/sample-archive.js";
-import { addLeqSample } from "./spl-leq.js";
+import { addLeqSample, foldReading } from "./spl-leq.js";
 import { broadcast } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
 import { isSafeFieldName } from "./safe-key.js";
@@ -94,6 +94,12 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
    * less. Recording carries on either way.
    */
   protected override async resumeRecord(existing: ServiceSplHistory): Promise<ServiceSplHistory> {
+    // A merge or an import rewriting the folder (a recording a stuck merge let
+    // start): a read now can see files half removed, and rebuild less.
+    if (sampleArchive.isHeld(existing)) {
+      console.log(`[spl-recorder] ${scrub(existing.serviceKey)}: its raw folder is being rewritten, so the stored record is resumed without a rebuild`);
+      return existing;
+    }
     const rebuilt = await rebuildSplRecord(existing).catch((err: unknown) => {
       console.error(
         `[spl-recorder] could not rebuild ${scrub(existing.serviceKey)} from the archive on resume (${scrubCause(errorMessage(err))}); resuming the stored record`,
@@ -215,9 +221,7 @@ class SplRecorder extends ItemRecorder<ServiceSplHistory> {
           st = { max: null, avg: null, leq: null, count: 0 };
           item.metrics[key] = st;
         }
-        st.max = st.max == null ? v : Math.max(st.max, v);
-        st.leq = addLeqSample(st.leq ?? null, st.count, v);
-        st.count += 1;
+        foldReading(st, v);
       }
       // Keep the raw readings too. The fold above is lossy by design — max/leq/count
       // cannot be un-averaged — which is why the corrected Leq could not be applied

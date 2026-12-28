@@ -56,8 +56,8 @@ import {
   Row,
   useHeldRows,
   seededParams,
-  type Registry,
-} from "./rule-editor-dialog";
+} from "./param-fields";
+import type { Registry } from "./rule-editor-dialog";
 import { OutlineButton, SettingRow } from "./screen-panel-parts";
 import {
   buildRule,

@@ -45,7 +45,8 @@ both cost a request's worth of payload every second and let `label` (fresh) and
 `currentItemTitle` (cached) disagree after a rename.
 
 The live item's length is its plan length plus Live's `length_offset`, the time
-an operator adds or takes off an item while it runs. The countdown runs down from
+an operator adds or takes off an item while it runs. Planning Center sends that
+offset in milliseconds and every other length in seconds. The countdown runs down from
 it and past zero into over, red with a minus, as Planning Center's own timer does.
 That includes an offset that takes the item to 0:00 or below: it reads as over
 at once. Only an item with no length at all, and no offset, counts up the time
@@ -88,6 +89,25 @@ time it reads the upcoming plans of every allowed service type and follows the
 nearest one, skipping a plan whose service ended more than an hour ago. The live
 tick does not choose a plan: asking every other type whether it is live would be a
 Planning Center read per type per second.
+
+A scan takes seconds on a large account, so it can overlap an operator's choice or
+another scan. The newest one decides, whichever answers last: a scan's answer is
+applied only while Auto is on and nothing that started after it (a newer scan, a
+plan or service type picked by hand, a plan mode change) has already been applied.
+So a plan picked by hand is never replaced by a scan that started before the pick,
+switching to **Manual** stops a scan already running, and a newer scan (Refresh
+now, or the one an allowed-service-type change starts) supersedes an older one. A
+newer scan that fails applies nothing and supersedes nothing, so an older scan's
+answer still lands. Picks follow the same rule among themselves: of two picks the
+later one wins, and a later one that fails or changes nothing (a plan that is not
+there, **Next plan** at the last plan) leaves the earlier one to apply. Each scan
+or pick set aside this way says so on `/log` (see
+[Updates and logs](../ops/updates-and-logs.md)). A plan picked by hand keeps its
+own service type: if a scan moved to another type while the pick read Planning
+Center, the pick brings its type back with its plan, in one step. A pick may follow
+a plan of a service type that is not in the allowed list; Auto then moves on at its
+next scan. When `settings.json` cannot record a pick, the screens still follow it,
+the pick reports the failure, and a restart follows the choice the file holds.
 
 A plan whose service Planning Center still reports running, in one of its items
 and not parked past its SERVICE END header, is never treated as over: neither the

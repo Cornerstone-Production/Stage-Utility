@@ -29,12 +29,6 @@ export function isStamped(name: string): boolean {
   return MARKERS.has(name);
 }
 
-// The Host header rule lives in http-origin.ts, shared with the History export
-// and the Home Assistant YAML. Re-exported only because kiosk-device-routes.ts
-// imports it from here: point that import at http-origin.js and delete this
-// line the next time that file is edited.
-export { originFromHost } from "./http-origin.js";
-
 /** The installer with its origin filled in. Throws when the marker is missing:
  *  that is a change to the script this module has not been taught, and a silent
  *  pass-through would ship an installer that cannot download. Both installers'

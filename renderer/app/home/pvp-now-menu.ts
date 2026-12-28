@@ -25,29 +25,27 @@ import { PICK_OPTIONS, pickedValue, withToggle } from "./card-toggles";
  */
 export function pvpNowMenuItems(card: LayoutObject, write: (next: LayoutObject) => void): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
+  const submenu = (
+    label: string,
+    key: "layout" | "nowLabel",
+    map: Readonly<Record<string, string | null>>,
+    anyLabel: string,
+    current: string,
+  ): ContextMenuItem => ({
+    label,
+    items: sourceOptions(map, anyLabel).map((o) => ({
+      label: o.label,
+      checked: current === o.value,
+      onSelect: () => write(withToggle(card, key, o.value)),
+    })),
+  });
   const layout = pickedValue(card, "layout");
   const layoutMap = PICK_OPTIONS.layout;
-  if (layout != null && layoutMap) {
-    items.push({
-      label: "Layout",
-      items: sourceOptions(layoutMap, "Full").map((o) => ({
-        label: o.label,
-        checked: layout === o.value,
-        onSelect: () => write(withToggle(card, "layout", o.value)),
-      })),
-    });
-  }
+  if (layout != null && layoutMap) items.push(submenu("Layout", "layout", layoutMap, "Full", layout));
   const nowLabel = pickedValue(card, "nowLabel");
   const labelMap = PICK_OPTIONS.nowLabel;
   if (nowLabel != null && labelMap && layout != null && !pvpNowRowStates(layout as PvpNowLayout).label) {
-    items.push({
-      label: "Label",
-      items: sourceOptions(labelMap, "Cue").map((o) => ({
-        label: o.label,
-        checked: nowLabel === o.value,
-        onSelect: () => write(withToggle(card, "nowLabel", o.value)),
-      })),
-    });
+    items.push(submenu("Label", "nowLabel", labelMap, "Cue", nowLabel));
   }
   return items;
 }

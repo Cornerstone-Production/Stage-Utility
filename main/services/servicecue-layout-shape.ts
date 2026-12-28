@@ -15,7 +15,7 @@
 import type { ServiceCueLayout } from "../types/stage.js";
 import { isRecord } from "../types/is-record.js";
 import { sameJson } from "./canonical-json.js";
-import { MAX_LAYOUT_TEXT, type Reserved } from "./servicecue-slug.js";
+import { MAX_LAYOUT_TEXT, isSlug, type Reserved } from "./servicecue-slug.js";
 import { scrub } from "./scrub.js";
 
 /** At most this many layouts in a save that adds to the list. */
@@ -219,7 +219,7 @@ export function splitStored(list: readonly unknown[]): { readable: Record<string
 /** The ids, names and well-formed addresses the unreadable entries still hold (Reserved). */
 export function reservedBy(unreadable: readonly unknown[]): Reserved {
   const text = (key: string) => unreadable.flatMap((e) => (isRecord(e) && typeof e[key] === "string" ? [e[key]] : []));
-  return { ids: text("id"), names: text("name"), slugs: text("slug").filter((slug) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) };
+  return { ids: text("id"), names: text("name"), slugs: text("slug").filter(isSlug) };
 }
 
 /** The names of dropped fields a log line shows, and how many characters of each. */

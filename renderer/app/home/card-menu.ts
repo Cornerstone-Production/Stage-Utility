@@ -9,14 +9,12 @@
 import type { HomeCardSize, HomeVisibility, LayoutObject } from "@main/types/views";
 import type { ContextMenuItem } from "../../components/ui/context-menu";
 import { cueEntry, type CuesLive } from "../../main/use-cue-live";
-import { LAYOUT_OBJECTS } from "../../main/layout-objects";
 import { gameOptions } from "../../main/scores-object";
-import { displayType } from "../../main/timer-config";
 import { preferredSplMetric } from "../../settings/sections/overview-data";
 import { metricOptions, meterOptions, sourceOptions, type SplMeters } from "../recording-status";
 import { PICK_OPTIONS, pickedValue, togglesFor, withToggle } from "./card-toggles";
 import { pvpNowMenuItems } from "./pvp-now-menu";
-import { SIZES, SIZE_ORDER, WHEN_LABELS, removeCard, replaceCard, setWhen, sizeOf, whenOf } from "./home-cards";
+import { SIZES, SIZE_ORDER, WHEN_LABELS, cardLabel, removeCard, replaceCard, setWhen, sizeOf, whenOf } from "./home-cards";
 import { resizeCard } from "./home-placement";
 
 /** What the menu reads from, and writes through, the page that opened it. */
@@ -56,7 +54,7 @@ export function buildCardMenu(card: LayoutObject, deps: CardMenuDeps): ContextMe
   const { scoresFavourites, spl, splSummary, choosePress, cues, save, close } = deps;
   const type = (card.config as { type: string }).type;
   // A retired timer is named as the Timer it opens as.
-  const label = LAYOUT_OBJECTS[displayType(card.config) as keyof typeof LAYOUT_OBJECTS]?.label ?? type;
+  const label = cardLabel(card);
   const toggles = togglesFor(card);
   const items: ContextMenuItem[] = [];
   // A choice writes one setting of the card and closes the menu.

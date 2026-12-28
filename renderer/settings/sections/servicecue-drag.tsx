@@ -327,10 +327,6 @@ export function LayoutsDnd({
     setTrayCtx(at.trayOn ? item.ctx : null);
   }
 
-  function onDragMove() {
-    relocate();
-  }
-
   function finish() {
     stopTracking.current?.();
     stopTracking.current = null;
@@ -356,10 +352,7 @@ export function LayoutsDnd({
 
   // ── keyboard ──
   const [lifted, setLifted] = useState<Lifted | null>(null);
-  const liftedRef = useRef<Lifted | null>(null);
-  useLayoutEffect(() => {
-    liftedRef.current = lifted;
-  });
+  const liftedRef = useLatestRef(lifted);
 
   const drop = useCallback(() => {
     const l = liftedRef.current;
@@ -369,7 +362,7 @@ export function LayoutsDnd({
       handlersRef.current.onReorder({ kind: l.kind, ctx: l.ctx, id: l.id, label: l.label }, l.order);
     }
     announce(`Dropped ${l.label} at position ${l.order.indexOf(l.id) + 1} of ${l.order.length}.`);
-  }, [announce, handlersRef]);
+  }, [announce, handlersRef, liftedRef]);
 
   // A lifted item is dropped where it is when the operator clicks anywhere else.
   useEffect(() => {
@@ -415,7 +408,7 @@ export function LayoutsDnd({
       setLifted({ ...l, order: next });
       announce(`${l.label}, position ${j + 1} of ${next.length}.`);
     }
-  }, [announce, drop]);
+  }, [announce, drop, liftedRef]);
 
   const state = useMemo<DragState>(() => ({
     active,
@@ -431,7 +424,7 @@ export function LayoutsDnd({
         <DndContext
           sensors={sensors}
           onDragStart={onDragStart}
-          onDragMove={onDragMove}
+          onDragMove={relocate}
           onDragEnd={onDragEnd}
           onDragCancel={onDragCancel}
           // The page says what moved, in its own words, on the live region below.

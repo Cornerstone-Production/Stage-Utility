@@ -18,12 +18,13 @@
 import { useState } from "react";
 import { screenName, type CreateScreenInput, type ViewSurface } from "@main/types/views";
 import type { Rotation, VideoMode } from "@main/types/output-format";
+import type { UnreadBoard } from "@main/types/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { invoke as ipc, lockedReasons, type ApiError, type IpcChannel } from "../lib/api";
 import { errorMessage } from "@main/services/errors";
 import { installReply, writeOptimistic, writeTo as writeToKey } from "../lib/optimistic";
 import { toast, confirm } from "../components/ui";
-import { logFailure } from "../lib/report-failure";
+import { logFailure, unreadBoardsSentence } from "../lib/report-failure";
 import { useResyncOn } from "@renderer/lib/use-resync-on";
 import { changeViewRole } from "../settings/view-role-change";
 import { askDuplicateView } from "../settings/sections/screen-confirms";
@@ -147,6 +148,17 @@ export function useStageSettings(pinnedViewId?: string) {
     if (id && !stateNow()?.[list]?.some((x) => x.id === id)) queryClient.setQueryData(QUERY_KEYS.stageState, state);
   }
 
+  async function installMade(channel: IpcChannel, payload: Record<string, unknown>, idKey: "viewId" | "outputId", list: "views" | "outputs"): Promise<string | undefined> {
+    let id: string | undefined;
+    const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
+      const { [idKey]: made, ...next } = await ipc<StageState & { viewId?: string; outputId?: string }>(channel, payload);
+      id = made;
+      return next as StageState;
+    });
+    holdMade(state, list, id);
+    return id;
+  }
+
   /** The same, for the writes that return a fresh StageState. */
   async function writeState(
     channel: IpcChannel,
@@ -174,12 +186,11 @@ export function useStageSettings(pinnedViewId?: string) {
   const { data: updateStatus = null } = useUpdateStatus();
 
   // Selected View for the Views tab master-detail (default to the first view).
-  const [ownSelectedViewId, setOwnSelectedViewId] = useState<string>("");
+  const [ownSelectedViewId, setSelectedViewId] = useState<string>("");
   // A pinned id wins outright and is never defaulted away. No fallback to the
   // first view when it does not resolve: a caller that names a view it cannot
   // find must render nothing rather than quietly edit a different one.
   const selectedViewId = selectViewId(pinnedViewId, ownSelectedViewId);
-  const setSelectedViewId = setOwnSelectedViewId;
 
   useResyncOn([stageState, ownSelectedViewId, pinnedViewId], () => {
     if (pinnedViewId || !stageState) return;
@@ -187,11 +198,11 @@ export function useStageSettings(pinnedViewId?: string) {
     // anywhere — it is edited in its own tab.
     const views = screensListViews(stageState.views ?? []);
     if (views.length === 0) {
-      if (ownSelectedViewId) setOwnSelectedViewId("");
+      if (ownSelectedViewId) setSelectedViewId("");
       return;
     }
     if (!ownSelectedViewId || !views.find((v) => v.id === ownSelectedViewId)) {
-      setOwnSelectedViewId(views[0].id);
+      setSelectedViewId(views[0].id);
     }
   });
 
@@ -201,8 +212,25 @@ export function useStageSettings(pinnedViewId?: string) {
   // so a swipe on a phone still scrolls (see usePointerSensors).
   const sensors = usePointerSensors();
 
+  /** A plan or service type change, or a refresh: made, and, when the server
+   *  could not read some boards for it (`unreadBoards`), one toast saying what
+   *  each shows instead. */
+  async function writePlanChange(
+    channel: IpcChannel,
+    payload: Record<string, unknown> | undefined,
+    opts: { fail: string; ok?: string; made: string },
+  ): Promise<boolean> {
+    const reply = await writeTo<StageState & { unreadBoards?: UnreadBoard[] }>(QUERY_KEYS.stageState, channel, payload, {
+      fail: opts.fail,
+    });
+    const unread = unreadBoardsSentence(reply?.unreadBoards);
+    if (unread) toast.error(`${opts.made} ${unread}`);
+    else if (reply != null && opts.ok) toast.success(opts.ok);
+    return reply != null;
+  }
+
   async function handleServiceTypeChange(id: string) {
-    if (await writeState("stage:setServiceType", { id }, { fail: "Failed to set service type" })) {
+    if (await writePlanChange("stage:setServiceType", { id }, { fail: "Failed to set service type", made: "The service type changed." })) {
       queryClient.invalidateQueries({ queryKey: ["stage:listPlans"] });
     }
   }
@@ -212,17 +240,17 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   async function handlePlanChange(id: string) {
-    await writeState("stage:setPlan", { id }, { fail: "Failed to set plan" });
+    await writePlanChange("stage:setPlan", { id }, { fail: "Failed to set plan", made: "The plan changed." });
   }
 
   async function handleNextPlan() {
-    await writeState("stage:selectNextPlan", undefined, { fail: "Failed to select next plan" });
+    await writePlanChange("stage:selectNextPlan", undefined, { fail: "Failed to select next plan", made: "The plan changed." });
   }
 
   async function handleRefresh() {
     setIsRefreshing(true);
     try {
-      await writeState("stage:refresh", undefined, { fail: "Refresh failed", ok: "Refreshed from Planning Center." });
+      await writePlanChange("stage:refresh", undefined, { fail: "Refresh failed", ok: "Refreshed from Planning Center.", made: "Refreshed from Planning Center." });
     } finally {
       setIsRefreshing(false);
     }
@@ -246,7 +274,7 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleCheckUpdates() {
     try {
       const status = await ipc<UpdateStatus>("update:check");
-      queryClient.setQueryData(["update:status"], status);
+      queryClient.setQueryData(QUERY_KEYS.updateStatus, status);
       // canUpdate, NOT isGitRepo: a Homebrew or tarball install is not a git
       // checkout and checks fine. Keying this toast off isGitRepo told every
       // packaged install "update from the command line" over a check that had
@@ -265,7 +293,7 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleApplyUpdate(override = false): Promise<string[] | null> {
     try {
       const status = await ipc<UpdateStatus>("update:apply", { override });
-      queryClient.setQueryData(["update:status"], status);
+      queryClient.setQueryData(QUERY_KEYS.updateStatus, status);
       // Remember the version we're updating FROM, so the server:hello after the
       // restart (carrying a new version) tells us the apply finished — then we
       // reload this page to pick up the new assets and show a success banner.
@@ -359,13 +387,7 @@ export function useStageSettings(pinnedViewId?: string) {
     if (!how) return null;
     try {
       // The answer is the state and the id of the copy this call made.
-      let viewId: string | undefined;
-      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
-        const { viewId: made, ...next } = await ipc<StageState & { viewId?: string }>("views:duplicate", { id, ...how });
-        viewId = made;
-        return next as StageState;
-      });
-      holdMade(state, "views", viewId);
+      const viewId = await installMade("views:duplicate", { id, ...how }, "viewId", "views");
       if (viewId) setSelectedViewId(viewId);
       toast.success("View duplicated.");
       return viewId ?? null;
@@ -450,7 +472,7 @@ export function useStageSettings(pinnedViewId?: string) {
 
   /** Resolves false when the save failed (already toasted), so the Save as layout dialog stays open on the typed name. */
   async function handleSaveLayoutTemplate(name: string, layout: LayoutDTO): Promise<boolean> {
-    const saved = await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:save", { name, layout }, {
+    const saved = await writeTo<LayoutTemplate[]>(QUERY_KEYS.layoutTemplates, "layoutTemplates:save", { name, layout }, {
       fail: "Failed to save layout",
       ok: `Saved layout "${name}".`,
     });
@@ -458,14 +480,14 @@ export function useStageSettings(pinnedViewId?: string) {
   }
 
   async function handleUpdateLayoutTemplate(id: string, patch: { name?: string; layout?: LayoutDTO }) {
-    await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:update", { id, ...patch }, {
+    await writeTo<LayoutTemplate[]>(QUERY_KEYS.layoutTemplates, "layoutTemplates:update", { id, ...patch }, {
       fail: "Failed to update layout",
       ok: "Layout updated.",
     });
   }
 
   async function handleDeleteLayoutTemplate(id: string) {
-    await writeTo<LayoutTemplate[]>(["layoutTemplates:list"], "layoutTemplates:delete", { id }, {
+    await writeTo<LayoutTemplate[]>(QUERY_KEYS.layoutTemplates, "layoutTemplates:delete", { id }, {
       fail: "Failed to delete layout",
     });
   }
@@ -495,13 +517,7 @@ export function useStageSettings(pinnedViewId?: string) {
   async function handleCreateScreen(input: CreateScreenInput): Promise<CreateScreenOutcome> {
     try {
       // The answer is the state and the id of the screen this call made.
-      let outputId: string | undefined;
-      const state = await installReply(queryClient, QUERY_KEYS.stageState, async () => {
-        const { outputId: made, ...next } = await ipc<StageState & { outputId?: string }>("outputs:add", { ...input });
-        outputId = made;
-        return next as StageState;
-      });
-      holdMade(state, "outputs", outputId);
+      const outputId = await installMade("outputs:add", { ...input }, "outputId", "outputs");
       return { refused: null, outputId: outputId ?? null };
     } catch (err) {
       return createRefusal(err);

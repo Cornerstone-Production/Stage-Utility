@@ -101,7 +101,6 @@ export function baptismReportText(state: BaptismState, figures: readonly StatFig
   return lines.join("\n");
 }
 
-
 export interface BaptismHeaderProps {
   state: BaptismState;
   /**
@@ -143,16 +142,6 @@ export function BaptismHeader({
   const allFigures = useMemo(() => baptismFigures(state, now), [state, now]);
   const shown = useMemo(() => allFigures.filter((f) => figureKeys.includes(f.key)), [allFigures, figureKeys]);
   const displayed = hoverFigures ?? shown;
-
-  async function onCopyReport() {
-    await copyReport(baptismReportText(state, allFigures), "baptism");
-  }
-
-  function onExport() {
-    // The existing multi-sheet .xlsx export, scoped to the one sheet this
-    // page is about — see GET /api/history/export in history-export.ts.
-    window.location.assign("/api/history/export?include=baptisms");
-  }
 
   // Which service Rebuild from raw targets: the one this page is showing,
   // running or finished (state.serviceKey survives past Finish — see
@@ -218,10 +207,12 @@ export function BaptismHeader({
         </div>
 
         <div data-testid="baptism-actions" className="flex flex-wrap items-center gap-2 sm:shrink-0">
-          <Button variant="filled" size="small" onClick={onCopyReport} tooltip="Copy a plain-text summary of this session">
+          <Button variant="filled" size="small" onClick={() => void copyReport(baptismReportText(state, allFigures), "baptism")} tooltip="Copy a plain-text summary of this session">
             <CopyIcon className="size-3.5 text-fg-muted" /> Copy report
           </Button>
-          <Button variant="filled" size="small" onClick={onExport} tooltip="Download every baptism ever recorded, as a spreadsheet">
+          {/* The existing multi-sheet .xlsx export, scoped to the one sheet this
+              page is about — see GET /api/history/export in history-export.ts. */}
+          <Button variant="filled" size="small" onClick={() => window.location.assign("/api/history/export?include=baptisms")} tooltip="Download every baptism ever recorded, as a spreadsheet">
             <DownloadIcon className="size-3.5 text-fg-muted" /> Export
           </Button>
           <Button
@@ -236,13 +227,10 @@ export function BaptismHeader({
         </div>
       </div>
 
-      {/* `announce={false}` at rest: these figures change every second while a
-          session records, and a polite live region would read all six out on
-          every tick — the same reasoning ServiceHeader's own KPI row
-          documents. Hovering a Session-chart segment is the opposite case —
-          a static reading that changes only when the pointer moves to a
-          different segment — so that swap is announced, like a chart's own
-          strip. */}
+      {/* Not announced at rest: the figures change every second while a session records,
+          and a polite live region would read all six out on every tick. A hovered
+          segment is a static reading that changes only when the pointer moves to another
+          segment, so that swap is announced. */}
       <div data-testid="baptism-kpis" className="max-sm:-mx-1 max-sm:px-1">
         <StatStrip
           figures={displayed}
@@ -254,10 +242,7 @@ export function BaptismHeader({
               label="Customize the Baptisms figures"
               groups={[{ id: "figures", label: "Figures", options: BAPTISM_FIGURES.map((f) => ({ ...f })) }]}
               selected={figureKeys}
-              onToggle={(key) => {
-                const err = toggleFigure(key);
-                toastStoreFailure(err);
-              }}
+              onToggle={(key) => toastStoreFailure(toggleFigure(key))}
             />
           }
         />

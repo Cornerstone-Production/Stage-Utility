@@ -15,7 +15,7 @@
 
 import { DataStore } from "./data-store.js";
 import { isWireKey } from "./field-rules.js";
-import { asObject, checked, restoredAround } from "./restore-check.js";
+import { asObject, checked, restoredAround, restoredEntry } from "./restore-check.js";
 import { readNotes, type NotesContent } from "../types/notes.js";
 
 export type { ChecklistItem, NotesContent } from "../types/notes.js";
@@ -55,7 +55,7 @@ const restoreCheck = checked((raw) => {
       continue;
     }
     const read = readNotes(content);
-    if (read.dropped.length > 0) restoredAround("notes", `the notes for ${objectId}`, content, `${read.dropped.join(" and ")} not readable; dropped, the rest kept`);
+    if (read.dropped.length > 0) restoredEntry("notes", `the notes for ${objectId}`, `${read.dropped.join(" and ")} not readable; dropped, the rest kept`);
     out.set(objectId, read.dropped.length > 0 ? read.content : (content as NotesContent));
   }
   return Object.fromEntries(out);

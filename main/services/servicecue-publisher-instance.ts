@@ -61,14 +61,12 @@ export function deployApiOrigin(env: Record<string, string | undefined> = proces
   }
 }
 
-/** The version this process runs: package.json does not change under a running server, so it is read once. */
-const runningVersion = pkgVersion();
 const apiOrigin = deployApiOrigin();
 
 /** What the deployer reads from the app: a test holds each to the real thing. */
 export const deployerDeps: DeployerDeps = {
   bundleDir: path.join(APP_ROOT, "build", "servicecue"),
-  version: () => runningVersion,
+  version: pkgVersion,
   // The app updater's and the Mac helpers' own tests: never through a service under way unless overridden, nor inside the window around one.
   serviceActivity,
   windowCloses: () => serviceWindow.activeUntil(),
@@ -87,6 +85,6 @@ export const servicecuePublisher = new ServiceCuePublisher({
   source: appSource,
   loadSettings: async () => ({ ...(await servicecuePublishStore.load()) }),
   loadToken: readPublishToken,
-  version: () => runningVersion,
+  version: pkgVersion,
   deploy: servicecueDeployer,
 });

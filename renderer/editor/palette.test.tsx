@@ -80,4 +80,26 @@ describe("the widget palette", () => {
       assert.equal(BUTTON_TILES(container).length, 1, `searching "${q}" should find the Button`);
     }
   });
+
+  test("a tile is draggable and a drag adds nothing: the picker has no canvas to drop on", () => {
+    const added: string[] = [];
+    const data: Record<string, string> = {};
+    const dataTransfer = { setData: (k: string, v: string) => { data[k] = v; }, effectAllowed: "" };
+    const { container } = render(
+      React.createElement(Palette as never, { types: ALL_TYPES, onAdd: (t: string) => added.push(t) }),
+    );
+    const tile = BUTTON_TILES(container)[0]!;
+    assert.equal(tile.getAttribute("draggable"), "true");
+    fireEvent.dragStart(tile, { dataTransfer });
+    assert.deepEqual(data, { "text/plain": "cue-button" });
+    assert.equal(dataTransfer.effectAllowed, "copy");
+    assert.deepEqual(added, []);
+  });
+
+  test("no hide-unconfigured row, whatever the caller passes", () => {
+    const { container } = render(
+      React.createElement(Palette as never, { types: ALL_TYPES, onAdd: noop, onToggleHideUnconfigured: noop }),
+    );
+    assert.ok(!container.textContent?.includes("Hide widgets"), "the palette drew a hide-unconfigured row");
+  });
 });

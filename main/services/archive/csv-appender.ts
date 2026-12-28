@@ -29,12 +29,23 @@ export class CsvAppender {
     private readonly base: string,
   ) {}
 
-  /** Queue a row. Resolves when it has landed; never rejects. */
-  append(headers: string[], row: (string | number | null)[]): Promise<void> {
-    this.chain = this.chain.then(() => this.write(headers, row)).catch((err: unknown) => {
-      console.error(`[archive] ${this.base}: ${scrubCause(errorMessage(err))}`);
-    });
-    return this.chain;
+  /**
+   * Queue a row. Resolves true once it has landed, false when it could not be
+   * written (said here); never rejects. The way out counts a row as written
+   * only on true (sample-archive.ts settleForExit).
+   */
+  append(headers: string[], row: (string | number | null)[]): Promise<boolean> {
+    const landed = this.chain
+      .then(() => this.write(headers, row))
+      .then(
+        () => true,
+        (err: unknown) => {
+          console.error(`[archive] ${this.base}: ${scrubCause(errorMessage(err))}`);
+          return false;
+        },
+      );
+    this.chain = landed.then(() => undefined);
+    return landed;
   }
 
   /** Resolves when every queued append has landed. */

@@ -25,7 +25,10 @@ class CacheMaintenance {
     this.initialTimer = setTimeout(() => {
       void this.runOnce();
       this.intervalTimer = setInterval(() => void this.runOnce(), INTERVAL_MS);
+      this.intervalTimer.unref();
     }, INITIAL_DELAY_MS);
+    // A housekeeping prune is never what keeps the process alive.
+    this.initialTimer.unref();
   }
 
   stop(): void {

@@ -11,9 +11,10 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import type { SectionHandlers } from "../types.js";
 import type { ServerIdentity } from "@main/types/kiosk";
+import type { UpdateStatus } from "@main/types/state";
 
 const teardown = installRenderDom();
 
@@ -26,16 +27,34 @@ const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { advancedSignalTab } = await import("../../app/advanced-signals.js");
 
 const OWN = "3f2a9c1e-5b7d-4e21-9a0c-6d8e2f41b7a3";
-const stub = stubFetchWithLog((url) => {
-  if (url.includes("/api/update/status")) return ok(null);
-  if (url.includes("/api/update/lock")) return ok({ active: false, reasons: [] });
-  return ok([]);
+const IDLE_STATUS: UpdateStatus = {
+  isGitRepo: false,
+  branch: null,
+  tracks: ["beta", "main"],
+  version: "9.9.9",
+  currentSha: null,
+  currentDate: null,
+  behind: 0,
+  behindUserFacing: 0,
+  latestSha: null,
+  latestDate: null,
+  changelog: [],
+  lastCheckedAt: null,
+  phase: "idle",
+  step: null,
+  restartPending: false,
+  lastResult: null,
+  error: null,
+  canUpdate: false,
+  selfRecovers: false,
+};
+
+fakeNetwork({
+  "GET /api/update/status": IDLE_STATUS,
+  "GET /api/security/host-names": { enforce: false, automatic: [], accepted: [], waiting: [], dismissed: [] },
 });
 
-after(() => {
-  stub.restore();
-  unmountAndTeardown(cleanup, teardown);
-});
+after(() => unmountAndTeardown(cleanup, teardown));
 afterEach(() => {
   cleanup();
   __resetReplayCacheForTests();

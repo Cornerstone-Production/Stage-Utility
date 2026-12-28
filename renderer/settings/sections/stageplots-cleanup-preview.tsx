@@ -22,7 +22,6 @@ import { iconButton } from "./stageplots-shared";
 
 export type CleanupSide = "before" | "after";
 
-/** How long the grow and the shrink take. */
 export const CLEANUP_PREVIEW_MS = 260;
 
 /** The bar over the image and the line under it, in px: what the large view adds to the image's height. */

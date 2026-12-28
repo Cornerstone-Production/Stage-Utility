@@ -176,10 +176,7 @@ export function ButtonPresses({
 
   /** Send the typed field that is waiting out its debounce, now. */
   function flushPending() {
-    const p = pending.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    p.send();
+    pending.current?.send();
   }
 
   // Everything the wait reads is a ref, so the one joined on mount stays current. Unmounted, it
@@ -188,11 +185,7 @@ export function ButtonPresses({
   useEffect(() => {
     if (!settles) return;
     const leave = settles.join(async () => {
-      const p = pending.current;
-      if (p) {
-        clearTimeout(p.timer);
-        p.send();
-      }
+      pending.current?.send();
       await queue.current;
       return failure.current;
     });

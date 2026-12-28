@@ -177,11 +177,12 @@ describe("a restored notes.json", () => {
 });
 
 describe("a restored saved-colors.json", () => {
-  it("drops an entry that is not a color, on one line, and keeps the rest", async (t) => {
+  it("drops text that is not a color, on one line, keeps an entry that is not text as it is (its store keeps it aside), and the rest", async (t) => {
     const lines = captureConsole(t, "warn");
     await configSnapshot.apply(bundle({ "saved-colors.json": ["#2dd496", 42, "  ", "the blue from last year", "rgba(45,212,150,0.1)"] }));
-    assert.deepEqual(await onDisk("saved-colors.json"), ["#2dd496", "rgba(45,212,150,0.1)"]);
-    assert.equal(said(lines).length, 1, said(lines).join("\n"));
+    assert.deepEqual(await onDisk("saved-colors.json"), ["#2dd496", 42, "rgba(45,212,150,0.1)"]);
+    assert.equal(said(lines).length, 2, said(lines).join("\n"));
+    assert.equal(said(lines).filter((l) => l.includes("kept as it is; nothing reads it")).length, 1, said(lines).join("\n"));
   });
 });
 

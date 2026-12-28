@@ -5,21 +5,17 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("patch-store-refused-");
 // A directory where the file should be: every read fails, so saves are refused until a restart.
 await fs.mkdir(path.join(TMP, "patch.json"));
-const quiet = console.error;
-console.error = () => undefined;
+recordConsole();
 
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { patchStore } = await import("./patch-store.js");
-
-after(async () => {
-  console.error = quiet;
-});
 
 test("a refused patch save broadcasts nothing", async () => {
   const heard: unknown[] = [];

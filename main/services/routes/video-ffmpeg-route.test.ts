@@ -15,7 +15,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 const TMP = tempDataDir("stage-ffmpeg-route-", { home: true });
 
 const { RemoteServer } = await import("../remote-server.js");
-const { loadFfmpegPath } = await import("../video/ffmpeg-path-store.js");
+const { loadFfmpegPath } = await import("../video/ffmpeg-system.js");
 
 const FOREIGN = "http://attacker.example";
 const JSON_HEADERS = { "Content-Type": "application/json" };

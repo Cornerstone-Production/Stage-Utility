@@ -38,6 +38,14 @@ if (!version || sumsArg === -1 || !process.argv[sumsArg + 1] || (intoArg !== -1 
   process.exit(1);
 }
 
+// The version goes into a Ruby file people install from, and into a regex
+// replacement. A release version is a number and, for a beta, a dotted tag after
+// a hyphen; anything else is refused here, before a byte is written.
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(version)) {
+  console.error(`[homebrew] "${version}" is not a release version (1.2.3, or 1.2.3-beta.4) - not updating`);
+  process.exit(1);
+}
+
 /** The platforms Homebrew can install. Windows is not one of them. */
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];
 
@@ -96,6 +104,7 @@ if (isPrerelease) {
     src = src.replace(VERSION_LINE, (line) => `${line}  conflicts_with "stage-utility", because: "both install a stage-utility binary"\n`);
   }
 }
+// A replacer function: in a replacement string `$&` and `$1` are substitution patterns.
 src = src.replace(VERSION_LINE, (_line, lead: string, _held: string, end: string) => `${lead}"${version}"${end}`);
 
 // Each sha256 sits directly under the url naming its platform, so anchor on that

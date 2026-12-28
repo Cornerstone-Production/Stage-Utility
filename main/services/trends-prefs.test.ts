@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { before, describe, it, mock } from "node:test";
+import { before, describe, it } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-trends-prefs-");
@@ -27,8 +28,7 @@ const frames: TrendsPrefsState[] = [];
 addBroadcastListener((channel, payload) => {
   if (channel === "trends:prefs") frames.push(payload as TrendsPrefsState);
 });
-const logged: string[] = [];
-mock.method(console, "log", (...a: unknown[]) => void logged.push(a.map(String).join(" ")));
+const said = recordConsole();
 
 before(async () => {
   await trendsPrefs.start();
@@ -49,15 +49,15 @@ describe("trends prefs", () => {
     assert.deepEqual(s, { rev: 1, soundMetric: "LCeq 2" });
     assert.equal(await onDisk(), "LCeq 2");
     assert.deepEqual(frames.at(-1), { rev: 1, soundMetric: "LCeq 2" });
-    assert.ok(logged.includes("[history] Trends sound metric set to LCeq 2"), logged.join("\n"));
+    assert.ok(said.text("log").includes("[history] Trends sound metric set to LCeq 2"), said.text("log").join("\n"));
   });
 
   it("an unchanged value writes nothing and broadcasts nothing", async () => {
     const before = frames.length;
-    const logs = logged.length;
+    const logs = said.text("log").length;
     await trendsPrefs.setSoundMetric("LCeq 2");
     assert.equal(frames.length, before);
-    assert.equal(logged.length, logs);
+    assert.equal(said.text("log").length, logs);
     assert.equal(trendsPrefs.state().rev, 1);
   });
 
@@ -65,7 +65,7 @@ describe("trends prefs", () => {
     await trendsPrefs.setSoundMetric(null);
     assert.deepEqual(trendsPrefs.state(), { rev: 2, soundMetric: null });
     assert.equal(await onDisk(), null);
-    assert.ok(logged.includes("[history] Trends sound metric cleared (default)"));
+    assert.ok(said.text("log").includes("[history] Trends sound metric cleared (default)"));
     await trendsPrefs.setSoundMetric("LAeq 2");
   });
 

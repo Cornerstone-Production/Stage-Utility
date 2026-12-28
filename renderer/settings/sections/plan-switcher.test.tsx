@@ -1,4 +1,4 @@
-// The plan switcher, rendered, over a stubbed server.
+// The plan switcher, rendered, over the network stood in for.
 //
 // What is under test is the part an operator can be misled by: which board the
 // editor opens on, whether the badge tells the truth about it, whether the
@@ -18,9 +18,11 @@
 // confirm() and toast().
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { installRenderDom, isPlumbing, settleChain as settle } from "../../test-dom.js";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
@@ -31,17 +33,17 @@ const LIVE_PLAN = "s1";
 let mode: PlanSwitcherMode = "upcoming";
 let unavailable: string | undefined;
 
-/** Every slot-targets URL the components asked for, so a test can prove the
- *  editor's read followed the switcher rather than the machine. */
-let slotTargetUrls: string[] = [];
-
-/** EVERY request the stub was handed, method and body included.
+/** EVERY request the page sent but its plumbing (the log and the channel report).
  *
  *  The switcher moves the editor and must write NOTHING — not the plan, not the
  *  service type, not the mode. Recording only slot-target URLs could not see a
  *  `void ipc("stage:setPlan", …)` added to the arrows, which would point every
  *  screen in the building at whatever week the operator was reading. */
-let requests: { url: string; method: string; body: string | null }[] = [];
+const asked = () => net.requests.filter((r) => !isPlumbing(r.url));
+
+/** Every slot-targets URL the components asked for, so a test can prove the
+ *  editor's read followed the switcher rather than the machine. */
+const slotTargetUrls = () => [...net.sent("GET /api/boards/b1/targets?serviceTypeId"), ...net.sent("GET /api/boards/b1/targets?planId&serviceTypeId")].map((r) => r.url);
 
 /** Does the stubbed server know this plan's date?
  *
@@ -71,7 +73,8 @@ const PLANS: UpcomingPlan[] = [
   { serviceTypeId: SUN, serviceTypeName: "Sunday", planId: "s2", title: "Sunday", sortDate: "2026-09-20T14:00:00Z", dates: "September 20, 2026", isCurrent: false },
 ];
 
-const STATE = {
+const STATE: StageState = {
+  ...DEFAULT_STAGE_STATE,
   appName: "Stage",
   accentColor: null,
   hourCycle: "12h",
@@ -80,49 +83,37 @@ const STATE = {
   planId: LIVE_PLAN,
   planTitle: "Sunday",
   planDates: "September 13, 2026",
-  slotsByView: {},
-  slotsByLayoutObject: {},
-} as unknown as StageState;
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  // The api client's SSE channel report is a POST on its own 200 ms debounce.
-  // It is not something the switcher does, and on a slow CI runner it lands
-  // inside a case's window, so it is not recorded at all.
-  if (isPlumbing(url)) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  requests.push({
-    url,
-    method: init?.method ?? "GET",
-    body: typeof init?.body === "string" ? init.body : null,
-  });
-  let body: unknown = {};
-  if (url.includes("/api/plans/upcoming")) {
-    body = { plans: unavailable ? [] : PLANS, cacheAgeMs: 0, ...(unavailable ? { unavailable } : {}) };
-  } else if (url.includes("/api/boards/b1/targets")) {
-    slotTargetUrls.push(url);
-    const q = new URL(url, "http://localhost:8788").searchParams;
-    const row = datesKnown ? PLANS.find((p) => p.planId === q.get("planId")) : undefined;
-    body = {
-      scope: "board",
-      key: "b1",
-      boardId: "b1",
-      serviceTypeId: q.get("serviceTypeId"),
-      serviceTypeName: typeNamesKnown ? (q.get("serviceTypeId") === SUN ? "Sunday" : "Youth") : null,
-      planId: q.get("planId"),
-      planDates: row?.dates ?? null,
-      planSortDate: row?.sortDate ?? null,
-      defaultSlots: [],
-      overrideSlots: null,
-    };
-  } else if (url.includes("/api/state")) {
-    body = { ...STATE, timezone: TIMEZONE, hostTimezone: HOST_TIMEZONE, planSwitcherMode: mode };
-  }
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
 };
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+/** The editor's read of a board's targets: with a plan, or with only a service type when it has none. */
+const targetsOf = (req: FakeRequest) => {
+  const row = datesKnown ? PLANS.find((p) => p.planId === req.query.get("planId")) : undefined;
+  return {
+    scope: "board",
+    key: "b1",
+    boardId: "b1",
+    serviceTypeId: req.query.get("serviceTypeId"),
+    serviceTypeName: typeNamesKnown ? (req.query.get("serviceTypeId") === SUN ? "Sunday" : "Youth") : null,
+    planId: req.query.get("planId"),
+    planDates: row?.dates ?? null,
+    planSortDate: row?.sortDate ?? null,
+    defaultSlots: [],
+    overrideSlots: null,
+  };
+};
+
+const net = fakeNetwork({
+  "GET /api/plans/upcoming?days": () => ({ plans: unavailable ? [] : PLANS, cacheAgeMs: 0, ...(unavailable ? { unavailable } : {}) }),
+  "GET /api/boards/b1/targets?serviceTypeId": targetsOf,
+  "GET /api/boards/b1/targets?planId&serviceTypeId": targetsOf,
+  "GET /api/state": () => ({ ...STATE, timezone: TIMEZONE, hostTimezone: HOST_TIMEZONE, planSwitcherMode: mode }),
+  // What the editor's save answers: the state it left.
+  "POST /api/boards/slots": () => ({ ...STATE, timezone: TIMEZONE, hostTimezone: HOST_TIMEZONE, planSwitcherMode: mode }),
+});
+
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, act, fireEvent, screen } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PlanSwitcher } = await import("./plan-switcher.js");
 const { useSlotsTarget } = await import("./slots-target-pill.js");
 const { registerTargetGuard, __setEditingTargetForTests } = await import("./editing-target.js");
@@ -173,13 +164,8 @@ function Probe(): React.ReactElement {
   );
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
-    React.createElement(QueryClientProvider, { client }, React.createElement(Probe, null)),
-  );
+  return render(React.createElement(Probe, null));
 }
 
 const badge = () =>
@@ -205,25 +191,17 @@ const pick = async (value: string) => {
 };
 
 beforeEach(() => {
-  cleanup();
   __resetForTests();
   __resetReplayCacheForTests();
   __setEditingTargetForTests(null);
   registerTargetGuard("test", null);
-  slotTargetUrls = [];
-  requests = [];
+  net.requests.length = 0;
   mode = "upcoming";
   unavailable = undefined;
   datesKnown = false;
   typeNamesKnown = true;
   TIMEZONE = "UTC";
   HOST_TIMEZONE = "UTC";
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
-  client?.clear();
-  client = null;
 });
 after(async () => {
   __setEditingTargetForTests(null);
@@ -244,7 +222,7 @@ describe("what the editor opens on", () => {
     mount();
     await settle();
     assert.equal(
-      slotTargetUrls.some((u) => u.includes(`planId=${LIVE_PLAN}`)),
+      slotTargetUrls().some((u) => u.includes(`planId=${LIVE_PLAN}`)),
       true,
       "without the target in the request the server answers for its own plan, and the grid shows the wrong week's rows",
     );
@@ -263,7 +241,7 @@ describe("stepping", () => {
       "a save landing on a board no screen is showing must not look the same as one that changed the wall",
     );
     assert.equal(
-      slotTargetUrls.some((u) => u.includes("planId=s2")),
+      slotTargetUrls().some((u) => u.includes("planId=s2")),
       true,
       "the grid re-reads for the new target",
     );
@@ -319,7 +297,7 @@ describe("the switcher writes nothing", () => {
 
   /** Distinct request paths, sorted, so the assertion is order-independent. */
   const paths = () =>
-    [...new Set(requests.map((r) => new URL(r.url, "http://localhost:8788").pathname))].sort();
+    [...new Set(asked().map((r) => new URL(r.url, "http://localhost:8788").pathname))].sort();
 
   test("stepping, picking and Now issue reads only", async () => {
     // Recorded from MOUNT, not from after it: /api/state and the plan list are
@@ -335,9 +313,9 @@ describe("the switcher writes nothing", () => {
     await press("Now");
 
     assert.equal(editingTarget(), `${SUN}/${LIVE_PLAN}`, "the controls really were driven");
-    assert.ok(requests.length > 0, "and they really did talk to the server, so this is not vacuously green");
+    assert.ok(asked().length > 0, "and they really did talk to the server, so this is not vacuously green");
 
-    const written = requests.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.url}`);
+    const written = asked().filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.url}`);
     assert.deepEqual(
       written,
       [],
@@ -361,7 +339,7 @@ describe("the switcher writes nothing", () => {
 
     assert.equal(editingTarget(), `${YOUTH}/y1`, "the type dropdown really moved the editor");
     assert.deepEqual(
-      requests.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.url}`),
+      asked().filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.url}`),
       [],
       "the type dropdown moves the EDITOR — the Plan page is what changes the machine's service type",
     );
@@ -398,14 +376,14 @@ describe("the board a save lands on", () => {
     mount();
     await settle();
     await press("Next plan");
-    requests = [];
+    net.requests.length = 0;
     await press("real save");
 
-    const save = requests.find((r) => r.url.includes("/api/boards/slots"));
+    const save = net.sent("POST /api/boards/slots")[0];
     assert.equal(!!save, true, "the save request was made");
     assert.equal(save?.method, "POST");
     assert.equal(
-      JSON.stringify((JSON.parse(save?.body ?? "{}").boards?.[0]?.target ?? null)),
+      JSON.stringify(((save?.body as { boards?: { target?: unknown }[] } | undefined)?.boards?.[0]?.target ?? null)),
       JSON.stringify({
         kind: "plan",
         planId: "s2",
@@ -430,11 +408,11 @@ describe("the board a save lands on", () => {
       "the Default side writes the board that service type comes back to, never a plan override",
     );
 
-    requests = [];
+    net.requests.length = 0;
     await press("real save");
-    const save = requests.find((r) => r.url.includes("/api/boards/slots"));
+    const save = net.sent("POST /api/boards/slots")[0];
     assert.equal(
-      JSON.stringify((JSON.parse(save?.body ?? "{}").boards?.[0]?.target ?? null)),
+      JSON.stringify(((save?.body as { boards?: { target?: unknown }[] } | undefined)?.boards?.[0]?.target ?? null)),
       JSON.stringify({ kind: "default", serviceTypeId: YOUTH }),
     );
   });

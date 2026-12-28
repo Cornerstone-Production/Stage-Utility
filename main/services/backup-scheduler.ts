@@ -14,7 +14,7 @@
 // pruning happens after a successful write, never before.
 
 import { clampSchedule } from "./settings-rules.js";
-import { errorMessage } from "./errors.js";
+import { errorMessage, isNotFound } from "./errors.js";
 import { replyText } from "./reply-error.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -165,6 +165,21 @@ class BackupScheduler {
     };
   }
 
+  /**
+   * Prune after a backup landed. A failure is said here and does not fail the
+   * run: the backup is good, and a failed run leaves lastRunAt alone, so every
+   * tick would write one more copy the same prune cannot remove.
+   */
+  private async pruneOrSay(dir: string, prefix: string, keep: number, ext: string): Promise<void> {
+    try {
+      await prune(dir, prefix, keep, ext);
+    } catch (err) {
+      console.warn(
+        `[backup] the backup was written, but older ${scrub(prefix)}*${scrub(ext)} copies in ${scrub(dir)} could not be removed, so more than ${scrub(keep)} are kept: ${scrubCause(errorMessage(err))}`,
+      );
+    }
+  }
+
   private async run(): Promise<BackupSchedule> {
     try {
       const sched = await this.getSchedule();
@@ -182,10 +197,10 @@ class BackupScheduler {
 
       // Only after a successful write — a failed run must not delete the copies
       // that are still good.
-      await prune(dir, CONFIG_PREFIX, sched.keep, ".json");
-      if (sched.includeArchive) await prune(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
-
       console.log(`[backup] wrote ${scrub(at)} to ${scrub(dir)}`);
+      await this.pruneOrSay(dir, CONFIG_PREFIX, sched.keep, ".json");
+      if (sched.includeArchive) await this.pruneOrSay(dir, ARCHIVE_PREFIX, sched.keep, ".zip");
+
       return this.patchSchedule({ lastRunAt: new Date().toISOString(), lastError: null });
     } catch (err) {
       // A restore began while this run was starting: refused whole, with nothing
@@ -213,13 +228,16 @@ export function ownBackupPattern(prefix: string, ext: string): RegExp {
   return new RegExp(`^${prefix}\\d{4}-\\d{2}-\\d{2}T[\\d-]+\\${ext}$`);
 }
 
-/** Delete all but the newest `keep` files this scheduler wrote with `prefix`. */
+/** Delete all but the newest `keep` files this scheduler wrote with `prefix`.
+ *  A folder that is not there holds nothing to delete; any other failure to
+ *  list or delete throws. */
 export async function prune(dir: string, prefix: string, keep: number, ext: string): Promise<string[]> {
   let names: string[];
   try {
     names = await fs.readdir(dir);
-  } catch {
-    return [];
+  } catch (err) {
+    if (isNotFound(err)) return [];
+    throw err;
   }
   const pattern = ownBackupPattern(prefix, ext);
   // The stamp is lexicographically ordered, so a plain sort is newest-last.

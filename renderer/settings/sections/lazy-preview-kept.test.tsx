@@ -14,11 +14,17 @@
 // finish.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
+// A preview asks for nothing itself; only the page's log lines go out, and the base answers those.
+const net = fakeNetwork({});
+beforeEach(() => {
+  net.requests.length = 0;
+});
 
 const { render, screen, cleanup, act, fireEvent, within } = await import("@testing-library/react");
 const React = await import("react");
@@ -217,30 +223,20 @@ test("hiding the page tells each kept preview it is hidden, and showing it again
 });
 
 test("a kept card that had not gone live when the page was hidden keeps its ten seconds, not the ask's three", async () => {
-  const lines: string[] = [];
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (String(url).includes("/api/log/client")) {
-      const { tag, message } = JSON.parse(String(init?.body)) as { tag: string; message: string };
-      lines.push(`[${tag}] ${message}`);
-    }
-    return new Response("{}");
-  }) as typeof fetch;
   mock.method(console, "warn", () => {});
-  try {
-    const { frame, hide, show, view } = await mount(1);
-    // Loaded, and not live yet: its stream has not delivered.
-    await report(frame(0)!, "v0", false, null);
-    await hide();
-    await show();
-    await tick(LIVE_ASK_TIMEOUT_MS);
-    assert.equal(within(view.container).getByRole("status").textContent, "", "the ask's three seconds failed a card that was still loading");
-    await tick(10_000 - LIVE_ASK_TIMEOUT_MS);
-    assert.equal(within(view.container).getByRole("status").textContent, "Preview didn’t load");
-    assert.deepEqual(lines, ["[preview] Screen 0: the preview did not go live (no answer in 10 s)"]);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const { frame, hide, show, view } = await mount(1);
+  // Loaded, and not live yet: its stream has not delivered.
+  await report(frame(0)!, "v0", false, null);
+  await hide();
+  await show();
+  await tick(LIVE_ASK_TIMEOUT_MS);
+  assert.equal(within(view.container).getByRole("status").textContent, "", "the ask's three seconds failed a card that was still loading");
+  await tick(10_000 - LIVE_ASK_TIMEOUT_MS);
+  assert.equal(within(view.container).getByRole("status").textContent, "Preview didn’t load");
+  assert.deepEqual(
+    net.logs.map(({ tag, message }) => `[${tag}] ${message}`),
+    ["[preview] Screen 0: the preview did not go live (no answer in 10 s)"],
+  );
 });
 
 test("crossings batched into one callback: the latest decides whether the card is in view", async () => {

@@ -25,6 +25,7 @@ const CONFIG = path.join(ROOT, "main/tsconfig.json");
 const EXCLUDED_BECAUSE_THEY_IMPORT_THE_RENDERER = [
   "services/history-window-mode-drop.test.ts",
   "services/integration-descriptor-fixture.test.ts",
+  "services/list-enabled-rows.test.ts",
   "services/pco-live-length.test.ts",
   "services/routes/baptism-lane-route.test.ts",
 ];

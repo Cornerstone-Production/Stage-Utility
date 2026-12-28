@@ -24,6 +24,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 
+import { recordConsole } from "../../main/services/fixtures/console-record.js";
 import { installRenderDom } from "../test-dom.js";
 
 const teardown = installRenderDom();
@@ -48,30 +49,22 @@ function monthWithServices(): { counts: Map<string, number>; selected: string } 
   return { counts: new Map([[`${ym}-07`, 2], [`${ym}-14`, 1]]), selected: `${ym}-07` };
 }
 
-test("a month of day cells renders with no duplicate-key warning", () => {
+test("a month of day cells renders with no duplicate-key warning", (t) => {
   const { counts, selected } = monthWithServices();
-  const errors: string[] = [];
-  const before = console.error;
-  console.error = (...args: unknown[]) => {
-    errors.push(args.map(String).join(" "));
-  };
-  try {
-    const r = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(HistoryCalendar, { counts, selected, onPick: () => {} }),
-      ),
-    );
-    // The grid is on screen: a warning-free render of nothing proves nothing.
-    assert.ok(screen.queryAllByText("14").length >= 1, "the month grid did not render its days");
-    assert.deepEqual(
-      errors.filter((e) => e.includes("same key") || e.includes("unique \"key\"")),
-      [],
-      "the day cells carry their key on a child of the element the map returns",
-    );
-    r.unmount();
-  } finally {
-    console.error = before;
-  }
+  const said = recordConsole(t);
+  const r = render(
+    React.createElement(
+      TooltipProvider,
+      null,
+      React.createElement(HistoryCalendar, { counts, selected, onPick: () => {} }),
+    ),
+  );
+  // The grid is on screen: a warning-free render of nothing proves nothing.
+  assert.ok(screen.queryAllByText("14").length >= 1, "the month grid did not render its days");
+  assert.deepEqual(
+    said.text("error").filter((e) => e.includes("same key") || e.includes("unique \"key\"")),
+    [],
+    "the day cells carry their key on a child of the element the map returns",
+  );
+  r.unmount();
 });

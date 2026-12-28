@@ -12,6 +12,9 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
+import { recordConsole } from "@main/services/fixtures/console-record";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -28,24 +31,25 @@ Object.defineProperty(Element.prototype, "getBoundingClientRect", {
   },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, cleanup, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
 const { Sparkline } = await import("./sparkline.js");
 const { TrendsCard, pctChange, pctLabel, basisLabel, noPriorCaption } = await import("./trends-card.js");
 type TrendClock = import("./trends.js").TrendClock;
-const { TooltipProvider } = await import("../../../components/ui/index.js");
 type TrendRecording = import("./trends.js").TrendRecording;
 
+/** What the milestone read answers in the running test: the operator's marks, or a throw. */
+let milestones: () => unknown = () => [];
+// The one read the card makes is the operator's milestones.
+fakeNetwork({ "GET /api/history/milestones": () => milestones() });
+
 afterEach(() => {
-  cleanup();
+  milestones = () => [];
   // The series toggle is a localStorage preference; one test's untick would
   // otherwise be the next test's starting state.
   try { localStorage.clear(); } catch { /* jsdom always has one */ }
 });
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 /** The y of each point in a sparkline's `d`, in order. */
 function ys(container: HTMLElement): number[] {
@@ -1059,6 +1063,26 @@ describe("right-clicking to hide a service type", () => {
     assert.ok(entry, "hiding everything left no way back on the page at all");
     assert.equal(restored, 2, "Show all brought back only some of them");
   });
+
+  test("a type's tick in the menu hides it, and the same tick, picked again, brings it back", async () => {
+    // Each pick reads the hidden list as it stood when the menu was built, so a
+    // menu that kept an older list would hide it twice and never show it.
+    const view = await renderCard(twoTypes());
+    const tileShown = () => view.container.querySelector('[data-trend-tile="evening"]') != null;
+    await rightClick(view.container.querySelector('[data-trend-tile="weekend"]')!);
+    const tickedBefore = [...document.querySelectorAll("[role='menu'] button")].map((b) => b.textContent?.trim());
+    const first = await pickMenu("evening");
+    const afterHide = tileShown();
+    await rightClick(view.container.querySelector('[data-trend-tile="weekend"]')!);
+    const second = await pickMenu("evening");
+    const afterShow = tileShown();
+    view.unmount();
+
+    assert.ok(tickedBefore.includes("evening"), `no tick for the type: ${tickedBefore.join(", ")}`);
+    assert.ok(first && second, "the tick could not be clicked");
+    assert.equal(afterHide, false, "the first pick did not hide the type");
+    assert.equal(afterShow, true, "the second pick did not bring it back");
+  });
 });
 
 describe("while the page's history is still arriving", () => {
@@ -1081,27 +1105,22 @@ describe("while the page's history is still arriving", () => {
 });
 
 describe("when the milestone list will not load", () => {
-  test("the card says so, and the reason is logged", async () => {
+  test("the card says so, and the reason is logged", async (t) => {
     // Swallowed, the chart drew the derived series-change marks and simply
     // lacked the operator's own — indistinguishable from having none, so
     // somebody who had just added one was looking at a chart that silently
     // disagreed with Settings.
-    const warned: string[] = [];
-    const realWarn = console.warn;
-    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
-    try {
-      const view = await renderCard(alternating(), { milestones: "fail" });
-      assert.ok(
-        view.container.querySelector("[data-milestones-failed]"),
-        "the card must say the marks are missing, not just be missing them",
-      );
-      assert.ok(
-        warned.some((l) => l.startsWith("[history] could not read the milestone list") && l.includes("nope")),
-        `no tagged line carrying the reason: ${warned.join(" | ")}`,
-      );
-    } finally {
-      console.warn = realWarn;
-    }
+    const said = recordConsole(t);
+    const view = await renderCard(alternating(), { milestones: "fail" });
+    assert.ok(
+      view.container.querySelector("[data-milestones-failed]"),
+      "the card must say the marks are missing, not just be missing them",
+    );
+    const warned = said.text("warn");
+    assert.ok(
+      warned.some((l) => l.startsWith("[history] could not read the milestone list") && l.includes("nope")),
+      `no tagged line carrying the reason: ${warned.join(" | ")}`,
+    );
   });
 
   test("a list that loads fine says nothing", async () => {
@@ -1134,18 +1153,13 @@ async function renderCard(
   recordings: TrendRecording[],
   opts: { milestones?: "fail"; clock?: TrendClock; loading?: boolean } = {},
 ) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    if (String(input) === "/api/history/milestones") {
-      if (opts.milestones === "fail") throw new Error("nope");
-      return { ok: true, status: 200, json: async () => [], text: async () => "[]" };
-    }
-    return { ok: true, status: 200, json: async () => null, text: async () => "null" };
+  milestones = () => {
+    if (opts.milestones === "fail") throw new Error("nope");
+    return [];
   };
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings, clock: opts.clock ?? null, loading: opts.loading ?? false })),
-    );
+    view = render(<TrendsCard recordings={recordings} clock={opts.clock ?? null} loading={opts.loading ?? false} />);
     for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
   });
   return view;
@@ -1155,18 +1169,10 @@ async function renderCard(
  *  fixture, then hands the view to `check`. */
 async function withCard(check: (view: ReturnType<typeof render>) => void | Promise<void>) {
   const recs = alternating();
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const body =
-      String(input) === "/api/history/milestones"
-        ? [{ id: "m1", date: recs[10].serviceDate, label: "Youth moved", serviceTypeId: "weekend" }]
-        : null;
-    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-  };
+  milestones = () => [{ id: "m1", date: recs[10].serviceDate, label: "Youth moved", serviceTypeId: "weekend" }];
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(TooltipProvider, null, React.createElement(TrendsCard, { recordings: recs })),
-    );
+    view = render(<TrendsCard recordings={recs} />);
     await new Promise((r) => setTimeout(r, 0));
   });
   try {

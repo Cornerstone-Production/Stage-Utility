@@ -677,6 +677,7 @@ describe("the overrides in docs/release-notes/overrides", () => {
     "1.30.0",
     "1.31.0",
     "1.31.1",
+    "1.32.0",
   ];
 
   interface Override { commit: string; betaOnly?: boolean; omit?: boolean; as?: string; reason: string }
@@ -745,6 +746,52 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(servicecue): the dropped live reading line is scrubbed whole",
       "fix: a live reading is recorded only under the plan it was read for",
       "fix: a tick on a left plan's reading reads the followed plan at the live cadence",
+    ]);
+  });
+
+  it("1.32.0 corrects exactly these trailers", () => {
+    // Matched by subject, sorted, one per line: a wrong SHA cannot satisfy it.
+    const list = JSON.parse(fs.readFileSync(path.join(SHIPPED_OVERRIDE_DIR, "1.32.0.json"), "utf8")) as Override[];
+    const decided = (b: boolean) => list.filter((e) => e.betaOnly === b).map((e) => subjectOf(e.commit)).sort();
+    assert.deepEqual(decided(true), [
+      "fix(history): a taper picked back up after an edit stops where it stopped, and after a refused one",
+      "fix(history): an edit that ends an attendance taper says so in the log",
+      "fix(history): say why a merge did not apply a time correction, in words true for every cause",
+      "fix(history): the Data archive panel says which services an import leaves out while they record",
+      "fix(history): the unlabeled-milestone log line keeps every interpolation scrubbed",
+      "fix(pco): a roster read discarded after a plan switch still says on /log when it failed, and why",
+      "fix(renderer): a menu's editor gives focus back to the trigger when Enter or Escape closes it",
+      "fix(server): a store keeps its set-aside entries through a save before any read, and forgets them with their file",
+      "fix(slots): a stray saved-layouts entry stays where it is on import, and is said once however it moves",
+      "fix(updater): a token only for scripts that ask, and a reason on every refusal to stop",
+      "fix(updater): an install with no .git is not asked git whether it is a checkout",
+      "fix(video): an import names the new feeds whose leftover password it cleared",
+      "fix: a merge that stops after the baptism timer moved says the sessions moved",
+    ]);
+    assert.deepEqual(decided(false), [
+      "fix(archive): after a failed write under Merge, the panel says the file holds this machine's rows only",
+      "fix(plan): the rollover's scan follows the newest-wins rule like every other scan",
+      "fix(server): a backup of a server holding entries it keeps aside restores, with them as they are",
+      "fix(server): end a hung server only when it is launchd's job, and never let a test reach the real launchctl",
+      "fix(server): screens or views that are all kept aside no longer read as a first run that replaces the views",
+      "fix(slots): a save of several boards stays on screen when a plan's boards were being read",
+      "fix(slots): a save whose board cannot be read back shows the rows it saved, and answers that it saved",
+      "fix(updater): a git error is not a packaged install, and an offline checkout can still update",
+      "fix(updater): a restart onto an unfinished build says the pages are the old release's",
+      "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
+    ]);
+    // Left out: two server fixes a later commit replaces, the merge's counted carry a later
+    // commit reverts, three whose subjects say nothing an operator meets, and one that
+    // promises more than its body does.
+    assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
+      "fix(archive): a merge removes each source's files once they have moved, so a retry adds nothing twice",
+      "fix(history): merging keeps the target's left-out item left out on a run the source adds",
+      "fix(history): merging two services keeps an item left out of the timers left out",
+      "fix(patch): one usePatchFile hook reads the patch again on a backoff, and a pushed patch beats a failure",
+      "fix(scripts): the screenshot run refuses a stale build, stops its server on a signal, and reads its flags",
+      "fix(server): a restore refuses an OSC, RossTalk or wireless entry with no config",
+      "fix(server): an entry kept aside is never shown on a log line, and a restore drops its credential",
+      "fix: scrub the refused-switch line, and move the setEnabled re-read guard to scores",
     ]);
   });
 

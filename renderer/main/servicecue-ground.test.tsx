@@ -20,7 +20,8 @@ import { after, afterEach, test } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -55,17 +56,17 @@ const RUNDOWN: ServiceCueRundownDTO = {
   isDefaultPlan: true,
 };
 
-function stubFetch() {
-  return stubFetchWithLog((url) => {
-    if (url.includes("/api/state")) return ok({ serviceTypeId: "st1", planId: "p1", pcoConfigured: true });
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }]);
-    if (url.includes("/api/servicecue/roles")) return ok([{ id: "r1", name: "Sound", members: ["Audio"] }]);
-    if (url.includes("/api/servicecue/rundown")) return ok(RUNDOWN);
-    if (url.includes("/api/pco/live")) return ok(null);
-    return ok({});
-  });
-}
+fakeNetwork({
+  "GET /api/state": { ...DEFAULT_STAGE_STATE, serviceTypeId: "st1", planId: "p1", pcoConfigured: true },
+  "GET /api/service-types": [{ id: "st1", name: "Weekend" }],
+  "GET /api/servicecue/layouts": [{ id: "svl1", name: "Audio", order: 0, columnRoles: ["r1"] }],
+  "GET /api/servicecue/roles": [{ id: "r1", name: "Sound", members: ["Audio"] }],
+  "GET /api/servicecue/rundown?serviceTypeId": RUNDOWN,
+  "GET /api/pco/live": null,
+  // The plan switcher's list and the live SPL recording, which the page also reads: nothing upcoming, nothing recording.
+  "GET /api/plans/upcoming?days": { plans: [], cacheAgeMs: 0 },
+  "GET /api/spl/history/current": null,
+});
 
 /** Whether the rendered rundown table sits inside a `.kiosk-surface`, and that a table rendered at all. */
 function tableGround(): { table: boolean; ground: boolean } {
@@ -98,21 +99,11 @@ async function mountPage(): Promise<void> {
 }
 
 test("the ServiceCue view draws its rundown on a kiosk ground", async () => {
-  const f = stubFetch();
-  try {
-    await mountInto(React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" }));
-    await eventually(() => assert.deepEqual(tableGround(), { table: true, ground: true }));
-  } finally {
-    f.restore();
-  }
+  await mountInto(React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" }));
+  await eventually(() => assert.deepEqual(tableGround(), { table: true, ground: true }));
 });
 
 test("the ServiceCue page draws its rundown on a kiosk ground", async () => {
-  const f = stubFetch();
-  try {
-    await mountPage();
-    await eventually(() => assert.deepEqual(tableGround(), { table: true, ground: true }));
-  } finally {
-    f.restore();
-  }
+  await mountPage();
+  await eventually(() => assert.deepEqual(tableGround(), { table: true, ground: true }));
 });

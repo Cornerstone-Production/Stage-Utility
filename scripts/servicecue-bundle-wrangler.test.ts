@@ -34,18 +34,23 @@ const WORKER = path.join(ROOT, "publish/servicecue");
 const WRANGLER = path.join(WORKER, "node_modules/.bin/wrangler");
 const present = fs.existsSync(WRANGLER);
 const required = process.env.SERVICECUE_REQUIRE_WRANGLER === "1";
+const DRY_RUN_TIMEOUT_MS = 120_000;
 
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-wrangler-"));
 after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
 
 /** `wrangler deploy --dry-run` of the Worker with `assets` as its page. */
 function dryRun(outdir: string, assets: string, metafile?: string) {
-  return spawnSync(WRANGLER, ["deploy", "--dry-run", "--outdir", outdir, ...(metafile ? ["--metafile", metafile] : []), "--assets", assets], {
+  const run = spawnSync(WRANGLER, ["deploy", "--dry-run", "--outdir", outdir, ...(metafile ? ["--metafile", metafile] : []), "--assets", assets], {
     cwd: WORKER,
     encoding: "utf8",
+    // A dry run takes seconds. The release gate runs this, and a hung wrangler would hold every release behind it.
+    timeout: DRY_RUN_TIMEOUT_MS,
     // No account and no telemetry: nothing here talks to Cloudflare. Debug logging is what lists the files it read.
     env: { ...process.env, WRANGLER_LOG: "debug", WRANGLER_SEND_METRICS: "false", CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "" },
   });
+  if (run.error) throw new Error(`wrangler deploy --dry-run did not start, or did not finish within ${DRY_RUN_TIMEOUT_MS / 1000} s: ${run.error.message}`);
+  return run;
 }
 
 /** The files wrangler lists after "Read N files from the assets directory": its lines that start with "/", less the folders among them. */

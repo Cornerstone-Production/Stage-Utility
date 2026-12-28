@@ -10,28 +10,27 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 let answer: () => Promise<unknown> = async () => ({});
-/** The init each read of the messages was sent with. */
-const inits: (RequestInit | undefined)[] = [];
 /** A read still on its way when a test ends is delivered into the NEXT test, as a
  *  clock reading it never asked for, so each test waits for the reads it began. */
 const reads = readLedger();
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (url.startsWith("/api/log/client")) return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  if (!url.startsWith("/api/messages")) throw new Error(`unexpected fetch: ${url}`);
-  inits.push(init);
-  reads.begin(url);
-  const body = await answer().catch((err: unknown) => {
-    reads.failed();
-    throw err;
-  });
-  return reads.answer({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
-};
+const net = fakeNetwork({
+  "GET /api/messages": async () => {
+    reads.begin("/api/messages");
+    const body = await answer().catch((err: unknown) => {
+      reads.failed();
+      throw err;
+    });
+    return reads.answer(ok(body));
+  },
+});
+/** The init each read of the messages was sent with. */
+const inits = () => net.sent("GET /api/messages").map((r) => r.init);
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -105,11 +104,11 @@ describe("the messages channel and the server clock", () => {
 
   test("the read is never served from a cache: it is a clock sample", async () => {
     answer = async () => state(Date.now());
-    inits.length = 0;
+    net.requests.length = 0;
     mount();
     await settle();
-    await eventually(() => assert.ok(inits.length > 0, "the page never read the messages"));
-    assert.ok(inits.every((i) => i?.cache === "no-store"), `the read went out as ${JSON.stringify(inits)}`);
+    await eventually(() => assert.ok(inits().length > 0, "the page never read the messages"));
+    assert.ok(inits().every((i) => i?.cache === "no-store"), `the read went out as ${JSON.stringify(inits())}`);
   });
 
   test("a live frame is a reading, unpaired, and two components subscribing to one frame feed it once", async () => {

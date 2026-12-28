@@ -19,13 +19,11 @@ import { plural } from "@main/services/plural";
 import { groupColumns, isSpacerColumn } from "../../components/slots-columns";
 import { BoardPreview, EmptyBoardDrop, chargerBanks } from "./board-preview";
 import { slotCount } from "./board-model";
-import { showLabel } from "./board-dialogs";
+import { DEFAULT_DISPLAY_WIDTH_IN, showLabel } from "./board-dialogs";
 import { useBoardPreview } from "./use-board-preview";
 import { displayWidthOf, type MicSlots, type ShowTarget } from "./use-mic-slots";
 import { QUIET_LINK } from "../../lib/link-classes";
-
-/** What a screen is assumed to be when none of the ones showing a board says. */
-export const FALLBACK_DISPLAY_WIDTH_IN = 32.25;
+import { useMenuEditorFocus } from "../../lib/use-menu-editor-focus";
 
 export interface BoardDialogs {
   copyFrom: (board: SlotBoardDTO) => void;
@@ -40,7 +38,8 @@ export function displayWidthFor(board: SlotBoardDTO, views: readonly View[]): nu
     const w = displayWidthOf({ ...s, boardId: board.id }, views);
     if (w !== null) return w;
   }
-  return FALLBACK_DISPLAY_WIDTH_IN;
+  // What a screen is assumed to be when none of the ones showing a board says.
+  return DEFAULT_DISPLAY_WIDTH_IN;
 }
 
 /** How wide the columns add up to, in inches, against the display's. */
@@ -64,12 +63,14 @@ function BoardMenu({
   targets,
   dialogs,
   onRename,
+  onCloseAutoFocus,
 }: {
   mic: MicSlots;
   board: SlotBoardDTO;
   targets: ShowTarget[];
   dialogs: BoardDialogs;
   onRename: () => void;
+  onCloseAutoFocus: (e: Event) => void;
 }) {
   const t = mic.targetsById.get(board.id);
   const canRevert = mic.side === "plan" && t?.overrideSlots != null;
@@ -84,7 +85,7 @@ function BoardMenu({
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" className={menuContent()}>
+        <DropdownMenu.Content align="end" className={menuContent()} onCloseAutoFocus={onCloseAutoFocus}>
           <DropdownMenu.Item className={MENU_ITEM} onSelect={onRename}>Rename</DropdownMenu.Item>
           <DropdownMenu.Item className={MENU_ITEM} onSelect={() => void mic.duplicateBoard(board.id)}>Duplicate board</DropdownMenu.Item>
           <DropdownMenu.Sub>
@@ -183,6 +184,7 @@ export function BoardSection({
   const preview = useBoardPreview(slots, target, mic.liveDevices);
   useEffect(() => onResolved(board.id, preview.resolved), [board.id, preview.resolved, onResolved]);
   const [renaming, setRenaming] = useState(!!startRenaming);
+  const { field: nameField, opens: opensName, onCloseAutoFocus: onMenuClosed } = useMenuEditorFocus();
   const name = useNameDraft(board.name, (renamed) => void mic.renameBoard(board.id, renamed));
   const ref = useRef<HTMLElement>(null);
 
@@ -236,6 +238,7 @@ export function BoardSection({
       <div className="flex flex-wrap items-center gap-2.5 border-b border-line px-3.5 py-2.5">
         {renaming ? (
           <Input
+            ref={nameField}
             value={name.draft}
             autoFocus
             aria-label={`Rename ${board.name}`}
@@ -269,7 +272,7 @@ export function BoardSection({
           <PlusIcon className="size-3.5 text-fg-muted" />
           Spacer
         </Button>
-        <BoardMenu mic={mic} board={board} targets={targets} dialogs={dialogs} onRename={() => { name.setDraft(board.name); setRenaming(true); }} />
+        <BoardMenu mic={mic} board={board} targets={targets} dialogs={dialogs} onRename={opensName(() => { name.setDraft(board.name); setRenaming(true); })} onCloseAutoFocus={onMenuClosed} />
       </div>
       {failed && <ErrorNote className="m-3">{failed}</ErrorNote>}
 

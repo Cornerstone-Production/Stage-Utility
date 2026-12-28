@@ -15,10 +15,11 @@
 // spacing and the Home card's frame were checked in a browser instead.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import type { LayoutRenderCtx } from "./layout-renderer.js";
 import { installDom } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 
@@ -30,17 +31,13 @@ for (const [prop, px] of [["offsetHeight", 240], ["offsetWidth", 520]] as const)
   Object.defineProperty(HTMLElement.prototype, prop, { get: () => px, configurable: true });
 }
 
-const { render, cleanup } = await import("@testing-library/react");
+const { render, cleanup } = await appProviders();
 const React = await import("react");
 const { ObjectContent } = await import("./layout-renderer.js");
 const { makeRenderCtx } = await import("./test-render-ctx.js");
 const { LAYOUT_OBJECTS } = await import("./layout-objects.js");
 
-after(() => {
-  cleanup();
-  teardown();
-});
-afterEach(() => cleanup());
+after(teardown);
 
 const NOW = Date.parse("2026-10-18T15:20:41.000Z");
 const iso = (msFromNow: number) => new Date(NOW + msFromNow).toISOString();

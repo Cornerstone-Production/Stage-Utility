@@ -22,7 +22,6 @@ export function BrandHeader({
   const textRef = useRef<HTMLSpanElement>(null);
   const [fontSize, setFontSize] = useState(MAX_FONT);
 
-  // Shrink the font until the (wrapped) name fits within the logo's height.
   useLayoutEffect(() => {
     const box = boxRef.current;
     const el = textRef.current;

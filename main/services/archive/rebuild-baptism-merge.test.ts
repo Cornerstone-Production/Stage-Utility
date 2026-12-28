@@ -41,9 +41,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import { dropSessions } from "../baptism-save-harness.js";
 import type { BaptismSession } from "../../types/baptism.js";
@@ -62,25 +63,10 @@ const { freshCtx, openService, sleep, storedSessions } = await import("./baptism
 
 const BAPTISM_JSON = path.join(TMP, "baptism.json");
 
-/** A minimal, valid ServiceTimeline record — just enough for serviceDateOf to
- *  find the archive directory and for the identity fields a NEW session picks
- *  up from it. */
-function timeline(serviceKey: string, serviceDate: string, planTitle = "Sunday Gathering") {
-  return {
-    serviceKey,
-    serviceTypeId: "st1",
-    serviceTypeName: "Weekend",
-    planId: "plan-1",
-    planTitle,
-    seriesTitle: null,
-    serviceDate,
-    serviceTimeId: serviceKey,
-    serviceTimeStartsAt: null,
-    startedAt: `${serviceDate}T09:00:00.000Z`,
-    endedAt: `${serviceDate}T10:30:00.000Z`,
-    items: [],
-  } as never;
-}
+/** The service's timeline record: serviceDateOf finds the archive directory by
+ *  it, and a NEW session picks its identity fields up from it. */
+const timeline = (serviceKey: string, serviceDate: string) =>
+  timelineRecord({ serviceKey, serviceDate, startedAt: `${serviceDate}T09:00:00.000Z`, endedAt: `${serviceDate}T10:30:00.000Z`, items: [] });
 
 async function readStoreFile(): Promise<string> {
   return fs.readFile(BAPTISM_JSON, "utf8");
@@ -123,6 +109,10 @@ describe("rebuildServiceBaptisms — an intact store", () => {
     await sampleArchive.flush();
     serviceTimelineRecorder.forget(ctx.serviceKey);
 
+    // The timer saves its `current` 800ms after a press (schedulePersist). Left
+    // pending, that write lands between the two reads below whenever the test
+    // runs slowly, and the file differs only in `current`. Settle it first.
+    await baptismTimerService.flush();
     const before = await readStoreFile();
     const outcome = await rebuildServiceBaptisms(ctx.serviceKey);
     const after = await readStoreFile();
@@ -190,7 +180,7 @@ describe("rebuildServiceBaptisms — the skew case", () => {
     // matched session keeps ITS OWN title/serviceTypeId/planId, never the
     // timeline record's — the rows cannot carry those labels at all, and only
     // an UNMATCHED (added) session should ever pick them up from the timeline.
-    await serviceTimelineStore.upsert(timeline(KEY, DATE, "Timeline Title"));
+    await serviceTimelineStore.upsert({ ...timeline(KEY, DATE), planTitle: "Timeline Title" });
 
     // A session recorded before start()/finalize() threaded their own stamp
     // straight through to the row they emit: back then, for both the start
@@ -531,7 +521,7 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
       "",
     ].join("\n"));
 
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       const outcome = await rebuildServiceBaptisms(KEY);
       const forService = (await baptismStore.listSessions()).filter((s) => s.serviceKey === KEY);
@@ -545,10 +535,12 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
         "the store must still hold exactly what it held before — nothing evicted to make room",
       );
 
+      const warnings = said.text("warn");
       const fullLine = warnings.find((w) => w.includes("[baptism]") && w.includes("full"));
       assert.ok(fullLine, `the full store was not logged: ${JSON.stringify(warnings)}`);
       assert.ok(fullLine!.includes("1"), `the log line does not say how many sessions could not be added: ${fullLine}`);
-      assert.ok(!warnings.some((w) => w.includes("evicted")), "nothing should ever be logged as evicted — a rebuild does not evict");
+      // At every level, not only the warn above: nothing said at all may call it evicted.
+      assert.ok(!said.text().some((w) => w.includes("evicted")), "nothing should ever be logged as evicted — a rebuild does not evict");
     } finally {
       // This test's own 2000 sessions dominate the entire shared store (that
       // is the point — see the comment above), so every OTHER describe block

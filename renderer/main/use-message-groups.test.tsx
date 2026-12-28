@@ -11,23 +11,13 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
 let answer: () => Promise<unknown> = async () => ({});
-/** What the page sent to /log. */
-const toLog: unknown[] = [];
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (url === "/api/log/client") {
-    toLog.push(JSON.parse(String(init?.body)));
-    return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
-  }
-  if (!url.startsWith("/api/messages")) throw new Error(`unexpected fetch in use-message-groups.test.tsx: ${url}`);
-  const body = await answer();
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+const net = fakeNetwork({ "GET /api/messages": () => answer() });
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;
@@ -98,7 +88,7 @@ describe("useMessageGroups", () => {
     };
     const warn = console.warn;
     console.warn = () => {};
-    toLog.length = 0;
+    net.requests.length = 0;
     try {
       const seen = mount();
       await settle();
@@ -108,7 +98,7 @@ describe("useMessageGroups", () => {
     }
     // And said on /log: a screen that cannot read the messages is otherwise a
     // screen that silently never shows an alert.
-    await eventually(() => assert.ok(toLog.length > 0, "the failure never reached /log"));
-    assert.deepEqual(toLog, [{ tag: "messages", message: "could not read the stage messages: network down" }]);
+    await eventually(() => assert.ok(net.logs.length > 0, "the failure never reached /log"));
+    assert.deepEqual(net.logs, [{ tag: "messages", message: "could not read the stage messages: network down" }]);
   });
 });

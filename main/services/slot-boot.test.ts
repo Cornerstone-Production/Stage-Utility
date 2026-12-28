@@ -13,24 +13,18 @@
 // Every id and name is invented.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { bootServer } from "./fixtures/boot-server.js";
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const TYPE = "100";
 const good = { id: "s-good", channel: "01", order: 0, link: { kind: "static", label: "Pastor", color: "#334455" } };
 const VIEWS = [{ id: "display-1", name: "Wall", kind: "slots", surface: "display", createdAt: "", boardId: "b-1" }];
 
 function seed(slots: unknown[], serviceTypeId: string | null, planId: string | null = null): { dir: string; slotsFile: string; bytes: Buffer } {
-  const dir = mkdtempSync(path.join(tmpdir(), "stage-slot-boot-"));
-  dirs.push(dir);
+  const dir = scratchDir();
   writeFileSync(
     path.join(dir, "settings.json"),
     JSON.stringify({ serviceTypeId, planId, outputs: [{ id: "display-1", name: "Wall", viewId: "display-1" }] }),

@@ -16,21 +16,21 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
 
 const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState, settleFor } = await import("../test-fixtures/integrations-harness.js");
+const { installQuietEventSource, withQueryClient, blankState, settleFor } = await import("../test-fixtures/integrations-harness.js");
 const { CompanionInfoPanel } = await import("./companion-info-panel.js");
 const { toast } = await import("./ui/toast.js");
 
-const server = installFakeServer({}, { "/api/state": { lanUrl: "http://192.168.1.50:8788", publicUrl: "http://stage.example.test:8788" } });
+installQuietEventSource();
+fakeNetwork({ "GET /api/state": { ...DEFAULT_STAGE_STATE, lanUrl: "http://192.168.1.50:8788", publicUrl: "http://stage.example.test:8788" } });
 
-after(() => {
-  server.restore();
-  teardown();
-});
+after(() => teardown());
 afterEach(() => cleanup());
 
 async function mount() {

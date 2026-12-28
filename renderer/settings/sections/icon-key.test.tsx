@@ -21,6 +21,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { View } from "@main/types/views";
 
 const teardown = installDom();
@@ -46,8 +48,9 @@ const CARD_KEY = iconKeyFor({ id: "display-1", viewId: "console-a" }, VIEWS);
 
 // The hook behind the rail hydrates the whole StageState over `fetch`. Answer it
 // with a state carrying exactly one icon entry, under the card's key.
-(globalThis as unknown as { fetch: unknown }).fetch = async () => {
-  const payload = {
+fakeNetwork({
+  "GET /api/state": {
+    ...DEFAULT_STAGE_STATE,
     appName: "Stage",
     accentColor: null,
     hourCycle: "12h",
@@ -55,9 +58,8 @@ const CARD_KEY = iconKeyFor({ id: "display-1", viewId: "console-a" }, VIEWS);
     slotsByLayoutObject: {},
     iconGlyphs: { [CARD_KEY]: CHOSEN_GLYPH, [LEGACY_KEY]: LEGACY_GLYPH },
     iconColors: { [CARD_KEY]: CHOSEN_COLOUR },
-  };
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+  },
+});
 class FakeEventSource {
   static readonly CLOSED = 2;
   readyState = 1;

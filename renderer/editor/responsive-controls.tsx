@@ -120,28 +120,19 @@ export function ResponsiveControls({
       {/* Real pixels, not fractions: the point of a limit is that it does not
           scale. A button below about 44px is not reliably tappable. */}
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 @max-[288px]/insp:grid-cols-1">
-        <label className="flex items-center justify-between gap-2">
-          <span className="text-caption2 text-fg-muted">Min width</span>
-          <UiNumberInput
-            value={settings.minPx?.w ?? 0}
-            min={0}
-            max={4000}
-            step={4}
-            onChange={(v: number) => onChange({ minPx: { ...settings.minPx, w: v || undefined } })}
-            aria-label="Minimum width in pixels"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-2">
-          <span className="text-caption2 text-fg-muted">Max width</span>
-          <UiNumberInput
-            value={settings.maxPx?.w ?? 0}
-            min={0}
-            max={4000}
-            step={4}
-            onChange={(v: number) => onChange({ maxPx: { ...settings.maxPx, w: v || undefined } })}
-            aria-label="Maximum width in pixels"
-          />
-        </label>
+        {([["Min width", "minPx", "Minimum width in pixels"], ["Max width", "maxPx", "Maximum width in pixels"]] as const).map(([label, key, aria]) => (
+          <label key={key} className="flex items-center justify-between gap-2">
+            <span className="text-caption2 text-fg-muted">{label}</span>
+            <UiNumberInput
+              value={settings[key]?.w ?? 0}
+              min={0}
+              max={4000}
+              step={4}
+              onChange={(v: number) => onChange({ [key]: { ...settings[key], w: v || undefined } })}
+              aria-label={aria}
+            />
+          </label>
+        ))}
       </div>
     </div>
   );

@@ -26,6 +26,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 const teardown = installRenderDom();
@@ -43,12 +45,9 @@ interface StubButton {
 
 let BUTTONS: StubButton[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  let body: unknown = {};
-  if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: BUTTONS };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/companion/buttons": () => ({ ok: true, buttons: BUTTONS }),
+});
 
 const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
 const React = (await import("react")).default;

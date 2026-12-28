@@ -9,26 +9,25 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom } from "../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { EVERYONE, type MessagesState, type StageMessage } from "@main/types/messages";
 
 const teardown = installDom();
 
-/** Every request the widget makes, and how the reply route should answer. */
-const requests: { url: string; method: string; body: unknown }[] = [];
+/** The status the reply route answers with. */
 let replyStatus = 201;
 /** When set, a reply waits for it: lets a test look at the widget while one is in flight. */
 let replyGate: Promise<void> | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  requests.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-  if (url.includes("/replies")) {
+const net = fakeNetwork({
+  // The server answers a reply with the reply it kept, and a refusal with its reason.
+  "POST /api/messages/:id/replies": async (req) => {
     if (replyGate) await replyGate;
-    const ok = replyStatus < 400;
-    const body = ok ? { id: "r" } : { error: "that widget does not follow a group this message was sent to" };
-    return { ok, status: replyStatus, statusText: "", json: async () => body, text: async () => JSON.stringify(body) };
-  }
-  return { ok: true, status: 200, statusText: "", json: async () => ({}), text: async () => "{}" };
-};
+    if (replyStatus >= 400) return reply(replyStatus, { error: "that widget does not follow a group this message was sent to" });
+    return reply(replyStatus, { id: "r", at: NOW, from: "Booth console", text: (req.body as { text: string }).text });
+  },
+});
+/** The replies the widget sent. */
+const replies = () => net.sent("POST /api/messages/:id/replies");
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const { toast } = await import("../components/ui/index.js");
@@ -323,21 +322,21 @@ describe("answering from a console", () => {
   });
 
   test("pressing one sends the reply with this widget's id and screen, for the message it answers", async () => {
-    requests.length = 0;
+    net.requests.length = 0;
     replyStatus = 201;
     const c = mount({ state: thread, interactive: true, screen: { outputId: "panel-1", groups: [GREEN] }, objectId: "w-7" });
     await act(async () => {
       fireEvent.click([...c.querySelectorAll("button")].find((b) => b.textContent === "Walking now")!);
     });
-    await eventually(() => assert.ok(requests.some((r) => r.method === "POST" && r.url.includes("/replies")), "the press sent nothing"));
-    const posts = requests.filter((r) => r.method === "POST" && r.url.includes("/replies"));
+    await eventually(() => assert.ok(replies().length > 0, "the press sent nothing"));
+    const posts = replies();
     assert.equal(posts.length, 1);
     assert.equal(posts[0].url, `/api/messages/${thread.messages[2].id}/replies`, "answered a message that is not the newest this widget shows");
     assert.deepEqual(posts[0].body, { text: "Walking now", objectId: "w-7", outputId: "panel-1" });
   });
 
   test("while a reply is in flight every button is disabled, so a double tap cannot send two", async () => {
-    requests.length = 0;
+    net.requests.length = 0;
     let release!: () => void;
     replyGate = new Promise<void>((r) => { release = r; });
     try {
@@ -346,7 +345,7 @@ describe("answering from a console", () => {
       await act(async () => { fireEvent.click(copy()); });
       assert.deepEqual([...c.querySelectorAll("button")].map((b) => b.disabled), [true, true, true], "buttons stayed live during a send");
       await act(async () => { fireEvent.click(copy()); });
-      assert.equal(requests.filter((r) => r.url.includes("/replies")).length, 1, "a second tap sent a second reply");
+      assert.equal(replies().length, 1, "a second tap sent a second reply");
       await act(async () => { release(); });
       await eventually(() => assert.deepEqual([...c.querySelectorAll("button")].map((b) => b.disabled), [false, false, false], "the buttons stayed disabled after the answer"));
     } finally {
@@ -356,7 +355,7 @@ describe("answering from a console", () => {
   });
 
   test("a refused reply is told and logged, and the buttons stay for another try", async () => {
-    requests.length = 0;
+    net.requests.length = 0;
     replyStatus = 403;
     const quiet = console.warn;
     console.warn = () => {};
@@ -374,12 +373,12 @@ describe("answering from a console", () => {
       replyStatus = 201;
     }
     const logged = await eventually(() => {
-      const found = requests.find((r) => r.url === "/api/log/client");
+      const found = net.logs[0];
       assert.ok(found, "the failure was not sent to /log");
       return found;
     });
-    assert.deepEqual((logged.body as { tag: string }).tag, "messages");
-    assert.match((logged.body as { message: string }).message, /could not send that reply \(to .*\): .*does not follow a group/);
+    assert.deepEqual(logged.tag, "messages");
+    assert.match(logged.message, /could not send that reply \(to .*\): .*does not follow a group/);
     assert.deepEqual(toasts, ["Could not send that reply: that widget does not follow a group this message was sent to"], "the operator was not told");
   });
 });

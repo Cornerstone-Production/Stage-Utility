@@ -26,6 +26,7 @@ import { Input } from "../../components/ui/input";
 import { moveTo } from "../../lib/list-move";
 import { cn } from "../../lib/cn";
 import { usePressDrag } from "../../lib/use-press-drag";
+import { useMenuEditorFocus } from "../../lib/use-menu-editor-focus";
 import { tabClass } from "../../main/stageplots/doc-helpers";
 import { stageplotsApi } from "../../main/stageplots/stageplots-api";
 import { DraftDot, SaveError, iconButton, type Save } from "./stageplots-shared";
@@ -84,16 +85,12 @@ export function PlotTabs({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  // Radix returns focus to the trigger when the menu closes, which is wrong for
-  // a rename: onCloseAutoFocus checks this and focuses the name field instead.
-  const renamingRef = useRef(false);
+  const { field: nameField, opens: opensName, onCloseAutoFocus: onMenuClosed, pending: menuRenames, focus: focusName } = useMenuEditorFocus();
   // A rename started by double-click has no menu to wait for: focus the field once it is drawn.
   useEffect(() => {
-    if (!renaming || renamingRef.current) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [renaming]);
+    if (!renaming || menuRenames()) return;
+    focusName();
+  }, [renaming, menuRenames, focusName]);
 
   // The order shown while a drag's save is on its way, so the tab does not jump back first.
   const [order, setOrder] = useState<string[] | null>(null);
@@ -138,7 +135,6 @@ export function PlotTabs({
     setOrder(null);
   };
   const finishRename = async (plot: Plot, name: string | null) => {
-    renamingRef.current = false;
     setRenaming(null);
     if (name !== null && name.trim() && name !== plot.name) await run(() => stageplotsApi.updatePlot(plot.id, { name }));
   };
@@ -217,7 +213,7 @@ export function PlotTabs({
                 {dropAt && at === dropAt.index && p.id !== dropAt.id && marker}
                 {renaming === p.id ? (
                   <PlotNameField
-                    inputRef={inputRef}
+                    inputRef={nameField}
                     name={p.name}
                     onDone={(name) => void finishRename(p, name)}
                   />
@@ -253,14 +249,7 @@ export function PlotTabs({
                         align="start"
                         sideOffset={4}
                         className={menuContent("min-w-52")}
-                        onCloseAutoFocus={(e) => {
-                          if (!renamingRef.current) return;
-                          // Focus the field HERE, after the menu is gone: focused any
-                          // earlier, the open menu's focus trap takes it straight back.
-                          e.preventDefault();
-                          inputRef.current?.focus();
-                          inputRef.current?.select();
-                        }}
+                        onCloseAutoFocus={onMenuClosed}
                       >
                         {actionsFor(p).map((a) => (
                           <Fragment key={a.label}>
@@ -268,10 +257,7 @@ export function PlotTabs({
                             <DropdownMenu.Item
                               className={a.danger ? MENU_ITEM_DANGER : cn(MENU_ITEM, "data-[disabled]:text-fg-subtle")}
                               disabled={a.disabled}
-                              onSelect={() => {
-                                if (a.rename) renamingRef.current = true;
-                                a.run();
-                              }}
+                              onSelect={a.rename ? opensName(a.run) : a.run}
                             >
                               {a.label}
                               {a.why && <Why>{a.why}</Why>}

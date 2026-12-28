@@ -11,7 +11,7 @@
 // energy average across it, which is the pair that answers the two questions a
 // sound chart is asked: how loud did it get, and how loud was it.
 
-import { addLeqSample } from "./spl-leq.js";
+import { foldReading } from "./spl-leq.js";
 import type { ArchiveRow } from "./archive/archive-rows.js";
 
 /** One bucket. `t` is epoch ms at the bucket's START. */
@@ -81,10 +81,10 @@ export function clampBucketSec(sec: unknown): number {
  * unreachable.
  *
  * ACCUMULATED IN A MAP, not streamed. Rows reach here in FILE order, which is
- * time order only while nothing has been appended out of sequence — and things
- * have: `readArchiveRows` walks `spl.csv`, `spl.2.csv`, … in roll order, and a
- * merge moves one service's rolled files into another's directory (see
- * archive-rows.ts and merge-records.ts). A streaming accumulator closes its
+ * not time order: `readArchiveRows` walks `spl.csv`, `spl.2.csv`, … in roll
+ * order, and after a History merge `spl.csv` holds the merged service's rows
+ * while the target's rolled files keep their own, earlier or later (see
+ * sample-archive.ts mergeInto). A streaming accumulator closes its
  * bucket the moment the index changes, so rows for one bucket arriving in two
  * runs emitted that bucket TWICE, at the same `t` — two points on one x, which
  * draws a vertical spike through the plot and doubles the weight of whatever
@@ -111,13 +111,8 @@ export function bucketSeries(rows: readonly ArchiveRow[], metric: string, bucket
     const v = Number(row[metric]);
     const index = Math.floor((Date.parse(row.at as string) - anchor) / width);
     const b = open.get(index);
-    if (!b) {
-      open.set(index, { max: v, leq: v, count: 1 });
-      continue;
-    }
-    b.max = Math.max(b.max, v);
-    b.leq = addLeqSample(b.leq, b.count, v);
-    b.count += 1;
+    if (b) foldReading(b, v);
+    else open.set(index, { max: v, leq: v, count: 1 });
   }
 
   const out: SplBucket[] = [];

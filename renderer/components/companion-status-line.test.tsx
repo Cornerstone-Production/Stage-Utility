@@ -23,24 +23,24 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
 
 const { render, cleanup } = await import("@testing-library/react");
-const { installFakeServer, withQueryClient, blankState } = await import(
+const { installQuietEventSource, withQueryClient, blankState } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { CompanionInfoPanel } = await import("./companion-info-panel.js");
 
 // The panel reads useStageState() for the LAN address, which opens an
-// EventSource. Without the fake server there is no EventSource in jsdom at all.
-const server = installFakeServer();
+// EventSource, and jsdom has none.
+installQuietEventSource();
+fakeNetwork({ "GET /api/state": DEFAULT_STAGE_STATE });
 
-after(() => {
-  server.restore();
-  teardown();
-});
+after(() => teardown());
 afterEach(() => cleanup());
 
 const HEALTH = "12 of 52 connection(s) in error, 10 not reporting";

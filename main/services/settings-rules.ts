@@ -8,6 +8,7 @@ import * as path from "node:path";
 
 import { isOneLine, MAX_PATH_LENGTH } from "../types/is-record.js";
 import { clamp, inRange, type Range } from "./clamp.js";
+import { METER_RATE_MS } from "./meter-rate-range.js";
 import { PORT_RANGE, configPort } from "./integration-targets.js";
 import { isSafeKey } from "./safe-key.js";
 
@@ -58,14 +59,7 @@ export const MAX_SERVICE_TYPE_ID = 64;
 export const MAX_SPL_METRICS = 32;
 export const MAX_SPL_METRIC = 64;
 
-/**
- * The wireless metering interval's range. Under 100 ms is a busy loop that
- * floods the LAN with polls; over a minute, a pack going flat or out of range is
- * not seen for too long. Shure documents METER_RATE as five
- * digits, 100 to 99999 ms, for its MXA and SLX-D lines; the ceiling sits inside
- * that (unchecked against ULX-D, Axient and PSM, which take the same command).
- */
-export const METER_RATE_MS = { min: 100, max: 60_000 } as const;
+export { METER_RATE_MS };
 
 /**
  * A user-entered base URL: trimmed, `http://` when it names no scheme, no

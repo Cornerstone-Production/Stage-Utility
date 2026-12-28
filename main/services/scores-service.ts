@@ -81,8 +81,8 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     return [...new Set(this.favourites.map((f) => f.league))];
   }
 
-  private followedIn(league: LeagueId): Set<string> {
-    return new Set(this.favourites.filter((f) => f.league === league).map((f) => f.teamId));
+  private followedIn(league: LeagueId, favourites: readonly ScoreFavourite[] = this.favourites): Set<string> {
+    return new Set(favourites.filter((f) => f.league === league).map((f) => f.teamId));
   }
 
   protected async connect(): Promise<void> {
@@ -185,15 +185,19 @@ class ScoresService extends StatusIntegration<ScoresStatusDTO> {
     this.scheduleReconnect();
   }
 
-  /** One-shot check for the panel's Test button. */
-  async test(): Promise<{ ok: boolean; message?: string }> {
-    const league = this.activeLeagues()[0];
+  /**
+   * One-shot check for the Test button, against the teams it is given: the saved
+   * ones, which are what the live poll is configured from, not whatever the
+   * poller last held.
+   */
+  async test(favourites: readonly ScoreFavourite[]): Promise<{ ok: boolean; message?: string }> {
+    const league = favourites[0]?.league;
     if (!league) return { ok: false, message: "No teams followed yet" };
     const meta = leagueById(league);
     if (!meta) return { ok: false, message: "No league selected" };
     try {
       const payload = await fetchScoreboard(meta.path, todayStamp());
-      const games = parseScoreboard(league, payload, this.followedIn(league));
+      const games = parseScoreboard(league, payload, this.followedIn(league, favourites));
       return {
         ok: true,
         message:

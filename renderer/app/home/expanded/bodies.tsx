@@ -44,14 +44,12 @@ function Rows({ children }: { children: ReactNode }) {
 
 function Row({
   tone,
-  lead,
   title,
   sub,
   trail,
   current = false,
 }: {
   tone?: Tone;
-  lead?: ReactNode;
   title: string;
   sub?: string | null;
   trail?: ReactNode;
@@ -66,7 +64,6 @@ function Row({
         current && "-mx-3 rounded-md border-transparent bg-accent/10 px-4",
       )}
     >
-      {lead != null && <span className="w-10 shrink-0 font-mono text-caption1 tabular-nums text-fg-subtle">{lead}</span>}
       {tone && <span className={cn("size-2 shrink-0 rounded-full", DOT[tone])} aria-hidden />}
       <div className="min-w-0 flex-1">
         <div className="truncate text-callout font-medium">{title}</div>

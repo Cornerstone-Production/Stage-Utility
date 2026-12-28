@@ -5,7 +5,7 @@
 
 import { oneOf } from "../field-rules.js";
 import { BAPTISM_MODES } from "../../types/baptism.js";
-import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, requiredField } from "./context.js";
+import { type RouteCtx, json, error, pcoReadFailed, queryFlag, readJsonObject, replyFailure, replyShown, requiredField } from "./context.js";
 import { baptismTriggersStore } from "../baptism-triggers-store.js";
 import { stageController } from "../stage-controller.js";
 import { attendanceStore } from "../attendance-store.js";
@@ -19,6 +19,8 @@ import {
   deleteServiceRecords,
   editServiceWindow,
   isServiceLive,
+  MERGE_STOPPED_PART_WAY,
+  MergeStoppedPartWay,
   mergeServiceRecords,
   rebuildServiceBaptisms,
   rebuildServiceRecords,
@@ -30,6 +32,7 @@ import { broadcastTimeline, overlaidTimeline } from "../history-item-times.js";
 import { historyMilestonesStore } from "../history-milestones-store.js";
 import { trendsPrefs } from "../trends-prefs.js";
 import { sampleArchive } from "../archive/sample-archive.js";
+import { serviceDirName } from "../archive/archive-paths.js";
 import { readBaptismRows } from "../archive/rebuild-baptism.js";
 import { baptismLaneSpans, type BaptismSpan } from "../archive/baptism-lane.js";
 
@@ -60,10 +63,13 @@ async function recordedServiceTypeIds(): Promise<string[]> {
   return [...ids];
 }
 
+/** How long a lane read waits for its service's rows. Exported so a test runs it short. */
+export const laneLimits = { waitMs: 2_000 };
+
 /**
  * One service's baptism lane, derived from its own `baptism.csv`.
  *
- * Flushed FIRST. emitRaw queues its append without awaiting it, and commit()
+ * Flushed before the read. emitRaw queues its append without awaiting it, and commit()
  * broadcasts `baptism:state` in the same call — so the Baptisms tab, which
  * refetches this on that push, would otherwise read the file a row short and
  * draw the press it is reacting to as not having happened.
@@ -79,9 +85,12 @@ async function recordedServiceTypeIds(): Promise<string[]> {
  * cannot be read is a failure, not an empty lane: readArchiveRows throws for it.
  */
 async function baptismLaneFor(serviceKey: string): Promise<BaptismSpan[]> {
-  await sampleArchive.flush();
   const record = await serviceTimelineRecorder.getRecord(serviceKey);
   if (!record) return [];
+  // This service's rows only, and not for ever: a merge or an import holding
+  // its folder (or a disk not answering) leaves the read to what is on disk,
+  // and the timer pushes the lane again when the held rows are written.
+  await sampleArchive.flushWithin(serviceDirName(serviceKey, record.serviceDate), laneLimits.waitMs);
   const rows = await readBaptismRows(serviceKey, record.serviceDate);
   return rows === null ? [] : baptismLaneSpans(rows, serviceKey);
 }
@@ -134,20 +143,19 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
     if (method === "POST" && pathname === "/api/history/window") {
       const body = await readJsonObject(req);
       const serviceKey = requiredField(body, "serviceKey", "string");
-      await editServiceWindow(serviceKey, {
+      const edited = await editServiceWindow(serviceKey, {
         startedAt: typeof body.startedAt === "string" ? body.startedAt : undefined,
         endedAt: typeof body.endedAt === "string" ? body.endedAt : undefined,
         // Allow trimming recorded data only on literal true.
         trim: body.trim === true,
       });
-      json(res, { ok: true });
+      json(res, { ok: true, taperNotResumed: edited.taperNotResumed });
       return;
     }
     if (method === "POST" && pathname === "/api/history/recalc") {
       const body = await readJsonObject(req);
       const serviceKey = requiredField(body, "serviceKey", "string");
-      await recalcAttendance(serviceKey);
-      json(res, { ok: true });
+      json(res, { ok: true, ...(await recalcAttendance(serviceKey)) });
       return;
     }
     if (method === "POST" && pathname === "/api/history/rebuild") {
@@ -162,8 +170,7 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.serviceKey, body.itemId (strings) + body.counted (boolean) required");
         return;
       }
-      await setItemCounted(body.serviceKey, body.itemId, body.counted);
-      json(res, { ok: true });
+      json(res, { ok: true, ...(await setItemCounted(body.serviceKey, body.itemId, body.counted)) });
       return;
     }
     // Key the timing by item sequence as well as id because an item can run twice.
@@ -196,7 +203,16 @@ export async function historyRoutes(c: RouteCtx): Promise<void> {
         error(res, "body.sourceKey + body.targetKey (strings) required");
         return;
       }
-      const outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      let outcome;
+      try {
+        outcome = await mergeServiceRecords(body.sourceKey, body.targetKey);
+      } catch (err) {
+        if (!(err instanceof MergeStoppedPartWay)) throw err;
+        // Which kinds of raw sample are where, beside the sentence: the page keeps this one up until dismissed.
+        const { moved, inBoth, notMoved } = err;
+        json(res, { error: replyShown(err.message), code: MERGE_STOPPED_PART_WAY, moved, inBoth, notMoved, cause: replyShown(err.causeText) }, 500);
+        return;
+      }
       json(res, { ok: true, ...outcome });
       return;
     }

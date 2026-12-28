@@ -1,6 +1,6 @@
 // servicecue-deploy-section.test.tsx — "Keep the page up to date", inside the Public link card.
 //
-// Driven through the real card with a stubbed fetch that keeps the server's own state: a write
+// Driven through the real card with the network stood in for, a server that keeps its own state: a write
 // changes what the next read answers, as the routes do. The words are the approved mockup's for the
 // states it draws, and the rest are asserted as written because the card's wording is the spec.
 //
@@ -13,20 +13,20 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { alerts, reply, stubFetchWithLog, ok } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { alerts } from "../../test-fixtures/alerts.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 import { DEPLOY_NOW_TIMEOUT_MS } from "../../../main/types/servicecue-deploy.js";
 import type { DeployStatus, PublishSettingsDTO } from "../../../main/types/servicecue-publish-status.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = await import("react");
 const { PublicLinkCard } = await import("./servicecue-public-link.js");
 const { setDisplayHourCycle, setDisplayTimeZone } = await import("../../lib/clock-format.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
@@ -35,11 +35,7 @@ const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
 const STORED = { value: "", placeholder: FORM_MASK };
 const shown = (el: HTMLInputElement) => ({ value: el.value, placeholder: el.placeholder });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  await settle();
-  cleanup();
-});
+after(teardown);
 
 const ORIGIN = "https://servicecue.example-account.example";
 const NOW = 1_800_000_000_000;
@@ -87,18 +83,20 @@ const dtoOf = (deploy: DeployStatus): PublishSettingsDTO => ({
 
 interface Server {
   dto: PublishSettingsDTO;
-  /** Every POST, as [path, body]. */
-  posts: [string, Record<string, unknown>][];
+  /** Every POST, as [what, body], in order. */
+  readonly posts: [string, Record<string, unknown>][];
   /** What the next "Update the page now" answers, in order; the last is kept. A status of 0 is the request running out of time. */
   deployAnswers: { status: number; json: unknown }[];
   /** The signal each "Update the page now" went with. */
-  deploySignals: (AbortSignal | null | undefined)[];
+  readonly deploySignals: (AbortSignal | null | undefined)[];
   /** What a credentials write answers: the new status, from the body. */
   credentials: (body: Record<string, unknown>) => DeployStatus;
+  /** An error the credentials route answers with (400) instead. */
+  refuseCredentials: string | null;
   /** What a settings write answers, from the body. */
   save: (body: Record<string, unknown>) => PublishSettingsDTO;
   /** How many reads of the settings have been made, and how long each takes to answer. */
-  reads: number;
+  readonly reads: number;
   slowRead: number;
   /** What the next "Generate new token" answers, in order; the last is kept. Answers once `generateHeld` resolves. */
   generateAnswers: { status: number; json: unknown }[];
@@ -106,67 +104,73 @@ interface Server {
 }
 
 let server: Server;
-let restore: () => void;
+let net: FakeNetwork;
 
-beforeEach(() => {
+/** The writes the card makes, by what each is. */
+const WRITES = {
+  "POST /api/servicecue/publish/deploy-credentials": "credentials",
+  "POST /api/servicecue/publish": "save",
+  "POST /api/servicecue/publish/generate-token": "generate",
+  "POST /api/servicecue/publish/deploy": "deploy",
+} as const;
+
+beforeEach((t) => {
   // The mockup writes "8:14 AM"; the card follows the operator's own clock format, so the test says which.
   setDisplayHourCycle("12h");
   server = {
     dto: dtoOf(deployOf()),
-    posts: [],
+    get posts() {
+      return net.requests.flatMap((r) => (r.route && r.route in WRITES ? [[WRITES[r.route as keyof typeof WRITES], (r.body ?? {}) as Record<string, unknown>] as [string, Record<string, unknown>]] : []));
+    },
     deployAnswers: [],
-    deploySignals: [],
+    get deploySignals() {
+      return net.sent("POST /api/servicecue/publish/deploy").map((r) => r.signal);
+    },
     credentials: (body) => {
       if (body.token === "") return NO_TOKEN();
       return deployOf({ accountId: typeof body.accountId === "string" ? body.accountId : ACCOUNT });
     },
+    refuseCredentials: null,
     save: (body) => ({ ...server.dto, ...(typeof body.url === "string" ? { url: body.url } : {}) }),
-    reads: 0,
+    get reads() {
+      return net.sent("GET /api/servicecue/publish").length;
+    },
     slowRead: 0,
     generateAnswers: [],
     generateHeld: null,
   };
-  const f = stubFetchWithLog(async (url, init) => {
-    if (init?.method === "POST") {
-      const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
-      if (url === "/api/servicecue/publish/deploy-credentials") {
-        server.posts.push(["credentials", body]);
-        server.dto = { ...server.dto, deploy: server.credentials(body) };
-        return ok(server.dto);
-      }
-      if (url === "/api/servicecue/publish") {
-        server.posts.push(["save", body]);
-        server.dto = server.save(body);
-        return ok(server.dto);
-      }
-      if (url === "/api/servicecue/publish/generate-token") {
-        server.posts.push(["generate", body]);
+  net = fakeNetwork(
+    {
+      "POST /api/servicecue/publish/deploy-credentials": (req) => {
+        if (server.refuseCredentials !== null) return reply(400, { error: server.refuseCredentials });
+        server.dto = { ...server.dto, deploy: server.credentials(req.body as Record<string, unknown>) };
+        return server.dto;
+      },
+      "POST /api/servicecue/publish": (req) => {
+        server.dto = server.save(req.body as Record<string, unknown>);
+        return server.dto;
+      },
+      "POST /api/servicecue/publish/generate-token": async () => {
         await server.generateHeld;
         const answer = server.generateAnswers.length > 1 ? server.generateAnswers.shift()! : (server.generateAnswers[0] ?? { status: 200, json: { ...server.dto, generate: { kind: "ok", at: DEPLOYED_AT } } });
         return reply(answer.status, answer.json);
-      }
-      if (url === "/api/servicecue/publish/deploy") {
-        server.posts.push(["deploy", body]);
-        server.deploySignals.push(init.signal);
+      },
+      "POST /api/servicecue/publish/deploy": () => {
         const answer = server.deployAnswers.length > 1 ? server.deployAnswers.shift()! : (server.deployAnswers[0] ?? { status: 200, json: server.dto });
         if (answer.status === 0) throw new DOMException("signal timed out", "TimeoutError");
         return reply(answer.status, answer.json);
-      }
-    }
-    if (url === "/api/servicecue/publish") {
-      server.reads += 1;
-      // What the server held when the read was made, delivered later: a read in flight across a write.
-      const held = server.dto;
-      if (server.slowRead > 0) return new Promise((resolve) => setTimeout(() => resolve(ok(held)), server.slowRead));
-      return ok(held);
-    }
-    if (url === "/api/update/status") return ok({ branch: "beta" });
-    return ok({});
-  });
-  restore = f.restore;
+      },
+      "GET /api/servicecue/publish": () => {
+        // What the server held when the read was made, delivered later: a read in flight across a write.
+        const held = server.dto;
+        return server.slowRead > 0 ? new Promise((resolve) => setTimeout(() => resolve(held), server.slowRead)) : held;
+      },
+      "GET /api/update/status": { ...idleReads("GET /api/update/status")["GET /api/update/status"], branch: "beta" },
+    },
+    t,
+  );
 });
 afterEach(() => {
-  restore();
   setDisplayHourCycle(null);
   setDisplayTimeZone(null);
 });
@@ -174,16 +178,11 @@ afterEach(() => {
 const NAMES = { typeNames: ["Weekend"], layoutNames: ["Audio"] };
 
 async function mount(over: Partial<React.ComponentProps<typeof PublicLinkCard>> = {}): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const router = routerAt("/servicecue/manage", "/servicecue/manage", "/settings/integrations");
   render(
     React.createElement(RouterContextProvider, {
       router,
-      children: React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(TooltipProvider, null, React.createElement(PublicLinkCard, { ...NAMES, timeZone: "America/Chicago", ...over }), React.createElement(ConfirmHost)),
-      ),
+      children: React.createElement(PublicLinkCard, { ...NAMES, timeZone: "America/Chicago", ...over }),
     } as never),
   );
   await eventually(() => assert.ok(screen.getByRole("switch", { name: "Publish ServiceCue to the web" })));
@@ -575,12 +574,11 @@ describe("the Cloudflare connection disclosure", () => {
   const opened = () => screen.getByRole("button", { name: "Cloudflare connection" }).getAttribute("aria-expanded");
   const mountRaw = async (deploy: DeployStatus, pollMs = 5_000, setDto = true) => {
     if (setDto) server.dto = dtoOf(deploy);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const router = routerAt("/servicecue/manage", "/servicecue/manage", "/settings/integrations");
     render(
       React.createElement(RouterContextProvider, {
         router,
-        children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(PublicLinkCard, { ...NAMES, timeZone: "UTC", pollMs }))),
+        children: React.createElement(PublicLinkCard, { ...NAMES, timeZone: "UTC", pollMs }),
       } as never),
     );
     await eventually(() => assert.ok(screen.getByRole("button", { name: "Cloudflare connection" })));
@@ -715,28 +713,18 @@ describe("the API token", () => {
   });
 
   test("a save the route refuses leaves nothing typed behind: the mask and the stored account are back, and the next blur sends nothing", async () => {
-    const f = stubFetchWithLog((url, init) => {
-      if (init?.method === "POST" && url.endsWith("/deploy-credentials")) {
-        server.posts.push(["credentials", JSON.parse(String(init.body))]);
-        return reply(400, { error: "Cloudflare did not accept that account ID." });
-      }
-      if (url === "/api/servicecue/publish") return ok(server.dto);
-      return ok({});
-    });
-    try {
-      await with_(deployOf());
-      type(acctField(), "fedcba9876543210fedcba9876543210");
-      type(tokField(), TOKEN);
-      await leave(tokField());
-      await eventually(() => assert.ok(sectionText().includes("Cloudflare did not accept that account ID.")));
-      assert.deepEqual(shown(tokField()), STORED);
-      assert.equal(acctField().value, ACCOUNT);
-      await leave(tokField());
-      await leave(acctField());
-      assert.equal(server.posts.length, 1, "the typed token was sent again");
-    } finally {
-      f.restore();
-    }
+    server.refuseCredentials = "Cloudflare did not accept that account ID.";
+    await with_(deployOf());
+    type(acctField(), "fedcba9876543210fedcba9876543210");
+    type(tokField(), TOKEN);
+    await leave(tokField());
+    await eventually(() => assert.ok(sectionText().includes("Cloudflare did not accept that account ID.")));
+    assert.equal((document.body.textContent ?? "").includes(TOKEN), false, "the refusal shows the token that was typed");
+    assert.deepEqual(shown(tokField()), STORED);
+    assert.equal(acctField().value, ACCOUNT);
+    await leave(tokField());
+    await leave(acctField());
+    assert.equal(server.posts.length, 1, "the typed token was sent again");
   });
 
   test("leaving the mask as it is sends nothing", async () => {
@@ -821,20 +809,12 @@ describe("the API token", () => {
     server.credentials = () => {
       throw new Error("never reached");
     };
-    const f = stubFetchWithLog((url, init) => {
-      if (init?.method === "POST" && url.endsWith("/deploy-credentials")) return reply(400, { error: "The Cloudflare account ID is 32 hexadecimal digits." });
-      if (url === "/api/servicecue/publish") return ok(server.dto);
-      return ok({});
-    });
-    try {
-      await with_(NO_TOKEN());
-      type(acctField(), "nope");
-      type(tokField(), TOKEN);
-      await leave(tokField());
-      await eventually(() => assert.ok(sectionText().includes("The Cloudflare account ID is 32 hexadecimal digits.")));
-    } finally {
-      f.restore();
-    }
+    server.refuseCredentials = "The Cloudflare account ID is 32 hexadecimal digits.";
+    await with_(NO_TOKEN());
+    type(acctField(), "nope");
+    type(tokField(), TOKEN);
+    await leave(tokField());
+    await eventually(() => assert.ok(sectionText().includes("The Cloudflare account ID is 32 hexadecimal digits.")));
   });
 });
 
@@ -1134,12 +1114,11 @@ describe("a change of the page's address", () => {
 
   test("asks at the switch too, when publishing is off and a new address is switched on", async () => {
     server.dto = { ...dtoOf(deployOf()), enabled: false, status: { ...dtoOf(deployOf()).status, enabled: false, state: "off" } };
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     const router = routerAt("/servicecue/manage", "/servicecue/manage", "/settings/integrations");
     render(
       React.createElement(RouterContextProvider, {
         router,
-        children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, React.createElement(PublicLinkCard, { ...NAMES }), React.createElement(ConfirmHost))),
+        children: React.createElement(PublicLinkCard, { ...NAMES }),
       } as never),
     );
     await eventually(() => assert.ok(screen.getByRole("switch", { name: "Publish ServiceCue to the web" })));

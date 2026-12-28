@@ -34,13 +34,6 @@ export interface HalfInning {
  */
 const HALF_INNING = /^(Top|Mid|Bot|End)\s+(\d+)(?:st|nd|rd|th)?$/i;
 
-const HALF_OF: Record<string, Half> = {
-  top: "top",
-  mid: "top",
-  bot: "bottom",
-  end: "bottom",
-};
-
 /**
  * A half-inning, or null for anything else — another sport's period, a start
  * time, "Final", "Delayed". The caller renders the original string for those.
@@ -48,8 +41,7 @@ const HALF_OF: Record<string, Half> = {
 export function halfInning(shortDetail: string): HalfInning | null {
   const m = HALF_INNING.exec(shortDetail.trim());
   if (!m) return null;
-  const half = HALF_OF[m[1].toLowerCase()];
-  if (!half) return null;
+  const half: Half = /^(top|mid)$/i.test(m[1]) ? "top" : "bottom";
   return { half, inning: m[2] };
 }
 

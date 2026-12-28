@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ORIGIN_MARKER, WINDOWS_ORIGIN_MARKER, originFromHost, stampOrigin } from "./kiosk-installer-origin.js";
+import { originFromHost } from "./http-origin.js";
+import { ORIGIN_MARKER, WINDOWS_ORIGIN_MARKER, stampOrigin } from "./kiosk-installer-origin.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = readFileSync(path.join(HERE, "..", "..", "scripts", "kiosk", "install-macos.sh"), "utf8");

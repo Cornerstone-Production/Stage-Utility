@@ -361,6 +361,14 @@ describe("what may go on the list", () => {
   test("an IP, a no-dot name and a junk string are refused with a reason", () => {
     for (const v of ["10.0.0.5", "stage-display", "cam.local", "bad name.example.org", ""]) assert.equal(listableName(v).ok, false, v);
   });
+  test("a name with a character no name takes is refused in words that list what is taken, underscores included", () => {
+    // The refusal said "letters, digits, dots and hyphens" while the rule took
+    // underscores too, so the card told an operator their working name was wrong.
+    // One that does not parse as a host, and one that parses but is not a name.
+    for (const v of ["bad name.example.org", "a*b.example.org"]) {
+      assert.deepEqual(listableName(v), { ok: false, error: "Use letters, digits, dots, hyphens and underscores only." }, v);
+    }
+  });
   test("the service refuses the same", async () => {
     assert.equal((await names.add("10.0.0.5", "added")).ok, false);
     assert.deepEqual(names.view().accepted, []);

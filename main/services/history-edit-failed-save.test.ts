@@ -18,6 +18,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
 import { captureConsole } from "./fixtures/capture-console.js";
+import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("stage-history-failed-save-", { home: true });
@@ -41,36 +42,25 @@ const skip = process.getuid?.() === 0 && "mode bits do not stop root";
 const T = Date.parse("2026-10-04T14:00:00.000Z");
 const iso = (minutes: number) => new Date(T + minutes * 60_000).toISOString();
 
-function identity(key: string) {
-  return {
-    serviceKey: key,
-    serviceTypeId: "st1",
-    serviceTypeName: null,
-    planId: "p1",
-    planTitle: "Sunday",
-    seriesTitle: null,
-    serviceDate: "2026-10-04",
-    serviceTimeId: key,
-    serviceTimeStartsAt: iso(0),
-  };
-}
+/** What names the service `key`: its own key, which is also its service time. */
+const named = (key: string) => ({ serviceKey: key, serviceTimeId: key, serviceTimeStartsAt: iso(0) });
 
 function timeline(key: string, open = false): ServiceTimeline {
-  return {
-    ...identity(key),
+  return timelineRecord({
+    ...named(key),
     startedAt: iso(0),
     endedAt: open ? null : iso(90),
     items: [
-      { itemId: "a", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: iso(0), endedAt: iso(5), actualDurationSec: 300 },
-      { itemId: "b", title: "Sermon", sequence: 2, plannedLengthSec: 1800, startedAt: iso(5), endedAt: iso(40), actualDurationSec: 2100 },
+      timelineItem({ itemId: "a", title: "Welcome", sequence: 1, plannedLengthSec: 300, startedAt: iso(0), endedAt: iso(5), actualDurationSec: 300 }),
+      timelineItem({ itemId: "b", title: "Sermon", sequence: 2, plannedLengthSec: 1800, startedAt: iso(5), endedAt: iso(40), actualDurationSec: 2100 }),
     ],
-  } as unknown as ServiceTimeline;
+  });
 }
 
 function attendance(key: string, open = false): ServiceAttendance {
   const raws = [100, 160, 220, 240];
-  return {
-    ...identity(key),
+  return attendanceRecord({
+    ...named(key),
     startedAt: iso(0),
     serviceStartedAt: iso(0),
     endedAt: open ? null : iso(raws.length),
@@ -83,24 +73,24 @@ function attendance(key: string, open = false): ServiceAttendance {
     minOccupancy: 1,
     lastAttendance: 1,
     lastOccupancy: 1,
-  } as unknown as ServiceAttendance;
+  });
 }
 
 function spl(key: string, open = false): ServiceSplHistory {
-  return {
-    ...identity(key),
+  return splRecord({
+    ...named(key),
     startedAt: iso(0),
     endedAt: open ? null : iso(90),
     meterId: "m1",
     metricKey: "SPL A Slow",
     items: [
-      {
+      splItem({
         itemId: "a", title: "Welcome", itemType: "item", sequence: 1,
         metrics: { "SPL A Slow": { max: 90, avg: null, leq: 87, count: 10 } },
         maxSpl: 90, leqSpl: 87, sampleCount: 10, startedAt: iso(0), endedAt: open ? null : iso(5),
-      },
+      }),
     ],
-  } as unknown as ServiceSplHistory;
+  });
 }
 
 /** The three stores, typed loosely enough to loop over. */

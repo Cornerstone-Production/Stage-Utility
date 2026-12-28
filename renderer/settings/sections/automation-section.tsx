@@ -3,6 +3,7 @@ import { CALL_TRIGGER_ID, parseAliases, takenCueNames } from "@main/services/cue
 import { APP_STATE_SOURCES, appStateRef } from "@main/services/app-state-sources";
 import {
   cuePairs,
+  hasSpokenName,
   isHiddenFromHome,
   isTogglePair,
   spokenCueName,
@@ -18,7 +19,7 @@ import type { AutomationOutcome, Rule } from "@main/types/automation";
 import { uniquePvpLayerNames } from "@main/types/pvp";
 import { fieldsNeedAttention, type RuleIssue } from "@main/services/automation-param-validation";
 import type { CueStateRow } from "@main/services/cue-states";
-import { labelFor, ruleMatchesSearch } from "./rule-search";
+import { labelFor, ruleMatchesSearch, specOf } from "./rule-search";
 import { CUE_USAGE_KEY, namesFor, screenNames, useCueUsage, usesOf, type CueUse } from "./cue-usage";
 import { BelongsToButton, OwnedRows } from "./automation-owned";
 import { HomeAssistantChip, UsedOn, VoiceChip } from "./automation-chips";
@@ -37,8 +38,8 @@ export type RuleWithIssues = Rule & {
 // The editor itself, and the field shapes it and this list share. The list
 // renders the collapsed rows; the dialog is the only thing that mounts an
 // editor.
+import { CuePairState } from "./cue-pair-fields";
 import {
-  CuePairState,
   RuleEditorDialog,
   type PairRowData,
   type Registry,
@@ -54,6 +55,7 @@ import { DownloadIcon, OctagonXIcon, PlayIcon, PlusIcon } from "lucide-react";
 
 import { invoke, onNotification } from "../../lib/api";
 import { automationRegistryQuery } from "../../lib/automation-registry";
+import { listLoadState, useLogLoadFailure } from "../../components/integration-row-list";
 import { Button, Switch, toast } from "../../components/ui";
 import { formatClock, viewerZone } from "../../lib/clock-format";
 import { logReadFailure, logToServer } from "../../lib/client-log";
@@ -123,7 +125,7 @@ function withPush(drawn: LogEntry[], pushed: LogEntry[]): LogEntry[] | null {
 
 function ActivityLog() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const { data, error, isFetching, refetch } = useQuery({
     queryKey: ["automation:log"],
     queryFn: async () => ({ entries: (await invoke<{ entries: LogEntry[] }>("automation:log")).entries.slice(0, LOG_DRAWN) }),
   });
@@ -141,6 +143,11 @@ function ActivityLog() {
       }),
     [qc, refresh],
   );
+
+  useLogLoadFailure("automation", "the activity log", error);
+  // An unread log is not an empty one: "Nothing yet" over a failed read says rules never fired.
+  const unread = listLoadState({ loading: isFetching, error, hasRows: !!data, onRetry: () => void refetch(), noun: "the activity log" });
+  if (unread) return <div data-automation-activity="">{unread}</div>;
 
   const entries = data?.entries ?? [];
 
@@ -444,12 +451,12 @@ function RuleRow({
   onChanged: () => void;
 }) {
   const formerNames = rule.trigger.id === CALL_TRIGGER_ID ? parseAliases(rule.trigger.params) : [];
-  const trigger = registry.triggers.find((t) => t.id === rule.trigger.id) ?? null;
-  const action = registry.actions.find((a) => a.id === rule.action.id) ?? null;
+  const trigger = specOf(registry.triggers, rule.trigger.id) ?? null;
+  const action = specOf(registry.actions, rule.action.id) ?? null;
   const isCue = rule.trigger.id === CALL_TRIGGER_ID;
   const cueName = String(rule.trigger.params.name ?? "");
   const hidden = isHiddenFromHome(rule.trigger.params);
-  const spoken = String(rule.trigger.params.says ?? "").trim() !== "";
+  const spoken = hasSpokenName(rule.trigger.params);
   // `?? []`: a kiosk tab left open across an update, or a test fixture written
   // before this field existed, is a server or a stub that never sends `issues`
   // at all — read as "nothing to report" rather than throwing and blanking the
@@ -560,16 +567,8 @@ function RuleRow({
  * Turn on / Turn off control for the fields that differ.
  */
 function PairRow({
-  base,
-  name,
-  onName,
-  offName,
-  hidden,
-  guarded,
+  pair,
   cueState,
-  issues,
-  on,
-  off,
   disarmed,
   lastRuns,
   onRan,
@@ -578,29 +577,23 @@ function PairRow({
 }: {
   /** The Buttons that name this pair (by its base or either half), or null while unread. */
   uses: readonly CueUse[] | null;
-  base: string;
-  name: string;
-  onName: string;
-  offName: string;
-  hidden: boolean;
-  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
-  guarded: boolean;
+  pair: PairRowData;
   cueState: CueStateRow | null;
-  /** Both halves' issues, combined — either half needing setup is the pair
-   *  needing setup, the same as RuleRow's own badge one field down. */
-  issues: RuleIssue[];
-  /** The two halves, each run by its own button. */
-  on: Rule;
-  off: Rule;
   disarmed: boolean;
   lastRuns: ReadonlyMap<string, RunResult>;
   onRan: (id: string, r: RunResult) => void;
   onOpen: () => void;
 }) {
+  const { base, name, onName, offName, hidden, on, off } = pair;
+  /** BOTH halves carry `service.is-not-live`. See ServiceGuardBadge. */
+  const guarded = hasServiceGuard(on.conditions) && hasServiceGuard(off.conditions);
+  /** Both halves' issues, combined — either half needing setup is the pair
+   *  needing setup, the same as RuleRow's own badge one field down. */
+  const issues = [...(on.issues ?? []), ...(off.issues ?? [])];
   const onResult = lastRuns.get(on.id);
   const offResult = lastRuns.get(off.id);
   // A spoken name on either half: the pair's own settings live on the ON half, with the OFF half read as a fallback.
-  const spoken = [on, off].some((r) => String(r.trigger.params.says ?? "").trim() !== "");
+  const spoken = [on, off].some((r) => hasSpokenName(r.trigger.params));
   return (
     <div className="border-b border-line px-3 py-2.5 last:border-b-0 hover:bg-fill" data-cue-pair-row={base}>
       {/* Run centres on the name lines, beside the chips, and Used on and the
@@ -700,12 +693,22 @@ export function AutomationSection({
   const [creating, setCreating] = useState<{ kind: CueKind | null } | null>(null);
   const openNewCue = useCallback((kind: CueKind | null) => setCreating({ kind }), []);
   useNewCueLink(openNewCue);
-  const { data: registry } = useQuery(automationRegistryQuery);
-  const { data } = useQuery({
+  const registryQ = useQuery(automationRegistryQuery);
+  const registry = registryQ.data;
+  const rulesQ = useQuery({
     queryKey: ["automation:rules"],
     queryFn: () =>
       invoke<{ rules: RuleWithIssues[]; settings: { simulate: boolean; disarmed: boolean } }>("automation:rules"),
   });
+  const data = rulesQ.data;
+  // The registry's own queryFn puts its failure on /log; the rules read has none, so this does.
+  useLogLoadFailure("automation", "the automation rules", rulesQ.error);
+  // Not read is not empty: until both reads have answered, the tabs that list rules draw this, a
+  // spinner or the reason and a Retry, and never a list with nothing in it. Activity and Access
+  // read neither and always draw.
+  const readGate =
+    listLoadState({ loading: rulesQ.isFetching, error: rulesQ.error, hasRows: !!data, onRetry: () => void rulesQ.refetch(), noun: "the automation rules" }) ??
+    listLoadState({ loading: registryQ.isFetching, error: registryQ.error, hasRows: !!registry, onRetry: () => void registryQ.refetch(), noun: "the automation registry" });
   const refreshRules = useCallback(() => void qc.invalidateQueries({ queryKey: ["automation:rules"] }), [qc]);
   // After a write of this page's own: the rules, and where the commands are used, because a
   // save can rename a command and its Buttons with it. A broadcast refreshes the rules only:
@@ -752,6 +755,10 @@ export function AutomationSection({
   // Memoised because the pair resolution below depends on it: `data?.rules ?? []`
   // is a new array on every render, which would re-resolve every pair each time.
   const rules = useMemo(() => data?.rules ?? [], [data]);
+  // Until the rules are read the mode is not known: Simulate cannot be pressed and the note is not
+  // written, or a default here would say "Simulate mode" over an install that may be armed.
+  // Disarm all stays live. It is the stop, and it means the same whatever the mode is.
+  const settingsRead = data !== undefined;
   const settings = data?.settings ?? { simulate: true, disarmed: false };
 
   // A rule a Button made for itself is listed under "Belongs to a button", not
@@ -1063,16 +1070,8 @@ export function AutomationSection({
     return (
       <PairRow
         key={entry.key}
-        base={p.base}
-        name={p.name}
-        onName={p.onName}
-        offName={p.offName}
-        hidden={p.hidden}
-        guarded={hasServiceGuard(p.on.conditions) && hasServiceGuard(p.off.conditions)}
+        pair={p}
         cueState={cueStateFor(cueStateData?.states, p.base)}
-        issues={[...(p.on.issues ?? []), ...(p.off.issues ?? [])]}
-        on={p.on}
-        off={p.off}
         disarmed={settings.disarmed}
         lastRuns={lastRuns}
         onRan={noteRan}
@@ -1197,8 +1196,8 @@ export function AutomationSection({
     </div>
   );
 
-  const panel =
-    tab === "commands" ? commandsTab : tab === "rules" ? rulesTab : tab === "activity" ? <ActivityLog /> : tab === "access" ? <CueAccessCard /> : searchTab;
+  const listPanel = tab === "commands" ? commandsTab : tab === "rules" ? rulesTab : searchTab;
+  const panel = tab === "activity" ? <ActivityLog /> : tab === "access" ? <CueAccessCard /> : registry && data ? listPanel : readGate;
 
   return (
     // The same wrapper every other section uses. This one had no horizontal or
@@ -1212,6 +1211,7 @@ export function AutomationSection({
         <label className="flex items-center gap-2 text-footnote font-medium text-fg">
           <Switch
             checked={settings.simulate}
+            disabled={!settingsRead}
             onCheckedChange={(v) => void setSettings({ simulate: v })}
             aria-label="Simulate mode"
           />
@@ -1226,9 +1226,14 @@ export function AutomationSection({
           {settings.disarmed ? "Re-arm" : "Disarm all"}
         </Button>
       </div>
-      <p className={`-mt-2 text-caption1 ${note.tone}`} data-automation-note="">
-        {note.text}
-      </p>
+      {settingsRead ? (
+        <p className={`-mt-2 text-caption1 ${note.tone}`} data-automation-note="">
+          {note.text}
+        </p>
+      ) : (
+        // Its line is kept, so the tabs do not move down when the mode is read.
+        <p className="-mt-2 text-caption1" aria-hidden="true">&nbsp;</p>
+      )}
 
       <PageTabBar<AutomationPageTab>
         label="Automation"
@@ -1240,7 +1245,7 @@ export function AutomationSection({
         idPrefix="automation-tab"
         panelId="automation-tab-panel"
         markFor={(id) =>
-          Object.hasOwn(counts, id)
+          settingsRead && Object.hasOwn(counts, id)
             ? {
                 said: String(counts[id]),
                 mark: (
@@ -1254,7 +1259,7 @@ export function AutomationSection({
       />
 
       <div role="tabpanel" id="automation-tab-panel" aria-labelledby={`automation-tab-${tab}`} className="flex flex-col gap-3">
-        {registry ? panel : null}
+        {panel}
       </div>
 
       {/* The editor, over the list. Mounted only while something is being

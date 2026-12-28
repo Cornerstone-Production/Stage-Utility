@@ -18,6 +18,8 @@ import { format } from "node:util";
 import { act } from "react";
 import { JSDOM } from "jsdom";
 
+import type { WatchingMethod } from "../main/services/fixtures/console-record.js";
+
 // The router's CLIENT build, the one Vite bundles for the browser.
 // `@tanstack/router-core/isServer` picks its build by export condition, and
 // plain Node matches "node" and gets the server build, where `isServer` is a
@@ -221,13 +223,19 @@ export function installDom(
   // With the flag on, React reports an update that escaped act() with console.error
   // and nothing else, which scrolls past in a 16,000-test log. Record them, and fail
   // the file when its DOM comes down, so a new one is red instead of quiet.
-  const realConsoleError = console.error;
+  // `hears` keeps that true in a test that records the console (recordConsole).
+  const realConsoleError: WatchingMethod = console.error;
   const actWarnings: string[] = [];
-  console.error = (...args: unknown[]) => {
+  const keepActWarning = (...args: unknown[]): void => {
     const message = format(...args);
     if (ACT_WARNING.test(message)) actWarnings.push(message);
+  };
+  const watching: WatchingMethod = (...args) => {
+    keepActWarning(...args);
     realConsoleError.apply(console, args);
   };
+  watching.hears = keepActWarning;
+  console.error = watching;
 
   return () => {
     console.error = realConsoleError;
@@ -254,9 +262,9 @@ export function installDom(
  * a platform gap has to be patched, and installDom already stubs ResizeObserver
  * for the same reason.
  *
- * What is NOT here is the fetch stub. The three differ — one records every
- * request, one answers a route the others do not — and a stub that took a
- * config object per caller would be a worse version of writing four lines.
+ * What is NOT here is the network. Which routes exist and what each answers is
+ * the test's own, and it writes them out as a table for fakeNetwork
+ * (main/services/fixtures/fake-network.ts).
  *
  * @param clientHeight what every element reports for clientHeight. jsdom does no
  *   layout, so the real answer is 0 and a component that sizes a child by
@@ -497,10 +505,12 @@ export interface ReadLedger {
  * The cure is to wait for the reads that were begun, not for a number of turns:
  *
  *   const reads = readLedger();
- *   globalThis.fetch = async (url) => {
- *     reads.begin(url);
- *     return reads.answer(ok(body));
- *   };
+ *   fakeNetwork({
+ *     "GET /api/x": (req) => {
+ *       reads.begin(req.url);
+ *       return reads.answer(ok(body));
+ *     },
+ *   });
  *   ...
  *   await eventually(reads.landed);
  *

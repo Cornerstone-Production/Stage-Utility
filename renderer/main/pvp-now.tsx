@@ -109,6 +109,8 @@ export function pvpNowCompactValue(layer: PvpLayerDTO, pinned: boolean, label: P
   return pvpNowLabel(layer, label === "cue" ? "file" : "cue");
 }
 
+const pinName = (n: string | null | undefined) => (n ?? "").trim();
+
 /**
  * The caption, fixed — unless a layer is pinned, in which case IT names the
  * caption in every state.
@@ -132,7 +134,7 @@ export function pvpNowCaption(
   layer: PvpLayerDTO | null,
   label: PvpNowLabel,
 ): string {
-  const pinned = (layerName ?? "").trim();
+  const pinned = pinName(layerName);
   if (pinned) return `PVP · ${pinned}`;
   if (compact) return layer ? `PVP · ${pvpNowLabel(layer, label)}` : "PVP";
   return PVP_NOW_CAPTION;
@@ -159,7 +161,7 @@ export function chooseNowLayer(
   layers: readonly PvpLayerDTO[],
   layerName: string | null | undefined,
 ): PvpLayerDTO | null {
-  const want = (layerName ?? "").trim();
+  const want = pinName(layerName);
   if (want) {
     const got = findPvpLayer(layers, want);
     return got.kind === "found" ? got.layer : null;
@@ -177,7 +179,7 @@ export function chooseNowLayer(
 export type PinState = "unpinned" | "found" | "missing" | "duplicate";
 
 export function pinnedLayer(layers: readonly PvpLayerDTO[], layerName: string | null | undefined): PinState {
-  const want = (layerName ?? "").trim();
+  const want = pinName(layerName);
   return want ? findPvpLayer(layers, want).kind : "unpinned";
 }
 
@@ -317,7 +319,7 @@ export function PvpNowObject({
   const label = config.nowLabel ?? DEFAULT_PVP_NOW_LABEL;
   // The pinned-layer name, once, since both the caption and the compact value's
   // fallback rule need to know whether a name is pinned at all.
-  const pinned = (config.layerName ?? "").trim();
+  const pinned = pinName(config.layerName);
   const caption = pvpNowCaption(config.layerName, compact, layer, label);
 
   // Countdown only draws the time and nothing else, so it answers before the
@@ -328,9 +330,7 @@ export function PvpNowObject({
   // a full bar, the way a counted still holds once its hold runs out.
   if (layout === "countdown") {
     const ended = !progress && badge === "ended";
-    let remainingSec: number | null = null;
-    if (progress) remainingSec = progress.remainingSec;
-    else if (ended) remainingSec = 0;
+    const remainingSec = progress ? progress.remainingSec : ended ? 0 : null;
     return (
       <PvpCountdownOnly
         time={remainingSec != null ? fmtDuration(remainingSec) : null}

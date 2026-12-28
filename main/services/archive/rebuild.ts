@@ -7,18 +7,20 @@
 // nothing to rebuild from.
 
 import type {
+  ServiceItemTimeEdit,
   ServiceSplHistory,
   ServiceTimeline,
   ServiceTimelineItem,
   SplItemHistory,
 } from "../../types/stage.js";
 import { slugText } from "../slug.js";
-import { addLeqSample } from "../spl-leq.js";
+import { foldReading } from "../spl-leq.js";
 import { SERVICE_GAP_MS, closeTimelineItem, isStepBackTo, lastItemEntry, stampItemEnds } from "../service-recorder.js";
 import { isSafeFieldName } from "../safe-key.js";
 import { scrub } from "../scrub.js";
 import { carryItemTimeEdits, logOrphanedItemTimeEdits } from "../history-item-times.js";
 import { serviceDirPath } from "./archive-paths.js";
+import { pairRuns } from "./merge-records.js";
 import { readArchiveRows, readableStamp, rowsByTime, type ArchiveRow } from "./archive-rows.js";
 
 /** How many SPL sample rows a service has archived, or 0 if none. */
@@ -97,9 +99,7 @@ export async function rebuildSplItems(
         st = { max: null, avg: null, leq: null, count: 0 };
         item.metrics[key] = st;
       }
-      st.max = st.max == null ? v : Math.max(st.max, v);
-      st.leq = addLeqSample(st.leq ?? null, st.count, v);
-      st.count += 1;
+      foldReading(st, v);
     }
   }
   if (skipped > 0) {
@@ -110,27 +110,38 @@ export async function rebuildSplItems(
   return items;
 }
 
+/** Every metric reading the items hold, counted as the recorder and the rebuild both count them. */
+const readingsOf = (items: SplItemHistory[]) =>
+  items.reduce((n, it) => n + Object.values(it.metrics).reduce((m, st) => m + st.count, 0), 0);
+
 /**
  * Identity fields are not in the samples, so an existing record is required.
+ *
+ * Null when there is no archive, and when the raw rows hold fewer readings than
+ * the record: some are not in this folder (moved by a merge a live recording
+ * outran, or a raw write an import could not make), and a rebuild would replace
+ * what is stored with less. As the baptism rebuild keeps a session newer in
+ * the store, the record is kept, and an [spl-history] line says so.
  */
 export async function rebuildSplRecord(record: ServiceSplHistory): Promise<ServiceSplHistory | null> {
   const items = await rebuildSplItems(record.serviceKey, record.serviceDate);
   if (!items) return null;
+  const stored = readingsOf(record.items);
+  const raw = readingsOf(items);
+  if (raw < stored) {
+    console.warn(
+      `[spl-history] rebuild of ${scrub(record.serviceKey)}: its raw rows hold ${scrub(raw)} reading(s), fewer than the ` +
+        `${scrub(stored)} its record holds, so the record is kept as stored rather than rebuilt from less`,
+    );
+    return null;
+  }
 
   // Carry itemType (from the plan) and the primary-metric fields, which the raw
   // rows do not hold. Paired by RUN, not id: pairing on id alone would hand a
   // second run the first run's plan row.
-  const priorRuns = new Map<string, SplItemHistory[]>();
-  for (const i of record.items) {
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
-  }
-  const runIndex = new Map<string, number>();
+  const priorRun = pairRuns(record.items, items);
   for (const it of items) {
-    const n = runIndex.get(it.itemId) ?? 0;
-    runIndex.set(it.itemId, n + 1);
-    const prior = priorRuns.get(it.itemId)?.[n];
+    const prior = priorRun.get(it);
     if (prior) it.itemType = prior.itemType;
     const pk = record.metricKey;
     const m = pk ? it.metrics[pk] : undefined;
@@ -190,6 +201,18 @@ export function titleSlug(title: string, run = 0): string {
  * the next rebuild. Pass the STORED record as `prior`.
  */
 export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]): ServiceTimeline {
+  const { record, orphaned } = rebuildTimeline(prior, rows);
+  logOrphanedItemTimeEdits(prior.serviceKey, "rebuild from raw", orphaned);
+  return record;
+}
+
+/**
+ * rebuildTimelineRecord without its log line: the rebuilt record and the
+ * corrections whose run the rows no longer produce, for a caller that names
+ * them itself (History's rebuild names them with their times, on one line with
+ * the rest it leaves out).
+ */
+export function rebuildTimeline(prior: ServiceTimeline, rows: EventRow[]): { record: ServiceTimeline; orphaned: ServiceItemTimeEdit[] } {
   const items: ServiceTimelineItem[] = [];
   /** Messages already warned about. */
   const warned = new Set<string>();
@@ -320,24 +343,18 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   // rebuildSplRecord uses), and a run with no prior counterpart keeps the auto
   // default.
   const operatorOverrides = new Map<string, boolean>();
-  const priorRuns = new Map<string, ServiceTimelineItem[]>();
   for (const i of prior.items) {
     if (i.counted != null && i.countedByOperator) operatorOverrides.set(i.itemId, i.counted);
-    const list = priorRuns.get(i.itemId);
-    if (list) list.push(i);
-    else priorRuns.set(i.itemId, [i]);
   }
-  const runIndex = new Map<string, number>();
+  const priorRun = pairRuns(prior.items, items);
   for (const it of items) {
-    const n = runIndex.get(it.itemId) ?? 0;
-    runIndex.set(it.itemId, n + 1);
     const operator = operatorOverrides.get(it.itemId);
     if (operator != null) {
       it.counted = operator;
       it.countedByOperator = true;
       continue;
     }
-    const sameRun = priorRuns.get(it.itemId)?.[n];
+    const sameRun = priorRun.get(it);
     if (sameRun?.counted != null) it.counted = sameRun.counted;
   }
 
@@ -346,9 +363,8 @@ export function rebuildTimelineRecord(prior: ServiceTimeline, rows: EventRow[]):
   // Corrections are keyed by (itemId, sequence) and the sequences were just
   // renumbered, so they are paired by RUN, the Nth-to-Nth rule `counted` uses.
   const carried = carryItemTimeEdits(prior, items);
-  logOrphanedItemTimeEdits(prior.serviceKey, "rebuild from raw", carried.orphaned);
   const out: ServiceTimeline = { ...prior, items };
   if (carried.edits.length) out.itemTimeEdits = carried.edits;
   else delete out.itemTimeEdits;
-  return out;
+  return { record: out, orphaned: carried.orphaned };
 }

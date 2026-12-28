@@ -168,6 +168,7 @@ class AutomationEngine {
   private readonly saved = new SavedList<Rule>({
     tag: "automation",
     noun: "rule",
+    file: "automation-rules.json",
     read: () => this.rules,
     write: (list) => {
       this.rules = list;

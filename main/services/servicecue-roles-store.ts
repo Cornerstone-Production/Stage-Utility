@@ -7,7 +7,8 @@ import { DataStore } from "./data-store.js";
 import { firstFree } from "./first-free.js";
 import { addedRepeat } from "./repeated-id.js";
 import { slugText } from "./slug.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { isRecord } from "../types/is-record.js";
 import { SERVICECUE_LOG_TAG } from "./servicecue-legacy-names.js";
 import { announceServiceCueListsSaved } from "./servicecue-lists-changed.js";
@@ -23,7 +24,7 @@ const store = new DataStore<CategoryRole[]>("servicecue-roles.json", [], "config
       const what = `servicecue-roles.json role ${i + 1}`;
       const kept = cleanRoles([r]);
       if (!kept.length) {
-        restoredAround("servicecue", what, r, "dropped: a role needs a text id and a name");
+        restoredEntry("servicecue", whichEntry("servicecue-roles.json", i, r), "dropped: a role needs a text id and a name");
         return [];
       }
       const members = (r as Record<string, unknown>).members;
@@ -49,6 +50,10 @@ export const MAX_ROLE_TEXT = 500;
 
 const isText = (v: unknown): v is string => typeof v === "string";
 
+/** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
+ *  check reads the roles committed when the save runs. Nothing is written. */
+export class RolesRefused extends Refused {}
+
 /**
  * Why POST /api/servicecue/roles refuses this list, or null.
  *
@@ -57,10 +62,6 @@ const isText = (v: unknown): v is string => typeof v === "string";
  * already holds as it is saves back, so nothing an older build stored or seeded is refused
  * for its length. A field a role does not have is not a refusal; cleanRoles drops it.
  */
-/** A roles save refused by rolesRefusal, thrown from inside the store's queue so the
- *  check reads the roles committed when the save runs. Nothing is written. */
-export class RolesRefused extends Refused {}
-
 export function rolesRefusal(raw: unknown, stored: readonly CategoryRole[]): string | null {
   if (!Array.isArray(raw)) return "body.roles (array) required";
   if (raw.length > MAX_ROLES && raw.length > stored.length) return `At most ${MAX_ROLES} roles.`;

@@ -12,7 +12,7 @@ import { within } from "./fixtures/within.js";
 import { ACCOUNT_ID, API_TOKEN, FakeCloudflare, failure } from "./fixtures/fake-cloudflare.js";
 import { BUILD_A, BUILD_B, writeBundle, type WrittenBundle } from "./fixtures/deploy-bundle.js";
 import { cloudflareOrigin } from "./servicecue-cloudflare.js";
-import { backoffMs } from "./servicecue-publisher.js";
+import { backoffMs } from "./timers.js";
 import { DEFAULT_DEPLOY_TIMINGS, ServiceCueDeployer, isOlderVersion, type DeployTimings } from "./servicecue-deployer.js";
 import type { DeployCredentials } from "./servicecue-deploy-store.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";

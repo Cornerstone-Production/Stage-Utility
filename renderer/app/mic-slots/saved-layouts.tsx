@@ -28,6 +28,7 @@ import {
   toast,
 } from "../../components/ui";
 import { invoke as ipc } from "../../lib/api";
+import { useMenuEditorFocus } from "../../lib/use-menu-editor-focus";
 import { useSortableRow } from "../../lib/use-sortable-row";
 import { errorMessage } from "@main/services/errors";
 import { plural } from "@main/services/plural";
@@ -69,6 +70,7 @@ function PresetRow({
   const { setNodeRef, style, attributes, listeners } = useSortableRow(preset.id);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(preset.name);
+  const { field, opens, onCloseAutoFocus } = useMenuEditorFocus();
   const source = mic.boards.find((b) => b.id === preset.boardId);
   const into = source ?? mic.boards.find((b) => b.id === saveBoardId) ?? mic.boards[0];
   const saveName = mic.boards.find((b) => b.id === saveBoardId)?.name;
@@ -93,8 +95,8 @@ function PresetRow({
       <div className="flex min-w-0 flex-1 flex-col">
         {renaming ? (
           <Input
+            ref={field}
             value={draft}
-            autoFocus
             aria-label={`Rename ${preset.name}`}
             onChange={(e: ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
             onBlur={commit}
@@ -150,16 +152,16 @@ function PresetRow({
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenu.Content align="end" className={menuContent()}>
+          <DropdownMenu.Content align="end" className={menuContent()} onCloseAutoFocus={onCloseAutoFocus}>
             <DropdownMenu.Item className={MENU_ITEM} disabled={!saveName} onSelect={() => onOverwrite(preset)}>
               Overwrite with {saveName ?? "the current board"}
             </DropdownMenu.Item>
             <DropdownMenu.Item
               className={MENU_ITEM}
-              onSelect={() => {
+              onSelect={opens(() => {
                 setDraft(preset.name);
                 setRenaming(true);
-              }}
+              })}
             >
               Rename
             </DropdownMenu.Item>

@@ -10,16 +10,20 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { installRenderDom, settle } from "../../test-dom.js";
+import { installRenderDom, mountInAct, settle } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-(globalThis as unknown as { fetch: unknown }).fetch = async () => {
-  const payload = { scanning: false, seen: [], matches: {}, bound: [], error: null };
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+// What a card reads on mount: the devices heard on the network, none, so no "machine showing
+// this screen" strip draws, and the stage state, which its icon tint reaches for.
+fakeNetwork({
+  "GET /api/devices": { scanning: false, bound: [], seen: [], health: [], updates: [], updatesListeningFor: 0, matches: {} },
+  "GET /api/state": DEFAULT_STAGE_STATE,
+});
 
-const { render, cleanup } = await import("@testing-library/react");
+const { act, render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;
 const { OutputRow } = await import("./outputs-section.js");
 type OutputRowProps = import("./outputs-section.js").OutputRowProps;
@@ -38,7 +42,7 @@ const STAGE = { id: "g-22222222", name: "Stage" };
 const BOOTH = { id: "g-33333333", name: "Booth" };
 const ALL = [GREEN, STAGE, BOOTH];
 
-function card(over: {
+function cardOf(over: {
   groups?: string[];
   messageGroups?: OutputRowProps["messageGroups"];
 }) {
@@ -61,35 +65,39 @@ function card(over: {
     onRemove: noop,
     onRequestNewView: noop,
   };
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
-    ),
+  return React.createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    React.createElement(TooltipProvider, null, React.createElement(OutputRow, props)),
   );
 }
+const card = (over: Parameters<typeof cardOf>[0]) => mountInAct(render, cardOf(over));
 
 const chips = () => [...document.querySelectorAll('[data-testid="screen-groups"] li')].map((li) => li.textContent);
 
+const lists = () => document.querySelectorAll('[data-testid="screen-groups"]').length;
+
 describe("the chips under a screen's name", () => {
-  test("name the groups it is in, in the config's order, not the order stored", () => {
-    card({ groups: [BOOTH.id, GREEN.id] });
+  test("name the groups it is in, in the config's order, not the order stored", async () => {
+    await card({ groups: [BOOTH.id, GREEN.id] });
     assert.deepEqual(chips(), ["Green room", "Booth"]);
   });
 
-  test("a screen in no group draws none", () => {
-    card({});
-    assert.equal(document.querySelector('[data-testid="screen-groups"]'), null);
+  test("a screen in no group draws none", async () => {
+    await card({});
+    assert.equal(lists(), 0);
   });
 
-  test("an id the config no longer holds names nothing and draws nothing", () => {
-    card({ groups: [STAGE.id, "g-99999999"] });
+  test("an id the config no longer holds names nothing and draws nothing", async () => {
+    await card({ groups: [STAGE.id, "g-99999999"] });
     assert.deepEqual(chips(), ["Stage"]);
   });
 
-  test("draw nothing before the groups have been read, rather than a raw id", () => {
-    card({ groups: [STAGE.id], messageGroups: { groups: [], known: false, failed: false } });
-    assert.equal(document.querySelector('[data-testid="screen-groups"]'), null);
+  test("draw nothing before the groups have been read, rather than a raw id", async () => {
+    // Plain render: nothing on the first paint either, before the card's own reads have answered.
+    render(cardOf({ groups: [STAGE.id], messageGroups: { groups: [], known: false, failed: false } }));
+    assert.equal(lists(), 0);
+    await act(settle);
+    assert.equal(lists(), 0);
   });
 });

@@ -33,4 +33,9 @@ regexes = [
   # base64 of "too short": the deliberately short STAGE_UTILITY_KEY in the
   # encryption tests, whose subject is that a short key is refused.
   '''^dG9vIHNob3J0$''',
+  # The made-up password in update-log.test.ts's replay-window rows at commit 7d0f06466,
+  # whose subject is that a cut credential never reaches /log. Replaced in the tree by
+  # FAKE_PW_S3C, but the commit is pushed and history is never rewritten here, so the
+  # history scan still reads it. The exact string.
+  '''^S3CRET-pw0rd$''',
 ]

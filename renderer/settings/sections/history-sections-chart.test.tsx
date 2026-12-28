@@ -11,7 +11,9 @@
 // or that the popover is positioned anywhere at all. Driven in a browser.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, older, olderItem, splItem, splRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
 
 import { eventually, installRenderDom, mountInAct, settle as sharedSettle } from "../../test-dom.js";
 
@@ -25,7 +27,7 @@ const { SplDetailOnPage } = await import("../../test-fixtures/spl-detail.js");
 const T0 = Date.parse("2026-09-17T20:15:00.000Z");
 const MIN = 60_000;
 
-const ATTENDANCE = {
+const ATTENDANCE = attendanceRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -66,34 +68,39 @@ const ATTENDANCE = {
   minOccupancy: 200,
   lastAttendance: 295,
   lastOccupancy: 30,
-} as unknown as ServiceAttendance;
+});
 
-const TIMELINE = {
-  serviceKey: "1:2:3",
-  items: [
-    {
-      itemId: "a",
-      title: "Pre-roll",
-      sequence: 0,
-      plannedLengthSec: 900,
-      startedAt: new Date(T0 - 15 * MIN).toISOString(),
-      endedAt: new Date(T0).toISOString(),
-      actualDurationSec: 900,
-      preService: true,
-    },
-    {
-      itemId: "b",
-      title: "Message",
-      sequence: 1,
-      plannedLengthSec: 1800,
-      startedAt: new Date(T0).toISOString(),
-      endedAt: new Date(T0 + 40 * MIN).toISOString(),
-      actualDurationSec: 2400,
-    },
-  ],
-} as unknown as ServiceTimeline;
+// As an older install kept it, the Message not marked pre-service or not. Still open, with every
+// item ended, so nothing in it is running.
+const TIMELINE = older(
+  timelineRecord({
+    serviceKey: "1:2:3",
+    endedAt: null,
+    items: [
+      timelineItem({
+        itemId: "a",
+        title: "Pre-roll",
+        sequence: 0,
+        plannedLengthSec: 900,
+        startedAt: new Date(T0 - 15 * MIN).toISOString(),
+        endedAt: new Date(T0).toISOString(),
+        actualDurationSec: 900,
+        preService: true,
+      }),
+      olderItem({
+        itemId: "b",
+        title: "Message",
+        sequence: 1,
+        plannedLengthSec: 1800,
+        startedAt: new Date(T0).toISOString(),
+        endedAt: new Date(T0 + 40 * MIN).toISOString(),
+        actualDurationSec: 2400,
+      }),
+    ],
+  }),
+);
 
-const SPL = {
+const SPL = splRecord({
   serviceKey: "1:2:3",
   serviceTypeId: "1",
   planId: "2",
@@ -107,7 +114,7 @@ const SPL = {
   startedAt: new Date(T0).toISOString(),
   endedAt: new Date(T0 + 60 * MIN).toISOString(),
   items: [
-    {
+    splItem({
       itemId: "b",
       title: "Message",
       sequence: 0,
@@ -117,18 +124,18 @@ const SPL = {
       sampleCount: 500,
       startedAt: new Date(T0).toISOString(),
       endedAt: new Date(T0 + 40 * MIN).toISOString(),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 /** Two items that OVERLAP — the Doors / 10 min Warning shape the repair record
  *  carries, where a reopened item's window runs back over the one before it. A
  *  globally sorted edge list walks back and forth across the overlap and draws
  *  a W through it. */
-const SPL_TWO_ITEMS = {
+const SPL_TWO_ITEMS = splRecord({
   ...SPL,
   items: [
-    {
+    splItem({
       itemId: "doors",
       title: "Doors",
       sequence: 0,
@@ -138,8 +145,8 @@ const SPL_TWO_ITEMS = {
       sampleCount: 100,
       startedAt: new Date(T0 - 25 * MIN).toISOString(),
       endedAt: new Date(T0 + 5 * MIN).toISOString(),
-    },
-    {
+    }),
+    splItem({
       itemId: "warning",
       title: "10 min Warning",
       sequence: 1,
@@ -150,57 +157,46 @@ const SPL_TWO_ITEMS = {
       // Starts BEFORE the item above it ended.
       startedAt: new Date(T0 - 10 * MIN).toISOString(),
       endedAt: new Date(T0 + 1 * MIN).toISOString(),
-    },
+    }),
   ],
-} as unknown as ServiceSplHistory;
+});
 
 
 function attendance() {
   return React.createElement(
-    AttendanceDetail as unknown as React.FunctionComponent<Record<string, unknown>>,
+    AttendanceDetail,
     { detail: ATTENDANCE, timeline: TIMELINE },
   );
 }
 
-/**
- * A fetch that answers the two routes the sound section calls, by URL.
- *
- * Routed, not a catch-all: one shape for every request handed the SERIES route
- * the visible-metrics body, and a section reading `.buckets` off it threw. A
- * stub that answers everything the same way tests the stub.
- *
- * `series: false` is the 404 an old record gets — the per-item fallback path.
- */
-function splFetch({ series }: { series: boolean }): typeof fetch {
-  return (async (input: string) => {
-    const url = String(input);
-    if (url.includes("/series")) {
-      if (!series) return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          metric: "LAeq",
-          metrics: ["LAeq", "LCeq"],
-          bucketSec: 5,
-          // Twelve buckets across the Message item, climbing, with max above avg.
-          buckets: Array.from({ length: 12 }, (_, i) => ({
-            t: T0 + i * 3 * MIN,
-            max: 88 + i,
-            avg: 82 + i,
-          })),
-        }),
-      };
-    }
-    return { ok: true, status: 200, json: async () => ({ metrics: ["LAeq"] }) };
-  }) as unknown as typeof fetch;
-}
+let hasSeries = false;
+
+fakeNetwork({
+  "GET /api/spl/history/:key/series?bucketSec&metric": (req) => {
+    if (!hasSeries) return reply(404, { error: "no raw SPL rows for this service" });
+    return {
+      serviceKey: decodeURIComponent(req.path.split("/").at(-2)!),
+      metric: "LAeq",
+      metrics: ["LAeq", "LCeq"],
+      bucketSec: 5,
+      // Twelve buckets across the Message item, climbing, with max above avg.
+      buckets: Array.from({ length: 12 }, (_, i) => ({
+        t: T0 + i * 3 * MIN,
+        max: 88 + i,
+        avg: 82 + i,
+      })),
+    };
+  },
+});
 
 /** React's scheduler queues with setImmediate; a Radix popover's teardown lands
  *  there. Drain it or a closed popover settles after this file's DOM has gone. */
 const flushReact = () => sharedSettle({ turns: 10 });
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  hasSeries = false;
+});
 afterEach(cleanup);
 after(async () => {
   cleanup();
@@ -271,71 +267,88 @@ test("unticking a figure in Customize survives a reload", async () => {
   assert.ok(strip.textContent?.includes("Peak"), "the other figures were lost too");
 });
 
+test("a browser that will not store a Customize tick says so, and the tick still takes effect", async (t) => {
+  const proto = Object.getPrototypeOf(localStorage) as Storage;
+  const realSet = proto.setItem;
+  t.after(() => {
+    proto.setItem = realSet;
+  });
+  const { toast } = await import("../../components/ui/toast.js");
+  const errors = mock.method(toast, "error");
+  t.after(() => errors.mock.restore());
+  await mountInAct(render, attendance());
+  proto.setItem = () => {
+    throw new Error("quota exceeded");
+  };
+  fireEvent.click(screen.getByLabelText("Customize attendance"));
+  const popover = within(screen.getByLabelText("Customize attendance", { selector: "[role='dialog']" }));
+  fireEvent.click(popover.getByText("Samples"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const strip = document.querySelector("[data-history-strip]") as HTMLElement;
+  assert.ok(!strip.textContent?.includes("Samples"), "the tick did not take effect for this visit");
+  assert.deepEqual(
+    errors.mock.calls.map((c) => c.arguments[0]),
+    ["Could not remember that choice: quota exceeded"],
+    "the refused save was not reported",
+  );
+});
+
 test("the sound section draws the chart and offers Plot and Table columns in Customize", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: false });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL,
-        timeline: TIMELINE,
-      }),
-    );
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL,
+      timeline: TIMELINE,
+    }),
+  );
 
-    // The chart draws once the series read has answered (here, with a 404).
-    await eventually(() => assert.ok(screen.getByLabelText(/Recorded sound level per plan item/), "no chart"));
-    // The per-item table is KEPT — it carries Max and Leq per metric, which the
-    // line does not, and nothing in this change replaces it.
-    assert.ok(screen.getByRole("table"), "the per-item table went missing");
-    // The per-item step has no loudest instant to put a triangle at, so it
-    // draws none rather than guess the middle of the block.
-    assert.equal(document.querySelectorAll("[data-peak-mark]").length, 0);
+  // The chart draws once the series read has answered (here, with a 404).
+  await eventually(() => assert.ok(screen.getByLabelText(/Recorded sound level per plan item/), "no chart"));
+  // The per-item table is KEPT — it carries Max and Leq per metric, which the
+  // line does not, and nothing in this change replaces it.
+  assert.ok(screen.getByRole("table"), "the per-item table went missing");
+  // The per-item step has no loudest instant to put a triangle at, so it
+  // draws none rather than guess the middle of the block.
+  assert.equal(document.querySelectorAll("[data-peak-mark]").length, 0);
 
-    fireEvent.click(screen.getByLabelText("Customize sound"));
-    const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
-    assert.ok(popover.getByText("Plot"), "no Plot group");
-    assert.ok(popover.getByText("Table columns"), "no Table columns group");
-    assert.equal(popover.queryAllByText("Smaart metrics").length, 0, "the old group name is still there");
-    // Every recorded metric is offered twice: once to plot, once as a column.
-    assert.equal(popover.getAllByText("LCeq").length, 2, "a recorded metric is missing from a picker");
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  fireEvent.click(screen.getByLabelText("Customize sound"));
+  const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
+  assert.ok(popover.getByText("Plot"), "no Plot group");
+  assert.ok(popover.getByText("Table columns"), "no Table columns group");
+  assert.equal(popover.queryAllByText("Smaart metrics").length, 0, "the old group name is still there");
+  // Every recorded metric is offered twice: once to plot, once as a column.
+  assert.equal(popover.getAllByText("LCeq").length, 2, "a recorded metric is missing from a picker");
+  cleanup();
+  await flushReact();
 });
 
 test("the sound chart plots the real sample series when the route has one", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: true });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL,
-        timeline: TIMELINE,
-      }),
-    );
+  hasSeries = true;
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL,
+      timeline: TIMELINE,
+    }),
+  );
 
-    // The raw series is a read behind the first paint.
-    await eventually(() => assert.ok(document.querySelector("[data-series-line='max']"), "no peak line"));
+  // The raw series is a read behind the first paint.
+  await eventually(() => assert.ok(document.querySelector("[data-series-line='max']"), "no peak line"));
 
-    // Bucket max as the primary with its gradient, bucket avg as the dashed
-    // secondary — NOT the per-item step, which draws one run per item.
-    const max = document.querySelector("[data-series-line='max']") as SVGPathElement;
-    const avg = document.querySelector("[data-series-line='avg']") as SVGPathElement;
-    assert.ok(max, "no peak line");
-    assert.ok(avg, "no average line");
-    assert.equal(max.getAttribute("stroke-width"), "1.8");
-    assert.equal(avg.getAttribute("stroke-dasharray"), "4 3");
-    assert.equal(document.querySelectorAll("[data-series-area='max']").length, 1, "the peak line has no gradient");
-    // Twelve buckets, one continuous run: the line does not break through the item.
-    assert.equal(document.querySelectorAll("[data-series-line='max']").length, 1);
-    assert.equal((max.getAttribute("d") ?? "").split("L").length, 12);
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // Bucket max as the primary with its gradient, bucket avg as the dashed
+  // secondary — NOT the per-item step, which draws one run per item.
+  const max = document.querySelector("[data-series-line='max']") as SVGPathElement;
+  const avg = document.querySelector("[data-series-line='avg']") as SVGPathElement;
+  assert.ok(max, "no peak line");
+  assert.ok(avg, "no average line");
+  assert.equal(max.getAttribute("stroke-width"), "1.8");
+  assert.equal(avg.getAttribute("stroke-dasharray"), "4 3");
+  assert.equal(document.querySelectorAll("[data-series-area='max']").length, 1, "the peak line has no gradient");
+  // Twelve buckets, one continuous run: the line does not break through the item.
+  assert.equal(document.querySelectorAll("[data-series-line='max']").length, 1);
+  assert.equal((max.getAttribute("d") ?? "").split("L").length, 12);
+  cleanup();
+  await flushReact();
 });
 
 test("the item peak is a triangle at the loudest bucket, named in the legend, and switchable", async () => {
@@ -343,49 +356,44 @@ test("the item peak is a triangle at the loudest bucket, named in the legend, an
   // the page naming it. The triangle is at the loudest point of the line the
   // chart draws. The fixture's last bucket (T0 + 33 min, 99 dB) is the loudest
   // inside the Message item, which is nowhere near its midpoint (T0 + 20 min).
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: true });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL,
-        timeline: TIMELINE,
-      }),
-    );
+  hasSeries = true;
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL,
+      timeline: TIMELINE,
+    }),
+  );
 
-    await eventually(() => assert.ok(document.querySelector("[data-peak-mark]"), "no peak marker"));
-    const mark = document.querySelector("[data-peak-mark]")!;
-    assert.equal(document.querySelectorAll("[data-peak-mark]").length, 1);
-    const tri = mark.querySelector("[data-peak-triangle]") as SVGPathElement;
-    assert.ok(tri, "the marker is not a triangle");
-    const tipX = Number(/L([\d.]+),/.exec(tri.getAttribute("d") ?? "")?.[1]);
-    // The last vertex of the peak line is the T0 + 33 min bucket: the loudest.
-    const lineD = (document.querySelector("[data-series-line='max']") as SVGPathElement).getAttribute("d") ?? "";
-    const lastX = Number(lineD.split("L").pop()?.split(",")[0]);
-    assert.ok(Math.abs(tipX - lastX) < 0.05, `the triangle is at ${tipX}, the loudest point is at ${lastX}`);
-    // The tick in the lane is gone.
-    assert.equal(document.querySelectorAll("[data-lane-row] [data-peak-mark]").length, 0);
+  await eventually(() => assert.ok(document.querySelector("[data-peak-mark]"), "no peak marker"));
+  const mark = document.querySelector("[data-peak-mark]")!;
+  assert.equal(document.querySelectorAll("[data-peak-mark]").length, 1);
+  const tri = mark.querySelector("[data-peak-triangle]") as SVGPathElement;
+  assert.ok(tri, "the marker is not a triangle");
+  const tipX = Number(/L([\d.]+),/.exec(tri.getAttribute("d") ?? "")?.[1]);
+  // The last vertex of the peak line is the T0 + 33 min bucket: the loudest.
+  const lineD = (document.querySelector("[data-series-line='max']") as SVGPathElement).getAttribute("d") ?? "";
+  const lastX = Number(lineD.split("L").pop()?.split(",")[0]);
+  assert.ok(Math.abs(tipX - lastX) < 0.05, `the triangle is at ${tipX}, the loudest point is at ${lastX}`);
+  // The tick in the lane is gone.
+  assert.equal(document.querySelectorAll("[data-lane-row] [data-peak-mark]").length, 0);
 
-    const named = document.querySelector("[data-legend-peak-mark]") as HTMLElement;
-    assert.ok(named, "the legend does not name the peak mark");
-    assert.equal(named.textContent, "Item peak", `the legend reads ${named.textContent}`);
-    assert.ok(named.querySelector("svg path"), "the legend swatch is not a triangle");
+  const named = document.querySelector("[data-legend-peak-mark]") as HTMLElement;
+  assert.ok(named, "the legend does not name the peak mark");
+  assert.equal(named.textContent, "Item peak", `the legend reads ${named.textContent}`);
+  assert.ok(named.querySelector("svg path"), "the legend swatch is not a triangle");
 
-    // And it is a choice, not a fixture.
-    fireEvent.click(screen.getByLabelText("Customize sound"));
-    const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
-    fireEvent.click(popover.getByText("Item peaks"));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    assert.equal(document.querySelectorAll("[data-peak-mark]").length, 0, "unticking Item peaks left the triangle drawn");
-    assert.equal(document.querySelectorAll("[data-peak-row]").length, 0, "unticking Item peaks left the row drawn");
-    assert.equal(document.querySelectorAll("[data-legend-peak-mark]").length, 0, "the legend still names a mark that is off");
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // And it is a choice, not a fixture.
+  fireEvent.click(screen.getByLabelText("Customize sound"));
+  const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
+  fireEvent.click(popover.getByText("Item peaks"));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  assert.equal(document.querySelectorAll("[data-peak-mark]").length, 0, "unticking Item peaks left the triangle drawn");
+  assert.equal(document.querySelectorAll("[data-peak-row]").length, 0, "unticking Item peaks left the row drawn");
+  assert.equal(document.querySelectorAll("[data-legend-peak-mark]").length, 0, "the legend still names a mark that is off");
+  cleanup();
+  await flushReact();
 });
 
 test("the dashed sound series is named Leq, never Average", async () => {
@@ -396,57 +404,46 @@ test("the dashed sound series is named Leq, never Average", async () => {
   // Read off what the component PUT in the DOM, in both places the name shows:
   // the legend entry and the Customize row. A rename in one of the two is the
   // failure this exists for.
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: true });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL,
-        timeline: TIMELINE,
-      }),
-    );
+  hasSeries = true;
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL,
+      timeline: TIMELINE,
+    }),
+  );
 
-    await eventually(() => assert.ok(document.querySelector("[data-series-toggle='avg']"), "no legend entry for the dashed series"));
-    const legend = document.querySelector("[data-series-toggle='avg']") as HTMLElement;
-    assert.equal(legend.textContent, "LAeq Leq", `the legend reads ${legend.textContent}`);
+  await eventually(() => assert.ok(document.querySelector("[data-series-toggle='avg']"), "no legend entry for the dashed series"));
+  const legend = document.querySelector("[data-series-toggle='avg']") as HTMLElement;
+  assert.equal(legend.textContent, "LAeq Leq", `the legend reads ${legend.textContent}`);
 
-    fireEvent.click(screen.getByLabelText("Customize sound"));
-    const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
-    assert.ok(popover.getByText("Leq"), "Customize does not offer Leq");
-    assert.equal(popover.queryAllByText("Average").length, 0, "Customize still says Average");
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  fireEvent.click(screen.getByLabelText("Customize sound"));
+  const popover = within(screen.getByLabelText("Customize sound", { selector: "[role='dialog']" }));
+  assert.ok(popover.getByText("Leq"), "Customize does not offer Leq");
+  assert.equal(popover.queryAllByText("Average").length, 0, "Customize still says Average");
+  cleanup();
+  await flushReact();
 });
 
 test("a 404 falls back to the per-item step, one run per item", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: false });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL_TWO_ITEMS,
-        timeline: TIMELINE,
-      }),
-    );
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL_TWO_ITEMS,
+      timeline: TIMELINE,
+    }),
+  );
 
-    // The fallback is what the 404 leaves; the raw line is read as absent after it.
-    await eventually(() => assert.equal(document.querySelectorAll("[data-series-line='LAeq']").length, 2));
-    assert.equal(document.querySelectorAll("[data-series-line='max']").length, 0, "the raw line drew on a 404");
-    // TWO runs for two items, not one line walking between them: one item's
-    // level is not a slope into the next one's, and items that OVERLAP drew a W.
-    assert.equal(document.querySelectorAll("[data-series-line='LAeq']").length, 2);
-    // And NO gradient on the fallback. The raw line gets one (it is a real
-    // curve); a step to the axis floor of a dB scale would say only where the
-    // axis happens to start.
-    assert.equal(document.querySelectorAll("[data-series-area]").length, 0);
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  // The fallback is what the 404 leaves; the raw line is read as absent after it.
+  await eventually(() => assert.equal(document.querySelectorAll("[data-series-line='LAeq']").length, 2));
+  assert.equal(document.querySelectorAll("[data-series-line='max']").length, 0, "the raw line drew on a 404");
+  // TWO runs for two items, not one line walking between them: one item's
+  // level is not a slope into the next one's, and items that OVERLAP drew a W.
+  assert.equal(document.querySelectorAll("[data-series-line='LAeq']").length, 2);
+  // And NO gradient on the fallback. The raw line gets one (it is a real
+  // curve); a step to the axis floor of a dB scale would say only where the
+  // axis happens to start.
+  assert.equal(document.querySelectorAll("[data-series-area]").length, 0);
+  cleanup();
+  await flushReact();
 });
 
 test("the legend toggles a series, both ways, in step with Customize", async () => {
@@ -493,15 +490,15 @@ test("a record that is only arriving has no average at all", async () => {
   // Closed, not live: a LIVE record puts the strip in its LIVE state, which
   // shows the current values rather than the at-rest figures. This is the other
   // half of the same case — a record that closed having never gone live.
-  const arriving = {
+  const arriving = attendanceRecord({
     ...ATTENDANCE,
     serviceStartedAt: null,
     peakOccupancy: 0,
     minOccupancy: null,
-    samples: (ATTENDANCE as unknown as { samples: { phase?: string }[] }).samples.filter((s) => s.phase === "pre"),
-  } as unknown as ServiceAttendance;
+    samples: ATTENDANCE.samples.filter((s) => s.phase === "pre"),
+  });
   await mountInAct(render, 
-    React.createElement(AttendanceDetail as unknown as React.FunctionComponent<Record<string, unknown>>, {
+    React.createElement(AttendanceDetail, {
       detail: arriving,
       timeline: null,
     }),
@@ -524,42 +521,60 @@ test("the SOUND chart hatches its ramp and taper, from the window attendance use
   // window began exactly where the chart began and no band could draw. The two
   // charts sit one above the other on the same x scale; a band on one and not
   // the other reads as a difference in the data.
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = splFetch({ series: false });
-  try {
-    await mountInAct(render, 
-      React.createElement(SplDetailOnPage as unknown as React.FunctionComponent<Record<string, unknown>>, {
-        detail: SPL_TWO_ITEMS,
-        timeline: {
+  await mountInAct(render,
+    React.createElement(SplDetailOnPage, {
+      detail: SPL_TWO_ITEMS,
+      timeline: older(
+        timelineRecord({
+          endedAt: null, // open, and nothing in it is running
           items: [
-            {
+            timelineItem({
               itemId: "doors",
               title: "Doors",
               sequence: 0,
               startedAt: new Date(T0 - 25 * MIN).toISOString(),
               endedAt: new Date(T0 + 5 * MIN).toISOString(),
               preService: true,
-            },
-            {
+            }),
+            timelineItem({
               itemId: "warning",
               title: "10 min Warning",
               sequence: 1,
               startedAt: new Date(T0 - 10 * MIN).toISOString(),
               endedAt: new Date(T0 + 1 * MIN).toISOString(),
               preService: false,
-            },
+            }),
           ],
-        },
-        attendance: { serviceStartedAt: null, endedAt: new Date(T0 + 1 * MIN).toISOString() },
-      }),
-    );
-    await eventually(() => assert.equal(document.querySelectorAll("[data-hatch='pre']").length, 1, "no pre-service hatch on sound"));
-    await eventually(() => assert.equal(document.querySelectorAll("[data-hatch='post']").length, 1, "no post-service hatch on sound"));
-    cleanup();
-    await flushReact();
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+        }),
+      ),
+      attendance: attendanceRecord({ serviceStartedAt: null, endedAt: new Date(T0 + 1 * MIN).toISOString() }),
+    }),
+  );
+  await eventually(() => assert.equal(document.querySelectorAll("[data-hatch='pre']").length, 1, "no pre-service hatch on sound"));
+  await eventually(() => assert.equal(document.querySelectorAll("[data-hatch='post']").length, 1, "no post-service hatch on sound"));
+  cleanup();
+  await flushReact();
+});
+
+/** The item lane's blocks, each with the row it stands in: before the service, or in it. */
+const laneRows = () =>
+  Object.fromEntries(
+    [...document.querySelectorAll("[data-lane-row]")].map((g) => [
+      g.querySelector("[data-lane-segment]")?.getAttribute("data-lane-segment"),
+      g.getAttribute("data-lane-row"),
+    ]),
+  );
+
+test("the people lane puts an item with no pre-service mark in the service", async () => {
+  await mountInAct(render, attendance());
+  assert.deepEqual(laneRows(), { a: "pre", b: "service" });
+});
+
+test("the sound lane takes each item's pre-service mark from the timeline, and no mark as the service", async () => {
+  const [message] = SPL.items;
+  const detail = splRecord({ ...SPL, items: [splItem({ ...message, itemId: "a", title: "Pre-roll" }), splItem({ ...message, sequence: 1 })] });
+  await mountInAct(render, React.createElement(SplDetailOnPage, { detail, timeline: TIMELINE }));
+  await eventually(() => assert.deepEqual(laneRows(), { a: "pre", b: "service" }));
 });
 
 test("the chart's colours come through the app's tokens, not raw Radix vars", async () => {

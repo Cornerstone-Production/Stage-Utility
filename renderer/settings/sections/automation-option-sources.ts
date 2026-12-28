@@ -24,7 +24,7 @@ import { useMemo } from "react";
 
 import type { ParamDef } from "@main/types/automation";
 import { EVERYONE } from "@main/types/messages";
-import { invoke } from "../../lib/api";
+import { invoke, type IpcChannel } from "../../lib/api";
 import { useQuery } from "@tanstack/react-query";
 import { useServiceTypes } from "../../app/queries";
 import { useStageState } from "../../main/use-stage-state";
@@ -199,39 +199,27 @@ export const OPTION_SOURCE_KEYS = Object.keys(buildOptionSources({})) as OptionS
  */
 const OPTION_SOURCE_STALE_MS = 30_000;
 
+/** One option-source read: the query key is the channel, in all six. A plain
+ *  function that calls the hook, so the six calls keep their order. */
+function useSourceQuery<T>(channel: IpcChannel) {
+  return useQuery({
+    queryKey: [channel],
+    queryFn: () => invoke<T>(channel),
+    staleTime: OPTION_SOURCE_STALE_MS,
+  });
+}
+
 export function useOptionSources(): OptionSources {
-  const { data: rosstalkTargets } = useQuery({
-    queryKey: ["rosstalk:targets"],
-    queryFn: () => invoke<{ targets: { id: string; name: string }[] }>("rosstalk:targets"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
-  const { data: rosstalkCommands } = useQuery({
-    queryKey: ["rosstalk:commands"],
-    queryFn: () => invoke<{ id: string; label: string }[]>("rosstalk:commands"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
+  const { data: rosstalkTargets } = useSourceQuery<{ targets: { id: string; name: string }[] }>("rosstalk:targets");
+  const { data: rosstalkCommands } = useSourceQuery<{ id: string; label: string }[]>("rosstalk:commands");
   // Local config, so this costs no network — the same shape as rosstalk-targets
   // beside it, which was wired when this was not.
-  const { data: oscTargets } = useQuery({
-    queryKey: ["osc:listTargets"],
-    queryFn: () => invoke<{ id: string; name: string }[]>("osc:listTargets"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
-  const { data: planItems } = useQuery({
-    queryKey: ["automation:plan-items"],
-    queryFn: () => invoke<{ items: Option[] }>("automation:plan-items"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
-  const { data: propresenterInstances } = useQuery({
-    queryKey: ["automation:propresenter-instances"],
-    queryFn: () => invoke<{ items: Option[] }>("automation:propresenter-instances"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
-  const { data: propresenterMacros } = useQuery({
-    queryKey: ["automation:propresenter-macros"],
-    queryFn: () => invoke<{ items: Option[]; unreachable?: string[] }>("automation:propresenter-macros"),
-    staleTime: OPTION_SOURCE_STALE_MS,
-  });
+  const { data: oscTargets } = useSourceQuery<{ id: string; name: string }[]>("osc:listTargets");
+  const { data: planItems } = useSourceQuery<{ items: Option[] }>("automation:plan-items");
+  const { data: propresenterInstances } = useSourceQuery<{ items: Option[] }>("automation:propresenter-instances");
+  const { data: propresenterMacros } = useSourceQuery<{ items: Option[]; unreachable?: string[] }>(
+    "automation:propresenter-macros",
+  );
   // Local config, no network. Settings -> Messages invalidates this key when it
   // saves; a group added from another window reaches the list once the 30 seconds
   // pass.

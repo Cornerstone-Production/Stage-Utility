@@ -80,6 +80,29 @@ describe("parseCheck", () => {
     assert.ok("error" in parseCheck(q({ machine: "a b", platform: "macos", have: "1" })));
   });
 
+  it("refuses an over-long id, version or target by saying it is too long, not that it is missing", () => {
+    // Over its length, text() read as absent: a 65-character have was told
+    // "have (what is installed) is required", and an over-long target vanished.
+    const base = { machine: "m", platform: "macos", have: "1" };
+    assert.deepEqual(parseCheck(q({ ...base, machine: "m".repeat(129) })), { error: "machine must be at most 128 characters" });
+    assert.deepEqual(parseCheck(q({ ...base, have: "1".repeat(65) })), { error: "have must be at most 64 characters" });
+    assert.deepEqual(parseCheck(q({ ...base, target: "1".repeat(65) })), { error: "target must be at most 64 characters" });
+  });
+
+  it("takes a have and a target of exactly 64, the length of a Windows launcher's SHA-256", () => {
+    const digest = "a".repeat(64);
+    const r = parseCheck(q({ machine: "m", platform: "windows", have: digest, target: digest }));
+    assert.ok(!("error" in r));
+    assert.equal(r.have, digest);
+    assert.equal(r.target, digest);
+  });
+
+  it("cuts an over-long host name rather than dropping it: refused, the machine would not update at all", () => {
+    const r = parseCheck(q({ machine: "m", platform: "macos", have: "1", host: "h".repeat(300) }));
+    assert.ok(!("error" in r));
+    assert.equal(r.host, "h".repeat(128));
+  });
+
   it("takes no state as idle, and cuts a long reason rather than refusing it", () => {
     const r = parseCheck(q({ machine: "m", platform: "macos", have: "1", detail: "x".repeat(500) }));
     assert.ok(!("error" in r));

@@ -11,7 +11,7 @@ import { strict as assert } from "node:assert";
 import { after, afterEach, test } from "node:test";
 
 import { installRenderDom, settle, unmountAndTeardown } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -46,59 +46,46 @@ async function press(name: string): Promise<void> {
 }
 const shown = () => screen.getByRole("status").textContent;
 
-test("a failure is recorded and logged, on the tag, in the shared wording", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    render(React.createElement(Probe));
-    await press("fail a");
-    assert.equal(shown(), "a");
-    assert.deepEqual(f.logs, [{ tag: "probe", message: "could not read the a list: fetch failed" }]);
-  } finally {
-    f.restore();
-  }
+// Each test makes its own network and declares no route: nothing is read here, and the only
+// requests are the log lines it asserts on (`net.logs`).
+
+test("a failure is recorded and logged, on the tag, in the shared wording", async (t) => {
+  const net = fakeNetwork({}, t);
+  render(React.createElement(Probe));
+  await press("fail a");
+  assert.equal(shown(), "a");
+  assert.deepEqual(net.logs, [{ tag: "probe", message: "could not read the a list: fetch failed" }]);
 });
 
-test("a read that keeps failing logs once, and again only after a success", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    render(React.createElement(Probe));
-    await press("fail a");
-    await press("fail a");
-    await press("fail a");
-    assert.equal(f.logs.length, 1, "a retry that fails again is the same streak");
-    await press("clear a");
-    assert.equal(shown(), "none", "the success takes the note away");
-    await press("fail a");
-    assert.equal(f.logs.length, 2, "a new streak is news");
-  } finally {
-    f.restore();
-  }
+test("a read that keeps failing logs once, and again only after a success", async (t) => {
+  const net = fakeNetwork({}, t);
+  render(React.createElement(Probe));
+  await press("fail a");
+  await press("fail a");
+  await press("fail a");
+  assert.equal(net.logs.length, 1, "a retry that fails again is the same streak");
+  await press("clear a");
+  assert.equal(shown(), "none", "the success takes the note away");
+  await press("fail a");
+  assert.equal(net.logs.length, 2, "a new streak is news");
 });
 
-test("two failures of one read before a commit still log once", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    render(React.createElement(Probe));
-    await press("fail a twice at once");
-    assert.equal(shown(), "a");
-    assert.equal(f.logs.length, 1, "one failure streak, one line");
-  } finally {
-    f.restore();
-  }
+test("two failures of one read before a commit still log once", async (t) => {
+  const net = fakeNetwork({}, t);
+  render(React.createElement(Probe));
+  await press("fail a twice at once");
+  assert.equal(shown(), "a");
+  assert.equal(net.logs.length, 1, "one failure streak, one line");
 });
 
-test("clear() with no argument clears every read, and their streaks", async () => {
-  const f = stubFetchWithLog(() => ok({}));
-  try {
-    render(React.createElement(Probe));
-    await press("fail a");
-    await press("fail b");
-    assert.equal(shown(), "a,b");
-    await press("clear all");
-    assert.equal(shown(), "none");
-    await press("fail b");
-    assert.equal(f.logs.length, 3, "b's streak was cleared too");
-  } finally {
-    f.restore();
-  }
+test("clear() with no argument clears every read, and their streaks", async (t) => {
+  const net = fakeNetwork({}, t);
+  render(React.createElement(Probe));
+  await press("fail a");
+  await press("fail b");
+  assert.equal(shown(), "a,b");
+  await press("clear all");
+  assert.equal(shown(), "none");
+  await press("fail b");
+  assert.equal(net.logs.length, 3, "b's streak was cleared too");
 });

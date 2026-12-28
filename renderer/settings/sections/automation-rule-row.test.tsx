@@ -34,6 +34,7 @@ import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
@@ -61,20 +62,22 @@ const REGISTRY = {
 
 let RULES: Rule[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } }),
+  "GET /api/automation/log": { entries: [] },
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/cues/tokens": { tokens: [] },
+  "GET /api/automation/propresenter-instances": {},
+  "GET /api/automation/propresenter-macros": {},
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": {},
+  "GET /api/messaging": {},
+  "GET /api/osc/targets": {},
+  "GET /api/state": {},
+});
 
 const { render, cleanup } = await import("@testing-library/react");
 const React = (await import("react")).default;

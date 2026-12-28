@@ -120,6 +120,8 @@ export const CHECK_INTERVAL_MS = 5 * 60_000;
 export const MAX_MACHINES = 256;
 const MAX_TEXT = 200;
 const MAX_VERSION = 64;
+const MAX_MACHINE_ID = 128;
+const MAX_HOST = 128;
 
 export interface CheckInput {
   machine: string;
@@ -137,11 +139,7 @@ export interface CheckInput {
 /** A check's query string, read strictly: anything malformed is a 400, so a broken
  *  updater is told so rather than silently answered as if it had said nothing. */
 export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
-  const text = (name: string, max: number): string | undefined => {
-    const v = q.get(name);
-    if (v === null || v === "") return undefined;
-    return v.length <= max ? v : undefined;
-  };
+  const text = (name: string): string | undefined => q.get(name) || undefined;
   // Shown on Screens as the sender gave it, from an unauthenticated LAN request:
   // a line break or a direction override would make a machine's name read as
   // something it is not.
@@ -149,21 +147,27 @@ export function parseCheck(q: URLSearchParams): CheckInput | { error: string } {
     const v = q.get(name);
     if (v !== null && UNSAFE_TEXT.test(v)) return { error: `${name} must be one line of text` };
   }
-  const machine = text("machine", 128);
+  // Refused as too long, not read as absent: that answered "required" to a value
+  // that was there, and dropped a target without a word.
+  for (const [name, max] of [["machine", MAX_MACHINE_ID], ["have", MAX_VERSION], ["target", MAX_VERSION]] as const) {
+    if ((q.get(name)?.length ?? 0) > max) return { error: `${name} must be at most ${max} characters` };
+  }
+  const machine = text("machine");
   if (!machine || !/^[A-Za-z0-9._-]+$/.test(machine)) return { error: "machine (the device id) is required" };
   const platform = q.get("platform");
   if (!UPDATE_PLATFORMS.includes(platform as UpdatePlatform)) return { error: "platform must be macos or windows" };
-  const have = text("have", MAX_VERSION);
+  const have = text("have");
   if (!have) return { error: "have (what is installed) is required" };
   const state = (q.get("state") || "idle") as MachineState;
   if (!MACHINE_STATES.includes(state)) return { error: `state must be one of ${MACHINE_STATES.join(", ")}` };
   return {
     machine,
     platform: platform as UpdatePlatform,
-    host: text("host", 128),
+    // A machine's own name, cut rather than refused like detail: a refusal would stop it updating at all.
+    host: fitOneLine(q.get("host") ?? "", MAX_HOST) || undefined,
     have,
     state,
-    target: text("target", MAX_VERSION),
+    target: text("target"),
     // A machine's own words, cut and put on one line rather than refused: a long reason is still a reason.
     detail: fitOneLine(q.get("detail") ?? "", MAX_TEXT) || undefined,
     at: /^\d{1,12}$/.test(q.get("at") ?? "") ? Number(q.get("at")) : undefined,

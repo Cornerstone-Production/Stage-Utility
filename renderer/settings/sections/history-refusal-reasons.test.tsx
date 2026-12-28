@@ -11,11 +11,14 @@
 // operator would read, after pressing the real control.
 
 import { strict as assert } from "node:assert";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { ok, reply } from "../../test-fixtures/fetch-log.js";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -23,8 +26,8 @@ const teardown = installDom();
 const DATE = "2026-09-17";
 const KEY = "st1:plan-1:t-1";
 
-function timeline() {
-  return {
+const timeline = () =>
+  timelineRecord({
     serviceKey: KEY,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -37,7 +40,7 @@ function timeline() {
     startedAt: `${DATE}T23:23:48.789Z`,
     endedAt: "2026-09-18T00:43:15.189Z",
     items: [
-      {
+      timelineItem({
         itemId: "pco-1",
         title: "Doors",
         sequence: 0,
@@ -46,40 +49,42 @@ function timeline() {
         endedAt: "2026-09-18T00:43:15.189Z",
         actualDurationSec: 4766,
         preService: true,
-      },
+      }),
     ],
-  };
-}
+  });
 
 interface Refusal {
   status: number;
+  /** Sent by the server for a refusal of its own; a 503 carries none. */
+  code?: string;
   error: string;
 }
 
-/** The recalc and counted routes answer with `refusal`; every read answers as a quiet record. */
-function installFetch(refusal: Refusal) {
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: string, init?: { method?: string }) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    if (method === "POST" && (url === "/api/history/recalc" || url === "/api/history/item-counted")) {
-      return reply(refusal.status, { error: refusal.error });
-    }
-    if (url === "/api/service-timeline") return ok([timeline()]);
-    if (url === "/api/attendance/history?summary=1") return ok([]);
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url.match(/^\/api\/service-timeline\/[^/]+$/)) return ok(timeline());
-    if (url.match(/^\/api\/attendance\/history\/[^/]+$/)) return ok(null);
-    if (url.match(/^\/api\/spl\/history\/[^/]+$/)) return ok(null);
-    throw new Error(`unexpected fetch: ${method} ${url}`);
-  };
-}
+let refusal: Refusal;
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
+const net = fakeNetwork({
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/service-timeline": [timeline()],
+  "GET /api/attendance/history?summary": [],
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  "GET /api/service-timeline/:key": () => timeline(),
+  "GET /api/attendance/history/:key": null,
+  "GET /api/spl/history/:key": null,
+  // The recalc and counted routes answer with `refusal`; every read answers as a quiet record.
+  "POST /api/history/recalc": () => reply(refusal.status, refusal.code ? { error: refusal.error, code: refusal.code } : { error: refusal.error }),
+  "POST /api/history/item-counted": () => reply(refusal.status, refusal.code ? { error: refusal.error, code: refusal.code } : { error: refusal.error }),
+});
 
-after(() => unmountAndTeardown(cleanup, teardown));
+afterEach(() => {
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1", "the list read must ask for the summaries");
+});
+
+const { render, fireEvent } = await appProviders();
+
+after(teardown);
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 
@@ -103,14 +108,11 @@ describe("History: a refused edit says why", () => {
     ({ ServiceHistorySection } = await import("./service-history-section.js"));
   });
 
-  beforeEach(() => cleanup());
-
   /** Mount, open the one recording and enter Edit times. */
-  async function openEditing(refusal: Refusal) {
-    installFetch(refusal);
-    const view = render(
-      React.createElement(TooltipProvider, null, React.createElement(ServiceHistorySection), React.createElement(Toaster)),
-    );
+  async function openEditing(answer: Refusal) {
+    refusal = answer;
+    net.requests.length = 0;
+    const view = render(<ServiceHistorySection />);
     await settle();
     await settle();
     fireEvent.click(await buttonLater(view.container, "Sunday Gathering", "the recording's row never rendered"));
@@ -132,33 +134,60 @@ describe("History: a refused edit says why", () => {
     return lastToast();
   }
 
-  const REFUSALS: [string, Refusal][] = [
-    ["live (409)", { status: 409, error: "That service is recording right now — it cannot be edited until it ends." }],
-    ["unsaved (409)", { status: 409, error: "That service's record has not been saved yet — try again in a moment." }],
-    ["unreadable (503)", { status: 503, error: "That service's record could not be read — nothing was changed." }],
+  /** What each route sends, word for word as the server writes it (history-edit.ts, reply-error.ts), and whether the page shows it alone. */
+  const REFUSALS: [string, { recalc: Refusal; counted: Refusal; alone: boolean }][] = [
+    [
+      "live (409)",
+      {
+        recalc: { status: 409, code: "live", error: "That service is recording right now — it cannot be recalculated until it ends." },
+        counted: { status: 409, code: "live", error: "That service is recording right now — it cannot be edited until it ends." },
+        alone: true,
+      },
+    ],
+    [
+      "unsaved (409)",
+      {
+        recalc: {
+          status: 409,
+          code: "unsaved",
+          error: `The service ${KEY} has not been saved yet — the disk refused its last save, which keeps being retried. It cannot be recalculated until it is saved.`,
+        },
+        counted: {
+          status: 409,
+          code: "unsaved",
+          error: `The service ${KEY} has not been saved yet — the disk refused its last save, which keeps being retried. It cannot be edited until it is saved.`,
+        },
+        alone: false,
+      },
+    ],
+    [
+      "unreadable (503)",
+      {
+        recalc: { status: 503, error: "st1-plan-1-t-1.json in attendance-history could not be read (EACCES)" },
+        counted: { status: 503, error: "st1-plan-1-t-1.json in attendance-history could not be read (EACCES)" },
+        alone: false,
+      },
+    ],
   ];
 
-  for (const [name, refusal] of REFUSALS) {
-    test(`Recalculate shows the server's reason: ${name}`, async (t) => {
-      const view = await openEditing(refusal);
-      t.after(() => cleanup());
+  for (const [name, row] of REFUSALS) {
+    test(`Recalculate shows the server's reason: ${name}`, async () => {
+      const view = await openEditing(row.recalc);
       const recalc = await buttonLater(view.container, "Recalculate", "Edit times never showed Recalculate");
       const shown = await toastAfter(() => fireEvent.click(recalc));
-      assert.match(shown, /Recalculate failed/, `no failure toast: ${shown}`);
-      assert.ok(shown.includes(refusal.error), `the reason was swallowed: ${shown}`);
+      // A live service's refusal is the sentence alone; any other wears the failure prefix.
+      assert.equal(shown, row.alone ? row.recalc.error : `Recalculate failed: ${row.recalc.error}`, `the toast: ${shown}`);
     });
 
-    test(`the counted checkbox shows the server's reason: ${name}`, async (t) => {
-      const view = await openEditing(refusal);
-      t.after(() => cleanup());
+    test(`the counted checkbox shows the server's reason: ${name}`, async () => {
+      const view = await openEditing(row.counted);
       const box = await eventually(() => {
         const found = view.container.querySelector('[aria-label$="the service timers"]');
         assert.ok(found, "Edit times never showed the counted checkbox");
         return found as HTMLElement;
       });
       const shown = await toastAfter(() => fireEvent.click(box));
-      assert.match(shown, /Couldn't update/, `no failure toast: ${shown}`);
-      assert.ok(shown.includes(refusal.error), `the reason was swallowed: ${shown}`);
+      assert.equal(shown, row.alone ? row.counted.error : `Couldn't update: ${row.counted.error}`, `the toast: ${shown}`);
     });
   }
 });

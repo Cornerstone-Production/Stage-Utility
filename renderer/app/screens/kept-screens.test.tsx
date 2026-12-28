@@ -20,6 +20,8 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 const teardown = installRenderDom();
 
 const { render, cleanup, act } = await import("@testing-library/react");
@@ -31,19 +33,11 @@ const { PAGE_SCROLLER_ID } = await import("../route-reset.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
-/** Bodies posted to /api/log/client, which is where logToServer sends a line. */
-let logged: string[] = [];
-const realFetch = globalThis.fetch;
+const net = fakeNetwork({});
+const logged = () => net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
 
 beforeEach(() => {
-  logged = [];
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (String(url).includes("/api/log/client")) {
-      const { tag, message } = JSON.parse(String(init?.body)) as { tag: string; message: string };
-      logged.push(`[${tag}] ${message}`);
-    }
-    return new Response("{}");
-  }) as typeof fetch;
+  net.requests.length = 0;
   mock.method(console, "warn", () => {});
   __keptScreens.reset();
   __sseFallback.setShared(true);
@@ -52,7 +46,6 @@ beforeEach(() => {
 afterEach(() => {
   mock.timers.reset();
   mock.restoreAll();
-  globalThis.fetch = realFetch;
   cleanup();
   __sseFallback.setShared(false, "no SharedWorker in this browser");
 });
@@ -128,7 +121,7 @@ test("off the shared stream, leaving drops the page as it always did, and says w
   await go("/screens");
   assert.ok(frame() && frame() !== first, "came back to the old iframe off the shared stream");
   await go("/");
-  assert.deepEqual(logged, ["[preview] not keeping the Screens previews while away: poll transport"]);
+  assert.deepEqual(logged(), ["[preview] not keeping the Screens previews while away: poll transport"]);
 });
 
 test("losing the shared stream while away drops the kept page at once", async () => {
@@ -137,7 +130,7 @@ test("losing the shared stream while away drops the kept page at once", async ()
   assert.ok(frame(), "not kept on the shared stream");
   await act(async () => __sseFallback.setShared(false, "worker abandoned: no pong"));
   assert.ok(frame() === null, "kept twelve previews that now each hold an EventSource");
-  assert.deepEqual(logged, ["[preview] not keeping the Screens previews while away: worker abandoned: no pong"]);
+  assert.deepEqual(logged(), ["[preview] not keeping the Screens previews while away: worker abandoned: no pong"]);
 });
 
 test("re-selecting Screens rebuilds it; re-selecting another page while away does not", async () => {
@@ -229,7 +222,7 @@ test("a preview off the shared stream drops the kept page while away, and says w
     window.dispatchEvent(event);
   });
   assert.ok(frame() === null, "kept a preview that holds an EventSource of its own");
-  assert.deepEqual(logged, ["[preview] not keeping the Screens previews while away: a preview is off the shared event stream"]);
+  assert.deepEqual(logged(), ["[preview] not keeping the Screens previews while away: a preview is off the shared event stream"]);
 });
 
 test("a preview that falls off the shared stream and comes back does not drop the keep on a later leave", async () => {
@@ -247,5 +240,5 @@ test("a preview that falls off the shared stream and comes back does not drop th
   await say(true);
   await go("/");
   assert.ok(frame() === first, "a preview back on the shared stream still dropped the keep");
-  assert.deepEqual(logged, []);
+  assert.deepEqual(logged(), []);
 });

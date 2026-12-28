@@ -1,11 +1,12 @@
 // The Groups picker in the inspector of a Messages widget: Follow screen, or
-// a list of its own. Driven through the real group hook over a stubbed fetch.
+// a list of its own. Driven through the real group hook over a fake network.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../test-dom.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
@@ -15,13 +16,12 @@ let groups: { id: string; name: string }[] = [];
 let readAnswersNothing = false;
 /** When set, the read waits for it: the groups have not arrived yet. */
 let readGate: Promise<void> | null = null;
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: RequestInfo | URL) => {
-  const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-  if (!url.startsWith("/api/messages")) throw new Error(`unexpected fetch in messages-groups-picker.test.tsx: ${url}`);
-  if (readGate) await readGate;
-  const body = readAnswersNothing ? null : { rev: 1, serverNow: Date.now(), groups, quickMessages: [], quickReplies: [], messages: [], alerts: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/messages": async () => {
+    if (readGate) await readGate;
+    return readAnswersNothing ? null : { rev: 1, serverNow: Date.now(), groups, quickMessages: [], quickReplies: [], messages: [], alerts: [] };
+  },
+});
 
 const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
 const React = (await import("react")).default;

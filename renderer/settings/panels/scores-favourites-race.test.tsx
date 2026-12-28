@@ -16,7 +16,8 @@
 // Every team, id and league name below is INVENTED. This is a public repository.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
+import { fakeNetwork, type FakeNetwork } from "../../../main/services/fixtures/fake-network.js";
 import { tempDataDir } from "../../../main/services/fixtures/temp-data-dir.js";
 
 // Both before the store is imported: it resolves its data directory on load, and
@@ -26,20 +27,16 @@ tempDataDir("stage-scores-race-", { home: true });
 // The DOM must exist before the component modules are evaluated — a `before`
 // hook runs after the module body, so a static import would render into nothing.
 import { installRenderDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
 const { scoresFavourites, setFavourites } = await import("@main/services/scores-store.js");
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, fireEvent, act } = await appProviders();
 const { ScoresTeamsPanel } = await import("./scores-teams-panel.js");
 const { until } = await import("../../test-fixtures/integrations-harness.js");
 
-after(async () => {
-  cleanup();
-  await new Promise((r) => setTimeout(r, 20));
-  teardown();
-});
+after(teardown);
 
 const TEAMS: ScoreFavourite[] = [
   {
@@ -69,17 +66,7 @@ const TEAMS: ScoreFavourite[] = [
 ];
 
 /**
- * The wire, with the reordering a browser gives for free.
- *
- * The FIRST save is the slow one and every later save is instant, so a panel
- * that fires its writes without waiting has its second and third reach the store
- * ahead of its first — and the first, carrying the shortest list, lands last and
- * wins. A panel that serializes never has two in flight, so the delay changes
- * nothing but the wall clock.
- */
-let posts = 0;
-/**
- * How many of those POSTs have actually LANDED in the store, as opposed to
+ * How many POSTs have actually LANDED in the store, as opposed to
  * merely been sent. The wait after a burst polls this rather than the store's
  * current content: the whole point of the test is that an EARLIER write can
  * still be in flight and overtake a later one, so a poll that stopped as soon
@@ -88,32 +75,27 @@ let posts = 0;
  * fixed sleep it replaces, only self-inflicted instead of a guessed duration.
  */
 let completed = 0;
-const reply = (body: unknown) => ({
-  ok: true,
-  status: 200,
-  json: async () => body,
-  text: async () => JSON.stringify(body),
-});
-(globalThis as unknown as { fetch: unknown }).fetch = async (
-  input: unknown,
-  init?: { method?: string; body?: string },
-) => {
-  const url = String(input);
-  if (url.startsWith("/api/scores/teams")) return reply(TEAMS);
-  if (url.startsWith("/api/scores/favourites")) {
-    if (init?.method !== "POST") return reply(await scoresFavourites.load());
-    const body = JSON.parse(String(init.body)) as { favourites: ScoreFavourite[] };
-    const slow = ++posts === 1;
-    await new Promise((r) => setTimeout(r, slow ? 40 : 0));
-    const result = await setFavourites(body.favourites);
-    completed++;
-    return reply(result);
-  }
-  throw new Error(`unexpected request ${url}`);
-};
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+/**
+ * The wire, with the reordering a browser gives for free.
+ *
+ * The FIRST save is the slow one and every later save is instant, so a panel
+ * that fires its writes without waiting has its second and third reach the store
+ * ahead of its first — and the first, carrying the shortest list, lands last and
+ * wins. A panel that serializes never has two in flight, so the delay changes
+ * nothing but the wall clock.
+ */
+const net: FakeNetwork = fakeNetwork({
+  "GET /api/scores/teams?league": () => TEAMS,
+  "GET /api/scores/favourites": () => scoresFavourites.load(),
+  "POST /api/scores/favourites": async (req) => {
+    const { favourites } = req.body as { favourites: ScoreFavourite[] };
+    const slow = net.sent("POST /api/scores/favourites").length === 1;
+    await new Promise((r) => setTimeout(r, slow ? 40 : 0));
+    const result = await setFavourites(favourites);
+    completed++;
+    return result;
+  },
 });
 
 /** Let the writes, the store and the re-renders all settle. */
@@ -124,23 +106,12 @@ const settle = async (ms = 200): Promise<void> => {
 };
 
 describe("following several teams in one burst", () => {
-  // Each test starts from an empty document: a panel left mounted by a failing
-  // test makes the next one fail on an ambiguous query rather than on anything
-  // it is testing.
-  beforeEach(() => {
-    cleanup();
-  });
-
   test("THE GUARD: every team ticked survives, and the panel matches the store", async () => {
     await setFavourites([]);
-    posts = 0;
+    net.requests.length = 0;
     completed = 0;
 
-    const ui = render(
-      <QueryClientProvider client={queryClient}>
-        <ScoresTeamsPanel />
-      </QueryClientProvider>,
-    );
+    const ui = render(<ScoresTeamsPanel />);
     await settle(20);
 
     fireEvent.click(ui.getByRole("button", { name: "Add a team" }));
@@ -204,15 +175,11 @@ describe("following several teams in one burst", () => {
 
   test("un-ticking mid-burst is honoured, not lost to an earlier write", async () => {
     await setFavourites([]);
-    queryClient.setQueryData(["scores:getFavourites"], { favourites: [] });
-    posts = 0;
+    client().setQueryData(["scores:getFavourites"], { favourites: [] });
+    net.requests.length = 0;
     completed = 0;
 
-    const ui = render(
-      <QueryClientProvider client={queryClient}>
-        <ScoresTeamsPanel />
-      </QueryClientProvider>,
-    );
+    const ui = render(<ScoresTeamsPanel />);
     await settle(20);
 
     fireEvent.click(ui.getByRole("button", { name: "Add a team" }));

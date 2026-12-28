@@ -40,12 +40,8 @@ function UnlinkGlyph({ className }: { className?: string }) {
 }
 
 function Dot({ color, lost = false }: { color: string | null; lost?: boolean }) {
-  return color ? (
-    // The colour is data: one of the patch sheet's ten swatches.
-    <span className={cn("size-2.5 flex-none rounded-full", lost && "opacity-55")} style={{ background: color }} aria-hidden />
-  ) : (
-    <span className={cn("size-2.5 flex-none rounded-full border border-dashed border-fg-subtle", lost && "opacity-55")} aria-hidden />
-  );
+  // The colour is data: one of the patch sheet's ten swatches.
+  return <span className={cn("size-2.5 flex-none rounded-full", !color && "border border-dashed border-fg-subtle", lost && "opacity-55")} style={color ? { background: color } : undefined} aria-hidden />;
 }
 
 const rowClass = "flex items-center gap-2 rounded-lg border border-line bg-surface-raised px-[9px] py-[7px] text-caption1";

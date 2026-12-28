@@ -6,14 +6,13 @@
 // says about that (the collapsed summary, the tray of what is not in a layout, the
 // confirms, the notice) is built here, so a test can read it without a page.
 
-import { firstFree } from "@main/services/first-free";
+import { firstFree, firstFreeNumbered } from "@main/services/first-free";
 import { layoutNameKey } from "@main/services/servicecue-slug";
 import { joinWithAnd } from "../../lib/join-with-and.js";
 import { moveTo } from "../../lib/list-move.js";
 import type { ServiceCueLayout } from "../../../main/types/pco.js";
 import type { CategoryRole } from "../../../main/types/servicecue-roles.js";
 import { norm, unassignedCategoryRoles } from "../../main/role-resolve";
-import { freeLayoutName } from "./servicecue-layout-names";
 
 /** The columns a layout stores as a show flag, each with a fixed place in the row. */
 export type FixedKey = "showClock" | "showLength" | "showMaxSpl";
@@ -143,6 +142,14 @@ export function newLayout(list: readonly ServiceCueLayout[], id: string): Servic
     showMaxSpl: false,
     autoNamed: true, // its first rename moves its address; see ServiceCueLayout.autoNamed
   };
+}
+
+/** "Layout 1", "Layout 2" … the first no existing layout is called, in the sense the
+ *  server compares names (layoutNameKey). Counting layouts instead would hand out a
+ *  name already taken once one in the middle has been deleted. */
+export function freeLayoutName(layouts: ServiceCueLayout[]): string {
+  const taken = new Set(layouts.map((l) => layoutNameKey(l.name)));
+  return firstFreeNumbered("Layout", (s) => taken.has(layoutNameKey(s)), layouts.length + 1);
 }
 
 /** "<name> copy", then "<name> copy 2" … whichever no layout is called, as the server compares names. */

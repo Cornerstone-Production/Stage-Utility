@@ -54,9 +54,9 @@ import "./spl-history-store.js";
 import "./stageplot-drafts-store.js";
 import "./stageplots-store.js";
 import "./video/feed-store.js";
-import "./video/ffmpeg-path-store.js";
+import "./video/ffmpeg-system.js";
 import "./video/seen-store.js";
 import "./views-store.js";
 import "./wireless-store.js";
 
-export { allStores, configFilenames, renamedStores, restoreCheckFor, storesOfClass } from "./store-registry.js";
+export { allStores, configFilenames, keptInFile, renamedStores, restoreCheckFor, storesOfClass } from "./store-registry.js";

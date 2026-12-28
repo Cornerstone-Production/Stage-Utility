@@ -5,9 +5,10 @@ and surfaces RF, battery, frequency and audio level on stage displays.
 
 ## How it works
 
-Unlike the single-host integrations, "wireless" is a master enable toggle over a
-list of connections you manage yourself. Each connection picks a provider (driver)
-and carries its own host / port / channel-count config:
+Unlike the single-host integrations, Wireless Gear is a list of connections you
+manage yourself, each with its own switch. The integration has no switch of its
+own: it is on while any one connection is. Each connection picks a provider
+(driver) and carries its own host / port / channel-count config:
 
 - `WirelessManager` owns the connection list (persisted via `wirelessStore`) and a
   global metering interval (default 1000 ms) applied to every device.
@@ -77,8 +78,7 @@ control / telemetry (Shure networked gear uses TCP 2202).
 
 ![The Wireless Gear dialog with two connected receivers](../images/integrations-wireless.png)
 
-**In Stage:** Settings → Integrations → **Wireless Gear** → enable the master
-toggle → **Add connection** → pick the provider, name it, and enter Device IP,
+**In Stage:** Settings → Integrations → **Wireless Gear** → **Add connection** → pick the provider, name it, and enter Device IP,
 TCP Port, and Number of Channels (Number of Bays for an SBC charger: two per
 SBC220, up to four linked behind one IP) → enable it → **Test connection**.
 
@@ -94,7 +94,7 @@ failed: <reason>`.
 
 The global
 meter rate is set once and applies to all wireless gear; it defaults to 1000 ms, runs
-from 100 ms to 60 000 ms (one minute), and changing it reconnects every connection. A
+from 100 ms to 60 000 ms (one minute; the field holds to that range and the server refuses a number outside it), and changing it reconnects every connection. A
 rate saved past a minute before that ceiling existed is left in the settings and run at
 one minute, with a `[wireless]` line on `/log` at start-up, until it is set again.
 A Sennheiser EW-DX receiver is the exception to what the rate means: its telemetry is

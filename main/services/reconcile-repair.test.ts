@@ -16,12 +16,20 @@
 // reconcileOpenRecords, which is what boot calls.
 
 import assert from "node:assert/strict";
-import { describe, it, beforeEach, type TestContext } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import type { ServiceAttendance, ServiceSplHistory, ServiceTimeline } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { attendanceRecord, splItem, splRecord, timelineRecord, older, olderItem, without } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+const said = recordConsole();
+// What the boot close and the repair said at the levels a log line goes out at.
+const logged = () => said.text("log", "warn", "error");
+// Each test reads only what it caused.
+beforeEach(() => void (said.lines.length = 0));
 
 const TMP = tempDataDir("stage-reconcile-repair-", { home: true });
 
@@ -33,7 +41,6 @@ const { historyRepairsStore } = await import("./history-repairs-store.js");
 const { attendanceStore } = await import("./attendance-store.js");
 const { splHistoryStore } = await import("./spl-history-store.js");
 const { serviceTimelineStore } = await import("./service-timeline-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -53,64 +60,63 @@ function identity(): { serviceKey: string; planId: string } {
   return { serviceKey: `75953:${planId}:occ-a`, planId };
 }
 
-function base(id: { serviceKey: string; planId: string }, endedAt: string | null) {
-  return {
-    serviceKey: id.serviceKey,
-    serviceTypeId: "75953",
-    serviceTypeName: "Service",
-    planId: id.planId,
-    planTitle: "Crash",
-    seriesTitle: null,
-    serviceDate: "2026-11-08",
-    serviceTimeId: "occ-a",
-    serviceTimeStartsAt: iso(T0),
-    startedAt: iso(T0),
-    endedAt,
-  };
-}
+/** What each of the service's records says of which service it is, and when it started. */
+const service = (id: { serviceKey: string; planId: string }) => ({
+  ...id, serviceTypeId: "75953", serviceTypeName: "Service", planTitle: "Crash", seriesTitle: null,
+  serviceDate: "2026-11-08", serviceTimeId: "occ-a", serviceTimeStartsAt: iso(T0), startedAt: iso(T0),
+});
 
 /** A timeline the pre-1.29.0 boot close wrote: MESSAGE ended at the record's
  *  end, which was its own start, with no length. */
 function oldClosedTimeline(id: { serviceKey: string; planId: string }): ServiceTimeline {
-  return {
-    ...base(id, iso(OLD_END)),
-    items: [
-      { itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 },
-      { itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: iso(OLD_END), actualDurationSec: null },
-    ],
-  };
+  return older(
+    timelineRecord({
+      ...service(id), endedAt: iso(OLD_END),
+      items: [
+        olderItem({ itemId: "song", title: "Song", sequence: 0, plannedLengthSec: 1200, startedAt: iso(T0), endedAt: iso(SONG_CLOSED), actualDurationSec: 1202 }),
+        olderItem({ itemId: "message", title: "Message", sequence: 1, plannedLengthSec: 1800, startedAt: iso(MESSAGE_LIVE), endedAt: iso(OLD_END), actualDurationSec: null }),
+      ],
+    }),
+  );
 }
 
 /** An SPL record the pre-1.29.0 boot close wrote: the record ended, MESSAGE did not. */
 function oldClosedSpl(id: { serviceKey: string; planId: string }): ServiceSplHistory {
-  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => ({
-    itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
-    startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
-  });
-  return {
-    ...base(id, iso(OLD_END)),
-    meterId: null,
-    metricKey: null,
-    items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)],
+  /** An SPL item as an older install kept it: no equivalent level yet. */
+  const item = (itemId: string, sequence: number, startedAt: number, endedAt: number | null) => {
+    return without(splItem({
+      itemId, title: itemId, itemType: null, sequence, metrics: {}, maxSpl: null, sampleCount: 0,
+      startedAt: iso(startedAt), endedAt: endedAt == null ? null : iso(endedAt),
+    }), "leqSpl");
   };
+  return older(
+    splRecord({
+      ...service(id), endedAt: iso(OLD_END),
+      meterId: null,
+      metricKey: null,
+      items: [item("song", 0, T0, SONG_CLOSED), item("message", 1, MESSAGE_LIVE, null)],
+    }),
+  );
 }
 
 /** The same occurrence's attendance, which counted people until the crash. */
 function attendance(id: { serviceKey: string; planId: string }, lastInServiceAt: number): ServiceAttendance {
   const samples = [{ t: iso(T0 - 20 * MIN), attendance: 10, occupancy: 10, phase: "pre" as const }];
   for (let at = T0; at <= lastInServiceAt; at += 5 * MIN) samples.push({ t: iso(at), attendance: 200, occupancy: 180 } as never);
-  return {
-    ...base(id, iso(lastInServiceAt)),
-    serviceStartedAt: iso(T0),
-    samples,
-    attendanceBaseline: 0,
-    totalAttendance: 200,
-    peakAttendance: 200,
-    peakOccupancy: 180,
-    minOccupancy: 180,
-    lastAttendance: 200,
-    lastOccupancy: 180,
-  };
+  return older(
+    attendanceRecord({
+      ...service(id), endedAt: iso(lastInServiceAt),
+      serviceStartedAt: iso(T0),
+      samples,
+      attendanceBaseline: 0,
+      totalAttendance: 200,
+      peakAttendance: 200,
+      peakOccupancy: 180,
+      minOccupancy: 180,
+      lastAttendance: 200,
+      lastOccupancy: 180,
+    }),
+  );
 }
 
 /** The record's file, and the copy the repair keeps of it. */
@@ -132,9 +138,7 @@ async function notYetRepaired(): Promise<void> {
 }
 
 describe("records the old boot close left half-closed", () => {
-  let lines: string[] = [];
-  beforeEach(async (t) => {
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await notYetRepaired();
   });
 
@@ -151,8 +155,8 @@ describe("records the old boot close left half-closed", () => {
     assert.equal(tl?.endedAt, iso(CRASH), "the record ends where its last item does");
     assert.equal(tl?.items[0]?.actualDurationSec, 1202, "an item that was whole is left as it was");
     assert.ok(
-      lines.some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("repaired")),
-      `no [reconcile] line names the repaired record:\n${lines.join("\n")}`,
+      logged().some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("repaired")),
+      `no [reconcile] line names the repaired record:\n${logged().join("\n")}`,
     );
   });
 
@@ -233,13 +237,13 @@ describe("records the old boot close left half-closed", () => {
     // Forced to run again, as on a data dir whose marker was lost: the
     // records it repaired no longer have the gap it looks for.
     await notYetRepaired();
-    lines.length = 0;
+    said.lines.length = 0;
     await reconcileOpenRecords();
 
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey)), tlOnce);
     assert.equal(await bytes(fileOf("spl-history", id.serviceKey)), splOnce);
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey) + BACKUP), original, "the copy of the original was replaced");
-    assert.ok(!lines.some((l) => l.includes(id.serviceKey)), `a repaired record was repaired again:\n${lines.join("\n")}`);
+    assert.ok(!logged().some((l) => l.includes(id.serviceKey)), `a repaired record was repaired again:\n${logged().join("\n")}`);
   });
 
   it("runs once: a later boot does not look again", async () => {
@@ -248,11 +252,11 @@ describe("records the old boot close left half-closed", () => {
     await serviceTimelineStore.upsert(oldClosedTimeline(id));
     await attendanceStore.upsert(attendance(id, CRASH));
     const before = await bytes(fileOf("service-timeline", id.serviceKey));
-    lines.length = 0;
+    said.lines.length = 0;
     await reconcileOpenRecords();
 
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey)), before);
-    assert.deepEqual(lines.filter((l) => l.includes(id.serviceKey)), []);
+    assert.deepEqual(logged().filter((l) => l.includes(id.serviceKey)), []);
   });
 
   it("leaves a length nothing measured as it is, and says so", async () => {
@@ -265,8 +269,8 @@ describe("records the old boot close left half-closed", () => {
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey)), before, "a record with nothing to measure by was rewritten");
     assert.equal(await exists(fileOf("service-timeline", id.serviceKey) + BACKUP), false);
     assert.ok(
-      lines.some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")),
-      `no [reconcile] line names the record it skipped:\n${lines.join("\n")}`,
+      logged().some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")),
+      `no [reconcile] line names the record it skipped:\n${logged().join("\n")}`,
     );
   });
 
@@ -294,7 +298,7 @@ describe("records the old boot close left half-closed", () => {
 
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey)), before);
     assert.equal(await exists(fileOf("service-timeline", id.serviceKey) + BACKUP), false);
-    assert.deepEqual(lines.filter((l) => l.includes(id.serviceKey)), []);
+    assert.deepEqual(logged().filter((l) => l.includes(id.serviceKey)), []);
   });
 
   it("does not take an operator's edit for the gap", async () => {
@@ -315,9 +319,7 @@ describe("records the old boot close left half-closed", () => {
 });
 
 describe("what the repair never touches", () => {
-  let lines: string[] = [];
-  beforeEach(async (t) => {
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await notYetRepaired();
   });
 
@@ -338,7 +340,7 @@ describe("what the repair never touches", () => {
     }
     assert.equal((await splHistoryStore.get(id.serviceKey))?.endedAt, iso(CRASH), "the boot-time close did not close it");
     assert.equal((await serviceTimelineStore.get(id.serviceKey))?.endedAt, iso(CRASH), "the boot-time close did not close it");
-    assert.ok(!lines.some((l) => l.includes(id.serviceKey) && l.includes("repaired")), lines.join("\n"));
+    assert.ok(!logged().some((l) => l.includes(id.serviceKey) && l.includes("repaired")), logged().join("\n"));
   });
 
   it("does not stop the boot-time close over a record it cannot read the items of", async () => {
@@ -370,7 +372,7 @@ describe("what the repair never touches", () => {
     await reconcileOpenRecords();
 
     assert.deepEqual([await bytes(fileOf("spl-history", id.serviceKey)), await bytes(fileOf("service-timeline", id.serviceKey))], before);
-    assert.equal(lines.filter((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")).length, 2, lines.join("\n"));
+    assert.equal(logged().filter((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")).length, 2, logged().join("\n"));
   });
 
   it("does not stop the boot-time close over a null item or an open record with no items", async () => {
@@ -405,7 +407,7 @@ describe("what the repair never touches", () => {
 
     await assert.rejects(reconcileOpenRecords(), /marker disk full/);
     assert.equal((await splHistoryStore.get(id.serviceKey))?.endedAt, iso(OLD_END), "the orphan was not closed");
-    assert.ok(lines.some((l) => l.startsWith("[reconcile]") && l.includes("marker disk full")), lines.join("\n"));
+    assert.ok(logged().some((l) => l.startsWith("[reconcile]") && l.includes("marker disk full")), logged().join("\n"));
   });
 
   it("never moves a record's end earlier", async () => {
@@ -446,8 +448,8 @@ describe("what the repair never touches", () => {
 
     assert.equal((await serviceTimelineStore.get(fine.serviceKey))?.endedAt, iso(CRASH), "one failure stopped the rest");
     assert.ok(
-      lines.some((l) => l.startsWith("[reconcile]") && l.includes(failing.serviceKey) && l.includes("disk full")),
-      `the failed save was not logged:\n${lines.join("\n")}`,
+      logged().some((l) => l.startsWith("[reconcile]") && l.includes(failing.serviceKey) && l.includes("disk full")),
+      `the failed save was not logged:\n${logged().join("\n")}`,
     );
     const failed = await serviceTimelineStore.get(failing.serviceKey);
     assert.equal(failed?.items[1]?.actualDurationSec, null, "the cached record changed although its save failed");
@@ -461,9 +463,7 @@ describe("what the repair never touches", () => {
 });
 
 describe("gaps something else hid, or brought in after the boot repair ran", () => {
-  let lines: string[] = [];
-  beforeEach(async (t) => {
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await notYetRepaired();
   });
 
@@ -497,7 +497,7 @@ describe("gaps something else hid, or brought in after the boot repair ran", () 
     await reconcileOpenRecords();
 
     assert.equal(await bytes(fileOf("service-timeline", id.serviceKey)), before);
-    assert.ok(lines.some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")), lines.join("\n"));
+    assert.ok(logged().some((l) => l.startsWith("[reconcile]") && l.includes(id.serviceKey) && l.includes("left as it is")), logged().join("\n"));
   });
 
   it("keeps a rebuilt record's unknown length unknown, and repairs it by the same rule", async () => {
@@ -545,8 +545,7 @@ describe("gaps something else hid, or brought in after the boot repair ran", () 
 });
 
 describe("records that arrive after the boot repair ran, when their repair cannot finish", () => {
-  beforeEach(async (t) => {
-    captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await historyRepairsStore.save({ "old-boot-close-gaps": iso(T0) });
   });
   it("hands a repair that waits on the people counts to the next start", async (t) => {
@@ -605,8 +604,7 @@ describe("records that arrive after the boot repair ran, when their repair canno
 });
 
 describe("a history store not all read", () => {
-  beforeEach(async (t) => {
-    captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await notYetRepaired();
   });
 
@@ -621,9 +619,7 @@ describe("a history store not all read", () => {
 // Last in the file: a record file that will not parse is held unread until the
 // process exits, so every later test would run with the witness incomplete.
 describe("with the people counts not all read", () => {
-  let lines: string[] = [];
-  beforeEach(async (t) => {
-    lines = captureConsole(t as TestContext, "log", "warn", "error");
+  beforeEach(async () => {
     await notYetRepaired();
   });
 
@@ -638,6 +634,6 @@ describe("with the people counts not all read", () => {
 
     assert.deepEqual([await bytes(fileOf("service-timeline", id.serviceKey)), await bytes(fileOf("spl-history", id.serviceKey))], before);
     assert.equal((await historyRepairsStore.load())["old-boot-close-gaps"], undefined, "marked done without the witness");
-    assert.ok(lines.some((l) => l.startsWith("[reconcile]") && l.includes("not repaired while an attendance record cannot be read")), lines.join("\n"));
+    assert.ok(logged().some((l) => l.startsWith("[reconcile]") && l.includes("not repaired while an attendance record cannot be read")), logged().join("\n"));
   });
 });

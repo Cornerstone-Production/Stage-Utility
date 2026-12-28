@@ -5,10 +5,10 @@
 // operator, draws them; Streaming never does.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, describe, test } from "node:test";
 
 import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
-import { ok } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 const { render, screen, cleanup } = await import("@testing-library/react");
@@ -18,20 +18,14 @@ const { makeRenderCtx } = await import("../../main/test-render-ctx.js");
 
 after(() => unmountAndTeardown(cleanup, teardown));
 
-const realFetch = globalThis.fetch;
-beforeEach(() => {
-  globalThis.fetch = (async (input: unknown) => {
-    const url = String(input);
-    if (url.endsWith("/api/reaper/status"))
-      return ok({ connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null });
-    if (url.endsWith("/api/obs/status")) return ok({ connected: false, recording: false });
-    return ok({});
-  }) as unknown as typeof fetch;
+fakeNetwork({
+  "GET /api/reaper/status": { connected: true, recording: false, recordPaused: false, playing: false, positionSeconds: null, positionString: null },
+  "GET /api/obs/status": { connected: false, recording: false },
+  // The Streaming card reads both platforms; neither is connected.
+  "GET /api/resi/status": { connected: false, live: false, startedAt: null, detail: null },
+  "GET /api/youtube/status": { connected: false, live: false, startedAt: null, detail: null, viewers: null, scheduledStartAt: null },
 });
-afterEach(() => {
-  cleanup();
-  globalThis.fetch = realFetch;
-});
+afterEach(cleanup);
 
 const obj = (config: unknown, home?: unknown) =>
   ({ id: "c", x: 0, y: 0, w: 1, h: 1, z: 1, config, style: {}, ...(home ? { home } : {}) }) as never;

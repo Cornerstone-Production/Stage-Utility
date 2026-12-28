@@ -368,8 +368,6 @@ export const NESTED_ROUTES: readonly NestedRoute[] = [
   { path: "/automation/$tab", Component: AutomationTabRoute },
   // A view's editor is its own page rather than a panel beside a master list.
   { path: "/screens/$viewId/edit", Component: ViewEditorRoute },
-  // A console, in the shell. Phase 3 gave a View a surface but gave a console
-  // nowhere to be: it rendered only on a panel Output, which meant the one
-  // surface built for the operator was the one the operator could not open.
+  // A console, in the shell.
   { path: "/consoles/$viewId", Component: ConsoleRoute },
 ];

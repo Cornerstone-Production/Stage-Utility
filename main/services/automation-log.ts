@@ -25,7 +25,12 @@ let saving: Promise<void> = Promise.resolve();
 
 export const automationLog = {
   async init(): Promise<void> {
-    entries = await store.load();
+    // Newest first. Whatever add() recorded before the disk was read is newer than
+    // what the disk holds, and replacing the list with the file's would drop it.
+    // Read the list AFTER the await: spreading `entries` before it would copy the
+    // list as it was when the read began and drop what add() recorded meanwhile.
+    const disk = await store.load();
+    entries = [...entries, ...disk].slice(0, CAP);
     loaded = true;
   },
 
@@ -69,9 +74,13 @@ export const automationLog = {
   },
 
   async clear(): Promise<void> {
-    entries = [];
-    await store.save(entries);
-    broadcast("automation:log", { entries: [] });
+    // Disk first: a save that fails throws to the caller with the log still on
+    // screen, not emptied in memory and still on disk. What add() recorded while
+    // the save was running is kept.
+    const cleared = new Set(entries);
+    await store.save([]);
+    entries = entries.filter((e) => !cleared.has(e));
+    broadcast("automation:log", { entries: entries.slice(0, 50) });
   },
 
   /**

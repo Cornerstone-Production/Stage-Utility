@@ -4,8 +4,6 @@
 // origin this browser reached the app by. Every "copy the address" control and
 // every screen link reads it here, so an operator on the server's IP who copies a
 // ServiceCue or StagePlots address gets the same name the Screens page gives out.
-// Before, the Screens page used the Public address and those two cards used the
-// browser's origin.
 
 import { useStageState } from "../main/use-stage-state";
 

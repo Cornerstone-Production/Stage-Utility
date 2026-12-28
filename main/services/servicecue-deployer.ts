@@ -44,7 +44,6 @@ import { parseTag, compareTags } from "./release-tags.js";
 import { scrub } from "./scrub.js";
 import {
   BundleUnavailable,
-  CLOUDFLARE_API_ORIGIN,
   CloudflareError,
   cloudflareOrigin,
   createCloudflare,
@@ -56,9 +55,8 @@ import {
 } from "./servicecue-cloudflare.js";
 import type { DeployCredentials } from "./servicecue-deploy-store.js";
 import type { ServiceActivity } from "./service-activity.js";
-import { backoffMs } from "./servicecue-publisher.js";
 import type { DeployError, DeployState, DeployStatus } from "../types/servicecue-publish-status.js";
-import { armTimeout, cleared } from "./timers.js";
+import { armTimeout, backoffMs, cleared } from "./timers.js";
 
 /** What the publisher asks of this. */
 export interface DeployHook {
@@ -203,7 +201,7 @@ export class ServiceCueDeployer implements DeployHook {
 
   constructor(private readonly deps: DeployerDeps) {
     this.timings = { ...DEFAULT_DEPLOY_TIMINGS, ...deps.timings };
-    this.apiOrigin = deps.apiOrigin ?? cloudflareOrigin(CLOUDFLARE_API_ORIGIN);
+    this.apiOrigin = deps.apiOrigin ?? cloudflareOrigin();
   }
 
   // ── What the publisher and the routes ask ──────────────────────────────────

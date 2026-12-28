@@ -1,7 +1,7 @@
 // servicecue-public-link.test.tsx — the "Public link" card, in the three states the
 // approved mockup draws, and the controls that move between them.
 //
-// Driven through the real component with a stubbed fetch that keeps the server's
+// Driven through the real component with the network stood in for, a server that keeps its
 // own state: a write changes what the next read answers, as the real routes do. The
 // words are the mockup's, asserted as written, because they are the spec.
 //
@@ -15,17 +15,17 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown, mountInAct } from "../../test-dom.js";
-import { alerts, ok, reply, stubFetchWithLog } from "../../test-fixtures/fetch-log.js";
+import { fakeNetwork, reply, type FakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, settle, mountInAct } from "../../test-dom.js";
+import { alerts } from "../../test-fixtures/alerts.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = await import("react");
 const { PublicLinkCard, PublicLinkStatusRow, ProblemText, sentAgo } = await import("./servicecue-public-link.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { RouterContextProvider } = await import("@tanstack/react-router");
 const { routerAt } = await import("../../test-fixtures/router.js");
 const { FORM_MASK, MASK } = await import("../../../main/services/mask.js");
@@ -36,12 +36,7 @@ const shown = (el: HTMLInputElement) => ({ value: el.value, placeholder: el.plac
 const { checkPublishToken } = await import("../../../main/services/servicecue-publish-rules.js");
 import type { DeployStatus } from "../../../main/types/servicecue-publish-status.js";
 
-after(() => unmountAndTeardown(cleanup, teardown));
-// Whatever the last answer set going (react-query tells its observers a tick later) lands inside an act, then the card goes.
-afterEach(async () => {
-  await settle();
-  cleanup();
-});
+after(teardown);
 
 const ORIGIN = "https://servicecue.example-account.example";
 const NOW = 1_800_000_000_000;
@@ -111,15 +106,17 @@ const problem = (): Dto =>
 
 interface Server {
   dto: Dto;
-  /** Every POST, as [path, body]. */
-  posts: [string, Record<string, unknown>][];
+  /** Every POST, as [what, body], in order. */
+  readonly posts: [string, Record<string, unknown>][];
   /** What the connection test answers. */
   test: unknown;
   /** What a settings write answers, from the body it was sent. */
   save: (body: Record<string, unknown>) => Dto;
   failRead: boolean;
+  /** When set, a settings write fails as a dead network does. */
+  dropSave: boolean;
   /** How many reads of the settings have been made, and how long each takes to answer. */
-  reads: number;
+  readonly reads: number;
   slowRead: number;
   /** How long a settings write takes to land: the server changes what it holds only when it does. */
   slowSave: number;
@@ -132,13 +129,22 @@ interface Server {
 }
 
 let server: Server;
-let restore: () => void;
-let logs: { tag: string; message: string }[];
+let net: FakeNetwork;
 
-beforeEach(() => {
+/** The writes the card makes, by what each is. */
+const WRITES = {
+  "POST /api/servicecue/publish/test": "test",
+  "POST /api/servicecue/publish/deploy-credentials": "credentials",
+  "POST /api/servicecue/publish/generate-token": "generate",
+  "POST /api/servicecue/publish": "save",
+} as const;
+
+beforeEach((t) => {
   server = {
     dto: off(),
-    posts: [],
+    get posts() {
+      return net.requests.flatMap((r) => (r.route && r.route in WRITES ? [[WRITES[r.route as keyof typeof WRITES], (r.body ?? {}) as Record<string, unknown>] as [string, Record<string, unknown>]] : []));
+    },
     test: { ok: true, message: "Reached the page: it holds 0 documents and 0 images." },
     save: (body) => {
       const token = typeof body.token === "string" ? MASK : server.dto.token;
@@ -147,60 +153,53 @@ beforeEach(() => {
       return enabled ? { ...publishing(), url, token } : { ...off(), url, token };
     },
     failRead: false,
-    reads: 0,
+    dropSave: false,
+    get reads() {
+      return net.sent("GET /api/servicecue/publish").length;
+    },
     slowRead: 0,
     slowSave: 0,
     refuseSave: null,
     refuseCredentials: null,
     generateRefusal: null,
   };
-  const f = stubFetchWithLog((url, init) => {
-    if (init?.method === "POST") {
-      const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
-      if (url === "/api/servicecue/publish/test") {
-        server.posts.push(["test", body]);
-        return ok(server.test);
-      }
-      if (url === "/api/servicecue/publish/deploy-credentials") {
-        server.posts.push(["credentials", body]);
+  net = fakeNetwork(
+    {
+      "POST /api/servicecue/publish/test": () => server.test,
+      "POST /api/servicecue/publish/deploy-credentials": (req) => {
         if (server.refuseCredentials) return reply(400, { error: server.refuseCredentials });
-        server.dto = { ...server.dto, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: String(body.accountId), token: MASK } };
-        return ok(server.dto);
-      }
-      if (url === "/api/servicecue/publish/generate-token") {
-        server.posts.push(["generate", body]);
+        server.dto = { ...server.dto, deploy: { ...NO_DEPLOY, state: "unchecked", accountId: String((req.body as Record<string, unknown>).accountId), token: MASK } };
+        return server.dto;
+      },
+      "POST /api/servicecue/publish/generate-token": () => {
         if (server.generateRefusal) return reply(server.generateRefusal.status, { ...server.dto, generate: server.generateRefusal.generate, error: "refused", code: server.generateRefusal.generate.kind });
         server.dto = { ...server.dto, token: MASK };
-        return ok({ ...server.dto, generate: { kind: "ok", at: NOW } });
-      }
-      if (url === "/api/servicecue/publish") {
-        server.posts.push(["save", body]);
+        return { ...server.dto, generate: { kind: "ok", at: NOW } };
+      },
+      "POST /api/servicecue/publish": (req) => {
+        if (server.dropSave) throw new TypeError("fetch failed");
+        const body = req.body as Record<string, unknown>;
         if (server.refuseSave) return reply(400, { error: server.refuseSave });
         if (server.slowSave > 0) {
           return new Promise((resolve) => setTimeout(() => {
             server.dto = server.save(body);
-            resolve(ok(server.dto));
+            resolve(server.dto);
           }, server.slowSave));
         }
         server.dto = server.save(body);
-        return ok(server.dto);
-      }
-    }
-    if (url === "/api/servicecue/publish") {
-      if (server.failRead) throw new TypeError("fetch failed");
-      server.reads += 1;
-      // What the server held when the read was made, delivered later: a read in flight across a write.
-      const held = server.dto;
-      if (server.slowRead > 0) return new Promise((resolve) => setTimeout(() => resolve(ok(held)), server.slowRead));
-      return ok(held);
-    }
-    if (url === "/api/update/status") return ok({ branch: "beta" });
-    return ok({});
-  });
-  restore = f.restore;
-  logs = f.logs;
+        return server.dto;
+      },
+      "GET /api/servicecue/publish": () => {
+        if (server.failRead) throw new TypeError("fetch failed");
+        // What the server held when the read was made, delivered later: a read in flight across a write.
+        const held = server.dto;
+        return server.slowRead > 0 ? new Promise((resolve) => setTimeout(() => resolve(held), server.slowRead)) : held;
+      },
+      "GET /api/update/status": { ...idleReads("GET /api/update/status")["GET /api/update/status"], branch: "beta" },
+    },
+    t,
+  );
 });
-afterEach(() => restore());
 
 const NAMES = {
   typeNames: ["Weekend", "Salt", "Youth", "Special Events"],
@@ -210,14 +209,10 @@ const NAMES = {
 const INTEGRATIONS = "/settings/integrations";
 let router: ReturnType<typeof routerAt>;
 
-/** The card inside what the app puts around it: a query client that does not retry, the tooltips, and a router for its link. */
+/** The card with a router for its link. */
 function inApp(card: React.ReactElement): React.ReactElement {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   router = routerAt("/servicecue/manage", "/servicecue/manage", INTEGRATIONS);
-  return React.createElement(
-    RouterContextProvider,
-    { router, children: React.createElement(QueryClientProvider, { client }, React.createElement(TooltipProvider, null, card, React.createElement(ConfirmHost))) } as never,
-  );
+  return React.createElement(RouterContextProvider, { router, children: card } as never);
 }
 
 async function mount(over: Partial<React.ComponentProps<typeof PublicLinkCard>> = {}): Promise<void> {
@@ -384,20 +379,12 @@ describe("Not set up", () => {
 
   test("shows a write that failed instead of letting the switch sit where it was", async () => {
     await mount();
-    const real = globalThis.fetch;
-    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-      if (String(input) === "/api/servicecue/publish" && init?.method === "POST") throw new TypeError("fetch failed");
-      return real(input as string, init);
-    }) as typeof fetch;
-    try {
-      await fire.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
-      await fire.change(screen.getByLabelText(/^Publishing token/), { target: { value: long("tok") } });
-      await fire.click(sw());
-      await eventually(() => assert.ok(alerts().length > 0, "nothing says the switch did not take"));
-      assert.ok(text().startsWith(head("Off")));
-    } finally {
-      globalThis.fetch = real;
-    }
+    server.dropSave = true;
+    await fire.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+    await fire.change(screen.getByLabelText(/^Publishing token/), { target: { value: long("tok") } });
+    await fire.click(sw());
+    await eventually(() => assert.ok(alerts().length > 0, "nothing says the switch did not take"));
+    assert.ok(text().startsWith(head("Off")));
   });
 });
 
@@ -625,7 +612,7 @@ describe("Publishing", () => {
       await act(async () => {
         await fire.click(screen.getByRole("button", { name: "Copy" }));
       });
-      await eventually(() => assert.deepEqual(logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
+      await eventually(() => assert.deepEqual(net.logs, [{ tag: "servicecue", message: "could not copy to the clipboard" }]));
       assert.equal(screen.queryByRole("button", { name: "Copied" }), null, "a failed copy read as copied");
     } finally {
       if (hadClipboard) Object.defineProperty(nav, "clipboard", hadClipboard);
@@ -985,7 +972,7 @@ describe("a read that fails", () => {
     await mountInAct(render, inApp(React.createElement(PublicLinkCard, NAMES)));
     await eventually(() => assert.match(alerts(), /Couldn't load the public link settings\./));
     assert.ok(screen.queryByRole("switch") === null, "a switch was drawn for settings that were never read");
-    assert.ok(logs.some((l) => l.tag === "servicecue" && /public link/.test(l.message)), "the failure did not reach /log");
+    assert.ok(net.logs.some((l) => l.tag === "servicecue" && /public link/.test(l.message)), "the failure did not reach /log");
     // And it comes back by itself when the server does.
     server.failRead = false;
     cleanup();
@@ -1000,8 +987,8 @@ describe("the one-line summary on the layouts page", () => {
     await mountInAct(render, inApp(React.createElement(PublicLinkStatusRow)));
     await eventually(() => assert.match(document.body.textContent ?? "", /Couldn't load/));
     assert.ok(
-      logs.some((l) => l.tag === "servicecue" && /public link status/.test(l.message)),
-      `the summary's failed read did not reach /log: ${JSON.stringify(logs)}`,
+      net.logs.some((l) => l.tag === "servicecue" && /public link status/.test(l.message)),
+      `the summary's failed read did not reach /log: ${JSON.stringify(net.logs)}`,
     );
   });
 });

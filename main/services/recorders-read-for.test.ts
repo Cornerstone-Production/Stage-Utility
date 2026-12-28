@@ -14,9 +14,10 @@
 // Driven through the real recorders' onLiveTick in live-poller.ts order, on a stubbed stage state.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import type { LiveReadFor, PcoLiveDTO } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-recorders-read-for-", { home: true });
@@ -30,7 +31,6 @@ const { splRecorder } = await import("./spl-recorder.js");
 const { attendanceRecorder } = await import("./attendance-recorder.js");
 const { baptismTimerService } = await import("./baptism-timer-service.js");
 const { baptismTriggersStore } = await import("./baptism-triggers-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 type Rec = { serviceKey: string; endedAt: string | null; items?: { itemId: string; endedAt: string | null }[] };
 type Held = {
@@ -102,7 +102,7 @@ const keys = () => [planA, planB].flatMap((p) => [...START.keys()].map((occ) => 
 
 beforeEach((t) => {
   mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  captureConsole(t as TestContext, "log", "warn", "error");
+  recordConsole(t);
   planA = `read-for-a-${++n}`;
   planB = `read-for-b-${n}`;
   followed = { serviceTypeId: TYPE, planId: planA };

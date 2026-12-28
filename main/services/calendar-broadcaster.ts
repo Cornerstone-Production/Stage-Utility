@@ -6,6 +6,7 @@
 import { onAppTimeZoneChange } from "./app-timezone.js";
 import { broadcast, channelHasSubscribers } from "./broadcaster.js";
 import { errorMessage } from "./errors.js";
+import { OutageLog, type OutageDecision } from "./repeat-log.js";
 import { scrub, scrubCause } from "./scrub.js";
 import { stageController } from "./stage-controller.js";
 import { CALENDAR_REFRESH_MS, type CalendarGridFrame } from "../types/calendar.js";
@@ -18,6 +19,8 @@ export const CALENDAR_CHANNEL = "calendar:grid";
 interface CalendarRefreshFailure {
   viewId: string;
   message: string;
+  /** Whether the caller writes a line: a view that keeps failing says so once per outage, not every tick. */
+  say: OutageDecision;
 }
 
 class CalendarBroadcaster {
@@ -32,6 +35,10 @@ class CalendarBroadcaster {
   private trailingWanted = false;
   /** Whether any of the coalesced callers needed the subscriber gate skipped. */
   private pendingForce = false;
+  /** One outage per view. Settles over two ticks, so a read that fails every other tick is one outage. */
+  private readonly outages = new OutageLog(2 * CALENDAR_REFRESH_MS);
+  /** Views given to `outages`, because OutageLog cannot list its keys. */
+  private readonly outageViews = new Set<string>();
 
   constructor() {
     // A new organization's events, or the same events in another zone's day
@@ -50,14 +57,21 @@ class CalendarBroadcaster {
   /** Start a refresh without waiting and log the returned view failures. The terminal catch logs whole-call failures because a timer tick has no caller. */
   refreshInBackground(reason: string, force = false): void {
     void this.refresh(force)
-      .then((failed) => {
-        for (const f of failed) {
-          console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}`);
-        }
-      })
+      .then((failed) => this.logFailed(failed, reason))
       .catch((err: unknown) => {
         console.error(`[calendar] refresh (${scrub(reason)}) failed outright: ${scrubCause(errorMessage(err))}`);
       });
+  }
+
+  /** Write the first-failure and reminder lines for what a pass returned. */
+  private logFailed(failed: CalendarRefreshFailure[], reason: string): void {
+    for (const f of failed) {
+      // Callers folded into one pass share these failures: whoever writes the line consumes the decision.
+      if (!f.say.log) continue;
+      const { note } = f.say;
+      f.say = { log: false, note: "" };
+      console.warn(`[calendar] view ${scrub(f.viewId)} could not be refreshed (${scrub(reason)}): ${scrubCause(f.message)}${scrub(note)}`);
+    }
   }
 
   start(): void {
@@ -93,6 +107,9 @@ class CalendarBroadcaster {
         this.pendingForce = false;
         const failed = await this.readAndBroadcast(force);
         if (!this.trailingWanted) return failed;
+        // This pass's failures are not returned once another pass follows, and the next
+        // pass may find the same outage already told: say it now, or it stays silent.
+        this.logFailed(failed, "folded refresh");
         console.log("[calendar] a refresh arrived while one was running — folding it into one more pass");
       }
     } finally {
@@ -106,6 +123,14 @@ class CalendarBroadcaster {
     const views = stageController.getState().views.filter((v) => v.kind === "calendar");
     const next: CalendarGridFrame = {};
     const failed: CalendarRefreshFailure[] = [];
+    // A deleted view, or one no longer a calendar, keeps no outage: if it comes back
+    // it is a new one, and "still failing after N" would be about a different view.
+    const current = new Set(views.map((v) => v.id));
+    for (const id of this.outageViews) {
+      if (current.has(id)) continue;
+      this.outages.forget(id);
+      this.outageViews.delete(id);
+    }
 
     for (const view of views) {
       try {
@@ -114,8 +139,13 @@ class CalendarBroadcaster {
         // Keep the last good month and return the failure.
         const previous = this.latest[view.id];
         if (previous) next[view.id] = previous;
-        failed.push({ viewId: view.id, message: errorMessage(err) });
+        const message = errorMessage(err);
+        this.outageViews.add(view.id);
+        failed.push({ viewId: view.id, message, say: this.outages.fail(view.id, scrubCause(message), Date.now()) });
+        continue;
       }
+      const back = this.outages.ok(view.id, Date.now());
+      if (back.log) console.log(`[calendar] view ${scrub(view.id)} refreshes again${scrub(back.note)}`);
     }
 
     // The JSON signature compares fresh days arrays by content and doubles as the serialized payload.

@@ -68,6 +68,11 @@ describe("what a thrown route error puts on the wire", () => {
 });
 
 describe("isCrossOrigin — clients that must keep working", () => {
+  test("a page served from a host named null is same-origin with it", () => {
+    // Its Origin is a serialised origin, scheme and all, never the bare word.
+    assert.equal(isCrossOrigin("http://null:8788", "null:8788"), false);
+  });
+
   test("a request with no Origin is allowed (Companion, curl, scripts)", () => {
     // Non-browser clients never send Origin. The Companion module is a Node
     // process; rejecting these would break it silently in the field.
@@ -116,6 +121,15 @@ describe("isCrossOrigin — requests that must be rejected", () => {
 
   test("an opaque origin (sandboxed iframe) is rejected", () => {
     assert.equal(isCrossOrigin("null", HOST), true);
+  });
+
+  test("an opaque origin is rejected even when the server is reached by the name null", () => {
+    // A sandboxed iframe, a file:// or data: page, or a request after a
+    // cross-origin redirect sends Origin: null, whatever page it really came from.
+    // Parsed as a host, "null" equalled a Host of `null`, the one Host it then passed.
+    assert.equal(isCrossOrigin("null", "null"), true);
+    assert.equal(isCrossOrigin("null", "null:8788"), true);
+    assert.equal(isCrossOrigin("NULL", "null"), true);
   });
 
   test("a malformed Origin is rejected rather than treated as same-origin", () => {

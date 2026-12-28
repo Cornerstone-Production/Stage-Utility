@@ -32,11 +32,15 @@
 // overflow and a colour are not observable in it at all.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
+import type { MessagingConfig } from "@main/types/messages";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
+import { idleReads } from "../../test-fixtures/idle-reads.js";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
 
 const teardown = installRenderDom();
@@ -138,7 +142,6 @@ const cue = (name: string, params: Record<string, string | number> = {}): Rule =
 });
 
 let RULES: Rule[] = [];
-let requests: { method: string; url: string; body: string | null }[] = [];
 /** What GET /api/cues/usage answers: the Buttons that name each command. */
 let USAGE: Record<string, unknown[]> = {};
 /** A rule id the server refuses to update, as it refuses a duplicate cue name. */
@@ -150,102 +153,67 @@ let RUN_NEEDS_CONFIRM = false;
 let FAIL_DELETE: string | null = null;
 /** Answer POST .../run with a 503, as a server whose engine has not started does. */
 let FAIL_RUN = false;
+/** How many times the page has read the rules list. */
+let rulesReads = 0;
+const listReads = () => rulesReads;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  if (method !== "GET") {
-    requests.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-    const id = url.split("/").pop() ?? "";
-    if (method === "PATCH" && REFUSE?.id === id) {
-      const refusal = REFUSE;
-      return {
-        ok: false,
-        status: 400,
-        statusText: "Bad Request",
-        json: async () => ({ error: refusal.error }),
-        text: async () => JSON.stringify({ error: refusal.error }),
-      };
-    }
-    if (method === "PATCH") {
-      const patch = JSON.parse(String(init?.body)) as Partial<Rule>;
-      RULES = RULES.map((r) => (r.id === id ? { ...r, ...patch } : r));
-      // The real route's shape: the rule's own fields, flat, plus `issues` —
-      // the SAME shape GET's list items carry, not a { rule, issues } wrapper.
-      // Every stub rule here already carries every param its own action/
-      // trigger needs, so issues is always empty — the seeding and validation
-      // tests read the PATCH's SENT body, not this response.
-      const rule = RULES.find((r) => r.id === id);
-      const answered = { ...rule, issues: [] };
-      return { ok: true, status: 200, json: async () => answered, text: async () => JSON.stringify(answered) };
-    }
-    if (method === "POST" && url.endsWith("/run") && FAIL_RUN) {
-      const failure = { error: "engine is not ready" };
-      return {
-        ok: false,
-        status: 503,
-        statusText: "Service Unavailable",
-        json: async () => failure,
-        text: async () => JSON.stringify(failure),
-      };
-    }
-    if (method === "POST" && url.endsWith("/run")) {
-      const confirmed = (JSON.parse(String(init?.body ?? "{}")) as { confirmed?: boolean }).confirmed === true;
-      if (RUN_NEEDS_CONFIRM && !confirmed) {
-        const refusal = { error: "marked confirm before running" };
-        return {
-          ok: false,
-          status: 428,
-          statusText: "Precondition Required",
-          json: async () => refusal,
-          text: async () => JSON.stringify(refusal),
-        };
-      }
-      const done = { outcome: "fired", detail: "ran" };
-      return { ok: true, status: 200, json: async () => done, text: async () => JSON.stringify(done) };
-    }
-    if (method === "DELETE" && FAIL_DELETE === id) {
+/** The id a rule route names: its last path segment, or the one before "run". */
+const idOf = (req: FakeRequest): string => decodeURIComponent(req.path.split("/").filter((part) => part !== "run").pop() ?? "");
+
+const net = fakeNetwork({
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => {
+    rulesReads++;
+    return { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
+  },
+  "PATCH /api/automation/rules/:id": (req) => {
+    const id = idOf(req);
+    if (REFUSE?.id === id) return reply(400, { error: REFUSE.error });
+    const patch = req.body as Partial<Rule>;
+    RULES = RULES.map((r) => (r.id === id ? { ...r, ...patch } : r));
+    // The real route's shape: the rule's own fields, flat, plus `issues` —
+    // the SAME shape GET's list items carry, not a { rule, issues } wrapper.
+    // Every stub rule here already carries every param its own action/
+    // trigger needs, so issues is always empty — the seeding and validation
+    // tests read the PATCH's SENT body, not this response.
+    return { ...RULES.find((r) => r.id === id), issues: [] };
+  },
+  // The real route answers a DELETE of an id it no longer has with 200 and the
+  // list (AutomationEngine.removeRule), so a retry over a half already gone is safe.
+  "DELETE /api/automation/rules/:id": (req) => {
+    const id = idOf(req);
+    if (FAIL_DELETE === id) {
       FAIL_DELETE = null;
-      const failure = { error: "could not save the rules file" };
-      return {
-        ok: false,
-        status: 500,
-        statusText: "Internal Server Error",
-        json: async () => failure,
-        text: async () => JSON.stringify(failure),
-      };
+      return reply(500, { error: "could not save the rules file" });
     }
-    // The real route answers a DELETE of an id it no longer has with 200 and the
-    // list (AutomationEngine.removeRule), so a retry over a half already gone is safe.
-    if (method === "DELETE") RULES = RULES.filter((r) => r.id !== id);
-  }
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    if (method === "GET") rulesReads++;
-    body = { rules: RULES.map((r) => ({ ...r, issues: [] })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/usage")) body = USAGE;
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/cues/states")) body = { ok: true, checkedAt: "x", states: {} };
-  else if (url.includes("/api/companion/pairs")) {
-    body = { ok: true, pairs: [], buttons: [], customVariables: [] };
-  } else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
-
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
+    RULES = RULES.filter((r) => r.id !== id);
+    return RULES;
+  },
+  "POST /api/automation/rules/:id/run": (req) => {
+    if (FAIL_RUN) return reply(503, { error: "engine is not ready" });
+    if (RUN_NEEDS_CONFIRM && (req.body as { confirmed?: boolean }).confirmed !== true) return reply(428, { error: "marked confirm before running" });
+    return { outcome: "fired", detail: "ran" };
+  },
+  "GET /api/automation/log": { entries: [] },
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/rosstalk/commands": [],
+  "GET /api/cues/usage": () => USAGE,
+  "GET /api/cues/tokens": { tokens: [] },
+  "GET /api/cues/states": { ok: true, checkedAt: "x", states: {} },
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/companion/buttons": { ok: true, buttons: [] },
+  // The rule editor's To list reads the groups, and the page the stage state and the integrations.
+  "GET /api/messaging": { version: 0, groups: [], quickMessages: [], quickReplies: [] } satisfies MessagingConfig,
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [], unreachable: [] },
+  ...idleReads("GET /api/integrations", "GET /api/osc/targets"),
+});
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, cleanup, client, act, fireEvent } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { Toaster } = await import("../../components/ui/index.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 const { AutomationSection } = await import("./automation-section.js");
-
-let client: InstanceType<typeof QueryClient> | null = null;
 
 /**
  * The Automation page is tabs now: commands (called-by-name rules) on one, every
@@ -255,23 +223,8 @@ let client: InstanceType<typeof QueryClient> | null = null;
  */
 async function mount() {
   const tab = RULES.some((r) => r.trigger.id === CALL_TRIGGER_ID) || RULES.length === 0 ? "commands" : "rules";
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  // ConfirmHost as well as the section: the app mounts one beside the toaster,
-  // and Delete asks through it. Without it the promise never resolves and the
-  // delete silently does nothing — which is what the operator would see.
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AutomationSection, { tab }),
-        React.createElement(ConfirmHost, {}),
-        React.createElement(Toaster),
-      ),
-    ),
-  );
+  // The providers carry the ConfirmHost beside the toaster, as the app does: Delete asks through it.
+  const view = render(React.createElement(AutomationSection, { tab }));
   await settle();
   return view;
 }
@@ -354,10 +307,8 @@ async function typeIn(el: HTMLInputElement | null, value: string, what: string) 
   await settle();
 }
 
-const writes = () => requests.filter((r) => r.url.includes("/api/automation/rules/"));
-/** How many times the page has read the rules list. */
-let rulesReads = 0;
-const listReads = () => rulesReads;
+/** Every write the page sent to a rule, and every Test, in order. */
+const writes = () => net.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/automation/rules/"));
 
 beforeEach(() => {
   RULES = [];
@@ -366,18 +317,10 @@ beforeEach(() => {
   RUN_NEEDS_CONFIRM = false;
   FAIL_DELETE = null;
   FAIL_RUN = false;
-  requests = [];
+  net.requests.length = 0;
+  rulesReads = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("one rule", () => {
   beforeEach(() => {
@@ -399,7 +342,7 @@ describe("one rule", () => {
     await mount();
     await openRow("Rule take_screens");
     await press(button("Test"), "Test");
-    const sent = () => requests.filter((r) => r.url.endsWith("/run")).map((r) => JSON.parse(r.body ?? "{}"));
+    const sent = () => net.sent("POST /api/automation/rules/:id/run").map((r) => r.body);
     assert.deepEqual(sent(), [{ confirmed: false }], "the first call must go without confirmed");
     assert.ok(button("Run it"), "the confirm dialog did not open on the 428");
 
@@ -416,7 +359,7 @@ describe("one rule", () => {
     await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Cancel").at(-1), "Cancel");
 
     USAGE = {};
-    client?.clear();
+    client().clear();
     cleanup();
     await mount();
     await openRow("Rule take_screens");
@@ -435,7 +378,7 @@ describe("one rule", () => {
     const cancels = [...document.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Cancel");
     await press(cancels.at(-1), "the confirm dialog's Cancel");
     assert.equal(button("Run it"), null, "the confirm dialog stayed open");
-    assert.equal(requests.filter((r) => r.url.endsWith("/run")).length, 1);
+    assert.equal(net.sent("POST /api/automation/rules/:id/run").length, 1);
   });
 
   test("Cancel throws the change away and writes nothing", async () => {
@@ -462,7 +405,7 @@ describe("one rule", () => {
     assert.equal(saved.length, 1);
     assert.equal(saved[0]?.method, "PATCH");
     assert.equal(saved[0]?.url.endsWith("/api/automation/rules/rule-take_screens"), true);
-    assert.equal((JSON.parse(String(saved[0]?.body)) as { name: string }).name, "Screens");
+    assert.equal(((saved[0]?.body) as { name: string }).name, "Screens");
   });
 
   test("Save keeps a change the server made while the dialog was open", async () => {
@@ -477,14 +420,14 @@ describe("one rule", () => {
       action: { ...r.action, params: { page: 4, row: 2, col: 3 } },
     }));
     await act(async () => {
-      await client!.invalidateQueries({ queryKey: ["automation:rules"] });
+      await client().invalidateQueries({ queryKey: ["automation:rules"] });
     });
     await settle();
 
     await typeIn(field("Name"), "Screens", "Name");
     await press(button("Save"), "Save");
 
-    const body = JSON.parse(String(writes()[0]?.body)) as Partial<Rule>;
+    const body = (writes()[0]?.body) as Partial<Rule>;
     assert.equal(body.name, "Screens");
     assert.equal(body.action, undefined, "Save sent the action it opened with");
     assert.deepEqual(
@@ -506,14 +449,14 @@ describe("one rule", () => {
       trigger: { ...r.trigger, params: { ...r.trigger.params, stateCandidates: "kasa:power_state" } },
     }));
     await act(async () => {
-      await client!.invalidateQueries({ queryKey: ["automation:rules"] });
+      await client().invalidateQueries({ queryKey: ["automation:rules"] });
     });
     await settle();
 
     await typeIn(field("Command name"), "the_screens", "Command name");
     await press(button("Save"), "Save");
 
-    const body = JSON.parse(String(writes()[0]?.body)) as Partial<Rule>;
+    const body = (writes()[0]?.body) as Partial<Rule>;
     assert.deepEqual(body.trigger?.params, {
       // A rename keeps the old name as a former name.
       aliases: "take_screens",
@@ -532,7 +475,7 @@ describe("one rule", () => {
     for (const id of ["log.message", "companion.press"]) await pickFrom("Action", id);
     await press(button("Save"), "Save");
 
-    const body = JSON.parse(String(writes()[0]?.body)) as Partial<Rule>;
+    const body = (writes()[0]?.body) as Partial<Rule>;
     assert.deepEqual(body.action, { id: "companion.press", params: {} });
   });
 
@@ -620,7 +563,7 @@ describe("a pair", () => {
       ["PATCH rule-projectors_on", "PATCH rule-projectors_off"],
     );
     assert.equal(
-      (JSON.parse(String(saved[1]?.body)) as { name: string }).name,
+      ((saved[1]?.body) as { name: string }).name,
       "Projectors OFF",
       "the OFF half's own edit was not saved",
     );
@@ -633,8 +576,8 @@ describe("a pair", () => {
     await press(button("Save"), "Save");
 
     const saved = writes();
-    const on = JSON.parse(String(saved[0]?.body)) as { trigger: { params: Record<string, string> } };
-    const off = JSON.parse(String(saved[1]?.body)) as { trigger?: { params: Record<string, string> } };
+    const on = (saved[0]?.body) as { trigger: { params: Record<string, string> } };
+    const off = (saved[1]?.body) as { trigger?: { params: Record<string, string> } };
     assert.equal(on.trigger.params.homeAssistant, "hidden");
     // The OFF half's patch does not mention its trigger AT ALL, which is
     // stronger than "not hidden": a patch is merged server-side, so an omitted
@@ -664,8 +607,8 @@ describe("a pair", () => {
     await press(button("Save"), "Save");
 
     const saved = writes();
-    const on = JSON.parse(String(saved[0]?.body)) as { trigger: { params: Record<string, string> } };
-    const off = JSON.parse(String(saved[1]?.body)) as { trigger: { params: Record<string, string> } };
+    const on = (saved[0]?.body) as { trigger: { params: Record<string, string> } };
+    const off = (saved[1]?.body) as { trigger: { params: Record<string, string> } };
     assert.deepEqual(
       { hidden: on.trigger.params.homeAssistant, variable: on.trigger.params.stateVariable },
       { hidden: "hidden", variable: "projectors_state" },
@@ -696,8 +639,8 @@ describe("a pair", () => {
 
     await press(button("Save"), "Save");
     const saved = writes();
-    const on = JSON.parse(String(saved[0]?.body)) as { trigger: { params: Record<string, string> } };
-    const off = JSON.parse(String(saved[1]?.body)) as { trigger: { params: Record<string, string> } };
+    const on = (saved[0]?.body) as { trigger: { params: Record<string, string> } };
+    const off = (saved[1]?.body) as { trigger: { params: Record<string, string> } };
     assert.deepEqual(
       { on: on.trigger.params.room, off: off.trigger.params.room },
       { on: "", off: "" },
@@ -733,8 +676,8 @@ describe("a pair", () => {
 
     await press(button("Save"), "Save");
     const saved = writes();
-    const on = JSON.parse(String(saved[0]?.body)) as { trigger: { params: Record<string, string> } };
-    const off = JSON.parse(String(saved[1]?.body)) as { trigger: { params: Record<string, string> } };
+    const on = (saved[0]?.body) as { trigger: { params: Record<string, string> } };
+    const off = (saved[1]?.body) as { trigger: { params: Record<string, string> } };
     assert.deepEqual(
       { on: on.trigger.params.stateVariable, off: off.trigger.params.stateVariable },
       { on: "", off: "" },
@@ -761,8 +704,8 @@ describe("a pair", () => {
 
     await press(button("Save"), "Save");
     const saved = writes();
-    const on = JSON.parse(String(saved[0]?.body)) as { trigger: { params: Record<string, string> } };
-    const off = JSON.parse(String(saved[1]?.body)) as { trigger: { params: Record<string, string> } };
+    const on = (saved[0]?.body) as { trigger: { params: Record<string, string> } };
+    const off = (saved[1]?.body) as { trigger: { params: Record<string, string> } };
     assert.deepEqual(
       { on: on.trigger.params.homeAssistant, off: off.trigger.params.homeAssistant },
       { on: "", off: "" },
@@ -786,7 +729,7 @@ describe("a pair", () => {
 
     const saved = writes();
     assert.deepEqual(
-      saved.map((r) => (JSON.parse(String(r.body)) as { conditions: unknown[] }).conditions),
+      saved.map((r) => ((r.body) as { conditions: unknown[] }).conditions),
       [[], []],
     );
   });
@@ -884,7 +827,7 @@ describe("a pair", () => {
     await press(tab("Turn off"), "the Turn off tab");
     await press(button("Test turn off"), "Test turn off");
     assert.deepEqual(
-      requests.filter((r) => r.url.endsWith("/run")).map((r) => r.url.split("/").at(-2)),
+      net.sent("POST /api/automation/rules/:id/run").map((r) => r.url.split("/").at(-2)),
       ["rule-projectors_off"],
     );
   });
@@ -962,7 +905,7 @@ describe("picking a trigger, condition or action seeds its number params at once
     await openRow("Lights at item 3");
     await pickFrom("Trigger", "occupancy.threshold");
     await press(button("Save"), "Save");
-    const patch = JSON.parse(writes().at(-1)?.body ?? "{}") as { trigger?: { params?: Record<string, unknown> } };
+    const patch = (writes().at(-1)?.body ?? {}) as { trigger?: { params?: Record<string, unknown> } };
     assert.equal(
       patch.trigger?.params?.threshold,
       0,
@@ -976,7 +919,7 @@ describe("picking a trigger, condition or action seeds its number params at once
     await openRow("Lights at item 3");
     await pickFrom("Action", "osc.send");
     await press(button("Save"), "Save");
-    const patch = JSON.parse(writes().at(-1)?.body ?? "{}") as { action?: { params?: Record<string, unknown> } };
+    const patch = (writes().at(-1)?.body ?? {}) as { action?: { params?: Record<string, unknown> } };
     assert.equal(
       patch.action?.params?.argument,
       0,
@@ -995,7 +938,7 @@ describe("picking a trigger, condition or action seeds its number params at once
     await pickFrom("Trigger", "pco.item-due");
     assert.equal(field("Offset (minutes)")?.value, "0", "the offset field must show 0, not the -720 floor");
     await press(button("Save"), "Save");
-    const patch = JSON.parse(writes().at(-1)?.body ?? "{}") as { trigger?: { params?: Record<string, unknown> } };
+    const patch = (writes().at(-1)?.body ?? {}) as { trigger?: { params?: Record<string, unknown> } };
     assert.equal(
       patch.trigger?.params?.offsetMinutes,
       0,
@@ -1009,7 +952,7 @@ describe("picking a trigger, condition or action seeds its number params at once
     await openRow("Lights at item 3");
     await pickFrom("Add condition", "battery.below");
     await press(button("Save"), "Save");
-    const patch = JSON.parse(writes().at(-1)?.body ?? "{}") as {
+    const patch = (writes().at(-1)?.body ?? {}) as {
       conditions?: { id: string; params?: Record<string, unknown> }[];
     };
     const added = patch.conditions?.find((c) => c.id === "battery.below");
@@ -1045,7 +988,7 @@ describe("companion.press has its own picker, and is never number-seeded", () =>
     assert.equal(button("p1 r0 c0"), null, "page must not have been seeded to its min the instant the action was picked");
 
     await press(button("Save"), "Save");
-    const patch = JSON.parse(writes().at(-1)?.body ?? "{}") as { action?: { params?: Record<string, unknown> } };
+    const patch = (writes().at(-1)?.body ?? {}) as { action?: { params?: Record<string, unknown> } };
     assert.deepEqual(
       patch.action?.params ?? {},
       {},
@@ -1084,7 +1027,7 @@ describe("a table with two rows holding the same key", () => {
 
     await typeIn(slots()[1] ?? null, "02 Keys", "the new row's Slot");
     await press(button("Save"), "Save");
-    const body = JSON.parse(writes()[0]?.body ?? "{}") as { action?: { params?: { rows?: string } } };
+    const body = (writes()[0]?.body ?? {}) as { action?: { params?: { rows?: string } } };
     assert.deepEqual(JSON.parse(body.action?.params?.rows ?? "{}"), { "01 Vox": "a", "02 Keys": "b" });
   });
 });
@@ -1128,7 +1071,7 @@ describe("a time window the server would refuse", () => {
 
     await typeIn(field("From"), "09:00", "From");
     await press(button("Save"), "Save");
-    const body = JSON.parse(writes()[0]?.body ?? "{}") as Partial<Rule>;
+    const body = (writes()[0]?.body ?? {}) as Partial<Rule>;
     assert.equal(body.name, "Lights at nine");
     assert.deepEqual(body.conditions, [{ id: "time.between", params: { from: "09:00", to: "17:00" } }]);
   });
@@ -1149,10 +1092,7 @@ describe("a time window the server would refuse", () => {
 // A failed save, a failed delete and a failed Test each reach /log, under
 // [automation] with the id of the rule that failed: a toast is gone in seconds.
 describe("a failure reaches /log", () => {
-  const logged = () =>
-    requests
-      .filter((r) => r.url.endsWith("/api/log/client"))
-      .map((r) => JSON.parse(r.body ?? "{}") as { tag: string; message: string });
+  const logged = () => net.logs;
 
   beforeEach(() => {
     RULES = [cue("projectors_on", { says: "the projectors on" }), cue("projectors_off")];

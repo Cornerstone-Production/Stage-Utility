@@ -37,6 +37,19 @@ export async function pauseOwedSaves(): Promise<() => void> {
   };
 }
 
+/** An edit to a list whose start never read it: refused, since saving the list in
+ *  memory would replace the file with it. Declares 503, like an unreadable store. */
+export class ListNotLoadedError extends Error {
+  readonly status = 503;
+  constructor(noun: string, file: string) {
+    super(
+      `the ${noun}s in ${file} did not load when the server started, so they cannot be changed until that integration starts: ` +
+        `fix what /log names in ${file}, then restart (a change saved now would replace the file)`,
+    );
+    this.name = "ListNotLoadedError";
+  }
+}
+
 /** How an entry is taken out of service. */
 export type Withdrawal = "remove" | "disable";
 
@@ -45,6 +58,8 @@ export interface SavedListOptions<T> {
   tag: string;
   /** What one entry is called in a log line: "RossTalk target". */
   noun: string;
+  /** The file the list is saved to, as a refusal names it. */
+  file: string;
   /** The list in memory, as the app acts on it. */
   read: () => T[];
   /** Put a list in memory. */
@@ -69,8 +84,29 @@ export class SavedList<T extends { id: string; name: string }> {
    *  until it saves, not once per write that lands elsewhere. */
   private owedFailureSaid = false;
 
+  /** Set by loading() and cleared by loaded(): a start that threw in between left
+   *  the list in memory empty, not read. See ListNotLoadedError. */
+  private unread = false;
+
   constructor(private readonly opts: SavedListOptions<T>) {
     onAnyStoreSaved(() => this.saveOwed());
+  }
+
+  /** The manager's start is about to read the list from its store: until loaded(),
+   *  every edit is refused. */
+  loading(): void {
+    this.unread = true;
+  }
+
+  /** The list in memory is the store's now. */
+  loaded(): void {
+    this.unread = false;
+  }
+
+  /** Throw ListNotLoadedError while the start never read the list: called first
+   *  by an edit, so the refusal comes before an id the empty list lacks (404). */
+  assertRead(): void {
+    if (this.unread) throw new ListNotLoadedError(this.opts.noun, this.opts.file);
   }
 
   /**
@@ -115,6 +151,7 @@ export class SavedList<T extends { id: string; name: string }> {
     // not clear it.
     const asked = this.seq;
     return this.queue.enqueue(async () => {
+      this.assertRead();
       const current = this.opts.read();
       const next = await build(current);
       if (next === current) return;

@@ -43,3 +43,22 @@ describe("vertical alignment reaches the composition", () => {
     );
   });
 });
+
+describe("the object box's own flex alignment", () => {
+  const box = (style: Record<string, unknown>) =>
+    boxStyle({ id: "x", x: 0, y: 0, w: 0.3, h: 0.2, z: 1, style, config: { type: "clock" } } as LayoutObject, 1080);
+
+  test("vAlign sets justifyContent, and anything else centres", () => {
+    assert.equal(box({ vAlign: "top" }).justifyContent, "flex-start");
+    assert.equal(box({ vAlign: "bottom" }).justifyContent, "flex-end");
+    assert.equal(box({ vAlign: "middle" }).justifyContent, "center");
+    assert.equal(box({}).justifyContent, "center");
+  });
+
+  test("textAlign sets alignItems, and anything else centres", () => {
+    assert.equal(box({ textAlign: "left" }).alignItems, "flex-start");
+    assert.equal(box({ textAlign: "right" }).alignItems, "flex-end");
+    assert.equal(box({ textAlign: "center" }).alignItems, "center");
+    assert.equal(box({}).alignItems, "center");
+  });
+});

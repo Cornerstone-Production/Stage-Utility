@@ -358,7 +358,7 @@ The `/log` page has the evidence when something looks wrong:
 Smaller lines, each once per occurrence:
 
 - `[prodcom] connecting <host>:<port>` when the integration starts
-- `[integration-manager] ProdCom did not start: …` when its start at boot failed;
+- `[integration-manager] prodcom did not start: …` when its start at boot failed;
   the card shows the same reason and the rest of the server comes up
 - `[prodcom] no transcript data for 900s — treating the stream as dead`, the SSE
   15-minute silence timer firing: the card reads *Transcript stream went silent —

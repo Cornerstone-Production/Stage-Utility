@@ -75,6 +75,70 @@ last good and says so once on `/log`:
   `[companion] page variable … not read` line per outage, with a reminder if it
   keeps failing, and one when it reads again.
 
+## Stopping and restarting
+
+A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
+import or recall) and a crash all leave the same way, each step with its own
+bound, so a step that does not finish is named on `/log` and the next one runs:
+
+1. The services stop. What stops at once (pollers, integrations) stops first;
+   what then has to be waited for (closing the HTTP server, disconnecting
+   devices) runs beside the next step rather than ahead of it.
+2. The [data archive](../data-archive.md#what-it-keeps) writes what it still
+   holds: up to 3 seconds for a History merge or archive import to let go of
+   its folders, then for as long as rows keep landing, those recorded
+   meanwhile included, until every write has answered, none has landed for 5
+   seconds, or 12 seconds have passed.
+3. The services are waited for until 14 seconds from the start
+   (`[server] stopping the services did not finish within … s; exiting without
+   it`).
+4. The baptism timer's last save, up to 1.5 seconds.
+5. Rows the archive still has not written are kept for the next start (below).
+
+So the way out takes at most 15.5 seconds (`EXIT_BOUND_MS` in
+`main/services/exit-bound.ts`), plus the 0.6 to 1.2 seconds a restart waits first
+for its reply to reach the browser. `[server] shutdown complete in N s` ends it,
+naming any step that did not finish. A step that throws is said and the rest
+still run; rows not confirmed written are kept whatever threw. When recorded
+rows were not confirmed written or a step of the archive's way out failed, a
+`[server] exiting N: …` line says so, and a stop exits 1 rather than 0, so the
+service manager's own log shows an unclean stop. A restart exits 0 and a crash
+1 whatever the way out found: a restart that exited 1 would depend on every
+service manager relaunching after a failure, which nothing here shows for the
+Windows scheduled task, and the rows come back at the next start either way.
+A stop arriving during a crash's way out, or a crash during a stop's, exits 1.
+A stop arriving during a restart's way out makes it a stop: it exits 1 when
+rows were not confirmed written or a step failed, 0 otherwise.
+Rows not confirmed are kept in
+`archive-exit-rows.jsonl` and written on the next start ([What it
+keeps](../data-archive.md#what-it-keeps)).
+
+A service manager that stops the server waits before it kills it: systemd 90
+seconds by default (the unit `install.sh` writes sets no `TimeoutStopSec`),
+launchd its default `ExitTimeOut` (the Homebrew service and the one-line macOS
+install set none), which `man launchd.plist` calls system-defined and which is
+usually given as 20 seconds. Both are longer than the way out.
+
+What brings the server back, by how it was installed:
+
+| Install | A stop | The Restart button, a config import or recall, a crash | An update |
+|---|---|---|---|
+| Linux, one-line install (systemd, `Restart=always`) | `SIGTERM`; systemd waits up to 90 s | the server exits after its way out (up to 16.7 s); systemd starts it again | the update script asks the server to stop ([Updates and logs](updates-and-logs.md)); it leaves through its way out and systemd starts it again. One still running 22 s after it was asked is killed (`SIGKILL`) |
+| macOS, one-line install (launchd, `KeepAlive`) | `SIGTERM`; launchd waits its `ExitTimeOut` | the server exits after its way out; a helper it starts beforehand waits for the process to be gone, then 2 s (longer after repeated crashes, see [`[relaunch]`](updates-and-logs.md)), then runs `launchctl kickstart -p` | the installer asks the server to stop, and it leaves as a restart does, with the helper's kick after the exit. One still running 22 s after it was asked is killed (`SIGKILL`) |
+| macOS, a git checkout run by launchd | as above | the server exits after its way out; no kick is arranged, since the job's label is not one of the installers', so coming back relies on launchd's `KeepAlive` respawn alone | `update.sh` asks the server to stop, as above; coming back relies on `KeepAlive` alone |
+| Homebrew (launchd) | `brew services stop`: `SIGTERM`, as above | as the one-line macOS install | the update script boots the service out, waits up to 22 s for it to be gone, then `brew services restart` and `launchctl kickstart -k -p` |
+| Windows (a scheduled task) | ending the task, or `Stop-Process`: no way out runs | the server exits after its way out; the task is expected to start it again (`RestartCount 255`, every minute), which has not been confirmed for a task whose program exits by itself | the update script asks the server to stop and waits up to 22 s for it to leave through its way out, then ends it with `Stop-Process -Force`; a server too old to be asked is ended at once. Once it has gone, the script waits up to 75 s for a new server to answer, and starts the task itself only if none does. Whether the task starts a server that exited cleanly by itself is not yet confirmed on a real machine; the script's wait makes the update come back either way |
+
+The macOS helper waits at most 22 seconds for the process to go. One still
+running after that is past every bound its way out has: the helper writes
+`[relaunch] the server (pid N) was still running 22 s after it began to exit; …`
+to `server.log`. When launchd runs the process as the job, and names its pid as
+the job's, the helper kickstarts the job with `-k`, which ends it and starts it
+again; otherwise it leaves the process running and kicks the job only if it is
+not running, so a server started by hand never has the installed one ended in
+its place. The way out hung somewhere, so the rows it would have kept for the
+next start may not have been kept.
+
 ## Where your data lives
 
 `$STAGE_UTILITY_DATA` if set. Otherwise it depends on how the app was installed —
@@ -109,7 +173,7 @@ the running server reports its own path as `dataDir` at `/api/version`:
 | `video-feeds.json` | the [video feeds](../integrations/video-feeds.md) and the relay's ports, never a camera or publish password |
 | `messaging.json` | the stage-message groups, quick messages and quick replies |
 | `host-names.json` | the host names the server has been told to accept or ignore, on the Host names card |
-| `stageplots.json` | [stage plot](../features/stageplots.md) venues, plots, backgrounds, per-plan overrides, each published venue's secret link and the old links waiting to be removed |
+| `stageplots.json` | [stage plot](../features/stageplots.md) venues, plots, backgrounds, per-plan overrides, each published venue's secret link and the old links waiting to be removed. Anyone holding an export file can open the published stage plots: keep exports as private as the links |
 | `stageplot-drafts.json` | the [stage plot](../features/stageplots.md#save-and-discard) editor's unsaved drafts |
 | `branding-images/`, `layout-images/`, `stageplot-images/` | uploaded images, named by content hash |
 | `stageplot-originals/` | uploaded stage-plot PDFs, kept but never served |
@@ -121,6 +185,7 @@ machine's history rather than how you set it up:
 |---|---|
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
+| `archive-exit-rows.jsonl` | raw samples a stop, restart or crash could not confirm written, there until the next start writes them into `archive/`; rows it could not write go to `archive-exit-rows.unreadable-<time>.jsonl` or `archive-exit-rows.no-folder-<time>.jsonl`, which the app never deletes and no backup or archive export carries ([What it keeps](../data-archive.md#what-it-keeps)) |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |
@@ -160,6 +225,11 @@ Automatic backups delete old copies to honour "keep N", and match only the names
 they wrote themselves (`config-<stamp>.json`, `archive-<stamp>.zip`). Pointing
 the destination at a folder that already holds other files is safe — anything
 this app did not write is left alone.
+
+Old copies are removed only after the new one is written. A destination the
+service can write to but not list, or an old copy it cannot delete, leaves the
+new backup recorded as written, keeps more than N, and says so on a `[backup]`
+line each run.
 
 ### When a save fails after its file landed
 
@@ -326,6 +396,107 @@ it is moved aside whole as `<file>.corrupt-<time>`, named on a `[data-store]`
 line, and the store starts from its defaults and takes saves at once. Recover
 what it held from that copy.
 
+Start-up never replaces screens or views it did not create. Only a server with
+no views and no screens stored is set up as new (Display 1, or the screens of a
+pre-views install). With `views.json` or `settings.json` set aside as corrupt,
+the start-up passes over views and screens are skipped and say so; with screens
+in `settings.json` and no views in `views.json` (a corrupt one set aside on an
+earlier start, say), nothing is written and a `[stage-controller]` line says
+what was found. The once-only passes that restyle views (card grounds, the 8% card
+border) record that they ran in `settings.json`; with that file lost beside views
+that exist, they are recorded as done without running, and a `[layout-defaults]`
+line says so, rather than run again over what was chosen since. Restore a
+backup, or put the copy back, to bring them back.
+
+#### An entry a store cannot use
+
+A list the server reads at start-up can hold one entry it cannot use beside
+good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
+RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
+with no `id`, a video feed with no `id` or `source` (or an embed with no usable
+player or reference, an external feed with no usable address), a saved colour
+that is not text, a followed team this build cannot poll, a saved layout or group
+that is not an object, a stage-message group, quick message or quick reply that
+breaks a rule `PUT /api/messaging` holds it to (a group id this app did not
+issue, a name already taken, a text too long, a list past its cap), and `null` in
+any of them. The server starts with
+the good entries in use and the bad one:
+
+- **left out** of the page, the panel and everything that sends,
+- **named once** on `/log` under the store's tag, with the file, its place in the
+  list, its id and name when it has them, and what is wrong with it (said again
+  only when the file holds a different set). Its id and name are shown, when they
+  are text, cut and with any user and password an address in them carries taken
+  out, so you can tell which entry it is; the rest of what it holds is not,
+- **kept in the file as it is**, at the place it held. Every save of that list
+  writes it back, so nothing is lost until you fix or delete it by hand.
+
+```
+[osc] osc-targets.json: skipped 1 entry(s) no reader can use, and kept them in
+the file as they are: entry 2 (id "…", "Lectern"): no config
+```
+
+A list whose every entry is kept aside is still a stored list: a `settings.json`
+whose screens all lack an id, or a `views.json` whose views all do, is not taken
+for a new install, and nothing is rebuilt over them.
+
+Fix the entry in the file, or remove it, and restart.
+
+A kept entry is left as it is on disk and in **Download config**, byte for
+byte: if it holds a credential, the backup holds it too. Taking a backup says so
+on a `[config-snapshot]` line (`this backup carries entries nothing reads …`,
+naming each). A restore of it takes the entry as it is, in its place, and names
+it on a notice that stays until it is read, apart from the red list of what a
+restore left out (`osc-targets.json: kept as it is, and read by nothing until it
+is fixed or removed: entry 2 …`): the restored server skips, names and keeps it
+exactly as this one does.
+
+Wireless connections and video feeds keep credentials out of their files, and a
+restore cannot tell which fields of an entry it cannot read are credentials. A
+kept entry in either is left out of the restore and named on the red list
+(`wireless-connections.json: not restored, as this file never takes a credential
+from a backup and an entry it cannot read may hold one: entry 2 …`); the rest of
+the backup restores. A restore never fills in a missing `config`. An entry bad
+in a way its store does not keep aside (a target whose name is not text, a rule
+whose trigger is not an object) still refuses the restore, naming it.
+
+In `automation-rules.json`, `bar-config.json`, `history-milestones.json`,
+`host-names.json`, `layout-groups.json`, `layout-templates.json`,
+`messaging.json`, `notes.json`, `osc-targets.json`, `rosstalk-targets.json`,
+`saved-colors.json`, `scores-favourites.json`, `servicecue-layouts.json`,
+`settings.json`, `video-feeds.json`, `views.json` and
+`wireless-connections.json`, every line and reply about an entry no reader can
+use, at a start, on a save, in a backup and on a restore, shows its place, id
+and name and nothing else of it. That covers an entry, not a single setting: in
+`settings.json` and `servicecue-layouts.json` a setting or layout field that
+holds the wrong kind of value is still shown on the restore line that leaves it
+out. Other files are not yet held to that. Not all
+of them keep such an entry through a save: a context bar set you save replaces
+whatever the file held for it.
+
+### When an integration does not start
+
+Each integration starts on its own at boot. One whose start throws (a bug, or
+something it read that it cannot use) does not stop the server: the others
+start, the server listens and `/log` stays reachable. Its row on the
+Integrations page shows an error, `did not start: …`, whatever the row reports
+in between, and `/log` carries the reason once:
+
+```
+[integration-manager] osc did not start: …
+```
+
+The error stays until that integration is applied again and starts (a change to
+its settings, or switching it off and on), or the server restarts. OSC, RossTalk,
+wireless and the video service start by reading what they run on, so for those
+only a restart clears it. Until then a change to an OSC, RossTalk or wireless list
+is refused with a 503 naming the file to fix: saving the empty list in memory
+would replace every stored target.
+
+Fix the cause the line names, then restart. What every page needs is not one of
+these: a failure reading settings, or starting the stage controller, still stops
+the start, and the supervisor restarts it.
+
 ### When a recorded file cannot be read
 
 Recordings follow a different rule from the stores above, because nothing may
@@ -441,8 +612,10 @@ The reason is on `/log`, naming the fields and the errno:
 space left on device, rename '…/.views.json.….tmp' -> '…/views.json'
 ```
 
-A plan change is the exception: the screens follow the new plan even when
-`settings.json` could not record it, and auto mode chooses again on its next refresh.
+A plan change is the exception: the screens follow the new service type and plan
+even when `settings.json` could not record them, the request that made the change
+fails with the reason, and a restart follows the whole pair the file still holds;
+auto mode chooses again on its next refresh.
 
 ### When a target or rule will not save
 

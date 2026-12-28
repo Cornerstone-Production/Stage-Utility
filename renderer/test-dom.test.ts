@@ -11,6 +11,7 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test } from "node:test";
 
+import { recordConsole } from "../main/services/fixtures/console-record.js";
 import { eventually, installDom, installRenderDom, isPlumbing, readLedger } from "./test-dom.js";
 
 // The client build reads `window`, as it would in a browser.
@@ -199,6 +200,21 @@ describe("installDom and the React act environment", () => {
       console.error("an unrelated error");
       assert.throws(inner, /1 React act warning\(s\).*An update to Probe inside a test was not wrapped in act/);
       assert.equal(typeof console.error, "function");
+    } finally {
+      console.error = outerError;
+    }
+  });
+
+  test("the teardown fails the file for an update outside act in a test that records the console, too", async (t) => {
+    const outerError = console.error;
+    console.error = () => {};
+    try {
+      const inner = installDom();
+      await t.test("records", (records) => {
+        recordConsole(records);
+        console.error("An update to Probe inside a test was not wrapped in act(...).");
+      });
+      assert.throws(inner, /1 React act warning\(s\)/);
     } finally {
       console.error = outerError;
     }

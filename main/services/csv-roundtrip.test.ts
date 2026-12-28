@@ -229,10 +229,14 @@ describe("a cell that would run as a formula", () => {
       "encodeForSpreadsheet main/services/patch-export-csv.ts:toCsv",
       "encodeForSpreadsheet renderer/settings/sections/patch-import.tsx:downloadTemplate",
       "encodeRow main/services/archive/archive-bundle.ts:csvMergeFault",
-      "encodeRow main/services/archive/archive-bundle.ts:importBundle",
+      "encodeRow main/services/archive/archive-bundle.ts:importRawFile",
       "encodeRow main/services/archive/csv-appender.ts:open",
       "encodeRow main/services/archive/csv-appender.ts:write",
       "encodeRow main/services/archive/csv-appender.ts:write",
+      "encodeRow main/services/archive/sample-archive.ts:appendBeside",
+      "encodeRow main/services/archive/sample-archive.ts:appendBeside",
+      // A row the way out keeps, its cells as the archive file holds them, so the next start finds it already on disk.
+      "encodeRow main/services/archive/sample-archive.ts:fileCells",
       "encodeRow main/services/archive/sample-archive.ts:mergeInto",
       "encodeRow main/services/archive/sample-archive.ts:mergeInto",
     ]);

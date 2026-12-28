@@ -383,6 +383,9 @@ find_console_user() {
 put_file() {
   rm -f "$1" || return 1
   (
+    # Made readable only by its owner and then opened up as MODE says, so the token
+    # is never readable by anybody else, even between its write and the chmod.
+    umask 077
     set -C
     cat >"$1"
   ) || return 1
@@ -453,8 +456,16 @@ write_state() {
     # to prevent, and it presents as a screen that enrols for ever.
     chgrp admin "$STATE_DIR/token" || warn "could not give the administrators group the token"
     chmod 640 "$STATE_DIR/token"
-    say "    no console user yet: the token is readable by administrators. If the account"
-    say "    that logs in first is not one, re-run this installer after it has."
+    if [ "$MODE" = browser ] && [ -d "$APPS_DIR/Google Chrome.app" ]; then
+      say "    no console user yet: Chrome keeps its profile in $STATE_DIR, which only root can"
+      say "    write until then. Run this installer again while the kiosk account is logged in."
+    elif [ "$MODE" = browser ]; then
+      say "    no console user yet: the token is readable by administrators. If the kiosk account"
+      say "    is not one, run this installer again while it is logged in."
+    else
+      say "    no console user yet: the token is readable by administrators. If the account"
+      say "    that logs in first is not one, re-run this installer after it has."
+    fi
   fi
   say "    device id: $(cat "$STATE_DIR/device-id")"
 }
@@ -1503,9 +1514,8 @@ PORT=$PORT
 BAD_PORTS="$BAD_PORTS"
 CHROME="$APPS_DIR/Google Chrome.app/Contents/MacOS/Google Chrome"
 
-ID="\$(cat "\$STATE_DIR/device-id")"
-TOKEN="\$(cat "\$STATE_DIR/token" 2>/dev/null || true)"
 BOUND_FILE="\$STATE_DIR/bound-to"
+TOKEN_FILE="\$STATE_DIR/token"
 
 # A LaunchAgent's stderr goes nowhere, so each line also goes to the system log,
 # where \`/usr/bin/log show --predicate 'eventMessage CONTAINS "[kiosk]"'\` finds it.
@@ -1513,6 +1523,14 @@ say() {
   echo "\$1" >&2
   logger -t stage-utility-kiosk "\$1" 2>/dev/null || true
 }
+
+# Only these characters reach the probe's JSON or the start page, so nothing read
+# off this machine can end a string in either. Byte by byte (LC_ALL=C): in a UTF-8
+# locale the Mac's tr stops at the first byte that is not UTF-8. The same text as
+# install-linux.sh's, which scripts/kiosk-macos-launcher.test.ts holds the two to.
+clean() { printf '%s' "\$1" | LC_ALL=C tr -cd 'A-Za-z0-9._:-'; }
+
+ID="\$(clean "\$(cat "\$STATE_DIR/device-id")")"
 
 # A discovery reply is unauthenticated: anything on the LAN can send one. Its url
 # goes to the browser and its serverId into every later probe, so both are held to
@@ -1549,7 +1567,10 @@ bound() {
 }
 
 macs() {
-  ifconfig 2>/dev/null | awk '/ether /{printf "\\"%s\\",", \$2}' | sed 's/,\$//'
+  ifconfig 2>/dev/null | awk '/ether /{ print \$2 }' | while IFS= read -r a; do
+    a="\$(clean "\$a")"
+    [ -z "\$a" ] || printf '"%s",' "\$a"
+  done | sed 's/,\$//'
 }
 
 # nc, not socat: it ships with macOS, so this adds no dependency. -w2 gives the
@@ -1588,7 +1609,7 @@ valid() {
 discover() {
   bound="\$(bound)"
   unreachable=\$1
-  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(hostname -s)\",\"os\":\"macOS\""
+  probe="{\"stageUtility\":\"discover\",\"v\":1,\"id\":\"\$ID\",\"macs\":[\$(macs)],\"hostname\":\"\$(clean "\$(hostname -s)")\",\"os\":\"macOS\""
   [ -n "\$bound" ] && probe="\$probe,\"boundTo\":\"\$bound\""
   [ "\$unreachable" = "1" ] && probe="\$probe,\"unreachable\":true"
   probe="\$probe}"
@@ -1675,16 +1696,72 @@ if [ -z "\$URL" ]; then
 fi
 
 TARGET="\$URL/enroll?device=\$ID"
+TOKEN="\$(clean "\$(cat "\$TOKEN_FILE" 2>/dev/null || true)")"
+[ -n "\$TOKEN" ] || say "[kiosk] \$TOKEN_FILE is missing, empty or not readable by \$(id -un), so this screen opens without its token and the server cannot show anything on it; run the installer again while this account is logged in"
 [ -n "\$TOKEN" ] && TARGET="\$TARGET&token=\$TOKEN"
 
+# That address carries this screen's secret, so the browser is not given it: a
+# process's arguments are readable by every account on this Mac (ps), and the
+# browser's error page prints the address it failed to load. It opens a page only
+# this account can read, which waits for the server to answer and then goes there.
+# The page is made new, never rewritten, so it is 0600 from its first byte. Every
+# value in it is a checked address or cleaned text, so none can end a string. The
+# same page as install-linux.sh's launcher.
+#
+# It goes in this account's own temporary folder (getconf DARWIN_USER_TEMP_DIR:
+# macOS makes it on first ask, 0700, owned by the account), which this account can
+# write whoever owns the state folder: an install with nobody logged in leaves
+# that folder root's. Only when there is no such folder does it go in the state
+# folder, said on a line of its own; never in a folder other accounts can write.
+RUN_DIR="\$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+RUN_DIR="\${RUN_DIR%/}"
+if [ -z "\$RUN_DIR" ] || [ ! -d "\$RUN_DIR" ] || [ -L "\$RUN_DIR" ] || [ ! -O "\$RUN_DIR" ]; then
+  say "[kiosk] getconf DARWIN_USER_TEMP_DIR gave no folder of \$(id -un)'s own (\"\$RUN_DIR\"); writing the start page in \$STATE_DIR instead"
+  RUN_DIR="\$STATE_DIR"
+fi
+START="\$RUN_DIR/stage-utility-start.html"
+write_start() {
+  rm -f "\$START" || return 1
+  (umask 077; set -C; cat > "\$START") 2>/dev/null <<PAGE || return 1
+<!doctype html>
+<meta charset="utf-8">
+<title>Stage Utility</title>
+<style>html,body{height:100%;margin:0;background:#000;color:#777;font:2vw sans-serif;display:flex;align-items:center;justify-content:center}</style>
+<p id="m"></p>
+<script>
+var server = "\$URL", host = "\${URL#*://}", target = "\$TARGET";
+function go() {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 5000);
+  fetch(server + "/api/version", { mode: "no-cors", cache: "no-store", signal: ctl.signal })
+    .then(function () { location.replace(target); })
+    .catch(function () {
+      clearTimeout(t);
+      document.getElementById("m").textContent = "Waiting for Stage Utility at " + host;
+      setTimeout(go, 3000);
+    });
+}
+go();
+</script>
+PAGE
+}
+if ! write_start; then
+  # Never the address itself in its place: no page is better than the token in ps.
+  say "[kiosk] could not write \$START as \$(id -un), so there is nothing to open; run the installer again while this account is logged in"
+  sleep 60
+  exit 1
+fi
+# Neither folder's path has anything a URL would read but a space.
+START_URL="file://\${START// /%20}"
+
 # Chrome if it is here, Safari if not. Chrome has a real kiosk mode; Safari is
-# opened fullscreen and is the fallback rather than the choice.
+# opened fullscreen and is the fallback rather than the choice. -- ends Chrome's
+# switches, so nothing after it is read as one.
 if [ -x "\$CHROME" ]; then
   exec "\$CHROME" \\
     --kiosk --noerrdialogs --disable-infobars --disable-session-crashed-bubble \\
-    --user-data-dir="\$STATE_DIR/chrome" "\$TARGET"
+    --user-data-dir="\$STATE_DIR/chrome" -- "\$START_URL"
 else
-  exec open -a Safari "\$TARGET"
+  exec open -a Safari "\$START_URL"
 fi
 LAUNCHER
   chmod +x "$BIN"

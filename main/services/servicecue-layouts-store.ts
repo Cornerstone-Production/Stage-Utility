@@ -5,7 +5,8 @@
 
 import type { ServiceCueLayout } from "../types/stage.js";
 import { DataStore } from "./data-store.js";
-import { asArray, checked, restoredAround } from "./restore-check.js";
+import { asArray, checked, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { isRecord } from "../types/is-record.js";
 import { RepeatLog } from "./repeat-log.js";
 import { scrub } from "./scrub.js";
@@ -31,7 +32,7 @@ const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "
     asArray(raw, "the ServiceCue layouts").map((entry, i) => {
       const what = `servicecue-layouts.json layout ${i + 1}`;
       if (!isRecord(entry)) {
-        restoredAround("servicecue-layouts", what, entry, "kept as it is, for the reader to skip");
+        restoredEntry("servicecue-layouts", whichEntry("servicecue-layouts.json", i, entry), "not an object; kept as it is, for the reader to skip");
         return entry;
       }
       let l: Record<string, unknown> = entry;
@@ -46,7 +47,7 @@ const store = new DataStore<ServiceCueLayout[]>("servicecue-layouts.json", [], "
         l = rest;
       }
       const problem = layoutProblem(l, what);
-      if (problem) restoredAround("servicecue-layouts", what, problem, "kept as it is, for the reader to skip");
+      if (problem) restoredEntry("servicecue-layouts", whichEntry("servicecue-layouts.json", i, l), `${problem} Kept as it is, for the reader to skip`);
       return l;
     }),
   ),

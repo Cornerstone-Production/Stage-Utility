@@ -28,7 +28,8 @@ import { DataStore } from "./data-store.js";
 import { announceSlotsSaved } from "./boards-changed.js";
 import { assertSafeKey, isSafeKey } from "./safe-key.js";
 import { fitOneLine, isRecord } from "../types/is-record.js";
-import { asObject, checked, refuse, restoredAround } from "./restore-check.js";
+import { asObject, checked, refuse, restoredAround, restoredEntry } from "./restore-check.js";
+import { whichEntry } from "./kept-entries.js";
 import { firstTime, fitColumnWidth, isUnreadableSlot, MAX_BOARD_NAME, MAX_COLUMN_WIDTH_IN, migrateSlotLink, readableSlots, slotReadProblem, SlotShapeError } from "./slot-shape.js";
 
 export type SlotsDefaults = Record<string, Record<string, Slot[]>>;
@@ -121,12 +122,12 @@ function checkRestoredSlots(raw: unknown): unknown {
   // every reader (readableSlots, readableOverride), and a board's name or width
   // is restored as a load would read it, fitted to what a save takes. Each is
   // said on one [config-snapshot] line.
-  const kept = (what: string, v: unknown, reads: string): void => restoredAround("slots", what, v, `kept as it is, and read as ${reads}`);
+  const kept = (what: string, _v: unknown, reads: string): void => restoredEntry("slots", what, `kept as it is, and read as ${reads}`);
   const slotList = (v: unknown, what: string): void => {
     if (!Array.isArray(v)) return kept(what, v, "no slots");
     v.forEach((slot, i) => {
       const problem = slotReadProblem(slot);
-      if (problem) restoredAround("slots", `slot ${i + 1} of ${what} (${problem})`, slot, "kept as it is, for the reader to skip");
+      if (problem) restoredEntry("slots", `${whichEntry("", i, slot, "slot")} of ${what} (${problem})`, "kept as it is, for the reader to skip");
     });
   };
   const rawBoards = isRecord(raw) && isRecord(raw.boards) ? raw.boards : {};
@@ -371,14 +372,44 @@ async function loadNormalised(): Promise<SlotsFile> {
   return file;
 }
 
+/**
+ * The file one write left, asked per pair: the rows a service type and plan
+ * resolve to on a board once the write landed. Taken in the write's own turn,
+ * so it is what that write left whatever lands after it: what a board shows
+ * when its read after the write fails.
+ */
+export interface SlotsWritten {
+  rowsFor(boardId: string, serviceTypeId: string | null, planId: string | null): Slot[];
+}
+
 /** Read-modify-write against the normalised file, serialised by the store's
- *  queue. Return `null` from `mutate` for "nothing to do" and no write happens. */
-async function mutate(fn: (file: SlotsFile) => SlotsFile | null): Promise<void> {
+ *  queue. Return `null` from `mutate` for "nothing to do" and no write happens.
+ *  `written`, when given, is handed the file the write left (SlotsWritten),
+ *  once it is on disk. */
+async function mutate(fn: (file: SlotsFile) => SlotsFile | null, written?: (w: SlotsWritten) => void): Promise<void> {
+  let left: SlotsFile | null = null;
   await store.update((current) => {
     const { file } = normaliseSlotsFile(current);
     const next = fn(file);
-    return next ? serialiseSlotsFile(next) : current;
+    if (!next) return current;
+    const out = serialiseSlotsFile(next);
+    if (written) left = normaliseSlotsFile(out).file;
+    return out;
   });
+  const file: SlotsFile | null = left;
+  if (file) written?.({ rowsFor: (boardId, serviceTypeId, planId) => resolveIn(file, boardId, serviceTypeId, planId) });
+}
+
+/** The one resolution rule (slotsStore.resolve), on a file in hand. */
+function resolveIn(file: SlotsFile, boardId: string, serviceTypeId: string | null, planId: string | null): Slot[] {
+  if (!serviceTypeId) return [];
+  // Skip unsafe keys on read so one bad key does not break the whole render.
+  if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
+  if (planId && isSafeKey(planId)) {
+    const override = readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
+    if (override && override.serviceTypeId === serviceTypeId) return override.slots;
+  }
+  return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
 }
 
 /** Write one entry into the file — the body shared by the single-board writes
@@ -714,7 +745,7 @@ export const slotsStore = {
    * or not at all. The caller has already decided every entry is valid; this
    * only refuses a key that could not be stored.
    */
-  async saveMany(writes: SlotsWrite[]): Promise<void> {
+  async saveMany(writes: SlotsWrite[], written?: (w: SlotsWritten) => void): Promise<void> {
     for (const w of writes) {
       assertSafeKey(w.boardId, "boardId");
       assertTargetKeys(w.target);
@@ -724,7 +755,7 @@ export const slotsStore = {
     await mutate((file) => {
       for (const w of writes) writeInto(file, w);
       return file;
-    });
+    }, written);
   },
 
   /** Drop one plan's override. Resolves TRUE when there was one to drop, so the
@@ -733,7 +764,7 @@ export const slotsStore = {
    *  Judged in the write's turn, on the file the write is built on: read before
    *  the queue, a revert queued behind a save of that plan found nothing and left
    *  the save standing, and two reverts at once both reported one. */
-  async clearOverride(boardId: string, planId: string): Promise<boolean> {
+  async clearOverride(boardId: string, planId: string, written?: (w: SlotsWritten) => void): Promise<boolean> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     let cleared = false;
@@ -744,7 +775,7 @@ export const slotsStore = {
       if (byPlan.size === 0) file.overrides.delete(boardId);
       cleared = true;
       return file;
-    });
+    }, written);
     return cleared;
   },
 
@@ -758,7 +789,7 @@ export const slotsStore = {
    * promote behind a revert reported promoting what was already gone, and one
    * behind a save answered with the slots the save replaced.
    */
-  async promoteOverride(boardId: string, planId: string): Promise<SlotsOverride | null> {
+  async promoteOverride(boardId: string, planId: string, written?: (w: SlotsWritten) => void): Promise<SlotsOverride | null> {
     assertSafeKey(boardId, "boardId");
     assertSafeKey(planId, "planId");
     let promoted = null as SlotsOverride | null;
@@ -779,7 +810,7 @@ export const slotsStore = {
       if (byPlan.size === 0) file.overrides.delete(boardId);
       promoted = read;
       return file;
-    });
+    }, written);
     return promoted;
   },
 
@@ -793,14 +824,7 @@ export const slotsStore = {
    */
   async resolve(boardId: string, serviceTypeId: string | null, planId: string | null): Promise<Slot[]> {
     if (!serviceTypeId) return [];
-    // Skip unsafe keys on read so one bad key does not break the whole render.
-    if (!isSafeKey(boardId) || !isSafeKey(serviceTypeId)) return [];
-    const file = await loadNormalised();
-    if (planId && isSafeKey(planId)) {
-      const override = readableOverride(boardId, planId, file.overrides.get(boardId)?.get(planId));
-      if (override && override.serviceTypeId === serviceTypeId) return override.slots;
-    }
-    return readableSlots(file.defaults.get(boardId)?.get(serviceTypeId), whereDefault(boardId, serviceTypeId));
+    return resolveIn(await loadNormalised(), boardId, serviceTypeId, planId);
   },
 
   /**

@@ -51,9 +51,9 @@ export function healthyLine(input: AttentionInput, items: readonly AttentionItem
       const label = input.integrationLabels[i.id] ?? i.id;
       // A streaming platform says what it is doing, as the mockup does: "Resi
       // streaming" or "Resi idle". Until its status answers it says nothing.
-      const stream = i.id === "resi" ? [input.resi, input.resiKnown] : i.id === "youtube" ? [input.youtube, input.youtubeKnown] : null;
+      const stream = i.id === "resi" ? { status: input.resi, known: input.resiKnown } : i.id === "youtube" ? { status: input.youtube, known: input.youtubeKnown } : null;
       if (stream) {
-        const [status, known] = stream as [{ live: boolean } | null, boolean];
+        const { status, known } = stream;
         if (known && status) out.push(`${label} ${status.live ? "streaming" : "idle"}`);
         continue;
       }

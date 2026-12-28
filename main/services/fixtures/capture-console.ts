@@ -1,23 +1,17 @@
-// capture-console.ts — what a test's code wrote to the console.
+// capture-console.ts — the older capture of what a test's code wrote to the console:
+// it sees only the levels the caller names. A new test uses recordConsole
+// (console-record.ts); scripts/shared-test-bases.test.ts holds this to the files that
+// still call it.
 
 import { mock, type SuiteContext, type TestContext } from "node:test";
-import { inspect } from "node:util";
+
+import { formatConsoleArg } from "./console-record.js";
 
 type ConsoleMethod = "log" | "warn" | "error" | "info" | "debug";
 /** A test's context, or what a beforeEach hook is typed with. The hook is
  *  handed the test's own context at run time, mock included; node's typings
  *  just cannot say so. */
 type HookContext = TestContext | SuiteContext;
-
-/** One console argument as text, losslessly: strings as they are, an Error as
- *  "Name: message", anything else through util.inspect so an object's fields
- *  show. String() and Array#join print "[object Object]" for an object, which
- *  is how a credential-leak guard fails to see `console.warn("x", { password })`. */
-export function formatConsoleArg(arg: unknown): string {
-  if (typeof arg === "string") return arg;
-  if (arg instanceof Error) return String(arg);
-  return inspect(arg, { depth: null, breakLength: Infinity });
-}
 
 /** Every line the named console methods write until the test ends, joined
  *  the way the console prints them, with every argument shown in full. The

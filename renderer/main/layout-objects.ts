@@ -1180,14 +1180,14 @@ export const usesPropInstance = (t: LayoutObjectType): boolean => findLayoutObje
  * matching on the `home-` prefix.
  */
 export const SUPERSEDED_ON_WALL: ReadonlySet<LayoutObjectType> = new Set(
-  (Object.entries(LAYOUT_OBJECTS) as [LayoutObjectType, { homeCardFor?: LayoutObjectType }][])
+  (Object.entries(LAYOUT_OBJECTS) as [LayoutObjectType, LayoutObjectSpec][])
     .filter(([, s]) => !!s.homeCardFor)
     .map(([t]) => t),
 );
 
 export const SUPERSEDED_ON_HOME: ReadonlySet<LayoutObjectType> = new Set(
   Object.values(LAYOUT_OBJECTS)
-    .map((s) => (s as { homeCardFor?: LayoutObjectType }).homeCardFor)
+    .map((s) => s.homeCardFor)
     .filter((t): t is LayoutObjectType => !!t),
 );
 

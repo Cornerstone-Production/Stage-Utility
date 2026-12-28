@@ -51,13 +51,6 @@ const DEFAULT_METRICS = ["occupancy", "avg", "markers", "peak", "lowest", "avera
 // read, and never again: re-adding it every load would undo an untick.
 addDefaultOnce(METRICS_STORAGE_KEY, "average");
 
-/**
- * Attendance — browse past services and their recorded attendance/occupancy
- * trend. One record per PCO service-time occurrence (same scheme as SPL History),
- * grouped by day with prev/next-day navigation. The detail view graphs attendance
- * and in-room occupancy throughout the service.
- */
-
 /** Per-service attendance for a sample series: value minus the first sample (the
  *  count when this service's recording began). Robust whether samples were stored
  *  raw-cumulative or already-baselined (first ≈ 0), so a service that wasn't reset
@@ -108,9 +101,7 @@ export function averageOccupancy(rec: ServiceAttendance): number | null {
   //
   // A LEGACY record — written before the phase tags existed — has no phase on
   // ANY sample, so every one of them is in-service by this test and it reads
-  // exactly as it always did. That needs no second branch, and the branch that
-  // used to be here (fall back to every sample) was unreachable for legacy
-  // records and wrong for the arriving one.
+  // exactly as it always did.
   if (!inService.length) return null;
   return Math.round(inService.reduce((s, p) => s + p.occupancy, 0) / inService.length);
 }
@@ -125,8 +116,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
   /** The toggle takes effect either way; a browser that refused to REMEMBER it
    *  says so rather than quietly forgetting the choice at the next reload. */
   function toggleMetric(key: string) {
-    const err = storeMetric(key);
-    toastStoreFailure(err);
+    toastStoreFailure(storeMetric(key));
   }
 
   const live = useRecordLive("attendance:history", detail);
@@ -231,8 +221,7 @@ export function AttendanceDetail({ detail, timeline }: { detail: ServiceAttendan
     <HistoryChart
       series={series}
       items={items}
-      // ONE window for both charts — see service-window.ts. Sound had its own
-      // and never hatched.
+      // ONE window for both charts — see service-window.ts.
       window={serviceWindowOf({ timeline, attendance: detail })}
       yScale={{ kind: "count" }}
       figures={figures}

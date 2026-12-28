@@ -4,13 +4,13 @@
 // rules and logs what they would do, but cannot command anything.
 
 import { MAX_RULE_NAME, ruleNameProblem, type AutomationSettings, type Rule } from "../types/automation.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, keepUnreadableEntries } from "./data-store.js";
 import { isSafeKey } from "./safe-key.js";
 import { CALL_TRIGGER_ID } from "./cue-aliases.js";
-import { asArray, asObject, checked, optional, refuse, required, restoredAround, uniqueIds } from "./restore-check.js";
-import { fitOneLine, isRecord } from "../types/is-record.js";
-import { scrub } from "./scrub.js";
+import { asArray, asObject, checked, optional, refuse, required, restoreKept, restoredAround, uniqueIds } from "./restore-check.js";
+import { fitOneLine } from "../types/is-record.js";
 import { isCooldown } from "./rule-steps.js";
+import { idProblem } from "./kept-entries.js";
 
 /**
  * A restored rules file: each rule shaped the way POST /api/automation/rules
@@ -30,9 +30,18 @@ import { isCooldown } from "./rule-steps.js";
  * rule-steps.ts the third, for whatever the file holds at boot. Change one,
  * change all three.
  */
-const rulesRestoreCheck = checked(async (raw) => {
+const FILE = "automation-rules.json";
+
+/** Why an entry of the rules file is not a rule, or null: one with no text id is
+ *  not a rule anything can find, run or edit, so its store keeps it aside. */
+function ruleProblem(r: unknown): string | null {
+  return idProblem(r);
+}
+
+const rulesRestoreCheck = checked(async (raw, _leaveOut, kept) => {
   const list = asArray(raw, "the rules");
-  const rules = list.map((entry, i) => {
+  // An entry the store keeps aside (ruleProblem) is restored as it is; see restoreKept.
+  const all = restoreKept(list, FILE, "automation", ruleProblem, kept, (entry, i) => {
     const what = `rule ${i + 1}`;
     const rule = asObject(entry, what);
     required(rule.id, "string", `${what}'s id`);
@@ -62,6 +71,7 @@ const rulesRestoreCheck = checked(async (raw) => {
     }
     return fitted;
   });
+  const rules = all.filter((r) => ruleProblem(r) === null) as Record<string, unknown>[];
   // addRule mints a fresh id, so two rules never share one; a cue's buttons and
   // the Activity log find a rule by it.
   uniqueIds(rules, "the rules");
@@ -69,7 +79,7 @@ const rulesRestoreCheck = checked(async (raw) => {
   const { automationEngine } = await import("./automation-engine.js");
   const [first] = automationEngine.cueProblemsIn(rules as unknown as Rule[]);
   if (first) refuse(`rule "${first.rule}": ${first.problem}`);
-  return rules;
+  return all;
 });
 
 /** POST /api/automation/settings takes the two flags as booleans and nothing else. */
@@ -80,9 +90,10 @@ const settingsRestoreCheck = checked((raw) => {
   return s;
 });
 
-const rules = new DataStore<Rule[]>("automation-rules.json", [], "config", { restoreCheck: rulesRestoreCheck });
-/** Whether the boot has said that the rules file holds entries that are not rules. */
-let saidSkippedRules = false;
+const rules = new DataStore<Rule[]>(FILE, [], "config", {
+  restoreCheck: rulesRestoreCheck,
+  keep: keepUnreadableEntries(FILE, "automation", ruleProblem),
+});
 const settings = new DataStore<AutomationSettings>(
   "automation-settings.json",
   {
@@ -107,17 +118,11 @@ export const automationStore = {
    * docs/automation.md both let a rule omit them, and every reader (ruleIssues,
    * the engine's condition checks) assumes an array, so the gap is closed here,
    * where each of those gets its rules. An entry that is not a rule at all (a
-   * hand edit: `null`, a number) is left out, and said once: reading
-   * `conditions` off it made every boot exit.
+   * hand edit: `null`, a number) the store keeps aside: reading `conditions` off
+   * one made every boot exit.
    */
   async loadRules(): Promise<Rule[]> {
-    const stored: unknown[] = await rules.load();
-    const read = stored.filter(isRecord) as unknown as Rule[];
-    if (read.length !== stored.length && !saidSkippedRules) {
-      saidSkippedRules = true;
-      console.warn(`[automation] automation-rules.json holds ${scrub(stored.length - read.length)} entry(s) that are not rules; they are left out, and the next save of the rules drops them`);
-    }
-    return read.map((r) => (Array.isArray(r.conditions) ? r : { ...r, conditions: [] }));
+    return (await rules.load()).map((r) => (Array.isArray(r.conditions) ? r : { ...r, conditions: [] }));
   },
   async saveRules(next: Rule[]): Promise<void> {
     return rules.save(next);

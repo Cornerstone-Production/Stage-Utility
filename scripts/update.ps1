@@ -7,8 +7,21 @@
 #
 # Spawned detached by main/services/updater.ts. Inputs come from env vars:
 #   STAGE_UPDATE_REPO / STAGE_UPDATE_BRANCH / STAGE_UPDATE_NODE_DIR /
-#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT
+#   STAGE_UPDATE_SERVER_PID / STAGE_UPDATE_RESULT / STAGE_UPDATE_TAG /
+#   STAGE_UPDATE_TAG_COMMIT, and the two that let an older release in, as in
+#   update.sh: STAGE_UPDATE_STEP_DOWN (a track switch's target, set by the server's
+#   switchTrack only) and STAGE_UPDATE_ALLOW_UNSIGNED (set by hand, never by the server).
 $ErrorActionPreference = "Continue"
+
+# Take the token the server made for this update (main/services/update/exit-for-update.ts)
+# out of the environment, into a script variable, so nothing this script starts
+# inherits it. Called first thing, before anything is started.
+function Read-ExitToken {
+  $script:ExitToken = $env:STAGE_UPDATE_EXIT_TOKEN
+  Remove-Item Env:STAGE_UPDATE_EXIT_TOKEN -ErrorAction SilentlyContinue
+}
+Read-ExitToken
+
 
 $repo   = if ($env:STAGE_UPDATE_REPO)   { $env:STAGE_UPDATE_REPO }   else { Split-Path -Parent $PSScriptRoot }
 if ($env:STAGE_UPDATE_NODE_DIR) { $env:PATH = "$($env:STAGE_UPDATE_NODE_DIR);$($env:PATH)" }
@@ -87,14 +100,152 @@ function Ask-MayRestart {
   return @($true, "could not ask the server whether it may restart ($why) and its process (pid $serverPid) has exited; restarting, since nothing is running to interrupt")
 }
 
-function Write-Result($ok) {
+# The server's process name and start time. A pid alone does not name it for long:
+# an update can run for an hour, and a server that exits meanwhile frees its number
+# for any other process. Read as the script starts, while the server that spawned it
+# runs, and again just before it is stopped. $null when no such process runs.
+function Get-ServerIdentity {
+  $id = 0
+  if (-not [int]::TryParse([string]$env:STAGE_UPDATE_SERVER_PID, [ref]$id)) { return $null }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if (-not $p) { return $null }
+  try { return [pscustomobject]@{ Name = $p.ProcessName; Started = $p.StartTime.ToUniversalTime() } } catch { return $null }
+}
+
+# Ask the server to stop for its restart (POST /api/update/exit-for-update, on the
+# loopback address, with this update's token in a header), so it leaves through its
+# way out and writes what it holds. Returns @("asked", "") only for a 2xx whose JSON
+# says exiting is true; @("held", why) for a 409 whose reason is restart-held;
+# @("unasked", why) for anything else: a 409 for no update running, a 404 from a server
+# too old to have the route.
+function Request-ServerExit {
+  if (-not $script:ExitToken -or -not $env:STAGE_UPDATE_SERVER_URL -or -not $env:STAGE_UPDATE_EXIT_WAIT_SEC) {
+    return @("unasked", "this server gave the update no way to ask it to stop")
+  }
+  try {
+    $r = Invoke-WebRequest -Method Post -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/update/exit-for-update" -Headers @{ "X-Stage-Update-Token" = $script:ExitToken } -TimeoutSec 10 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+    if ([string]$r.Content -cmatch '"exiting"\s*:\s*true') { return @("asked", "") }
+    return @("unasked", "the server answered the request to stop without agreeing (HTTP $([int]$r.StatusCode))")
+  } catch {
+    $e = $_.Exception
+    if ($e.Response) {
+      $code = [int]$e.Response.StatusCode
+      if ($code -eq 409) {
+        # Two refusals share the status; the body's reason tells them apart (exit-for-update.ts).
+        if ([string]$_.ErrorDetails.Message -cmatch '"reason"\s*:\s*"restart-held"') { return @("held", "restart held: the server would not stop for the update while a restart is held (HTTP 409)") }
+        return @("unasked", "the server says it is not running this update (HTTP 409)")
+      }
+      if ($code -eq 404) { return @("unasked", "the server is too old to be asked to stop (HTTP 404)") }
+      return @("unasked", "the server refused the request to stop (HTTP $code)")
+    }
+    return @("unasked", "the server did not answer the request to stop ($($e.Message))")
+  }
+}
+
+# Stop the server for its restart, only while its pid still names the process this
+# update started beside ($script:ServerId, read by Get-ServerIdentity when the script
+# started). One that could not be read then is not stopped either. It is asked first
+# (Request-ServerExit) and given STAGE_UPDATE_EXIT_WAIT_SEC (the server's
+# EXIT_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) to exit; only
+# one still running then is forced. One that could not be asked is forced at once:
+# Windows has no signal that lets it leave by its own way out. A restart the server
+# holds (409), and whatever is not stopped, leaves the restart pending, so a server
+# still running offers it in Settings rather than waiting on a restart that is not
+# coming. Write-StopNote, which each script defines, says it is waiting before it
+# does. The start time is compared to the second: off Windows, .NET works it out from
+# the time since boot, so two reads of one process can differ by a fraction. The same
+# functions are in scripts/update.ps1 and install.ps1, and their bash twins in
+# update.sh and install.sh; scripts/update-scripts.test.ts holds each pair to the
+# same text and runs all four. Returns @(stopped?, what happened or why not), saying
+# so when the marker could not be written.
+function Stop-Server {
+  $serverPid = $env:STAGE_UPDATE_SERVER_PID
+  $was = $script:ServerId
+  $now = Get-ServerIdentity
+  if (-not $was) {
+    $why = "restart held: the server's process (pid $serverPid) could not be identified when this update started, so it is not signalled"
+  } elseif (-not $now -or $now.Name -ne $was.Name -or [Math]::Abs(($now.Started - $was.Started).TotalSeconds) -ge 1) {
+    $why = "not signalling pid $serverPid, which is no longer the server this update started beside: that process has exited, and the number may now be another process's"
+  } else {
+    $asked = Request-ServerExit
+    if ($asked[0] -eq "held") {
+      $why = $asked[1]
+    } elseif ($asked[0] -eq "asked") {
+      $wait = [int]$env:STAGE_UPDATE_EXIT_WAIT_SEC
+      Write-StopNote "asked the server (pid $serverPid) to stop for the restart; waiting up to $wait s for it to exit"
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      Wait-Process -Id ([int]$serverPid) -Timeout $wait -ErrorAction SilentlyContinue
+      if (-not (Get-Process -Id ([int]$serverPid) -ErrorAction SilentlyContinue)) {
+        return @($true, "the server (pid $serverPid) exited within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of being asked to stop")
+      }
+      # Read again just before the force: in the wait the server may have gone and its
+      # number passed to another process.
+      $again = Get-ServerIdentity
+      if (-not $again -or $again.Name -ne $was.Name -or [Math]::Abs(($again.Started - $was.Started).TotalSeconds) -ge 1) {
+        return @($true, "the server (pid $serverPid) was asked to stop, and $wait s later that pid is not the server this update started beside; not forcing it")
+      }
+      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
+      return @($true, "the server (pid $serverPid) was still running $wait s after it was asked to stop; forced it to stop, and anything it had not written is lost")
+    } else {
+      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue
+      return @($true, "$($asked[1]); forced it to stop at once, and anything it had not written is lost")
+    }
+  }
+  $pending = "the new build is installed and waits for a restart from Settings"
+  if ($env:STAGE_UPDATE_RESTART_PENDING) {
+    try { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") | Set-Content -Path $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -ErrorAction Stop } catch {
+      $pending = "the new build is installed, but the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING) could not be written, so the app will not show that a restart is waiting"
+    }
+  }
+  return @($false, "$why; $pending")
+}
+# After Stop-Server has stopped the server, wait up to STAGE_UPDATE_COMEBACK_WAIT_SEC
+# (COMEBACK_WAIT_SEC, main/services/exit-bound.ts, handed over by the updater) for a
+# new one, and only if none comes, start the scheduled task. A new one is a server
+# answering GET /api/version on the loopback address with a pid other than the old
+# one's: the old process is confirmed gone and only one process can hold the port, so
+# no answer can be the old one's. Waiting first means the task is never started beside
+# an instance it started itself, whichever way Task Scheduler treats a clean exit.
+# The same function is in scripts/update.ps1 and install.ps1. Returns @(ok?, what
+# happened); not ok when the task could not be started, with the command to run.
+function Confirm-ServerBack([string]$TaskName) {
+  if (-not $env:STAGE_UPDATE_COMEBACK_WAIT_SEC -or -not $env:STAGE_UPDATE_SERVER_URL) { return @($true, "") }
+  $old = [string]$env:STAGE_UPDATE_SERVER_PID
+  $wait = [int]$env:STAGE_UPDATE_COMEBACK_WAIT_SEC
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.Elapsed.TotalSeconds -lt $wait) {
+    try {
+      $r = Invoke-WebRequest -Uri "$($env:STAGE_UPDATE_SERVER_URL)/api/version" -TimeoutSec 2 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+      if ([string]$r.Content -match '"pid"\s*:\s*(\d+)' -and $Matches[1] -ne $old) {
+        return @($true, "the server came back by itself (pid $($Matches[1])) within $([Math]::Ceiling($clock.Elapsed.TotalSeconds)) s of the old one stopping")
+      }
+    } catch {
+      # Nothing answering yet is what this loop waits through; the outcome is said below.
+      $null = $_
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  try {
+    Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    return @($true, "the server did not come back within $wait s; started the scheduled task $TaskName")
+  } catch {
+    return @($false, "the server did not come back within $wait s, and the scheduled task $TaskName could not be started: $($_.Exception.Message). Start it with: Start-ScheduledTask -TaskName $TaskName")
+  }
+}
+$script:ServerId = Get-ServerIdentity
+
+# `Write-Result $true -unchanged`: finished, and nothing was moved, installed or restarted.
+function Write-Result($ok, [switch]$unchanged, [switch]$untried) {
   $logText = ""
   try { $logText = Get-Content -Raw $log } catch {}
   if ($logText -and $logText.Length -gt 4000) { $logText = $logText.Substring($logText.Length - 4000) }
+  $r = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText }
+  if ($unchanged) { $r.unchanged = $true }
+  # A read that failed before anything changed (the fetch): tried again at the next scheduled time.
+  if ($untried) { $r.untried = $true }
   # No byte-order mark: Windows PowerShell 5.1's -Encoding utf8 writes one, and the server's JSON.parse rejects it.
-  $json = @{ ok = [bool]$ok; finishedAt = (Get-Date).ToUniversalTime().ToString("o"); log = $logText } | ConvertTo-Json -Compress
-  [IO.File]::WriteAllText($result, $json, (New-Object System.Text.UTF8Encoding $false))
-  Persist-Run $(if ($ok) { "success" } else { "FAILED" })
+  [IO.File]::WriteAllText($result, ($r | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding $false))
+  Persist-Run $(if (-not $ok) { "FAILED" } elseif ($unchanged) { "nothing to do" } else { "success" })
 }
 
 # Publish the current step so the (still-running) server can broadcast progress.
@@ -109,45 +260,110 @@ try {
   Write-Progress-Step "pull"
   # A tag is verified code (the release workflow tests and builds before tagging);
   # the branch tip may still be in CI or have failed it. The tag is resolved by the
-  # server, which orders versions properly. Empty = the track has never released,
-  # so follow the tip rather than refusing to update at all. Set and missing fails.
+  # server, which orders versions properly. Empty = the server pinned no release: the
+  # tip is followed only by a hand run with the override (scripts/update-gate.ts).
+  # Set and missing fails.
   $tag = $env:STAGE_UPDATE_TAG
   "[update] git fetch --tags --force origin $branch" | Out-File -Append $log
-  git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+  git fetch --tags --force origin $branch *>> $log; if ($LASTEXITCODE -ne 0) { $script:untried = $true; throw "git fetch failed" }
 
-  # The server pinned this release; landing anywhere else is not this update. The
-  # branch tip may still be in CI, so a missing tag fails the run rather than
+  # The one commit this run decides on, resolved once, as in update.sh: every check
+  # below is of this commit, and the move goes to it by sha, never by name, which a
+  # concurrent `git fetch --tags --force` could move between the check and the move.
+  # The branch tip may still be in CI, so a missing tag fails the run rather than
   # quietly installing whatever merged last.
   if ($tag) {
-    git rev-parse -q --verify "refs/tags/$tag^{commit}" *>> $log
-    if ($LASTEXITCODE -ne 0) {
+    $target = $tag
+    $want = [string](git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
+    if (-not $want) {
       "[update] release tag $tag is not on origin after the fetch - refusing to update to the branch tip instead; nothing was changed" | Out-File -Append $log
       throw "release tag $tag missing"
     }
-    # `fetch --tags --force` takes whatever origin says the tag is, so the commit
-    # GitHub names for it (passed by the server when it could read it) has the
-    # final say. A mismatch is a tag moved or served from somewhere else.
-    $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
-    if ($tagCommit) {
-      $have = (git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>$null)
-      if ($have -ne $tagCommit) {
-        $haveShort = if ($have) { $have.Substring(0, 12) } else { "" }
-        "[update] release tag $tag is at $haveShort after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
-        throw "release tag $tag moved"
+  } else {
+    $target = "origin/$branch"
+    $want = [string](git rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>$null)
+    if (-not $want) {
+      "[update] $target does not name a commit after the fetch - refusing; nothing was changed" | Out-File -Append $log
+      throw "$target missing"
+    }
+  }
+  # `fetch --tags --force` takes whatever origin says the tag is, so the commit
+  # GitHub names for it (passed by the server when it could read it) has the
+  # final say. A mismatch is a tag moved or served from somewhere else.
+  $tagCommit = $env:STAGE_UPDATE_TAG_COMMIT
+  if ($tag -and $tagCommit -and $want -ne $tagCommit) {
+    "[update] release tag $tag is at $($want.Substring(0, 12)) after the fetch, but GitHub names $($tagCommit.Substring(0, [Math]::Min(12, $tagCommit.Length))) for it - refusing; nothing was changed" | Out-File -Append $log
+    throw "release tag $tag moved"
+  }
+  # A checkout already past the newest release has nothing to install, and that is not
+  # a failure. Told from a rollback by the installed version, as in update.sh.
+  if ($tag -and -not $env:STAGE_UPDATE_CHECKOUT -and [string](git rev-parse HEAD 2>$null) -ne $want) {
+    git merge-base --is-ancestor $want HEAD 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $running = ""
+      try { $running = [string]((git show HEAD:package.json 2>$null | Out-String | ConvertFrom-Json).version) } catch {}
+      if ($running -and "v$($running.TrimStart('v'))" -eq $tag) {
+        "[update] this install is newer than $tag, the latest release; it will update at the next one - nothing was changed" | Out-File -Append $log
+        Write-Result $true -unchanged
+        exit 0
       }
     }
   }
-  $target = if ($tag) { $tag } else { "origin/$branch" }
+  # May this box move to $tag at all (scripts/update-gate.ts: no older version, no
+  # unsigned release, no unverified tip without the override), and is it ours?
+  # Any doubt refuses, as in update.sh. The branch goes first: an empty tag is dropped
+  # from a native command's arguments by Windows PowerShell.
+  $gate = @(node --no-warnings (Join-Path $repo "scripts/update-gate.ts") $branch $tag 2>&1)
+  $gateRc = $LASTEXITCODE
+  if ($gate.Count -gt 0) { ($gate | ForEach-Object { "$_" }) | Out-File -Append $log }
+  # Only a decision goes ahead, as in update.sh: 0 (verify the release) or 3 (unverified,
+  # saying why on a line that starts with "[update] "). Anything else, either silent, or
+  # any other status, refuses.
+  $said = [bool]($gate | Where-Object { "$_".StartsWith("[update] ") })
+  if ($gateRc -ne 0 -and -not (($gateRc -eq 1 -or $gateRc -eq 3) -and $said)) {
+    "[update] the release check (scripts/update-gate.ts) exited $gateRc without deciding - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $tag refused"
+  }
+  if ($gateRc -eq 1) { throw "release $tag refused" }
+  # Fail closed, as in update.sh: unverified only for a hand run with the override, a
+  # pinned release and a branch tip alike.
+  if ($gateRc -eq 3 -and $env:STAGE_UPDATE_ALLOW_UNSIGNED -ne "1") {
+    "[update] the release check (scripts/update-gate.ts) let $target through unverified without STAGE_UPDATE_ALLOW_UNSIGNED=1 - refusing; nothing was changed" | Out-File -Append $log
+    throw "release $target refused"
+  }
+  if ($gateRc -eq 0) {
+    # Is it ours? As in update.sh: scripts/verify-release.ts, run from this working
+    # tree, which the fetch has not touched, checks $tag at $want, the commit this run
+    # moves to. Only its own exit 0 goes ahead.
+    $said = @(node --no-warnings (Join-Path $repo "scripts/verify-release.ts") $tag $want 2>$null)
+    $verifyRc = $LASTEXITCODE
+    $why = if ($said.Count -gt 0) { "$($said[0])" } else { "" }
+    if ($verifyRc -eq 0 -and $why) {
+      "[update] $why" | Out-File -Append $log
+    } else {
+      if ($verifyRc -ne 1 -or -not $why) { $why = "the signature check (scripts/verify-release.ts) exited $verifyRc without deciding" }
+      "[update] $why - refusing $tag; nothing was changed" | Out-File -Append $log
+      throw "release $tag refused"
+    }
+  }
 
   if ($env:STAGE_UPDATE_CHECKOUT) {
     # Switching tracks: point the local branch at the target, wherever it was.
-    "[update] git checkout -B $branch $target" | Out-File -Append $log
-    git checkout -B $branch $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
+    "[update] git checkout -B $branch $want ($target)" | Out-File -Append $log
+    git checkout -B $branch $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
   } else {
     # --ff-only so a box that has somehow diverged fails loudly instead of having
     # its history rewritten underneath it.
-    "[update] git merge --ff-only $target" | Out-File -Append $log
-    git merge --ff-only $target *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
+    "[update] git merge --ff-only $want ($target)" | Out-File -Append $log
+    git merge --ff-only $want *>> $log; if ($LASTEXITCODE -ne 0) { throw "git merge failed" }
+  }
+  # A fast-forward to an ancestor (an older tag, or a tip the checkout is already
+  # past) succeeds and moves nothing, so every move is judged by where HEAD is,
+  # never by the command's status.
+  $at = [string](git rev-parse HEAD 2>$null)
+  if ($at -ne $want) {
+    "[update] the checkout is not at $target ($($want.Substring(0, 12))) after the move (a fast-forward cannot go back; STAGE_UPDATE_CHECKOUT=1 moves it) - refusing" | Out-File -Append $log
+    throw "$target not reached"
   }
   if ($tag) { "[update] now on release $tag" | Out-File -Append $log }
   # Decide what's actually needed. The backend runs via tsx (no build), so a
@@ -264,7 +480,7 @@ try {
   }
 } catch {
   $_ | Out-File -Append $log
-  Write-Result $false
+  Write-Result $false -untried:$script:untried
   exit 1
 }
 
@@ -281,8 +497,17 @@ if (-not $env:STAGE_UPDATE_DEFER_RESTART) {
 if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
   Write-Result $true
   if ($env:STAGE_UPDATE_RESTART_PENDING) {
-    (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") |
-      Out-File -FilePath $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -Force
+    # The marker is how the app learns a restart is pending; without it the update
+    # is applied but nothing says so. The result is already written, so the failure
+    # goes to update.log. Log it, and carry on: the build is done.
+    try {
+      (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") |
+        Out-File -FilePath $env:STAGE_UPDATE_RESTART_PENDING -Encoding ascii -Force -ErrorAction Stop
+    } catch {
+      $why = "could not write the restart-pending marker at $($env:STAGE_UPDATE_RESTART_PENDING); the app will not show that a restart is waiting"
+      "[update] $why" | Out-File -Append $log
+      if ($ulog) { try { "$((Get-Date).ToUniversalTime().ToString("o")) [update.ps1] $why" | Out-File -Append -Encoding utf8 $ulog } catch {} }
+    }
   }
   if (-not $restartHeld) { "[update] build applied; restart deferred (auto-install mode)" | Out-File -Append $log }
   exit 0
@@ -291,8 +516,21 @@ if ($env:STAGE_UPDATE_DEFER_RESTART -or $restartHeld) {
 Write-Progress-Step "restarting"
 Write-Result $true
 
-# Let the HTTP response flush, then restart by stopping the server.
+# Let the HTTP response flush, then restart by stopping the server (Stop-Server). Its
+# lines go to update.log as well as /log: the server they would reach /log through is
+# stopping, or already gone.
+function Write-StopNote($m) {
+  "[update] $m" | Out-File -Append $log
+  if ($ulog) { try { "$((Get-Date).ToUniversalTime().ToString("o")) [update.ps1] $m" | Out-File -Append -Encoding utf8 $ulog } catch {} }
+}
 Start-Sleep -Seconds 2
 if ($env:STAGE_UPDATE_SERVER_PID) {
-  Stop-Process -Id ([int]$env:STAGE_UPDATE_SERVER_PID) -Force -ErrorAction SilentlyContinue
+  $stop = Stop-Server
+  if ($stop[1]) { Write-StopNote $stop[1] }
+  if ($stop[0]) {
+    # The task installers register (install.ps1).
+    $back = Confirm-ServerBack "StageUtility"
+    if ($back[1]) { Write-StopNote $back[1] }
+    if (-not $back[0]) { exit 1 }
+  }
 }

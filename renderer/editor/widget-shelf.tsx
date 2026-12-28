@@ -5,19 +5,149 @@
 // preview never covers anything. The groups run down the left and the widgets
 // fill the right, so one group is a click and the 57 are one scroll.
 //
-// What a tile looks like and how it drags is palette.tsx's (WidgetIcon,
-// usePaletteDrag): the shelf is a second layout of the same tiles, not a second
+// What a tile looks like and how it drags is WidgetIcon's (palette.tsx) and
+// usePaletteDrag's (below): the shelf is a second layout of the same tiles, not a second
 // implementation of them.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 
 import { widgetMatchRank, LAYOUT_OBJECTS, PALETTE_GROUP_ORDER, widgetMatchesQuery, type PaletteGroup } from "../main/layout-objects";
 import { cn } from "../lib/cn";
+import { bindGesture, TOUCH_SLOP_PX, type GestureHandle } from "../lib/pointer-gesture";
 import { isMod, isTypingTarget } from "../lib/keyboard-target";
 import { Checkbox } from "../components/ui/checkbox";
 import { searchShortcutLabel } from "../components/page-tabs";
-import { GROUP_ACCENT, WidgetIcon, usePaletteDrag, type PaletteDragHandlers } from "./palette";
+import { GROUP_ACCENT, WidgetIcon } from "./palette";
+
+/** The drag half of a palette tile: HTML5 drag for a mouse, pointer events for a
+ *  finger, and the click that a finger drag must not also fire. */
+export interface PaletteDragHandlers {
+  /** A drag has begun; the canvas listens for the drop. */
+  onDragStart: (t: LayoutObjectType) => void;
+  onDragEnd: () => void;
+  /**
+   * A widget dragged onto the canvas with a FINGER, released at this client
+   * point.
+   *
+   * HTML5 drag and drop — which is what `onDragStart`/`onDragEnd` above serve —
+   * has no touch implementation in any browser, so on an iPad the palette could
+   * only ever be tapped. This is the same gesture done in pointer events; the
+   * caller turns the point into canvas fractions and runs the SAME placement
+   * code the drop handler runs, so a finger and a mouse land a widget in the
+   * same place with the same size and the same container nesting.
+   *
+   * Absent → the palette is tap-only.
+   */
+  onDropAt?: (t: LayoutObjectType, clientX: number, clientY: number) => void;
+}
+
+export function usePaletteDrag({ onDragStart, onDragEnd, onDropAt }: PaletteDragHandlers) {
+  // What is under the finger right now, so a touch drag is visible. A mouse drag
+  // gets the browser's own drag image from HTML5 DnD; a pointer drag gets nothing
+  // unless it is drawn, and a widget that travels invisibly is a gesture the
+  // operator cannot aim.
+  const [ghost, setGhost] = useState<{ label: string; x: number; y: number } | null>(null);
+  // A finger drag ends with a pointerup on the button, and the browser follows it
+  // with a click. Without this the widget is placed at the drop point AND added
+  // again at the default spot.
+  const dragged = useRef(false);
+  // The drag in flight, so it can be unbound if the palette closes under it —
+  // which it does: dropping a widget can collapse a narrow layout's palette.
+  // Left bound, the next move would setGhost into an unmounted component.
+  const paletteGesture = useRef<GestureHandle | null>(null);
+  useEffect(() => () => {
+    paletteGesture.current?.cancel();
+    paletteGesture.current = null;
+  }, []);
+
+  /**
+   * Press → drag → drop, in pointer events, for a finger.
+   *
+   * Mouse is left alone: it already has HTML5 drag and drop, which carries a
+   * drag image and a copy cursor that this cannot reproduce. A press that never
+   * travels `TOUCH_SLOP_PX` is not a drag at all — nothing is captured, nothing
+   * is drawn, and the click that follows adds the widget the way a tap always
+   * has.
+   */
+  function startTouchDrag(e: ReactPointerEvent<HTMLElement>, t: LayoutObjectType) {
+    // Cleared on every press, not only by the click that consumes it. A drag the
+    // system cancels is followed by no click at all, and a flag left standing
+    // would swallow the next tap on any tile in the list.
+    dragged.current = false;
+    if (!onDropAt || e.pointerType === "mouse" || e.button !== 0 || !e.isPrimary) return;
+    const el = e.currentTarget;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    paletteGesture.current = bindGesture(el, e.pointerId, {
+      move: (ev) => {
+        if (!moved) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < TOUCH_SLOP_PX) return;
+          moved = true;
+          dragged.current = true;
+          onDragStart(t);
+        }
+        setGhost({ label: LAYOUT_OBJECTS[t].label, x: ev.clientX, y: ev.clientY });
+      },
+      end: (ev, cancelled) => {
+        paletteGesture.current = null;
+        setGhost(null);
+        if (!moved) return;
+        onDragEnd();
+        // A cancelled drag places nothing. The caller ignores a point outside the
+        // canvas, so letting go over the palette or the inspector is a no-op too.
+        if (!cancelled) onDropAt(t, ev.clientX, ev.clientY);
+      },
+    });
+  }
+
+  /** Everything a tile button needs to be clicked, dragged and touch-dragged. */
+  function tileProps(t: LayoutObjectType, onAdd: (t: LayoutObjectType) => void) {
+    return {
+      draggable: true as const,
+      // Click adds, drag places. Both reach the same code, so a
+      // keyboard user is not stuck with a gesture they cannot make.
+      onClick: (e: ReactMouseEvent<HTMLElement>) => {
+        // The click that trails a finger drag. See `dragged`. A keyboard activation
+        // (detail 0) is never that click, whatever the flag says — the same rule as
+        // use-press-drag's claimClick.
+        if (dragged.current) {
+          dragged.current = false;
+          if (e.detail !== 0) return;
+        }
+        onAdd(t);
+      },
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => startTouchDrag(e, t),
+      onDragStart: (e: DragEvent<HTMLElement>) => {
+        // Firefox refuses to start a drag without data on the transfer.
+        e.dataTransfer.setData("text/plain", t);
+        e.dataTransfer.effectAllowed = "copy";
+        onDragStart(t);
+      },
+      onDragEnd,
+      // pan-y, not none: the list must still scroll under a finger. A drag onto
+      // the canvas travels sideways out of a side list, which this leaves to us.
+      // Where the list sits ABOVE or BELOW the canvas the drag is vertical and
+      // the browser scrolls instead; tapping to add is the way in.
+      style: { touchAction: onDropAt ? ("pan-y" as const) : undefined },
+    };
+  }
+
+  /** What the finger is carrying. Fixed to the viewport and pointer-events
+   *  none, so it never becomes the drop target for its own gesture. */
+  const ghostEl = ghost ? (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed z-50 rounded-md border border-line-strong bg-popover px-2 py-1 text-caption2 text-fg shadow-lg"
+      style={{ left: ghost.x, top: ghost.y, transform: "translate(-50%, -140%)" }}
+    >
+      {ghost.label}
+    </div>
+  ) : null;
+
+  return { tileProps, ghostEl };
+}
 
 /**
  * Should this keydown open the shelf's search?
@@ -41,6 +171,9 @@ export interface WidgetShelfProps extends PaletteDragHandlers {
   onAdd: (t: LayoutObjectType) => void;
   /** Types whose integration is not set up: dimmed, still usable. */
   dimmed: Set<LayoutObjectType>;
+  /** Hide types whose integration is not set up. Lives here rather than on the
+   *  toolbar: a filter belongs beside the list it filters, and the toolbar had
+   *  three controls all answering "what can I add?". */
   hideUnconfigured: boolean;
   onToggleHideUnconfigured: () => void;
   folded: boolean;

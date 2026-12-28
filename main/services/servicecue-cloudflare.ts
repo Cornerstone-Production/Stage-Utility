@@ -233,7 +233,6 @@ const BINDING_TYPES: ReadonlyMap<string, readonly string[]> = new Map(Object.ent
   plain_text: ["name", "text"],
 }));
 
-
 /** deploy.json, checked field by field: what is in it goes to Cloudflare as it stands. */
 export function parseManifest(raw: unknown): DeployManifest {
   const bad = (what: string): never => {

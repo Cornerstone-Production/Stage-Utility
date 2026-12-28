@@ -1,7 +1,7 @@
 // Shared lifecycle for SPL, attendance and timeline: choose the occurrence, open and close records, and debounce saves.
 // Each recorder owns its record shape, resume and sampling.
 
-import type { LiveReadFor, PcoLiveDTO, ServiceTimelineItem } from "../types/stage.js";
+import type { LiveReadFor, PcoLiveDTO, ServiceOccurrence, ServiceTimelineItem } from "../types/stage.js";
 import { isReadFor } from "../types/live.js";
 import { clockOf } from "./app-timezone.js";
 import { runLengthSec } from "./history-item-times.js";
@@ -12,6 +12,9 @@ import { armTimeout, cleared } from "./timers.js";
 
 /** Ticks closer than this belong to one service when the gap is the only evidence. See shouldHoldThroughServiceTimeChange for back-to-back occurrences. */
 export const SERVICE_GAP_MS = 10 * 60_000;
+
+/** Did a recorder's last running tick (0: none yet) fall within SERVICE_GAP_MS of `nowMs`? isRecording and the update lock both ask it. */
+export const tickedWithinGap = (lastLiveAt: number, nowMs: number): boolean => lastLiveAt !== 0 && nowMs - lastLiveAt < SERVICE_GAP_MS;
 
 /**
  * The occurrence segment of a service key: PCO's service-time id for this
@@ -196,29 +199,7 @@ export function laterEnd(a: string | null, b: string | null): string | null {
 }
 
 /** The identity every service record carries. */
-export interface ServiceRecord {
-  serviceKey: string;
-  serviceTypeId: string | null;
-  planId: string | null;
-  serviceDate: string;
-  serviceTimeId: string | null;
-  startedAt: string;
-  endedAt: string | null;
-  /**
-   * The item this record OPENED with — the first live item id any of the three
-   * recorders saw for this occurrence. Set once, by ensureRecord's
-   * captureOpeningItem, and never overwritten.
-   *
-   * SPL and attendance keep no item list of their own to derive this from
-   * later (attendance keeps none at all; SPL's is per-metric, not ordered by
-   * arrival), so it travels on the record itself — one field, set in one
-   * place, read by all three. Persisted, so a restart mid-hold still knows it.
-   * Absent (undefined) on a record made before this existed, which is treated
-   * the same as null: unknown, so shouldHoldThroughServiceTimeChange falls
-   * back to the ten-minute/gap rule alone.
-   */
-  openingItemId?: string | null;
-}
+export type ServiceRecord = ServiceOccurrence;
 
 /** The slice of a keyed store the lifecycle needs. */
 export interface RecorderStore<T> {
@@ -242,6 +223,48 @@ export interface NewRecordContext {
   serviceTimeId: string | null;
   serviceTimeStartsAt: string | null;
   startedAt: string;
+}
+
+/** Keys a History merge is working on, for as long as it runs, and when it
+ *  stops holding a recording of each back (`until`, a Date.now() time). In memory only. */
+const merging = new Map<string, { until: number; said: boolean }>();
+
+/** The keys marked now, sorted. Read by tests: a merge that is refused marks none. */
+export function mergingKeys(): string[] {
+  return [...merging.keys()].sort();
+}
+
+/**
+ * Run a History merge with its keys marked. The merge forgets both in every
+ * recorder first, but an establish clears what was forgotten when it begins:
+ * one beginning mid-merge found the source still stored, resumed it and saved
+ * it back after the merge removed it. An establish of a marked key is
+ * dropped and read again on the next tick (see clearForgotten). Merges run one
+ * at a time (history-edit's queue), so one map is enough.
+ *
+ * Until `until`, the merge's own deadline. A merge still marking a key after
+ * it is stuck on the disk past the point it can stop, and a recording comes
+ * first: from then an establish of that key goes ahead, and the merge changes
+ * none of that service's records after (see history-edit's mergeHeld).
+ */
+export async function whileMerging<R>(keys: string[], fn: () => Promise<R>, until = Infinity): Promise<R> {
+  for (const k of keys) merging.set(k, { until, said: false });
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) merging.delete(k);
+  }
+}
+
+/** A key a merge has held back past its deadline: an establish of it goes ahead, said once per merge. */
+function mergeGivesWay(key: string): void {
+  const m = merging.get(key);
+  if (!m || Date.now() < m.until || m.said) return;
+  m.said = true;
+  console.warn(
+    `[archive] a recording started on ${scrub(key)}, which a History merge stuck on the disk has not finished with; ` +
+      "it records, and the merge changes none of that service's records from here.",
+  );
 }
 
 export abstract class ServiceRecorder<T extends ServiceRecord> {
@@ -305,7 +328,8 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    *  a delete landing while a held copy or a stored record is being resumed is
    *  caught here, and so is not mistaken for a retry that saved a held copy
    *  (both take it out of `unsaved`). Cleared on every establish, so it holds
-   *  only what was forgotten since the last one. */
+   *  only what was forgotten since the last one, and the keys a merge is
+   *  working on (clearForgotten). */
   private forgotten = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** When persistNow last said the open record's save failed; 0 once one lands. */
@@ -347,6 +371,23 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    */
   protected async resumeRecord(existing: T): Promise<T> {
     return existing;
+  }
+
+  /** Begin an establish with nothing forgotten but what a merge in progress
+   *  is working on: those keys stay forgotten, so this establish drops one
+   *  rather than resuming the record the merge is about to remove. Not past
+   *  the merge's deadline (whileMerging): a recording comes first. */
+  private clearForgotten(): void {
+    this.forgotten.clear();
+    const now = Date.now();
+    for (const [k, m] of merging) if (now < m.until) this.forgotten.add(k);
+  }
+
+  /** Take one key back out of `forgotten`: a record an edit released that the
+   *  recorder holds again (the attendance taper), so a failed save of it is held
+   *  and retried, not dropped as an edit's. Only where no establish is half done. */
+  protected unforget(serviceKey: string): void {
+    this.forgotten.delete(serviceKey);
   }
 
   /** Called once a record has just been established or resumed. */
@@ -411,7 +452,12 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
    */
   isRecording(serviceKey: string): boolean {
     if (this.currentKey !== serviceKey || !this.getOpenRecord()) return false;
-    return this.lastLiveAt !== 0 && Date.now() - this.lastLiveAt < SERVICE_GAP_MS;
+    return tickedWithinGap(this.lastLiveAt, Date.now());
+  }
+
+  /** When a running service last ticked this recorder (epoch ms), 0 before the first since this server started. */
+  lastLiveTickAt(): number {
+    return this.lastLiveAt;
   }
 
   /** Is this recorder holding a closed record for `serviceKey` that it could
@@ -680,7 +726,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     }
     if (verdict.why === "ended") {
       console.log(
-        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${live.serviceTimeId} — the next service's, closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`,
+        `[service-recorder] ${this.label}: "${scrub(live.label ?? live.currentItemTitle ?? live.currentItemId ?? "")}" went live after the service in ${scrub(stopped)} stopped, ${Math.round(verdict.untilMs / 60_000)} min before service time ${scrub(live.serviceTimeId)} — the next service's, closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`,
       );
       return;
     }
@@ -690,11 +736,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
       // call's argument and cannot follow a ternary.
       if (verdict.untilMs == null) {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} has no start time — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       } else {
         console.log(
-          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${live.serviceTimeId} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
+          `[service-recorder] ${this.label}: the service in ${scrub(stopped)} stopped ${Math.round(verdict.gapSinceLive / 60_000)} min ago, and service time ${scrub(live.serviceTimeId)} starts in ${Math.round(verdict.untilMs / 60_000)} min — its arrivals are the next service's, closing ${scrub(closing)} and opening a new record`,
         );
       }
       return;
@@ -710,13 +756,13 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     const transition = `${from}→${serviceTimeId}:${hold ? "hold" : "split"}`;
     if (this.loggedServiceTimeChange !== transition) {
       this.loggedServiceTimeChange = transition;
-      const closing = `closing ${this.current?.serviceKey ?? "the open record"} and opening a new record`;
+      const closing = `closing ${scrub(this.current?.serviceKey ?? "the open record")} and opening a new record`;
       console.log(
         hold
-          ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
+          ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)}, holding the open record (next occurrence starts in ${Math.round(untilMs / 60_000)} min)`
           : untilMs > 0
-            ? `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
-            : `[service-recorder] ${this.label}: service time ${from} → ${serviceTimeId} began at ${clockOf(startsAtMs)}, ${closing}`,
+            ? `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} starts in ${Math.max(1, Math.round(untilMs / 60_000))} min, ${closing}`
+            : `[service-recorder] ${this.label}: service time ${scrub(from)} → ${scrub(serviceTimeId)} began at ${clockOf(startsAtMs)}, ${closing}`,
       );
     }
   }
@@ -871,7 +917,7 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     ) {
       // Cleared here rather than below, so a History delete of that record
       // during the lookup is still seen after the resume (see forgotten).
-      this.forgotten.clear();
+      this.clearForgotten();
       lookedBack = true;
       const there = this.unsaved.has(back.key) || (await this.store.get(back.key)) != null;
       if (gen !== this.generation) return; // forgotten while we waited
@@ -895,10 +941,11 @@ export abstract class ServiceRecorder<T extends ServiceRecord> {
     if (place.kind === "held") return;
     const { key, serviceTypeId, planId, date } = place;
     const serviceTimeId = live.serviceTimeId;
+    mergeGivesWay(key);
 
     // Only one establish runs at a time (each recorder's busy latch), so what
     // was forgotten before this one began cannot matter to it.
-    if (!lookedBack) this.forgotten.clear();
+    if (!lookedBack) this.clearForgotten();
 
     // Key changed → finalize + persist the outgoing record, then publish it on
     // this recorder's own channel — see publishClosed's doc above. Closed where

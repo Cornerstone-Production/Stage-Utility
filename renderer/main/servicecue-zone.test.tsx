@@ -10,11 +10,12 @@
 // `actual` to build its message, and a live jsdom element does not finish.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, isPlumbing, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
-import { ok, stubFetchWithLog } from "../test-fixtures/fetch-log.js";
+import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 import { serverZoneApartFromBrowser } from "../test-fixtures/zones.js";
 
 const teardown = installRenderDom();
@@ -41,22 +42,24 @@ afterEach(async () => {
 const SORT_DATE = "2026-09-13T14:00:00Z";
 const PLAN = { serviceTypeId: "st1", serviceTypeName: "Weekend", planId: "p1", title: "Sunday", sortDate: SORT_DATE, dates: "September 13, 2026", isCurrent: true };
 
-function stub(state: Record<string, unknown>, rundownZone: string | null) {
+/** `page`: the standalone page, which also lists the service types and the plans; the view reads neither. */
+function stub(t: TestContext, state: Record<string, unknown>, rundownZone: string | null, page = true) {
   const rundown = {
     serviceTypeId: "st1", planId: "p1", planTitle: "Sunday", planSeriesTitle: null, planDates: null,
     items: [], noteCategories: [], serviceTimes: [], timeZone: rundownZone, isActivePlan: true, isDefaultPlan: true,
   };
-  return stubFetchWithLog((url) => {
-    if (isPlumbing(url)) return ok({});
-    if (url.includes("/api/service-types")) return ok([{ id: "st1", name: "Weekend" }]);
-    if (url.includes("/api/servicecue/layouts")) return ok([{ id: "svl1", name: "Audio", order: 0, columnRoles: [] }]);
-    if (url.includes("/api/servicecue/roles")) return ok([]);
-    if (url.includes("/api/servicecue/rundown")) return ok(rundown);
-    if (url.includes("/api/plans/upcoming")) return ok({ plans: [PLAN], cacheAgeMs: 0 });
-    if (url.includes("/api/pco/live")) return ok(null);
-    if (url.includes("/api/state")) return ok({ pcoConfigured: true, serviceTypeId: "st1", planId: "p1", ...state });
-    return ok({});
-  });
+  return fakeNetwork(
+    {
+      "GET /api/servicecue/layouts": [{ id: "svl1", name: "Audio", order: 0, columnRoles: [] }],
+      "GET /api/servicecue/roles": [],
+      "GET /api/servicecue/rundown?serviceTypeId": rundown,
+      "GET /api/pco/live": null,
+      "GET /api/state": { ...DEFAULT_STAGE_STATE, pcoConfigured: true, serviceTypeId: "st1", planId: "p1", ...state },
+      "GET /api/spl/history/current": null,
+      ...(page ? { "GET /api/service-types": [{ id: "st1", name: "Weekend" }], "GET /api/plans/upcoming?days": { plans: [PLAN], cacheAgeMs: 0 } } : {}),
+    },
+    t,
+  );
 }
 
 async function mountPlanPage(): Promise<void> {
@@ -94,50 +97,34 @@ async function clockReads(zone: string): Promise<void> {
   });
 }
 
-test("the plan list reads the rundown's own Planning Center zone first", async () => {
+test("the plan list reads the rundown's own Planning Center zone first", async (t) => {
   const host = serverZoneApartFromBrowser(SORT_DATE);
   const pco = host === "Pacific/Kiritimati" ? "Pacific/Pago_Pago" : "Pacific/Kiritimati";
-  const f = stub({ timezone: null, hostTimezone: host }, pco);
-  try {
-    await mountPlanPage();
-    await eventually(() => assert.equal(screen.getByRole("button", { name: "Choose a plan" }).textContent, planButton(pco)));
-  } finally {
-    f.restore();
-  }
+  stub(t, { timezone: null, hostTimezone: host }, pco);
+  await mountPlanPage();
+  await eventually(() => assert.equal(screen.getByRole("button", { name: "Choose a plan" }).textContent, planButton(pco)));
 });
 
-test("with no rundown zone and no app zone set, the plan list reads the server's clock", async () => {
+test("with no rundown zone and no app zone set, the plan list reads the server's clock", async (t) => {
   const host = serverZoneApartFromBrowser(SORT_DATE);
-  const f = stub({ timezone: null, hostTimezone: host }, null);
-  try {
-    await mountPlanPage();
-    await eventually(() =>
-      assert.equal(screen.getByRole("button", { name: "Choose a plan" }).textContent, planButton(host), "the plan was dated by the browser's clock, not the server's"),
-    );
-  } finally {
-    f.restore();
-  }
+  stub(t, { timezone: null, hostTimezone: host }, null);
+  await mountPlanPage();
+  await eventually(() =>
+    assert.equal(screen.getByRole("button", { name: "Choose a plan" }).textContent, planButton(host), "the plan was dated by the browser's clock, not the server's"),
+  );
 });
 
-test("the page's header clock reads the server's clock beside it", async () => {
+test("the page's header clock reads the server's clock beside it", async (t) => {
   const host = serverZoneApartFromBrowser(Date.now());
-  const f = stub({ timezone: null, hostTimezone: host }, null);
-  try {
-    await mountPlanPage();
-    await clockReads(host);
-  } finally {
-    f.restore();
-  }
+  stub(t, { timezone: null, hostTimezone: host }, null);
+  await mountPlanPage();
+  await clockReads(host);
 });
 
-test("the ServiceCue view's header clock reads the server's clock too", async () => {
+test("the ServiceCue view's header clock reads the server's clock too", async (t) => {
   const host = serverZoneApartFromBrowser(Date.now());
-  const f = stub({ timezone: null, hostTimezone: host }, null);
-  try {
-    render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" })));
-    for (let i = 0; i < 4; i++) await settle();
-    await clockReads(host);
-  } finally {
-    f.restore();
-  }
+  stub(t, { timezone: null, hostTimezone: host }, null, false);
+  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: "svl1" })));
+  for (let i = 0; i < 4; i++) await settle();
+  await clockReads(host);
 });

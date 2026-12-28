@@ -8,15 +8,19 @@
 // overwritten by that read's older answer. Both now share useHistoryLists,
 // which keeps such a push aside and lays it over the answer.
 //
-// Driven through the real ServiceHistorySection with a fetch held open by hand
+// Driven through the real ServiceHistorySection with a read held open by hand
 // and a fake EventSource pushed on directly, as history-list-live-pushes.test.tsx
 // does. NOT ASSERTED HERE: layout, colour, the stylesheet. jsdom loads none of it.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { attendanceRecord, timelineItem, timelineRecord } from "@main/services/fixtures/history-records";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installDom();
 
@@ -31,7 +35,7 @@ const DAY = "2026-10-18";
 const iso = (hhmmss: string) => new Date(`${DAY}T${hhmmss}`).toISOString();
 
 function timeline(key: string, at: string): ServiceTimeline {
-  return {
+  return timelineRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -43,17 +47,15 @@ function timeline(key: string, at: string): ServiceTimeline {
     serviceTimeStartsAt: iso(at),
     startedAt: iso(at),
     endedAt: null,
-    items: [
-      { itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso(at), endedAt: null, actualDurationSec: null, counted: true },
-    ],
-  } as unknown as ServiceTimeline;
+    items: [timelineItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: 300, startedAt: iso(at), endedAt: null, actualDurationSec: null, counted: true })],
+  });
 }
 
 /** An attendance-only record: the arrival ramp, before any item went live. It
  *  is a row of its own ("arriving"), so whether it survived is visible on the
  *  list. */
 function arriving(key: string): ServiceAttendance {
-  return {
+  return attendanceRecord({
     serviceKey: key,
     serviceTypeId: "st1",
     serviceTypeName: "Weekend",
@@ -73,25 +75,32 @@ function arriving(key: string): ServiceAttendance {
     minOccupancy: null,
     lastAttendance: 0,
     lastOccupancy: 0,
-  } as unknown as ServiceAttendance;
+  });
 }
 
 type Held = "timeline" | "attendance";
-/** A fetch whose list reads answer only when released, with what they knew
- *  when they were SENT. */
-function installFetch(answers: { timeline: ServiceTimeline[]; attendance: ServiceAttendance[] }): Record<Held, () => void> {
-  const gates = new Map<Held, () => void>();
-  const held = (which: Held) => new Promise<void>((resolve) => gates.set(which, resolve));
-  const ok = (b: unknown) => ({ ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) });
-  (globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-    const url = String(input);
-    if (url === "/api/service-timeline") return held("timeline").then(() => ok(answers.timeline));
-    if (url === "/api/attendance/history?summary=1") return held("attendance").then(() => ok(answers.attendance));
-    if (url === "/api/spl/summary") return ok([]);
-    if (url === "/api/baptism/sessions") return ok([]);
-    if (url.startsWith("/api/baptism/lane")) return ok({ spans: [] });
-    return ok(null);
-  };
+/** The list reads answer only when released, with what they knew when they were SENT. */
+const gates = new Map<Held, () => void>();
+const held = (which: Held) => new Promise<void>((resolve) => gates.set(which, resolve));
+let answers: { timeline: ServiceTimeline[]; attendance: ServiceAttendance[] } = { timeline: [], attendance: [] };
+
+const net = fakeNetwork({
+  "GET /api/service-timeline": () => held("timeline").then(() => answers.timeline),
+  "GET /api/attendance/history?summary": () => held("attendance").then(() => answers.attendance),
+  "GET /api/spl/summary": [],
+  "GET /api/baptism/sessions": [],
+  // What the page reads besides the lists: the stage state, the Trends settings, the
+  // operator's milestones and, for each service it opens, its sound record, none.
+  "GET /api/state": DEFAULT_STAGE_STATE,
+  "GET /api/history/trends-prefs": { rev: 0, soundMetric: null },
+  "GET /api/history/milestones": [],
+  "GET /api/spl/history/:key": null,
+});
+
+function installFetch(next: typeof answers): Record<Held, () => void> {
+  answers = next;
+  gates.clear();
+  net.requests.length = 0;
   const release = (which: Held) => () => {
     const go = gates.get(which);
     assert.ok(go, `the ${which} read was never sent`);
@@ -100,28 +109,21 @@ function installFetch(answers: { timeline: ServiceTimeline[]; attendance: Servic
   return { timeline: release("timeline"), attendance: release("attendance") };
 }
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/index.js");
+const { render, act } = await appProviders();
 const { ServiceHistorySection } = await import("./service-history-section.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
+  // The route names its parameter and not its value: the list is read as a summary.
+  for (const read of net.sent("GET /api/attendance/history?summary")) assert.equal(read.query.get("summary"), "1");
 });
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 async function renderPage(): Promise<ReturnType<typeof render>> {
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(ServiceHistorySection as React.ComponentType<{ readOnly: boolean }>, { readOnly: false }),
-      ),
-    );
+    view = render(<ServiceHistorySection readOnly={false} />);
     await new Promise((r) => setTimeout(r, 0));
   });
   return view;

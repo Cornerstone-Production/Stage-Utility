@@ -18,6 +18,8 @@ import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -55,24 +57,29 @@ const REGISTRY = {
 };
 
 let RULES: Rule[] = [];
-let requests: { method: string; url: string }[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown, init?: RequestInit) => {
-  const url = String(input);
-  const method = init?.method ?? "GET";
-  if (method !== "GET") requests.push({ method, url });
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    // The list's own read: issues computed the SAME way the server does, so
-    // this stub is a faithful stand-in rather than a hand-picked flag.
-    body = { rules: RULES.map((r) => ({ ...r, issues: issuesFor(r) })), settings: { simulate: true, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// Compute the same issues the server includes on a rules read.
+const rulesWithIssues = () => ({ rules: RULES.map((r) => ({ ...r, issues: issuesFor(r) })), settings: { simulate: true, disarmed: false } });
+
+const net = fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": rulesWithIssues,
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": { descriptors: [], states: [] },
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+  "PATCH /api/automation/rules/:id": (req) => {
+    const rule = { ...RULES.find((r) => req.path.endsWith(`/${r.id}`)), ...(req.body as object) } as Rule;
+    return { ...rule, issues: issuesFor(rule) };
+  },
+});
 
 /** A minimal stand-in for ruleIssues, over the same two rules this file uses —
  *  not imported from the real module, because this is a RENDERER test and the
@@ -165,7 +172,7 @@ const switchFor = (name: string): HTMLButtonElement | null =>
 
 beforeEach(() => {
   RULES = [];
-  requests = [];
+  net.requests.length = 0;
 });
 afterEach(async () => {
   cleanup();
@@ -236,7 +243,7 @@ describe("turning a needs-setup rule ON", () => {
     // PATCHes only: the section's SSE reconnect can fire an unrelated GET in
     // this harness at any moment (see the next test), and counting that made
     // this guard fail on a slow CI runner with the refusal working.
-    const patches = requests.filter((r) => r.method === "PATCH");
+    const patches = net.sent("PATCH /api/automation/rules/:id");
     assert.equal(patches.length, 0, `a refused enable must not even reach the server: ${JSON.stringify(patches)}`);
     assert.equal(errorSpy.mock.calls.length, 1);
     assert.equal(
@@ -259,8 +266,8 @@ describe("turning a needs-setup rule ON", () => {
     // and that GET is not what this guard is about — see
     // renderer-test-and-browser-gotchas for the same SSE-timing class of noise.
     assert.ok(
-      requests.some((r) => r.method === "PATCH" && r.url.endsWith("/rule-spl")),
-      `turning a broken rule off must still reach the server, got ${JSON.stringify(requests)}`,
+      net.sent("PATCH /api/automation/rules/:id").some((r) => r.url.endsWith("/rule-spl")),
+      `turning a broken rule off must still reach the server, got ${JSON.stringify(net.sent("PATCH /api/automation/rules/:id"))}`,
     );
   });
 
@@ -273,8 +280,8 @@ describe("turning a needs-setup rule ON", () => {
     });
     await settle();
     assert.ok(
-      requests.some((r) => r.method === "PATCH" && r.url.endsWith("/rule-clean")),
-      `a clean rule's switch must reach the server, got ${JSON.stringify(requests)}`,
+      net.sent("PATCH /api/automation/rules/:id").some((r) => r.url.endsWith("/rule-clean")),
+      `a clean rule's switch must reach the server, got ${JSON.stringify(net.sent("PATCH /api/automation/rules/:id"))}`,
     );
   });
 });

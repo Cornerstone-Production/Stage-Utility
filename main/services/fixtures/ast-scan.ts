@@ -156,35 +156,93 @@ export class SourceProgram {
     const unresolved: string[] = [];
     const home = target.declarations?.[0]?.getSourceFile();
     const module = home && this.checker.getSymbolAtLocation(home);
-    this.walk((node, source) => {
-      // The module itself, held whole: `import("./broadcaster.js")`, or a
-      // namespace import used as anything but `hub.name`. What is taken out of it
-      // is a new name the checker cannot tie back to the target.
-      const isImportCall = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const held = isImportCall ? node.arguments[0] : ts.isIdentifier(node) && !ts.isNamespaceImport(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) ? node : undefined;
-      if (module && held && this.resolve(held) === module) {
-        unresolved.push(`${this.repoPath(source)}:${enclosingName(node)}: ${(isImportCall ? node : node.parent).getText()}`);
-        return;
+    // The module itself, held whole: `import("./broadcaster.js")`, or a namespace
+    // import used as anything but `hub.name`. What is taken out of it is a new name
+    // the checker cannot tie back to the target.
+    const held: ts.Node[] = [];
+    if (module) {
+      this.walk((node, source) => {
+        const isImportCall = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const arg = isImportCall ? node.arguments[0] : ts.isIdentifier(node) && !ts.isNamespaceImport(node.parent) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) ? node : undefined;
+        if (!arg || this.resolve(arg) !== module) return;
+        const whole = isImportCall ? node : node.parent;
+        held.push(whole);
+        unresolved.push(`${this.repoPath(source)}:${enclosingName(node)}: ${whole.getText()}`);
+      });
+    }
+    for (const ref of this.references(target)) {
+      // A name taken out of a held module (`const { broadcast } = hub`) is already listed with it.
+      if (held.some((h) => h.getSourceFile() === ref.node.getSourceFile() && h.pos <= ref.node.pos && ref.node.end <= h.end)) continue;
+      if (!ref.call) {
+        unresolved.push(`${ref.at}: ${ref.around.getText()}`);
+        continue;
       }
-      if (!ts.isIdentifier(node) || this.resolve(node) !== target) return;
-      const parent = node.parent;
-      // Declaring it, or naming it in an import or export, binds a name; what
-      // that name does is read where it is used.
-      if ((ts.isFunctionDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name === node) return;
-      if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isImportClause(parent)) return;
-      const callee = ts.isPropertyAccessExpression(parent) && parent.name === node ? parent : node;
-      const call = callee.parent;
-      const at = `${this.repoPath(source)}:${enclosingName(node)}`;
-      if (!ts.isCallExpression(call) || call.expression !== callee) {
-        unresolved.push(`${at}: ${call.getText()}`);
-        return;
-      }
-      const arg = call.arguments[index];
+      const arg = ref.call.arguments[index];
       const value = this.literal(arg);
-      if (value === null) unresolved.push(`${at}: ${arg?.getText() ?? `no argument ${index}`}`);
+      if (value === null) unresolved.push(`${ref.at}: ${arg?.getText() ?? `no argument ${index}`}`);
       else values.push(value);
-    });
+    }
     return { values, unresolved };
+  }
+
+  /**
+   * What a node names when it is a reference by some route other than a plain
+   * identifier: the key of an element access (`updater["restart"]`, or a `const`
+   * holding the string), or a name destructured off an object without renaming it
+   * (`const { restart } = updater`). Both take the property off the object's type;
+   * the checker binds the second to the new local, which no one could tie back.
+   */
+  private memberNamed(node: ts.Node): { symbol: ts.Symbol | undefined; name: ts.Node } | undefined {
+    if (ts.isElementAccessExpression(node)) {
+      const key = this.literal(node.argumentExpression);
+      return key === null ? undefined : { symbol: this.checker.getTypeAtLocation(node.expression).getProperty(key), name: node.argumentExpression };
+    }
+    const parent = node.parent;
+    if (ts.isIdentifier(node) && ts.isBindingElement(parent) && parent.name === node && !parent.propertyName && ts.isObjectBindingPattern(parent.parent)) {
+      return { symbol: this.checker.getTypeAtLocation(parent.parent).getProperty(node.text), name: node };
+    }
+    return undefined;
+  }
+
+  /**
+   * Every reference to `target` (a function, or a class member such as a method)
+   * that is not its declaration or an import or export of it, with where it is as
+   * `<file>:<function>`, the call it is the callee of (if it is one) and the
+   * expression around it. A reference that is not a call (`const go =
+   * updater.restart`, `const { restart } = updater`) is the caller's to list too:
+   * a call made through it is one the scan cannot place. A member reached by a
+   * string (`updater["restart"]()`) is a reference like any other.
+   *
+   * Not seen, by the nature of a type checker: the object handed to a parameter
+   * typed structurally (`{ restart(): unknown }`) and called there, and an element
+   * access by a key that is not one string.
+   */
+  references(target: ts.Symbol): { node: ts.Node; at: string; called: boolean; call: ts.CallExpression | undefined; around: ts.Node }[] {
+    const out: ReturnType<SourceProgram["references"]> = [];
+    const declared = target.declarations?.[0];
+    this.walk((visited, source) => {
+      let node = visited;
+      let symbol: ts.Symbol | undefined;
+      let callee: ts.Node;
+      const member = this.memberNamed(visited);
+      if (member) {
+        node = member.name;
+        symbol = member.symbol;
+        callee = ts.isElementAccessExpression(visited) ? visited : node;
+      } else if (ts.isIdentifier(visited)) {
+        symbol = this.resolve(visited);
+        const parent = visited.parent;
+        callee = ts.isPropertyAccessExpression(parent) && parent.name === visited ? parent : visited;
+      } else return;
+      // By declaration, not identity: a member read off an instance can come back
+      // as a transient copy of its symbol (seen for `updater.applyUpdate`).
+      if (!symbol || (symbol !== target && (!declared || symbol.declarations?.[0] !== declared))) return;
+      if (target.declarations?.some((d) => ts.getNameOfDeclaration(d) === node)) return;
+      if (ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent) || ts.isImportClause(node.parent)) return;
+      const call = ts.isCallExpression(callee.parent) && callee.parent.expression === callee ? callee.parent : undefined;
+      out.push({ node, at: `${this.repoPath(source)}:${enclosingName(node)}`, called: call !== undefined, call, around: callee.parent });
+    });
+    return out;
   }
 
   /** True when `cls` is `base` or extends it, through any number of classes. */

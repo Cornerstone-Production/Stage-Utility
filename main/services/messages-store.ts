@@ -13,6 +13,7 @@ import {
   type StageMessage,
 } from "../types/messages.js";
 import { DataStore } from "./data-store.js";
+import { plural } from "./plural.js";
 import { scrub } from "./scrub.js";
 import { isRecord } from "../types/is-record.js";
 
@@ -33,13 +34,16 @@ function readReply(raw: unknown): MessageReply | null {
   return { id: r.id, at: r.at, from: r.from, text: r.text };
 }
 
-/** One stored message, or null. Total: it runs on whatever the file held, and every client is sent the result. `alertUntil` is held to ALERT_MS from sending and from now. */
-function readMessage(raw: unknown, now: number): StageMessage | null {
+/** One stored message, or null. Total: it runs on whatever the file held, and every client is sent the result. `alertUntil` is held to ALERT_MS from sending and from now. Adds the replies it left out to `left.replies`. */
+function readMessage(raw: unknown, now: number, left: { replies: number }): StageMessage | null {
   const m = raw as Partial<StageMessage> | null;
   if (!m || typeof m !== "object") return null;
   if (!isText(m.id) || !MESSAGE_ID.test(m.id) || !isNumber(m.at) || !isText(m.text) || !isText(m.from)) return null;
   if (!Array.isArray(m.to) || m.to.length === 0 || !m.to.every((t) => isText(t) && (t === EVERYONE || GROUP_ID.test(t)))) return null;
   const alert = m.alert === true;
+  const rawReplies = Array.isArray(m.replies) ? m.replies : [];
+  const replies = rawReplies.map(readReply).filter((r): r is MessageReply => r !== null);
+  left.replies += rawReplies.length - replies.length;
   return {
     id: m.id,
     at: m.at,
@@ -49,7 +53,7 @@ function readMessage(raw: unknown, now: number): StageMessage | null {
     alertUntil: alert && isNumber(m.alertUntil) ? Math.min(m.alertUntil, m.at + ALERT_MS, now + ALERT_MS) : null,
     clearedAt: isNumber(m.clearedAt) ? m.clearedAt : null,
     from: m.from,
-    replies: (Array.isArray(m.replies) ? m.replies : []).map(readReply).filter((r): r is MessageReply => r !== null),
+    replies,
   };
 }
 
@@ -57,11 +61,15 @@ function readFile(parsed: unknown): MessagesFile {
   const raw = (isRecord(parsed) ? parsed : {}) as Partial<MessagesFile>;
   const rows = Array.isArray(raw.messages) ? raw.messages : [];
   const now = Date.now();
-  const messages = rows.map((row) => readMessage(row, now)).filter((m): m is StageMessage => m !== null);
+  const left = { replies: 0 };
+  const messages = rows.map((row) => readMessage(row, now, left)).filter((m): m is StageMessage => m !== null);
   if (messages.length !== rows.length) {
     console.warn(
       `[messages] messages.json: left out ${scrub(rows.length - messages.length)} message(s) that could not be read`,
     );
+  }
+  if (left.replies > 0) {
+    console.warn(`[messages] messages.json: left out ${scrub(plural(left.replies, "reply", "replies"))} that could not be read`);
   }
   // Runtime, and cleared every night, so not kept: said, so a field a newer
   // build or a hand edit put here is not gone without a word on the next write.

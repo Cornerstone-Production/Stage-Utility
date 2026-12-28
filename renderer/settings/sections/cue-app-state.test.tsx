@@ -23,6 +23,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
 
 import type { Rule } from "@main/types/automation";
@@ -103,50 +105,45 @@ let PVP_LAYERS: string[] = [];
 /** What `integrations:list` says is set up. */
 let CONFIGURED: string[] = [];
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (input: unknown) => {
-  const url = String(input);
-  let body: unknown = {};
-  if (url.includes("/api/automation/registry")) body = REGISTRY;
-  else if (url.includes("/api/automation/rules")) {
-    body = { rules: RULES, settings: { simulate: false, disarmed: false } };
-  } else if (url.includes("/api/automation/log")) body = { entries: [] };
-  else if (url.includes("/api/automation/plan-items")) body = { items: [] };
-  else if (url.includes("/api/pvp/status")) {
-    body = {
-      connected: PVP_LAYERS.length > 0,
-      sampledAt: null,
-      imageDurationSec: null,
-      layers: PVP_LAYERS.map((name, i) => ({
-        uuid: `uuid-${i}`,
-        name,
-        index: i,
-        state: "still",
-        mediaName: null,
-        mediaUuid: null,
-        lastCueName: null,
-        lastCueUuid: null,
-        nextCueName: null,
-        mediaSinceAt: null,
-        hidden: false,
-        muted: false,
-        opacity: 1,
-        playbackRate: 0,
-        anchorElapsedSec: null,
-        durationSec: null,
-      })),
-    };
-  }
-  else if (url.includes("/api/rosstalk/targets")) body = { targets: [] };
-  else if (url.includes("/api/rosstalk/commands")) body = [];
-  else if (url.includes("/api/cues/tokens")) body = { tokens: [] };
-  else if (url.includes("/api/cues/states")) body = { ok: true, checkedAt: "x", states: {} };
-  else if (url.includes("/api/integrations")) {
-    body = { descriptors: [], states: CONFIGURED.map((id) => ({ id, configured: true })) };
-  } else if (url.includes("/api/companion/pairs")) {
-    body = { ok: true, pairs: [], buttons: [], customVariables: [] };
-  } else if (url.includes("/api/companion/buttons")) body = { ok: true, buttons: [] };
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+fakeNetwork({
+  "GET /api/automation/plan-items": { items: [] },
+  "GET /api/automation/propresenter-instances": { items: [] },
+  "GET /api/automation/propresenter-macros": { items: [] },
+  "GET /api/automation/registry": REGISTRY,
+  "GET /api/automation/rules": () => ({ rules: RULES, settings: { simulate: false, disarmed: false } }),
+  "GET /api/companion/pairs": { ok: true, pairs: [], buttons: [], customVariables: [] },
+  "GET /api/cues/states": { ok: true, checkedAt: "x", states: {} },
+  "GET /api/cues/usage": {},
+  "GET /api/integrations": () => ({ descriptors: [], states: CONFIGURED.map((id) => ({ id, configured: true })) }),
+  "GET /api/messaging": { version: 1, groups: [], quickMessages: [], quickReplies: [] },
+  "GET /api/osc/targets": [],
+  "GET /api/pvp/status": () => ({
+    connected: PVP_LAYERS.length > 0,
+    sampledAt: null,
+    imageDurationSec: null,
+    layers: PVP_LAYERS.map((name, i) => ({
+      uuid: `uuid-${i}`,
+      name,
+      index: i,
+      state: "still",
+      mediaName: null,
+      mediaUuid: null,
+      lastCueName: null,
+      lastCueUuid: null,
+      nextCueName: null,
+      mediaSinceAt: null,
+      hidden: false,
+      muted: false,
+      opacity: 1,
+      playbackRate: 0,
+      anchorElapsedSec: null,
+      durationSec: null,
+    })),
+  }),
+  "GET /api/rosstalk/commands": [],
+  "GET /api/rosstalk/targets": { targets: [] },
+  "GET /api/state": { pcoConfigured: false, outputs: [] },
+});
 
 const { render, cleanup, act } = await import("@testing-library/react");
 const React = (await import("react")).default;

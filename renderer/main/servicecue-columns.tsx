@@ -1,4 +1,4 @@
-import type { RundownColumn, RundownShape } from "./rundown-table";
+import { rundownHeaderKind, type RundownColumn, type RundownShape } from "./rundown-table";
 import type { CategoryRole } from "../../main/types/servicecue-roles.js";
 import { resolveRole, roleAppliesTo, unassignedCategoryRoles } from "./role-resolve";
 import { formatClock } from "../lib/clock-format";
@@ -70,7 +70,7 @@ export function computeClocks(items: PlanItemDTO[], anchorISO: string | null | u
   const n = items.length;
   if (!Number.isFinite(anchor) || n === 0) return null;
 
-  let ai = items.findIndex((it) => it.itemType === "header" && /\bSERVICE\s+(START|BEGIN)\b|\bSTART OF SERVICE\b/.test(it.title.toUpperCase()));
+  let ai = items.findIndex((it) => it.itemType === "header" && rundownHeaderKind(it.title) === "start");
   if (ai < 0) ai = items.findIndex((it) => it.servicePosition === "during");
   if (ai < 0) ai = 0;
 
@@ -90,11 +90,6 @@ export function fmtLen(sec: number): string {
 
 export function fmtTotal(sec: number): string {
   return formatHms(sec, { hours: "always", padHours: true });
-}
-
-/** Format an epoch-ms clock in the plan's timezone (falls back to the viewer's). */
-export function fmtClock(ms: number, timeZone?: string | null): string {
-  return formatClock(ms, { seconds: true, timeZone });
 }
 
 export function totalLengthSec(items: PlanItemDTO[]): number {
@@ -129,7 +124,7 @@ export function buildServiceCueColumns(
   if (spec.showClock && clocks) {
     cols.push({
       key: "clock", header: "Clock", width: "6.5rem", cellClassName: "font-mono tabular-nums", textClassName: "text-fg-soft",
-      render: (it) => { const ms = clocks.get(it.id); return ms != null ? fmtClock(ms, timeZone) : ""; },
+      render: (it) => { const ms = clocks.get(it.id); return ms != null ? formatClock(ms, { seconds: true, timeZone }) : ""; },
     });
   }
 

@@ -3,11 +3,12 @@
 // PrepTagBook is the part that must never blank a slot when Planning Center is down.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 
 import { PREP_RETRY_MS, PrepTagBook, buildPrepMap, parsePrepTagName, type TaggedPeople } from "./pco-prep-tags.js";
 import { pcoServicesApi } from "./pco-services-api.js";
 import { pcoHttp } from "./pco-http.js";
+import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 import { restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 
 setPcoAccount(pcoHttp, "app", "secret");
@@ -75,18 +76,13 @@ describe("buildPrepMap", () => {
   });
 });
 
-/** Capture the console lines a callback writes, at any level. */
+let said: ConsoleRecord;
+
+/** The console lines a callback writes, at any level. */
 async function lines(fn: () => Promise<void>): Promise<string[]> {
-  const out: string[] = [];
-  const saved = { log: console.log, info: console.info, warn: console.warn, error: console.error };
-  const grab = (...a: unknown[]) => void out.push(a.map(String).join(" "));
-  console.log = console.info = console.warn = console.error = grab;
-  try {
-    await fn();
-  } finally {
-    Object.assign(console, saved);
-  }
-  return out;
+  said.lines.length = 0;
+  await fn();
+  return said.text();
 }
 
 function bookRig(reads: Array<TaggedPeople[] | Error>) {
@@ -104,6 +100,10 @@ function bookRig(reads: Array<TaggedPeople[] | Error>) {
 }
 
 describe("PrepTagBook", () => {
+  beforeEach((t) => {
+    said = recordConsole(t);
+  });
+
   it("logs a read only when the result changes", async () => {
     const r = bookRig([[tagged("Capsule: KSM9", "1")]]);
     const first = await lines(async () => {

@@ -45,6 +45,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import { addBroadcastListener } from "./broadcaster.js";
 import { ProdComService, redactText, sensitivePatterns } from "./prodcom-service.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { startProdComStub, type ProdComStub, type StubEntry, type StubKeyword, type StubOptions } from "./fixtures/prodcom-stub.js";
 
 /** A fixed "now" so the four-hour horizon and the stub's rows line up. */
@@ -157,33 +158,6 @@ function spyOnTranscriptBroadcasts(): unknown[] {
     if (channel === "prodcom:transcript") seen.push(payload);
   });
   return seen;
-}
-
-/**
- * Everything written to the console while `run` executes, as one string.
- *
- * All three levels, and the arguments stringified rather than only the format
- * string: a keyword handed to console.warn as a second argument would otherwise
- * slip past a check that only reads the first.
- */
-async function captureConsole<T>(run: () => Promise<T>): Promise<{ output: string; value: T }> {
-  const lines: string[] = [];
-  const originals = { log: console.log, warn: console.warn, error: console.error };
-  const sink =
-    (level: string) =>
-    (...args: unknown[]) =>
-      lines.push(`${level} ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}`);
-  console.log = sink("log");
-  console.warn = sink("warn");
-  console.error = sink("error");
-  try {
-    const value = await run();
-    return { output: lines.join("\n"), value };
-  } finally {
-    console.log = originals.log;
-    console.warn = originals.warn;
-    console.error = originals.error;
-  }
 }
 
 // ── Matching semantics ───────────────────────────────────────────────────────
@@ -414,13 +388,13 @@ describe("a sensitive keyword never reaches a display", () => {
 
 describe("the keyword list itself never reaches a log line", () => {
   it("logs counts on load, and no word, over the whole connect path", async (t) => {
-    const { output } = await captureConsole(async () => {
-      const c = await connected(t, {
-        entries: [row("a", "CH-A", `${GLOBAL_WORD} ${SCOPED_WORD} ${HIGHLIGHT_ONLY}`)],
-      });
-      // Drive the redaction path too, so its log line is inside the capture.
-      c.svc.captions();
+    const said = recordConsole(t);
+    const c = await connected(t, {
+      entries: [row("a", "CH-A", `${GLOBAL_WORD} ${SCOPED_WORD} ${HIGHLIGHT_ONLY}`)],
     });
+    // Drive the redaction path too, so its log line is inside the capture.
+    c.svc.captions();
+    const output = said.text().join("\n");
 
     for (const word of ALL_WORDS) {
       assert.ok(
@@ -434,9 +408,9 @@ describe("the keyword list itself never reaches a log line", () => {
   });
 
   it("logs no word when the keyword read fails, only what the consequence is", async (t) => {
-    const { output } = await captureConsole(async () => {
-      await connected(t, { failKeywords: true, entries: [row("a", "CH-A", `${GLOBAL_WORD} said`)] });
-    });
+    const said = recordConsole(t);
+    await connected(t, { failKeywords: true, entries: [row("a", "CH-A", `${GLOBAL_WORD} said`)] });
+    const output = said.text().join("\n");
     for (const word of ALL_WORDS) {
       assert.ok(!output.toLowerCase().includes(word), `a keyword reached a log line:\n${output}`);
     }
@@ -455,9 +429,9 @@ describe("the keyword list itself never reaches a log line", () => {
     const { stub, svc } = await connected(t);
     stub.setFailKeywords(true);
 
-    const { output } = await captureConsole(async () => {
-      await svc.refreshMetadata("127.0.0.1", stub.port);
-    });
+    const said = recordConsole(t);
+    await svc.refreshMetadata("127.0.0.1", stub.port);
+    const output = said.text().join("\n");
     assert.match(output, /keyword list unavailable \(HTTP 500\)/);
     assert.match(output, /still hiding 2 sensitive keyword\(s\) from the last successful read/);
     for (const word of ALL_WORDS) {
@@ -476,9 +450,9 @@ describe("the keyword list itself never reaches a log line", () => {
     // No channel list means no channels to ask about, so the keyword read never
     // runs — and on a fresh connection that leaves nothing loaded. An operator
     // has to be told that, not just that a list was "unavailable".
-    const { output } = await captureConsole(async () => {
-      await connected(t, { failChannels: true });
-    });
+    const said = recordConsole(t);
+    await connected(t, { failChannels: true });
+    const output = said.text().join("\n");
     assert.match(output, /channel list unavailable \(HTTP 500\)/);
     assert.match(output, /keyword list unavailable \(HTTP 500\)/);
     assert.match(output, /nothing is being hidden on displays/);
@@ -527,10 +501,10 @@ describe("the redaction toggle decides what crosses the wire", () => {
 
   it("says which way it was moved, without naming a word", async (t) => {
     const { svc } = await connected(t);
-    const { output } = await captureConsole(async () => {
-      svc.setRedactSensitive(false);
-      svc.setRedactSensitive(true);
-    });
+    const said = recordConsole(t);
+    svc.setRedactSensitive(false);
+    svc.setRedactSensitive(true);
+    const output = said.text().join("\n");
     assert.match(output, /redaction turned OFF/);
     assert.match(output, /sensitive keywords will be hidden on displays/);
     for (const word of ALL_WORDS) {

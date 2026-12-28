@@ -21,22 +21,24 @@ import assert from "node:assert/strict";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 
 import { eventually, installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { CalendarSelection } from "@main/types/calendar";
 import type { View } from "@main/types/stage";
 
 const teardown = installDom();
 
-/** Every request the component made, in order. */
-let sent: { url: string; method: string; body: unknown }[] = [];
 let sourcesReply: () => Promise<unknown> = async () => ({ calendars: [], tags: [] });
+/** The first save is refused, in the test that sets this. */
+let refuseFirstPatch = false;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-  const method = init?.method ?? "GET";
-  const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-  sent.push({ url, method, body });
-  const payload = url.includes("calendar-sources") ? await sourcesReply() : {};
-  return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
-};
+/** Every request the component made, in order, and the saves among them. */
+const net = fakeNetwork({
+  "GET /api/pco/calendar-sources": () => sourcesReply(),
+  // A save answers the stage state it leaves.
+  "PATCH /api/views/:id": () => (refuseFirstPatch && patches().length === 1 ? reply(500, { error: "no" }) : DEFAULT_STAGE_STATE),
+});
+const patches = () => net.sent("PATCH /api/views/:id");
 
 // After installDom(), never before: a static import evaluates first and React
 // would come up with no document.
@@ -47,7 +49,8 @@ const { CalendarSources, optionsFor, toSelections } = await import("./calendar-s
 after(() => unmountAndTeardown(cleanup, teardown));
 beforeEach(() => {
   cleanup();
-  sent = [];
+  net.requests.length = 0;
+  refuseFirstPatch = false;
   sourcesReply = async () => ({
     calendars: [{ id: "cal-1", name: "Main" }],
     tags: [{ id: "tag-1", name: "Alpha Ministry", color: "#1d9a8c", groupName: "Departments" }],
@@ -141,11 +144,11 @@ describe("choosing a tag reaches the server", () => {
 
   it("PATCHes the view when a tag is ticked", async () => {
     await drawn();
-    sent = [];
+    net.requests.length = 0;
     await choose("tags", /Departments · Alpha Ministry/);
     const patch = await eventually(() => {
-      const found = sent.find((r) => r.method === "PATCH");
-      assert.ok(found, `nothing was sent — the picker rendered and did nothing. Saw: ${JSON.stringify(sent)}`);
+      const [found] = patches();
+      assert.ok(found, `nothing was sent — the picker rendered and did nothing. Saw: ${JSON.stringify(net.requests.map((r) => `${r.method} ${r.url}`))}`);
       return found;
     });
     assert.match(patch.url, /\/api\/views\/v-1$/);
@@ -155,20 +158,20 @@ describe("choosing a tag reaches the server", () => {
     // view-routes refuses a body carrying one list and not the other, so a
     // picker that sent only the one it changed would fail every save.
     await drawn();
-    sent = [];
+    net.requests.length = 0;
     await choose("tags", /Departments · Alpha Ministry/);
-    await eventually(() => assert.ok(sent.find((r) => r.method === "PATCH"), "nothing was sent"));
-    const body = sent.find((r) => r.method === "PATCH")?.body as Record<string, unknown>;
+    await eventually(() => assert.ok(patches()[0], "nothing was sent"));
+    const body = patches()[0]?.body as Record<string, unknown>;
     assert.ok(Array.isArray(body.calendarSources), "calendarSources missing from the body");
     assert.ok(Array.isArray(body.calendarTags), "calendarTags missing from the body");
   });
 
   it("sends the id AND the name, and keeps the choice PCO no longer offers", async () => {
     await drawn();
-    sent = [];
+    net.requests.length = 0;
     await choose("tags", /Departments · Alpha Ministry/);
-    await eventually(() => assert.ok(sent.find((r) => r.method === "PATCH"), "nothing was sent"));
-    const body = sent.find((r) => r.method === "PATCH")?.body as { calendarTags: CalendarSelection[] };
+    await eventually(() => assert.ok(patches()[0], "nothing was sent"));
+    const body = patches()[0]?.body as { calendarTags: CalendarSelection[] };
     assert.deepEqual(body.calendarTags, [
       { id: "tag-gone", name: "Gamma Ministry" },
       { id: "tag-1", name: "Alpha Ministry" },
@@ -180,11 +183,11 @@ describe("choosing a tag reaches the server", () => {
     // request from the view as last rendered. Nothing here re-renders the view
     // (no broadcast arrives), which is exactly the window two quick ticks fall in.
     await drawn();
-    sent = [];
+    net.requests.length = 0;
     await choose("calendars", "Main");
     await choose("tags", /Departments · Alpha Ministry/);
-    await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 2, "not both ticks were sent"));
-    const [, second] = sent.filter((r) => r.method === "PATCH").map((r) => r.body as { calendarSources: CalendarSelection[] });
+    await eventually(() => assert.equal(patches().length, 2, "not both ticks were sent"));
+    const [, second] = patches().map((r) => r.body as { calendarSources: CalendarSelection[] });
     assert.deepEqual(
       second.calendarSources,
       [{ id: "cal-1", name: "Main" }],
@@ -194,28 +197,16 @@ describe("choosing a tag reaches the server", () => {
 
   it("a refused save is not sent again with the next tick", async () => {
     // The ref kept the rejected pair, so the next tick re-sent the failed change.
-    const realFetch = globalThis.fetch as (u: string, i?: RequestInit) => Promise<unknown>;
-    let patches = 0;
-    (globalThis as unknown as { fetch: unknown }).fetch = async (url: string, init?: RequestInit) => {
-      if (init?.method === "PATCH" && ++patches === 1) {
-        sent.push({ url, method: "PATCH", body: JSON.parse(String(init.body)) });
-        return { ok: false, status: 500, statusText: "x", json: async () => ({ error: "no" }), text: async () => '{"error":"no"}' };
-      }
-      return realFetch(url, init);
-    };
-    try {
-      await drawn();
-      sent = [];
-      await choose("calendars", "Main");
-      await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 1));
-      await settle();
-      await choose("tags", /Departments · Alpha Ministry/);
-      await eventually(() => assert.equal(sent.filter((r) => r.method === "PATCH").length, 2));
-      const [, second] = sent.filter((r) => r.method === "PATCH").map((r) => r.body as { calendarSources: CalendarSelection[] });
-      assert.deepEqual(second.calendarSources, [], "the refused calendar tick rode along with the next one");
-    } finally {
-      (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
-    }
+    refuseFirstPatch = true;
+    await drawn();
+    net.requests.length = 0;
+    await choose("calendars", "Main");
+    await eventually(() => assert.equal(patches().length, 1));
+    await settle();
+    await choose("tags", /Departments · Alpha Ministry/);
+    await eventually(() => assert.equal(patches().length, 2));
+    const [, second] = patches().map((r) => r.body as { calendarSources: CalendarSelection[] });
+    assert.deepEqual(second.calendarSources, [], "the refused calendar tick rode along with the next one");
   });
 
   it("says it is reading rather than claiming the read failed", async () => {

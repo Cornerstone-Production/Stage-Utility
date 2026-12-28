@@ -34,7 +34,7 @@ import { useCopyFeedback } from "../../lib/use-copy-feedback";
 import { useInAppLink } from "../../lib/use-search-param";
 import { docsPageUrl } from "@main/services/docs-url";
 import { cn } from "../../lib/cn";
-import { useFailedReads } from "../../lib/use-failed-reads";
+import { useFailedReads, type FailedReads } from "../../lib/use-failed-reads";
 import { useNow } from "../../lib/use-now";
 import { ConnectionField } from "./connection-field";
 import { PUBLISH_QUERY_KEY, usePublishQuery } from "./servicecue-publish-query";
@@ -183,9 +183,9 @@ const pill = {
 
 const DIFFERENT_ADDRESS_NEEDS_TOKEN = "A different address needs its token: paste it again.";
 
-type View = keyof typeof pill;
+type PillKey = keyof typeof pill;
 
-function viewOf(dto: PublishSettingsDTO | undefined): View {
+function viewOf(dto: PublishSettingsDTO | undefined): PillKey {
   if (!dto?.enabled) return "off";
   if (dto.status.state === "problem" && dto.status.lastError) return "problem";
   return dto.status.sourceProblem ? "source" : "publishing";
@@ -198,17 +198,20 @@ function viewOf(dto: PublishSettingsDTO | undefined): View {
 export function usePublishSummary(pollMs = POLL_MS): string {
   const { data, error } = usePublishQuery(pollMs);
   // Said on /log as the card says it (one line per streak), not only as "Couldn't load".
-  const { fail, clear } = useFailedReads<"publish">("servicecue");
-  useEffect(() => {
-    if (error) fail("publish", "the ServiceCue public link status", error);
-    else clear("publish");
-  }, [error, fail, clear]);
+  useReadFailure(useFailedReads<"publish">("servicecue"), "publish", "the ServiceCue public link status", error);
   if (data) return pill[viewOf(data)].word;
   return error ? "Couldn't load" : "Loading…";
 }
 
 /** Where the card lives. */
 export const PUBLIC_LINK_PATH = advancedTabPath("public-link");
+
+function useReadFailure<K extends string>({ fail, clear }: FailedReads<K>, which: K, what: string, error: unknown): void {
+  useEffect(() => {
+    if (error) fail(which, what, error);
+    else clear(which);
+  }, [error, fail, clear, which, what]);
+}
 
 /**
  * What the card says the public sees, read where the ServiceCue layouts page keeps it: the
@@ -224,7 +227,7 @@ export function usePublishScope(): {
 } {
   const stage = useStageState();
   const pcoConfigured = pcoConnected(stage.state, stage.error);
-  const { fail, clear } = useFailedReads<"layouts" | "config" | "types">("servicecue");
+  const reads = useFailedReads<"layouts" | "config" | "types">("servicecue");
   const layouts = useQuery({ queryKey: ["servicecue:listLayouts"], queryFn: () => invoke<ServiceCueLayout[]>("servicecue:listLayouts") });
   const config = useQuery({ queryKey: ["servicecue:getConfig"], queryFn: () => invoke<ServiceCueConfig>("servicecue:getConfig") });
   const types = useQuery({
@@ -232,18 +235,9 @@ export function usePublishScope(): {
     queryFn: () => invoke<ServiceTypeDTO[]>("stage:listServiceTypes"),
     enabled: pcoConfigured === true,
   });
-  useEffect(() => {
-    if (layouts.error) fail("layouts", "the layouts the public link lists", layouts.error);
-    else clear("layouts");
-  }, [layouts.error, fail, clear]);
-  useEffect(() => {
-    if (config.error) fail("config", "the service types the public link lists", config.error);
-    else clear("config");
-  }, [config.error, fail, clear]);
-  useEffect(() => {
-    if (types.error) fail("types", "the service type names the public link lists", types.error);
-    else clear("types");
-  }, [types.error, fail, clear]);
+  useReadFailure(reads, "layouts", "the layouts the public link lists", layouts.error);
+  useReadFailure(reads, "config", "the service types the public link lists", config.error);
+  useReadFailure(reads, "types", "the service type names the public link lists", types.error);
   const shown = new Set(config.data?.serviceTypeIds ?? []);
   return {
     typeNames: (types.data ?? []).filter((t) => shown.has(t.id)).map((t) => t.name),
@@ -353,12 +347,9 @@ export function PublicLinkCard({
   const [deployShown, setDeployShown] = useState(false);
   /** Setup's "Or make one here" is open. */
   const [makeOpen, setMakeOpen] = useState(false);
-  const { failed, fail, clear } = useFailedReads<"publish">("servicecue");
-
-  useEffect(() => {
-    if (readError) fail("publish", "the ServiceCue public link settings", readError);
-    else clear("publish");
-  }, [readError, fail, clear]);
+  const reads = useFailedReads<"publish">("servicecue");
+  const { failed } = reads;
+  useReadFailure(reads, "publish", "the ServiceCue public link settings", readError);
 
   // What the last press came to belongs to the card it was made on (setup's, or publishing's) and, once publishing,
   // to the Cloudflare connection it was made with. Setup saves its connection as part of the press.

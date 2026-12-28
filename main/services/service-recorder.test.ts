@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-back-to-back-", { home: true });
@@ -77,7 +77,7 @@ function tick(
 }
 
 describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () => {
-  let logs: string[] = [];
+  let said: ReturnType<typeof recordConsole>;
   let planId = "";
   let n = 0;
 
@@ -95,7 +95,7 @@ describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () =
     held.currentKey = null;
     held.lastLiveAt = 0;
     held.lastItemId = null;
-    logs = captureConsole(t, "log");
+    said = recordConsole(t);
   });
 
   afterEach(() => {
@@ -106,7 +106,7 @@ describe("ServiceRecorder.ensureRecord: back-to-back services on one plan", () =
     mock.timers.reset();
   });
 
-  const recorderLogs = (): string[] => logs.filter((l) => l.includes("[service-recorder]"));
+  const recorderLogs = (): string[] => said.text("log").filter((l) => l.includes("[service-recorder]"));
 
   it("splits when the new occurrence has already begun — the 18 Sep merge", async () => {
     const occ1 = { id: OCC_1, startsAt: OCC_1_STARTS };

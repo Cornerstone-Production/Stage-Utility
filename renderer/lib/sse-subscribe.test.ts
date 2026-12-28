@@ -15,6 +15,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
@@ -57,9 +58,9 @@ class RecordingEventSource {
 }
 (globalThis as { EventSource?: unknown }).EventSource = RecordingEventSource;
 
-// reportChannels posts; it already swallows its own failure, but jsdom has no
-// fetch and the rejection would be noise.
-(globalThis as { fetch?: unknown }).fetch = async () => ({ ok: true, json: async () => ({ ok: true }) });
+// reportChannels posts the channels the tab listens to; the network answers it, and the one
+// case that asks what was reported reads it back from `net`.
+const net = fakeNetwork({});
 
 // No SharedWorker in jsdom and no ?transport=poll, so this is the direct
 // EventSource path — the one a display runs on.
@@ -214,15 +215,10 @@ describe("onNotification on the EventSource path", () => {
     // attendance:removed. The tab still asks for the removal channel, and a
     // removal for the cached frame's key drops it, so History mounting later
     // in this tab is not handed the removed record.
-    const posted: string[][] = [];
-    const realFetch = globalThis.fetch;
-    (globalThis as { fetch?: unknown }).fetch = async (url: string, init?: { body?: string }) => {
-      if (String(url).startsWith("/api/events/subscribe") && init?.body) posted.push((JSON.parse(init.body) as { channels: string[] }).channels);
-      return { ok: true, json: async () => ({ ok: true }) };
-    };
+    const posted = () => net.sent("POST /api/events/subscribe").map((req) => (req.body as { channels: string[] }).channels);
     const reported = async () => {
       await new Promise((r) => setTimeout(r, 300)); // reportChannels is debounced
-      return posted.at(-1) ?? [];
+      return posted().at(-1) ?? [];
     };
     const offs: Array<() => void> = [];
     const replayed = async () => {
@@ -233,7 +229,7 @@ describe("onNotification on the EventSource path", () => {
     };
     try {
       offs.push(onNotification("attendance:history", () => {}));
-      assert.ok((await reported()).includes("attendance:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(posted.at(-1))}`);
+      assert.ok((await reported()).includes("attendance:removed"), `the tab did not ask for the removal channel: ${JSON.stringify(posted().at(-1))}`);
 
       stream().emit("attendance:history", { serviceKey: "st:a" });
       stream().emit("attendance:removed", { serviceKey: "st:other" });
@@ -250,7 +246,6 @@ describe("onNotification on the EventSource path", () => {
       assert.deepEqual(await replayed(), [], "a page mounting after the removal, with no reader in between, was handed the removed record");
     } finally {
       for (const off of offs) off();
-      (globalThis as { fetch?: unknown }).fetch = realFetch;
     }
   });
 });

@@ -29,12 +29,12 @@ import { confirm, toast } from "../../components/ui";
 import { applyReplyUnlessPushed, invoke as ipc, onNotification, type IpcChannel } from "../../lib/api";
 import { installReply } from "../../lib/optimistic";
 import { joinWithAnd } from "../../lib/join-with-and";
-import { logFailure } from "../../lib/report-failure";
+import { logFailure, unreadBoardsSentence } from "../../lib/report-failure";
 import { BOARDS_CHANGED_CHANNEL, type BoardsChanged } from "@main/types/boards-changed";
 import { useStageState } from "../../main/use-stage-state";
 import { useWirelessTelemetryStatus } from "../../main/use-wireless-telemetry";
 import { useChargerBays } from "../../main/use-charger-bays";
-import type { ChargerBayDTO } from "@main/types/state";
+import type { ChargerBayDTO, UnreadBoard } from "@main/types/state";
 import type { DeviceStatus } from "@main/types/devices";
 import { useEditingTarget, registerTargetGuard, requestEditingTarget } from "../../settings/sections/editing-target";
 import { boardTargetsKey, confirmDiscardSlotEdits, namedType, useSlotsTarget, type SlotsTargetSide } from "../../settings/sections/slots-target-pill";
@@ -60,6 +60,10 @@ import { QUERY_KEYS } from "../queries";
 
 export const BOARDS_KEY = ["boards:list"] as const;
 const TARGETS_PREFIX = ["boards:targets"] as const;
+const listBoards = () => ipc<SlotBoardDTO[]>("boards:list");
+const toastDropped = (names: string[]): void => {
+  toast.error(`${names.join(", ")} ${names.length === 1 ? "was" : "were"} deleted elsewhere, so ${names.length === 1 ? "its" : "their"} unsaved changes were dropped.`);
+};
 export const checkKey = (serviceTypeId: string | null, planId: string | null) => ["boards:check", serviceTypeId, planId] as const;
 
 const NO_SLOTS: Slot[] = [];
@@ -155,7 +159,7 @@ export function useMicSlots() {
   const { serviceTypeId, planId } = editing.target;
 
   // ── boards ───────────────────────────────────────────────────────────
-  const boardsQ = useQuery({ queryKey: BOARDS_KEY, queryFn: () => ipc<SlotBoardDTO[]>("boards:list") });
+  const boardsQ = useQuery({ queryKey: BOARDS_KEY, queryFn: listBoards });
   const boards = useMemo(() => boardsQ.data ?? [], [boardsQ.data]);
 
   // Where each board is shown is the server's answer, and it changes when a
@@ -385,9 +389,14 @@ export function useMicSlots() {
   useLayoutEffect(() => {
     for (const v of state?.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
   }, [state]);
+  /** Every write here: install the state it answers with, and, when it was
+   *  made but a board could not be read back (`unreadBoards`), say what that
+   *  board shows instead. */
   async function sendState(channel: IpcChannel, params: Record<string, unknown>): Promise<StageState> {
-    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState>(channel, params));
+    const next = await installReply(qc, QUERY_KEYS.stageState, () => ipc<StageState & { unreadBoards?: UnreadBoard[] }>(channel, params));
     for (const v of next.views ?? []) latestViews.current.set(v.id, newerView(latestViews.current.get(v.id), v));
+    const unread = unreadBoardsSentence(next.unreadBoards);
+    if (unread) toast.error(unread);
     return next;
   }
 
@@ -502,12 +511,12 @@ export function useMicSlots() {
       const message = errorMessage(err);
       if ((err as { status?: number }).status === 409 && !retried) return resolveConflict(ids, message, staleNamed(err));
       if (!retried) {
-        const fresh = await qc.fetchQuery({ queryKey: BOARDS_KEY, queryFn: () => ipc<SlotBoardDTO[]>("boards:list"), staleTime: 0 }).catch(() => null);
+        const fresh = await qc.fetchQuery({ queryKey: BOARDS_KEY, queryFn: listBoards, staleTime: 0 }).catch(() => null);
         const gone = fresh ? ids.filter((id) => !fresh.some((b) => b.id === id)) : [];
         if (gone.length > 0) {
           const names = gone.map((id) => boards.find((b) => b.id === id)?.name ?? id);
           dropEditsOf(gone);
-          toast.error(`${names.join(", ")} ${names.length === 1 ? "was" : "were"} deleted elsewhere, so ${names.length === 1 ? "its" : "their"} unsaved changes were dropped.`);
+          toastDropped(names);
           return submitSave(ids.filter((id) => !gone.includes(id)), true);
         }
       }
@@ -566,7 +575,7 @@ export function useMicSlots() {
     if (gone.length === 0) return;
     dropEditsOf(gone);
     const names = gone.map((id) => knownNames.current.get(id) ?? id);
-    toast.error(`${names.join(", ")} ${names.length === 1 ? "was" : "were"} deleted elsewhere, so ${names.length === 1 ? "its" : "their"} unsaved changes were dropped.`);
+    toastDropped(names);
     // dropEditsOf works on refs and a state setter; it is a new function each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boards, boardsQ.isSuccess, edits]);
@@ -663,9 +672,6 @@ export function useMicSlots() {
     putEdits({ [boardId]: next });
     setPicked(null);
   }
-  function dropEdits(boardId: string): void {
-    removeEdits([boardId]);
-  }
 
   /** Ask before a write that would replace a board's rows, when it has unsaved
    *  work. True to go ahead, with that work dropped. */
@@ -682,7 +688,7 @@ export function useMicSlots() {
       confirmLabel: "Replace",
       destructive: true,
     });
-    if (ok) dropEdits(boardId);
+    if (ok) removeEdits([boardId]);
     return ok;
   }
 
@@ -743,7 +749,7 @@ export function useMicSlots() {
 
   async function deleteBoard(boardId: string, replacement: string | null): Promise<boolean> {
     if (!(await attempt("delete the board", () => sendState("boards:delete", { id: boardId, replacement })))) return false;
-    dropEdits(boardId);
+    removeEdits([boardId]);
     // Out of the list first, so nothing still mounted asks for its layouts again.
     qc.setQueryData<SlotBoardDTO[]>(BOARDS_KEY, (old) => old?.filter((b) => b.id !== boardId));
     // The board is gone: asking for its layouts again is a 404 in the console.

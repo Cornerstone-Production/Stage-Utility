@@ -11,24 +11,44 @@
 // operand on failure, and inspecting a live jsdom element does not terminate.
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 
-import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { eventually, installRenderDom, isPlumbing, settle } from "../../test-dom.js";
+import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
+
+const dead = (): never => {
+  throw new TypeError("fetch failed");
+};
+const ICON_SOURCE = { original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" };
+/** What the editor's read of an image's source answers: a dead network until a test says. */
+let source: () => unknown = dead;
+const net = fakeNetwork({
+  "GET /api/branding/source?target": () => source(),
+  // The colour panel's saved-colour row reads the shared stage state.
+  "GET /api/state": DEFAULT_STAGE_STATE,
+});
+/** Every read the page made but its plumbing, as the URLs it asked for. */
+const asked = () => net.requests.filter((r) => !isPlumbing(r.url)).map((r) => r.url);
+
+// The stand-in never reads the signal; a live timeout timer would outlive the test.
+const realTimeout = AbortSignal.timeout;
+AbortSignal.timeout = () => new AbortController().signal;
+
+const { appProviders } = await import("../../test-fixtures/app-providers.js");
+const { render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
 const { BrandingSection } = await import("./branding-section.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 after(() => {
-  cleanup();
+  AbortSignal.timeout = realTimeout;
   teardown();
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
+beforeEach(() => {
+  source = dead;
+  net.requests.length = 0;
 });
 
 type Partial_ = Record<string, unknown>;
@@ -63,14 +83,10 @@ function mount(state: Partial_ = {}, accept = true) {
     handleShowQrChange: (v: boolean) => qr.push(v),
   };
   const page = (st: Partial_) =>
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(BrandingSection, {
-        stageState: stateOf(st),
-        handlers,
-      } as never),
-    );
+    React.createElement(BrandingSection, {
+      stageState: stateOf(st),
+      handlers,
+    } as never);
   const { rerender } = render(page(state));
   return { writes, qr, rerenderWith: (next: Partial_) => rerender(page(next)) };
 }
@@ -187,13 +203,11 @@ describe("the accent", () => {
   });
 
   describe("the custom accent's debounced save", () => {
-    // The colour panel's saved-colour row reads the shared stage state: answer
-    // its request and stream with nothing. Restored after the group.
+    // The colour panel's saved-colour row reads the shared stage state: its stream
+    // answers with nothing. Restored after the group.
     const g = globalThis as unknown as Record<string, unknown>;
-    const realFetch = g.fetch;
     const realEventSource = g.EventSource;
     before(() => {
-      g.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
       g.EventSource = class {
         static readonly CLOSED = 2;
         readyState = 1;
@@ -203,7 +217,6 @@ describe("the accent", () => {
       };
     });
     after(() => {
-      g.fetch = realFetch;
       g.EventSource = realEventSource;
     });
     const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
@@ -218,17 +231,7 @@ describe("the accent", () => {
         },
         handleShowQrChange: () => {},
       });
-      const client = new QueryClient();
-      const tree = (handlers: ReturnType<typeof makeHandlers>) =>
-        React.createElement(
-          QueryClientProvider,
-          { client },
-          React.createElement(
-            TooltipProvider,
-            null,
-            React.createElement(BrandingSection, { stageState: { ...BASE, accentColor: saved }, handlers } as never),
-          ),
-        );
+      const tree = (handlers: ReturnType<typeof makeHandlers>) => React.createElement(BrandingSection, { stageState: { ...BASE, accentColor: saved }, handlers } as never);
       const view = render(tree(makeHandlers()));
       await press(screen.getByRole("button", { name: "Custom accent color" }));
       await act(async () => {
@@ -370,6 +373,27 @@ describe("the dialogs", () => {
     assert.deepEqual(avatar.writes, [{ avatar: null }]);
   });
 
+  test("each image dialog is described by its own line", async () => {
+    const cases: [RegExp, string, string][] = [
+      [/Add a logo/, "Logo", "PNG, JPG, SVG or WebP, up to 1.5 MB. Appears next to the name in the sidebar and on every display."],
+      [/Empty slot image/, "Empty slot image", "Centered in empty slots on the kiosk, recolored to the display's gray. Optional."],
+      [
+        /Default avatar/,
+        "Default avatar",
+        "Shown for scheduled people who have no photo in Planning Center, in place of their initials, recolored to match the theme. Optional. A built-in silhouette is used if unset.",
+      ],
+    ];
+    for (const [card, title, line] of cases) {
+      mount();
+      await press(screen.getByRole("button", { name: card }));
+      const el = await dialog(title);
+      const described = document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent;
+      assert.equal(described, line, `${title}: the dialog's description changed`);
+      cleanup();
+      await settle();
+    }
+  });
+
   test("the icon dialog with nothing set offers Upload and Use my logo, which needs a logo", async () => {
     mount();
     await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
@@ -399,14 +423,7 @@ describe("the dialogs", () => {
   test("a swatch on a saved icon whose source cannot be read writes nothing", async () => {
     // Redrawing from the 192 px thumbnail instead would bake the old background in
     // for good and wipe the original and crop, with a success toast to say so.
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal; // the stub never reads it; a live timer would outlive the test
-    const asked: string[] = [];
-    globalThis.fetch = (async (url: unknown) => {
-      asked.push(String(url));
-      throw new Error("network down");
-    }) as unknown as typeof fetch;
+    // The source read is dead, as the network is down.
     // A drawing surface that always succeeds, so the ONLY thing standing between a
     // failed read and a saved icon is the code under test, not jsdom's missing canvas.
     const restoreCanvas = fakeCanvas();
@@ -420,47 +437,33 @@ describe("the dialogs", () => {
       const d = within(await dialog("Tab and home-screen icon"));
       await press(button(d, "Home-screen background white"));
       await act(async () => settle());
-      assert.ok(asked.some((u) => u.includes("/api/branding/source?target=icon")), `the source was never asked for: ${asked.join()}`);
+      assert.ok(asked().some((u) => u.includes("/api/branding/source?target=icon")), `the source was never asked for: ${asked().join()}`);
       assert.deepEqual(writes, [], "an icon was saved from a stand-in after the source read failed");
     } finally {
       restoreCanvas();
-      globalThis.fetch = before;
-      AbortSignal.timeout = beforeTimeout;
     }
   });
 
   test("the already-saved background is not redrawn", async () => {
-    const before = globalThis.fetch;
-    const asked: string[] = [];
-    globalThis.fetch = (async (url: unknown) => (asked.push(String(url)), { ok: true, json: async () => ({}) })) as unknown as typeof fetch;
-    try {
-      const { writes } = mount({
-        appIcon192: "/branding-images/aaaaaaaaaaaaaaaa.png",
-        appIconMaskable: "/branding-images/bbbbbbbbbbbbbbbb.png",
-        appIconBackground: "#2e6691",
-      });
-      await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
-      const d = within(await dialog("Tab and home-screen icon"));
-      await act(async () => settle());
-      // Opening reads the source for the editor; the swatch must read nothing more.
-      const opened = asked.length;
-      await press(button(d, "Home-screen background accent"));
-      await act(async () => settle());
-      assert.deepEqual([asked.length - opened, writes.length], [0, 0]);
-    } finally {
-      globalThis.fetch = before;
-    }
+    // An icon saved with no art kept, which the server answers as nulls.
+    source = () => ({ original: null, crop: null, art: null });
+    const { writes } = mount({
+      appIcon192: "/branding-images/aaaaaaaaaaaaaaaa.png",
+      appIconMaskable: "/branding-images/bbbbbbbbbbbbbbbb.png",
+      appIconBackground: "#2e6691",
+    });
+    await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
+    const d = within(await dialog("Tab and home-screen icon"));
+    await act(async () => settle());
+    // Opening reads the source for the editor; the swatch must read nothing more.
+    const opened = asked().length;
+    await press(button(d, "Home-screen background accent"));
+    await act(async () => settle());
+    assert.deepEqual([asked().length - opened, writes.length], [0, 0]);
   });
 
   test("two quick swatch clicks on a saved icon make one icon, the first", async () => {
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal;
-    globalThis.fetch = (async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ original: null, crop: null, art: "/branding-images/cccccccccccccccc.png" }),
-    })) as unknown as typeof fetch;
+    source = () => ({ original: null, crop: null, art: "/branding-images/cccccccccccccccc.png" });
     const restoreCanvas = fakeCanvas();
     try {
       const { writes } = mount({
@@ -480,8 +483,6 @@ describe("the dialogs", () => {
       assert.equal((icons[0]!.icon as { background: string }).background, "#000000");
     } finally {
       restoreCanvas();
-      globalThis.fetch = before;
-      AbortSignal.timeout = beforeTimeout;
     }
   });
 
@@ -536,22 +537,13 @@ describe("an icon whose images are not in the saved colour", () => {
   // Branding redraws them when it opens, from the saved art, and saves them once.
   async function opened(state: Partial_, accept = true) {
     const restoreCanvas = fakeCanvas();
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal;
-    globalThis.fetch = (async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
-    })) as unknown as typeof fetch;
+    source = () => ICON_SOURCE;
     try {
       const { writes } = mount({ ...SAVED_ICON, ...state }, accept);
       await act(async () => new Promise((r) => setTimeout(r, 50)));
       return writes;
     } finally {
       restoreCanvas();
-      globalThis.fetch = before;
-      AbortSignal.timeout = beforeTimeout;
     }
   }
 
@@ -574,15 +566,12 @@ describe("an icon whose images are not in the saved colour", () => {
 
   test("a rerender while the redraw is still running does not start a second", async () => {
     const restoreCanvas = fakeCanvas();
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal;
     let release: () => void = () => {};
     const held = new Promise<void>((r) => (release = r));
-    globalThis.fetch = (async () => {
+    source = async () => {
       await held;
-      return { ok: true, status: 200, json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }) };
-    }) as unknown as typeof fetch;
+      return ICON_SOURCE;
+    };
     try {
       const { writes, rerenderWith } = mount({ ...SAVED_ICON, ...MISMATCH });
       await act(async () => new Promise((r) => setTimeout(r, 20)));
@@ -594,8 +583,7 @@ describe("an icon whose images are not in the saved colour", () => {
       assert.equal(writes.filter((w) => w.icon).length, 1, "the redraw ran twice");
     } finally {
       restoreCanvas();
-      globalThis.fetch = before;
-      AbortSignal.timeout = beforeTimeout;
+      release();
     }
   });
 
@@ -607,19 +595,11 @@ describe("an icon whose images are not in the saved colour", () => {
 });
 
 describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () => {
-  /** fetch answering the icon source read, as a saved icon has one. */
+  /** The icon source read answers as a saved icon has one. Undone before the next test by beforeEach. */
   function iconSource() {
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal;
-    globalThis.fetch = (async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
-    })) as unknown as typeof fetch;
+    source = () => ICON_SOURCE;
     return () => {
-      globalThis.fetch = before;
-      AbortSignal.timeout = beforeTimeout;
+      source = dead;
     };
   }
 
@@ -693,17 +673,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
         },
         handleShowQrChange: () => {},
       };
-      const client = new QueryClient();
-      const tree = (st: Partial_) =>
-        React.createElement(
-          QueryClientProvider,
-          { client },
-          React.createElement(
-            TooltipProvider,
-            null,
-            React.createElement(BrandingSection, { stageState: stateOf(st), handlers } as never),
-          ),
-        );
+      const tree = (st: Partial_) => React.createElement(BrandingSection, { stageState: stateOf(st), handlers } as never);
       const view = render(tree(state));
       await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
       const d = within(await dialog("Tab and home-screen icon"));
@@ -735,20 +705,13 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
     });
 
     test("a colour still pending when the dialog closes mid-save is made once that save is done", async () => {
-      const before = globalThis.fetch;
-      const beforeTimeout = AbortSignal.timeout;
-      AbortSignal.timeout = () => new AbortController().signal;
       // The icon source read is what makeIcon waits on: hold it, so the first redraw is still running.
       let release: () => void = () => {};
       const gate = new Promise<void>((r) => (release = r));
-      globalThis.fetch = (async () => {
+      source = async () => {
         await gate;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ original: null, crop: { scale: 1, x: 0, y: 0 }, art: "/branding-images/cccccccccccccccc.png" }),
-        };
-      }) as unknown as typeof fetch;
+        return ICON_SOURCE;
+      };
       const restoreCanvas = fakeCanvas();
       try {
         const { writes, d } = await openCustom({ ...SAVED_ICON }, false);
@@ -768,8 +731,7 @@ describe("the icon dialog: two backgrounds, Recolor, and the real shapes", () =>
         assert.deepEqual(icons, ["#ffffff", "#123456"], "the pending colour was dropped while the icon was busy");
       } finally {
         restoreCanvas();
-        globalThis.fetch = before;
-        AbortSignal.timeout = beforeTimeout;
+        release();
       }
     });
 
@@ -927,24 +889,6 @@ describe("editing in the dialog itself", () => {
   after(() => {
     g.FileReader = hadReader;
   });
-  /** fetch answering the branding source read with `source`, recording what was asked. */
-  function stubSource(source: Partial_) {
-    const before = globalThis.fetch;
-    const beforeTimeout = AbortSignal.timeout;
-    AbortSignal.timeout = () => new AbortController().signal;
-    const asked: string[] = [];
-    globalThis.fetch = (async (url: unknown) => {
-      asked.push(String(url));
-      return { ok: true, status: 200, json: async () => source };
-    }) as unknown as typeof fetch;
-    return {
-      asked,
-      restore: () => {
-        globalThis.fetch = before;
-        AbortSignal.timeout = beforeTimeout;
-      },
-    };
-  }
 
   /** A real File, as a drop or the file chooser hands one over. */
   // jsdom's File, not Node's: jsdom's FileReader only reads its own Blobs.
@@ -977,7 +921,7 @@ describe("editing in the dialog itself", () => {
     [/Default avatar/, "Default avatar", "avatar"],
   ] as const) {
     test(`${title}: opening it shows the saved image in the editor, with no second step`, async () => {
-      const source = stubSource({ original: LOGO, crop: { scale: 1, x: 0, y: 0 } });
+      source = () => ({ original: LOGO, crop: { scale: 1, x: 0, y: 0 } });
       const restoreCanvas = fakeCanvas();
       try {
         mount({ [field === "emptyLogo" ? "emptySlotLogo" : "defaultAvatar"]: LOGO });
@@ -985,10 +929,9 @@ describe("editing in the dialog itself", () => {
         const d = within(await dialog(title));
         await act(async () => new Promise((r) => setTimeout(r, 30)));
         assert.ok(d.getByRole("slider", { name: "Zoom" }), "the zoom is not in the dialog");
-        assert.ok(source.asked.some((u) => u.includes("/api/branding/source")), "the saved original was never read");
+        assert.ok(asked().some((u) => u.includes("/api/branding/source")), "the saved original was never read");
       } finally {
         restoreCanvas();
-        source.restore();
       }
     });
 

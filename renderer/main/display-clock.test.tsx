@@ -30,7 +30,10 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 
+import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
+import { idleReads } from "../test-fixtures/idle-reads.js";
 
 const teardown = installDom();
 
@@ -42,23 +45,12 @@ const DRIFTED = Date.parse(SERVER_NOW) + 7 * 3_600_000;
 /** The hour a clock reading `ms` would draw, in this host's zone. */
 const hourOf = (ms: number): string => String(new Date(ms).getHours()).padStart(2, "0");
 
-const STATE = {
-  hourCycle: "24h",
-  timezone: null,
-  barItems: ["clock"],
-  barMobileItems: [],
-  sidebar: { sections: [], hidden: [] },
-  outputs: [],
-  views: [],
-  devices: [],
-  pcoConfigured: true,
-};
-
-(globalThis as unknown as { fetch: unknown }).fetch = async (url: string) => {
-  const path = String(url);
-  const body = path.includes("/api/state") ? STATE : null;
-  return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
-};
+// The wall layout and the context bar open their live reads as they mount; this file is about none of them.
+// The state names the zone its host runs in, and the clocks draw in it: this machine's, which hourOf reads.
+fakeNetwork({
+  ...idleReads("GET /api/integrations", "GET /api/obs/status", "GET /api/pco/live", "GET /api/reaper/status", "GET /api/resi/status", "GET /api/scores/status", "GET /api/youtube/status"),
+  "GET /api/state": () => ({ ...DEFAULT_STAGE_STATE, hourCycle: "24h", hostTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone, barItems: ["clock"], pcoConfigured: true }),
+});
 
 /** An EventSource that records its listeners, so a frame can be delivered. */
 const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
@@ -74,26 +66,23 @@ const sseHandlers = new Map<string, Set<(e: { data: string }) => void>>();
   close() {}
 };
 
-const { render, cleanup, act } = await import("@testing-library/react");
+const { render, act } = await appProviders();
 const React = (await import("react")).default;
+const { DEFAULT_STAGE_STATE } = await import("./test-render-ctx.js");
 const { LayoutRenderer } = await import("./layout-renderer.js");
 const { ContextBar } = await import("../app/context-bar.js");
 const { SERVER_CLOCK_MIN_SPREAD_MS, serverClock } = await import("../lib/server-clock.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 const realNow = Date.now;
 
 beforeEach(() => {
-  cleanup();
   serverClock.reset();
   // The drifted panel. Restored in afterEach — a leaked clock would make every
   // file that runs after this one behave differently depending on the order.
   Date.now = () => DRIFTED;
 });
-afterEach(async () => {
+afterEach(() => {
   Date.now = realNow;
-  cleanup();
-  await settle();
 });
 after(async () => {
   Date.now = realNow;
@@ -174,17 +163,9 @@ describe("the digits a display draws are the server's", () => {
   });
 
   test("THE GUARD: the clock on the context bar", async () => {
-    // The bar lives inside the operator shell's providers. Wrapped rather than
-    // stubbed: the point of this file is to drive the real thing.
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    // The bar lives inside the operator shell's providers, which render brings.
     await act(async () => {
-      render(
-        React.createElement(
-          QueryClientProvider,
-          { client },
-          React.createElement(ContextBar, { active: null } as never),
-        ),
-      );
+      render(React.createElement(ContextBar, { active: null } as never));
       await settle();
     });
     await tellItTheTime();

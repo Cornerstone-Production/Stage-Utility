@@ -41,10 +41,6 @@ export interface PlotPrefs {
 }
 
 /**
- * The metric to plot: this browser's own choice if the record carries it, else
- * the Trends metric if it does, else the first recorded metric. Null only when
- * the record carries no metric at all.
- *
  * `prefs.trends` is resolved across every recording, not per record: resolved per
  * record, a service carrying only LAeq 1 would plot it under the Trends tag while
  * the Trends card plots LAeq 2 from the others; here it says LAeq 2 is missing.
