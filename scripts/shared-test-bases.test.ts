@@ -222,11 +222,6 @@ const BASES: Base[] = [
     word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
     byHand: [
-      "renderer/settings/sections/baptisms/header-copy-report.test.tsx",
-      "renderer/settings/sections/baptisms/header-live-e2e.test.tsx",
-      "renderer/settings/sections/baptisms/header.test.tsx",
-      "renderer/settings/sections/baptisms/past-sessions.test.tsx",
-      "renderer/settings/sections/baptisms/toggle-failure-toast.test.tsx",
       "renderer/settings/sections/branding-colour-page-leave.test.tsx",
       "renderer/settings/sections/checklist-sources.test.tsx",
       "renderer/settings/sections/companion-cue-access.test.tsx",

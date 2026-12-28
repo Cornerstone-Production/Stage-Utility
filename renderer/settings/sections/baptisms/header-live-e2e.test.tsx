@@ -13,12 +13,13 @@
 // test cannot show, because the stub IS the thing being proven correct here.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, mock, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { tempDataDir } from "../../../../main/services/fixtures/temp-data-dir.js";
 
 tempDataDir("stage-baptism-header-e2e-", { home: true });
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { installRenderDom, settle } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply } from "../../../../main/services/fixtures/fake-network.js";
@@ -38,14 +39,11 @@ const { addBroadcastListener } = await import("../../../../main/services/broadca
 const { SERVICE_GAP_MS } = await import("../../../../main/services/service-recorder.js");
 const { readForState } = await import("../../../../main/services/fixtures/live-dto.js");
 
-const { render, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
-const { TooltipProvider, ConfirmHost } = await import("../../../components/ui/index.js");
+const { render, act } = await appProviders();
 const { BaptismHeader } = await import("./header.js");
 const { rebuildButtonsIn } = await import("./rebuild-button-test-helpers.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 addBroadcastListener((channel, payload) => FakeEventSource.last?.push(channel, payload));
 
@@ -113,9 +111,7 @@ fakeNetwork({
 
 async function mountHeader(serviceKey: string, wait: () => Promise<void> = settle) {
   const state = { ...IDLE, serviceKey, finishedAt: new Date().toISOString() } as BaptismState;
-  const view = render(React.createElement(TooltipProvider, null,
-    React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
-    React.createElement(ConfirmHost)));
+  const view = render(<BaptismHeader state={state} sessions={[]} onRebuilt={() => {}} />);
   await wait();
   await wait();
   return view;
