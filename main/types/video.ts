@@ -107,6 +107,9 @@ export interface FeedStatus {
   lastSeenAt?: number | null;
 }
 
+/** Whether the relay is carrying this stream now. */
+export const isStreaming = (s: FeedStatus): boolean => s.state === "live" || s.state === "delayed";
+
 /** How long the relay holds a reader of a `-listen` path while its ffmpeg starts
  *  publishing (runOnDemandStartTimeout). Shared because the browser's handshake
  *  timeout for a listening session (use-video-session.ts) must outlast it: the
@@ -166,6 +169,12 @@ export interface VideoFeedView {
   /** Only for a pull feed with a 720p address: where a screen plays it, and that
    *  stream's own state. `status` above is the main stream's alone. */
   substream?: { play: Extract<FeedPlay, { via: "relay" }>; status: FeedStatus };
+}
+
+/** What the relay says about a feed as a whole. One shown only at 720p has its own
+ *  stream standing by, and is live all the same. */
+export function feedStatus(feed: Pick<VideoFeedView, "status" | "substream">): FeedStatus {
+  return feed.substream && !isStreaming(feed.status) && isStreaming(feed.substream.status) ? feed.substream.status : feed.status;
 }
 
 /** Which of a feed's streams a screen plays: its own, or its 720p address's. */
