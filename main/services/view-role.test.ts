@@ -24,9 +24,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { beforeEach, describe, it } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output, View } from "../types/views.js";
+
+const said = recordConsole();
 
 const TMP = tempDataDir("stage-view-role-", { home: true });
 
@@ -197,8 +199,9 @@ describe("setViewRole — to a wall display", () => {
 /** The controller's own log lines from `fn`, which is how an operator at 9am
  *  would learn what a call decided. */
 async function logged(fn: () => Promise<unknown>): Promise<string[]> {
-  const lines = await captureConsoleDuringAsync(["log"], fn);
-  return lines.filter((l) => l.startsWith("[stage-controller] setViewRole"));
+  said.lines.length = 0;
+  await fn();
+  return said.text("log").filter((l) => l.startsWith("[stage-controller] setViewRole"));
 }
 
 describe("setViewRole — what it logs", () => {
