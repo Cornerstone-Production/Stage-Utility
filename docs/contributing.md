@@ -359,6 +359,9 @@ one checkout's files keeps the expiry pass tsx makes on each miss cheap. A test'
 temporary files still go to the system temporary directory. Delete the folder to start
 cold.
 
+A test file whose process passes 3 GB is stopped, and the run fails naming it
+(`scripts/test-memory.ts`). `STAGE_UTILITY_TEST_MEMORY_MB` sets another limit.
+
 CI runs them side by side rather than one after another: lint, type-check, build
 and the audit in one job, the test suite split across four more with
 `npm test -- --test-shard=N/4`, and the public ServiceCue Worker package
