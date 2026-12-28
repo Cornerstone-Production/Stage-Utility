@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { encoderIsLive, type ResiEncoder } from "./resi-service.js";
+import { encoderIsLive, type ResiEncoder } from "./resi-broadcasts.js";
 
 /** The moment the capture was taken. */
 const NOW = Date.parse("2026-08-27T03:26:16.371Z");

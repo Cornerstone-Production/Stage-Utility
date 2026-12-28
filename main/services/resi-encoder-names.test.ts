@@ -32,11 +32,13 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-utility-resi-names-", { home: true });
 
-const { resiService, encoderNamesFrom, currentEventFor, startedAtFrom } = await import("./resi-service.js");
+const { resiService } = await import("./resi-service.js");
+const { ResiClient } = await import("./resi-client.js");
+const { encoderNamesFrom, currentEventFor, startedAtFrom } = await import("./resi-broadcasts.js");
 const { streamStartStore } = await import("./stream-start-store.js");
 
 import type { StreamStatusDTO } from "../types/stage.js";
-import type { ResiEvent } from "./resi-service.js";
+import type { ResiEvent } from "./resi-broadcasts.js";
 
 // ── The account, as captured ────────────────────────────────────────────────
 
@@ -105,17 +107,9 @@ const net = fakeNetwork({
 
 /** The private state one poll needs, and the private poll itself. */
 type Inner = {
-  username: string | null;
-  password: string | null;
+  client: InstanceType<typeof ResiClient> | null;
   encoderIds: string[];
   running: boolean;
-  token: string | null;
-  tokenExpiresAt: number;
-  customerId: string | null;
-  events: ResiEvent[];
-  eventsFetchedAt: number;
-  eventsError: string | null;
-  names: Map<string, string>;
   sawOffAir: boolean;
   last: StreamStatusDTO;
   connect(): Promise<void>;
@@ -137,16 +131,8 @@ beforeEach(() => {
   streamStartStore._reset();
   net.requests.length = 0;
   eventsStatus = 200;
-  inner.username = "operator@example.invalid";
-  inner.password = "secret";
+  inner.client = new ResiClient("operator@example.invalid", "secret");
   inner.encoderIds = [];
-  inner.token = null;
-  inner.tokenExpiresAt = 0;
-  inner.customerId = null;
-  inner.events = [];
-  inner.eventsFetchedAt = 0;
-  inner.eventsError = null;
-  inner.names.clear();
   inner.sawOffAir = false;
 });
 
