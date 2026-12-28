@@ -8,25 +8,20 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import type { UpdateStatus } from "@main/types/state";
 import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent, within } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
-const { TooltipProvider, Toaster } = await import("../../components/ui/index.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => {
-  cleanup();
-  __resetReplayCacheForTests();
-});
+after(teardown);
+afterEach(() => __resetReplayCacheForTests());
 
 /** Answer every read the Data tab makes, and `exported` for the export route. */
 function stubFetch(t: TestContext, exported: () => unknown) {
@@ -68,25 +63,17 @@ const STATUS: UpdateStatus = {
 };
 const SCHEDULE = { enabled: false, intervalDays: 7, keep: 5, includeArchive: false, destination: "", lastRunAt: null, lastError: null };
 
-function mount() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
-  return render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(AdvancedSection, {
-          tab: "data",
-          stageState: { kioskDiscovery: true, serverIdentity: { id: "own" } } as unknown as StageState,
-          updateStatus: null,
-          handlers: {} as unknown as SectionHandlers,
-        }),
-        React.createElement(Toaster),
-      ),
-    ),
-  );
+/** The page of the latest mount: its buttons are looked for inside it, and a toast, drawn into the body, in the whole document. */
+let page: HTMLElement;
+function mount(): void {
+  page = render(
+    <AdvancedSection
+      tab="data"
+      stageState={{ kioskDiscovery: true, serverIdentity: { id: "own" } } as unknown as StageState}
+      updateStatus={null}
+      handlers={{} as unknown as SectionHandlers}
+    />,
+  ).container;
 }
 
 /** Click Download config, with the anchor's click recorded. jsdom cannot spy on
@@ -107,7 +94,7 @@ async function clickDownload(during?: () => Promise<void>) {
   try {
     mount();
     await settle();
-    fireEvent.click(await eventually(() => screen.getByRole("button", { name: /Download config/ })));
+    fireEvent.click(await eventually(() => within(page).getByRole("button", { name: /Download config/ })));
     await settle();
     await during?.();
     return { saved, revoked };
@@ -128,7 +115,7 @@ describe("Download config", () => {
     assert.equal(exports(), 1, "the download did not fetch the route: a navigation replaces the page with its JSON");
     assert.deepEqual(saved, []);
     await eventually(() => assert.ok((document.body.textContent ?? "").includes(`Could not download the config: ${reason}`), "no toast said why"));
-    assert.ok(screen.getByRole("button", { name: /Download config/ }), "the settings page is gone");
+    assert.ok(within(page).getByRole("button", { name: /Download config/ }), "the settings page is gone");
   });
 
   test("a file that comes back is saved under the name the server gave it", async (t) => {
@@ -153,13 +140,13 @@ describe("Download config", () => {
       return new Response(body, { headers: attachment() });
     });
     const { saved } = await clickDownload(async () => {
-      const busy = await eventually(() => screen.getByRole("button", { name: /Downloading/ }));
+      const busy = await eventually(() => within(page).getByRole("button", { name: /Downloading/ }));
       assert.equal((busy as HTMLButtonElement).disabled, true, "a second click could start a second download");
       fireEvent.click(busy);
       await settle();
       assert.equal(exports(), 1, "a click while it ran started another download");
       release();
-      await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false, "the button stayed held after the file came back"));
+      await eventually(() => assert.equal((within(page).getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false, "the button stayed held after the file came back"));
     });
     assert.deepEqual(saved, ["stage-utility-config.json"]);
   });
@@ -167,6 +154,6 @@ describe("Download config", () => {
   test("the button is free again after a refusal", async (t) => {
     stubFetch(t, () => reply(503, { error: "unreadable" }));
     await clickDownload();
-    await eventually(() => assert.equal((screen.getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false));
+    await eventually(() => assert.equal((within(page).getByRole("button", { name: /Download config/ }) as HTMLButtonElement).disabled, false));
   });
 });

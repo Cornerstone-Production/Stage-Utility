@@ -9,15 +9,14 @@
 // click actually saves a file, but it can tell us the anchor is wired to do
 // so, which is the part a component that "renders but does nothing" gets
 // wrong.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see cue-pair-state.test.tsx.
 
 import assert from "node:assert/strict";
-import { after, afterEach, describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settle as sharedSettle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
@@ -25,41 +24,26 @@ fakeNetwork({
   "GET /api/cues/tokens": { tokens: [] },
 });
 
-const { render, cleanup, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, within } = await appProviders();
 const { CueAccessCard } = await import("./companion-cues.js");
 
 const settle = () => sharedSettle({ turns: 4 });
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(QueryClientProvider, { client }, React.createElement(CueAccessCard)),
-  );
+/** The cards of the latest mount: what they show is looked for inside them, and what must not be drawn anywhere in the whole document. */
+let cards: HTMLElement;
+async function mount(): Promise<void> {
+  cards = render(<CueAccessCard />).container;
   await settle();
-  return view;
 }
 
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the Access cards", () => {
   test("are open, with no disclosure to press: the tab is the disclosure", async () => {
     await mount();
-    assert.ok(screen.getByRole("heading", { name: "Calling commands" }));
-    assert.ok(screen.getByRole("heading", { name: "Home Assistant" }));
-    assert.ok(screen.getByRole("button", { name: /Mint/ }), "the Mint control is not on screen without opening anything");
+    assert.ok(within(cards).getByRole("heading", { name: "Calling commands" }));
+    assert.ok(within(cards).getByRole("heading", { name: "Home Assistant" }));
+    assert.ok(within(cards).getByRole("button", { name: /Mint/ }), "the Mint control is not on screen without opening anything");
     assert.equal(document.querySelectorAll("[aria-expanded]").length, 0, "something here still collapses");
   });
 });
@@ -67,7 +51,7 @@ describe("the Access cards", () => {
 describe("the Download YAML control", () => {
   test("is a plain anchor to the Home Assistant route, with download set", async () => {
     await mount();
-    const anchor = [...document.querySelectorAll("a")].find(
+    const anchor = [...cards.querySelectorAll("a")].find(
       (a) => a.getAttribute("href") === "/api/cues/home-assistant.yaml",
     );
     assert.ok(anchor, "no anchor points at /api/cues/home-assistant.yaml");
