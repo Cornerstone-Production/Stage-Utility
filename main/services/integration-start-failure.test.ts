@@ -15,16 +15,15 @@
 // what they cannot use aside.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, it } from "node:test";
+import { it } from "node:test";
 import { bootServer } from "./fixtures/boot-server.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 const PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "throwing-start.ts");
-const dir = mkdtempSync(path.join(tmpdir(), "stage-start-failure-"));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = scratchDir();
 const TARGETS = [
   { id: "11111111-1111-4111-8111-111111111111", name: "Desk", enabled: false, offMeansOff: true, config: { host: "192.0.2.10", port: 53000 } },
   { id: "33333333-3333-4333-8333-333333333333", name: "Media", enabled: false, offMeansOff: true, config: { host: "192.0.2.11", port: 53000 } },
@@ -72,9 +71,8 @@ it("an integration whose start throws is its row's error, said once, refuses edi
   }
 });
 
-it("the video service's start throwing is the video row's error, and the server listens", { timeout: 300_000 }, async () => {
-  const videoDir = mkdtempSync(path.join(tmpdir(), "stage-start-failure-video-"));
-  after(() => rmSync(videoDir, { recursive: true, force: true }));
+it("the video service's start throwing is the video row's error, and the server listens", { timeout: 300_000 }, async (t) => {
+  const videoDir = scratchDir(t);
   let video: Row | undefined;
   const booted = await bootServer(videoDir, 120_000, undefined, {
     preload: path.join(path.dirname(PRELOAD), "throwing-video-start.ts"),

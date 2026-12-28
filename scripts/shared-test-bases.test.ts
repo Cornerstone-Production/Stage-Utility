@@ -253,9 +253,6 @@ const BASES: Base[] = [
     byHand: [
       "main/services/boot-stored-shapes.test.ts",
       "main/services/fixtures/test-signing-key.ts",
-      "main/services/integration-start-failure.test.ts",
-      "main/services/patch-xlsx.test.ts",
-      "main/services/restore-after-key-fix.test.ts",
       "main/services/update/homebrew-strategy.test.ts",
       "main/services/update/result-contract.test.ts",
       "main/services/update/spawn-cwd.test.ts",
