@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { it, mock } from "node:test";
 
 import type { ServiceAttendance } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { attendanceRecord } from "./fixtures/history-records.js";
 import { makeLive, readForState } from "./fixtures/live-dto.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
@@ -43,7 +43,7 @@ function rec(key: string, baseline: number | null, raws: number[], startMs: numb
 }
 
 it("a merged raw-count record that goes live again keeps every raw count", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   await attendanceStore.upsert(rec("legacy-frag", null, [500, 510], T0 - 30 * MIN));
   await attendanceStore.upsert(rec(KEY, 500, [520, 540], T0 - 20 * MIN));
   await mergeServiceRecords("legacy-frag", KEY);
