@@ -90,7 +90,7 @@ for (const [name, plaintext] of CASES) {
       const aside = await kept();
       assert.equal(aside.length, 1, `not set aside: ${(await fs.readdir(TMP)).join(", ")}`);
       assert.deepEqual(await fs.readFile(path.join(TMP, aside[0]!)), before, "the kept file is not the one that was there");
-      const where = lines.filter((l) => l.startsWith("[encryption]"));
+      const where = heard.text("log", "warn", "error").filter((l) => l.startsWith("[encryption]"));
       assert.equal(where.length, 1, lines.join("\n"));
       assert.ok(where[0]!.includes(aside[0]!), `the line does not say where it went:\n${where[0]}`);
       assert.deepEqual(leaked(lines.join("\n")), [], lines.join("\n"));

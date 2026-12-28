@@ -158,7 +158,8 @@ describe("a restored settings list of text", () => {
     const lines = heard.text("warn");
     assert.equal(said(lines).length, 2, said(lines).join("\n"));
     assert.ok(said(lines).some((l) => l.includes("2 not text, 1 not one line of at most 64 characters dropped")), said(lines).join("\n"));
-    assert.ok(said(lines).every((l) => l.length < 1000), "a line carried the 2 MB id");
+    // Every line at every level.
+    assert.ok(heard.text().every((l) => l.length < 1000), "a line carried the 2 MB id");
   });
 
   it("keeps the first 500 ids of the allowlist, on one line", async (t) => {
