@@ -373,7 +373,6 @@ const BASES: Base[] = [
     byHand: [
       "main/services/baptism-save-harness.ts",
       "main/services/fixtures/capture-console.ts",
-      "main/services/propresenter-stream.test.ts",
     ],
     exceptions: {
       "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",

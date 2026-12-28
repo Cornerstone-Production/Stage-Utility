@@ -38,7 +38,12 @@ import { addBroadcastListener, setSubscriberCheck } from "./broadcaster.js";
 import { serviceWindow, DEFAULT_RECONNECT_SCHEDULE } from "./service-window.js";
 import { SSE_MAX_BUFFER } from "./sse-reader.js";
 import type { ProPresenterStatusDTO } from "../types/stage.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { sleep, until } from "./fixtures/within.js";
+
+// The whole file, not per case: the log lines below are asserted on, and a reconnect case
+// would otherwise write forty lines into the run. Each case starts from empty lines.
+const said = recordConsole();
 
 // THE unattended appliance. Without this the broadcaster fails open — its
 // documented behaviour before a transport registers a check — and "somebody is
@@ -323,8 +328,6 @@ after(async () => {
   propresenterManager.apply(null, []);
   for (const t of heartbeats) clearInterval(t);
   for (const s of streams) s.destroy();
-  console.log = realLog;
-  console.warn = realWarn;
   await new Promise<void>((r) => server.close(() => r()));
 });
 
@@ -335,13 +338,9 @@ after(async () => {
 // the whole file rather than per case, both to assert on them and to keep a
 // reconnect case from writing forty lines into the run.
 
-const realLog = console.log;
-const realWarn = console.warn;
-let logged: string[] = [];
-console.log = (...a: unknown[]) => logged.push(a.map(String).join(" "));
-console.warn = (...a: unknown[]) => logged.push(a.map(String).join(" "));
-
-const loggedMatching = (re: RegExp): string[] => logged.filter((l) => re.test(l));
+/** What was said at log and warn since the last case ended. */
+const logged = (): string[] => said.text("log", "warn");
+const loggedMatching = (re: RegExp): string[] => logged().filter((l) => re.test(l));
 
 // ── Broadcast capture ────────────────────────────────────────────────────────
 //
@@ -439,7 +438,7 @@ afterEach(() => {
   for (const s of streams) s.destroy();
   streams = [];
   seen = [];
-  logged = [];
+  said.lines.length = 0;
   published = [];
   reports = [];
   playlistReadAt = [];
@@ -905,8 +904,8 @@ describe("a stream that has died without saying so", () => {
         await until(() => subscribes().length >= 5, "a fourth silent stream to end", 8000);
         await sleep(100);
 
-        const said = loggedMatching(/accepts the status subscription and then sends nothing/);
-        assert.equal(said.length, 1, `expected one line, got ${said.length}:\n${logged.join("\n")}`);
+        const silent = loggedMatching(/accepts the status subscription and then sends nothing/);
+        assert.equal(silent.length, 1, `expected one line, got ${silent.length}:\n${logged().join("\n")}`);
         assert.deepEqual(
           reports,
           [
@@ -1029,7 +1028,7 @@ describe("a stream that has died without saying so", () => {
       assert.equal(
         loggedMatching(/stream ended \(.*\) — reconnecting in/).length,
         1,
-        `three dead streams wrote ${loggedMatching(/stream ended/).length} lines:\n${logged.join("\n")}`,
+        `three dead streams wrote ${loggedMatching(/stream ended/).length} lines:\n${logged().join("\n")}`,
       );
     } finally {
       inner(propresenterService).streamIdleMs = 15_000;
