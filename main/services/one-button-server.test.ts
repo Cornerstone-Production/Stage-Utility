@@ -28,7 +28,7 @@ const { callRoute } = await import("./routes/route-harness.js");
 const { companionDeps } = await import("./companion-api.js");
 const { buttonCueRule } = await import("./cue-naming.js");
 const { planActionButtonMigration } = await import("./action-button-migration.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
+const { recordConsole } = await import("./fixtures/console-record.js");
 const { cueManifestDeps } = await import("./cue-manifest.js");
 
 type Pass = (views: View[], outputs: Output[]) => Promise<{ views: View[]; outputs: Output[] }>;
@@ -187,14 +187,14 @@ before(() => {
 describe("migrating Run an action Buttons", () => {
   let migrated: View[];
   let rules: Rule[];
-  let lines: string[];
+  let said: ReturnType<typeof recordConsole>;
 
-  // A test and not a `before`: the console capture needs a test context. The tests
+  // A test and not a `before`: the recorder needs a test context. The tests
   // below read what this one produced, and run after it, in order.
   test("the load pass runs over the fixture", async (t) => {
     await settingsStore.patch({ outputs: [] });
     await viewsStore.save(fixtureViews());
-    lines = captureConsole(t, "log");
+    said = recordConsole(t);
     migrated = (await runLoadPass(await viewsStore.load(), [])).views;
     rules = await automationStore.loadRules();
   });
@@ -258,16 +258,17 @@ describe("migrating Run an action Buttons", () => {
 
   test("the views were written and one line said how many and where", async () => {
     assert.deepEqual(buttonsOf(await viewsStore.load()), buttonsOf(migrated));
-    const said = lines.filter((l) => l.includes("Run an action button"));
-    assert.deepEqual(said, [
+    const migratedLines = said.text("log").filter((l) => l.includes("Run an action button"));
+    assert.deepEqual(migratedLines, [
       "[automation] migrated 5 Run an action buttons to their own commands (Home 1, Booth console 2, FOH iPad 2)",
     ]);
   });
 
   test("a second load converts nothing, says nothing and writes no rules", async (t) => {
-    const again = captureConsole(t, "log");
+    const again = recordConsole(t);
     await runLoadPass(await viewsStore.load(), []);
-    assert.deepEqual(again.filter((l) => l.includes("Run an action button")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(again.text().filter((l) => l.includes("Run an action button")), []);
     assert.equal((await automationStore.loadRules()).length, 5);
   });
 
@@ -290,12 +291,12 @@ describe("migrating Run an action Buttons", () => {
           },
     ) as unknown as View[];
     await viewsStore.save(added);
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const out = await runLoadPass(await viewsStore.load(), []);
     assert.equal(buttonsOf(out.views).filter((b) => b.endsWith(":action-button")).length, 0, "the late Button was left as Run an action");
     assert.ok(cueOf(out.views, "v-booth", "b-late"), "and has no cue");
     assert.equal((await automationStore.loadRules()).length, 6);
-    assert.deepEqual(lines.filter((l) => l.includes("Run an action button")), [
+    assert.deepEqual(said.text("log").filter((l) => l.includes("Run an action button")), [
       "[automation] migrated 1 Run an action button to its own command (Booth console 1)",
     ]);
   });
@@ -380,12 +381,12 @@ describe("migrating when something goes wrong", () => {
     assert.equal((await automationStore.loadRules()).length, 5);
     assert.ok(buttonsOf(await viewsStore.load()).some((b) => b.endsWith(":action-button")), "the views changed on disk");
 
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const out = await runLoadPass(await viewsStore.load(), []);
     assert.equal(buttonsOf(out.views).filter((b) => b.endsWith(":action-button")).length, 0);
     assert.equal((await automationStore.loadRules()).length, 5, "the second run made a second rule per Button");
     assert.equal(cueOf(out.views, "v-booth", "b-shutter"), "btn_shutter", "and bound to the first run's rule");
-    assert.equal(lines.filter((l) => l.includes("Run an action button")).length, 1);
+    assert.equal(said.text("log").filter((l) => l.includes("Run an action button")).length, 1);
   });
 
   test("rules that cannot be saved leave the Buttons as they were, and say so", async (t) => {
@@ -395,7 +396,7 @@ describe("migrating when something goes wrong", () => {
     automationStore.saveRules = async () => {
       throw new Error("read-only file system");
     };
-    const lines = captureConsole(t, "log", "error");
+    const said = recordConsole(t);
     try {
       const out = await runLoadPass(await viewsStore.load(), []);
       assert.equal(buttonsOf(out.views).filter((b) => b.endsWith(":action-button")).length, 5, "a Button was converted without its rule");
@@ -403,8 +404,8 @@ describe("migrating when something goes wrong", () => {
       automationStore.saveRules = real;
     }
     assert.ok(
-      lines.some((l) => l.includes("[automation]") && l.includes("were not converted") && l.includes("read-only file system")),
-      `nothing said the Buttons were left alone: ${JSON.stringify(lines)}`,
+      said.text("log", "error").some((l) => l.includes("[automation]") && l.includes("were not converted") && l.includes("read-only file system")),
+      `nothing said the Buttons were left alone: ${JSON.stringify(said.text("log", "error"))}`,
     );
     assert.equal((await automationStore.loadRules()).length, 0);
   });
@@ -432,9 +433,10 @@ describe("migrating when something goes wrong", () => {
 
   test("an install with no Run an action Buttons logs nothing", async (t) => {
     await viewsStore.save([]);
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await runLoadPass([], []);
-    assert.deepEqual(lines.filter((l) => l.includes("Run an action")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("Run an action")), []);
   });
 });
 
@@ -671,10 +673,10 @@ describe("a view saved without the Button that owns a rule", () => {
     });
 
   test("keeps the rule, logs it once, and lists it with ownerMissing", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await viewsStore.save(without(await viewsStore.load(), "b-shutter"));
     assert.deepEqual(
-      lines.filter((l) => l.includes("belongs to a button that is gone")),
+      said.text("log").filter((l) => l.includes("belongs to a button that is gone")),
       ["[automation] btn_shutter belongs to a button that is gone (Booth console); kept, delete it from Automation"],
     );
     assert.ok(ruleFor(automationEngine.listRules(), "v-booth", "b-shutter"), "the rule was deleted");
@@ -691,17 +693,18 @@ describe("a view saved without the Button that owns a rule", () => {
   });
 
   test("and does not say it again on a later save of anything", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await viewsStore.save(await viewsStore.load());
     await viewsStore.save(without(await viewsStore.load(), "h-cue"));
-    assert.deepEqual(lines.filter((l) => l.includes("belongs to a button that is gone")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("belongs to a button that is gone")), []);
   });
 
   test("deleting the whole view says it with the view's name", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await viewsStore.save((await viewsStore.load()).filter((v) => v.id !== "v-foh"));
     assert.deepEqual(
-      lines.filter((l) => l.includes("belongs to a button that is gone")).sort(),
+      said.text("log").filter((l) => l.includes("belongs to a button that is gone")).sort(),
       [
         `[automation] ${AUTOMATION_RECORD_CUE()} belongs to a button that is gone (FOH iPad); kept, delete it from Automation`,
         "[automation] btn_shutter_2 belongs to a button that is gone (FOH iPad); kept, delete it from Automation",
@@ -711,7 +714,7 @@ describe("a view saved without the Button that owns a rule", () => {
   });
 
   test("a Button re-pointed at another cue no longer owns its rule", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const views = (await viewsStore.load()).map((v) =>
       v.id === "v-booth"
         ? ({
@@ -728,7 +731,7 @@ describe("a view saved without the Button that owns a rule", () => {
     );
     await viewsStore.save(views);
     assert.deepEqual(
-      lines.filter((l) => l.includes("belongs to a button that is gone")),
+      said.text("log").filter((l) => l.includes("belongs to a button that is gone")),
       ["[automation] btn_projectors_on_cue belongs to a button that is gone (Booth console); kept, delete it from Automation"],
     );
   });
@@ -751,9 +754,10 @@ describe("a view saved without the Button that owns a rule", () => {
         layout: { objects: [{ id: "d-1", x: 0, y: 0, w: 10, h: 10, config: { type: "cue-button", cue: "btn_duplicated" } }] },
       }) as unknown as View;
     await viewsStore.save([...(await viewsStore.load()), dup("v-dup", "Original"), dup("v-dup-copy", "Original copy")]);
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await viewsStore.save((await viewsStore.load()).filter((v) => v.id !== "v-dup"));
-    assert.deepEqual(lines.filter((l) => l.includes("btn_duplicated")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("btn_duplicated")), []);
     const list = (await api(automationRoutes, "/api/automation/rules")).json as { rules: (Rule & { ownerMissing?: true })[] };
     assert.equal(list.rules.find((r) => r.trigger.params.name === "btn_duplicated")?.ownerMissing, undefined);
   });
@@ -770,9 +774,10 @@ describe("a view saved without the Button that owns a rule", () => {
       oncePerService: false,
       ownedBy: { viewId: "v-booth", objectId: "b-not-yet" },
     });
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await viewsStore.save(await viewsStore.load());
-    assert.deepEqual(lines.filter((l) => l.includes("btn_not_saved_yet")), []);
+    // Said at no level, so every level is read.
+    assert.deepEqual(said.text().filter((l) => l.includes("btn_not_saved_yet")), []);
   });
 });
 
@@ -788,7 +793,7 @@ describe("a layout saved with a Run an action Button in it", () => {
     // An older tab sends the type back; the next start may be weeks away.
     const held = stageController as unknown as { state: { views: View[] } };
     held.state = { ...held.state, views: await viewsStore.load() };
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     const booth = (await viewsStore.load()).find((v) => v.id === "v-booth")!;
     const layout = {
       ...booth.layout!,
@@ -806,7 +811,7 @@ describe("a layout saved with a Run an action Button in it", () => {
     assert.ok((await automationStore.loadRules()).some((r) => r.id === rule.id), "the rule is not on disk");
     assert.deepEqual(rule.action, { id: "obs.record", params: { mode: "toggle" } });
     assert.equal((saved.config as { cue: string }).cue, String(rule.trigger.params.name));
-    assert.deepEqual(lines.filter((l) => l.includes("on save")), ["[automation] converted 1 Run an action button to its own command on save (Booth console 1)"]);
+    assert.deepEqual(said.text("log").filter((l) => l.includes("on save")), ["[automation] converted 1 Run an action button to its own command on save (Booth console 1)"]);
   });
 });
 
@@ -908,7 +913,7 @@ describe("POST /api/automation/owned-press", () => {
     stageController.bindButtonCue = async () => {
       throw new Error("disk full");
     };
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       const r = await write({ viewId: "v-booth", objectId: "fresh-10" });
       assert.equal(r.status, 201);
@@ -917,7 +922,7 @@ describe("POST /api/automation/owned-press", () => {
       stageController.bindButtonCue = real;
     }
     assert.equal((await ownedBy("fresh-10")).length, 1);
-    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+    assert.ok(said.text("warn").some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(said.text("warn"))}`);
   });
 
   test("a second write for the same Button rewrites its command in place and keeps its name", async () => {
@@ -998,7 +1003,7 @@ describe("POST /api/automation/owned-press", () => {
       if (typeof patch !== "function" && patch.ownedBy) throw new Error("disk full");
       return real(id, patch);
     };
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       const r = await write({ viewId: "v-booth", objectId: "fresh-7" }, {
         cue: first.cue,
@@ -1010,7 +1015,7 @@ describe("POST /api/automation/owned-press", () => {
       automationEngine.updateRule = real;
     }
     assert.equal((await ownedBy("fresh-7")).length, 2, "this Button has its own new command beside the old one");
-    assert.ok(lines.some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(lines)}`);
+    assert.ok(said.text("warn").some((l) => l.includes("[automation]") && l.includes("disk full")), `nothing was logged: ${JSON.stringify(said.text("warn"))}`);
   });
 
   test("a refused new command leaves the shared one with this Button: the handover comes after the make", async () => {
