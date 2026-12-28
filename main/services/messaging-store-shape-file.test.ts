@@ -8,9 +8,10 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
+const said = recordConsole();
 const DATA = tempDataDir("messaging-shape-");
 
 fs.writeFileSync(
@@ -20,10 +21,10 @@ fs.writeFileSync(
 );
 
 let loaded!: typeof import("./messaging-store.js");
-const warned = await captureConsoleDuringAsync(["warn"], async () => {
-  loaded = await import("./messaging-store.js");
-  await loaded.messagingStore.init();
-});
+said.lines.length = 0;
+loaded = await import("./messaging-store.js");
+await loaded.messagingStore.init();
+const warned = said.text("warn");
 const { messagingStore } = loaded;
 
 test("a field that is not a list is named, one that is absent is not, and the read is not clean", () => {

@@ -3,14 +3,15 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
+recordConsole();
 tempDataDir("automation-rule-name-");
 
 const { automationRoutes } = await import("./automation-routes.js");
 const { callRoute } = await import("./route-harness.js");
 const { automationEngine } = await import("../automation-engine.js");
-const { captureConsole } = await import("../fixtures/capture-console.js");
 const { CALL_TRIGGER_ID } = await import("../cue-aliases.js");
 
 const browser = { origin: "http://stage.local:8788", host: "stage.local:8788" };
@@ -24,8 +25,7 @@ const rule = (name: string) => ({
 const post = (body: unknown) => callRoute(automationRoutes, "/api/automation/rules", { method: "POST", headers: browser, body });
 
 describe("a rule name", () => {
-  test("a create refuses one with a line break, a direction override or past 120 characters, with 400", async (t) => {
-    captureConsole(t, "log");
+  test("a create refuses one with a line break, a direction override or past 120 characters, with 400", async () => {
     for (const name of ["a\nb", "Pastor\u202e...", "x".repeat(121)]) {
       const out = await post(rule(name));
       assert.equal(out.status, 400, `${JSON.stringify(name).slice(0, 30)} answered ${out.status}: ${out.body}`);
@@ -34,8 +34,7 @@ describe("a rule name", () => {
     assert.equal(automationEngine.listRules().length, 0);
   });
 
-  test("a PATCH holds a new name to the rule and lets the stored one save back", async (t) => {
-    captureConsole(t, "log");
+  test("a PATCH holds a new name to the rule and lets the stored one save back", async () => {
     const made = await post(rule("Fine"));
     assert.equal(made.status, 201, made.body);
     const id = (made.json as { id: string }).id;
@@ -44,8 +43,7 @@ describe("a rule name", () => {
     assert.equal((await patch({ name: "Renamed" })).status, 200);
   });
 
-  test("one saved before the rule saves back unchanged, and a longer one does not", async (t) => {
-    captureConsole(t, "log");
+  test("one saved before the rule saves back unchanged, and a longer one does not", async () => {
     const long = "L".repeat(200);
     const stored = await automationEngine.addRule(rule(long) as never);
     const patch = (body: unknown) => callRoute(automationRoutes, `/api/automation/rules/${stored.id}`, { method: "PATCH", headers: browser, body });
