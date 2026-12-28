@@ -23,9 +23,6 @@
 //    fallback, and a pair whose ON half says nothing would hide — until the
 //    operator touched the ON half, which would silently un-hide it.
 //
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why.
-//
 // NOT unit-tested, and driven in a browser instead: that the search bar sticks
 // to the top of the pane and rows scroll under it, that the hairline under it
 // separates it from the first row, and that the editor dialog's footer stays on
@@ -35,11 +32,12 @@
 // class is spelled how it is spelled.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -110,31 +108,30 @@ const net = fakeNetwork({
   },
 });
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, cleanup, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
-async function mount(tab: "commands" | "rules" | "search" = "commands") {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const view = render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab })),
-    ),
-  );
+/** The page of the latest mount. What the page shows is looked for inside it; the editor is a dialog drawn outside it. */
+let page: HTMLElement;
+async function mount(tab: "commands" | "rules" | "search" = "commands"): Promise<void> {
+  page = render(<AutomationSection tab={tab} />).container;
   await settle();
-  return view;
 }
 
-/** The rows on screen, in order: a pair by its base, a command or rule by its stored name. */
+/** What the editor's dialog holds: it is drawn outside the page. */
+const editorButtons = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
+
+/** The rows the page shows, in order: a pair by its base, a command or rule by its stored name. */
 function rows(): string[] {
+  return namesOf(page);
+}
+
+/** The rows anywhere in the document: for "there are none", which a row drawn outside the page would break. */
+const rowsAnywhere = (): string[] => namesOf(document);
+
+function namesOf(where: ParentNode): string[] {
   const out: string[] = [];
-  for (const el of document.querySelectorAll("[data-cue-pair-row], [data-rule-name]")) {
+  for (const el of where.querySelectorAll("[data-cue-pair-row], [data-rule-name]")) {
     out.push(el.getAttribute("data-cue-pair-row") ?? el.getAttribute("data-rule-name") ?? "");
   }
   return out;
@@ -143,8 +140,8 @@ function rows(): string[] {
 /** Which of the row's badges are showing, by the name each carries. */
 function badgesOf(row: string): string[] {
   const el =
-    document.querySelector(`[data-cue-pair-row="${row}"]`) ??
-    document.querySelector(`[data-rule-name="${row}"]`)?.closest("[data-rule-row]");
+    page.querySelector(`[data-cue-pair-row="${row}"]`) ??
+    page.querySelector(`[data-rule-name="${row}"]`)?.closest("[data-rule-row]");
   assert.ok(el, `no row called ${row}`);
   return [...el.querySelectorAll("[data-command-badge]")].map((b) => b.getAttribute("data-command-badge") ?? "");
 }
@@ -156,8 +153,7 @@ const openEditors = (): number => document.querySelectorAll("[data-rule-editor]"
 const homeSwitches = (): number =>
   document.querySelectorAll('[aria-label="Shown in Home Assistant"]').length;
 
-const searchField = (): HTMLInputElement =>
-  document.querySelector('[aria-label="Search automation"]') as HTMLInputElement;
+const searchField = (): HTMLInputElement => page.querySelector('[aria-label="Search automation"]') as HTMLInputElement;
 
 async function type(text: string) {
   await act(async () => {
@@ -176,13 +172,13 @@ async function click(el: Element | null, what: string) {
 
 /** Open one rule's editor by its stored name. */
 async function openCard(name: string) {
-  const label = document.querySelector(`[data-rule-name="${name}"]`);
+  const label = page.querySelector(`[data-rule-name="${name}"]`);
   assert.ok(label, `no card called ${name}`);
   await click(label.closest("button"), name);
 }
 
 const homeSwitch = (): HTMLElement | null =>
-  document.querySelector('[aria-label="Shown in Home Assistant"]');
+  document.querySelector('[role="dialog"] [aria-label="Shown in Home Assistant"]');
 
 /** What the Home Assistant switch in the open editor reads. */
 const homeSwitchState = (): string =>
@@ -192,16 +188,7 @@ beforeEach(() => {
   RULES = [];
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("the Commands list", () => {
   test("a shown command carries the Home Assistant badge and a hidden one does not", async () => {
@@ -231,6 +218,7 @@ describe("the Commands list", () => {
     await mount("commands");
     assert.deepEqual(rows(), ["Rule stage_wash"]);
     cleanup();
+    client().clear();
     await mount("rules");
     assert.deepEqual(rows(), ["Lights at item 3"]);
   });
@@ -245,7 +233,7 @@ describe("the Commands list", () => {
     // The switch edits the DRAFT, exactly as the service guard does, so the
     // badge goes only once Save is pressed.
     await click(
-      [...document.querySelectorAll("button")].find((b) => b.textContent === "Save") ?? null,
+      editorButtons().find((b) => b.textContent === "Save") ?? null,
       "Save",
     );
 
@@ -274,7 +262,7 @@ describe("a command is ordered and found by the name its row draws", () => {
     await type("write a log");
     assert.deepEqual(rows(), ["Write a log message"]);
     await type("btn write");
-    assert.deepEqual(rows(), []);
+    assert.deepEqual(rowsAnywhere(), []);
   });
 });
 
@@ -290,7 +278,7 @@ describe("a pair", () => {
   test("is ONE row, named by the words, showing both cue names", async () => {
     await mount();
     assert.deepEqual(rows(), ["projectors", "Rule take_screens"]);
-    const row = document.querySelector('[data-cue-pair-row="projectors"]');
+    const row = page.querySelector('[data-cue-pair-row="projectors"]');
     assert.equal(row?.querySelector("[data-cue-pair-name]")?.textContent, "the projectors");
     assert.match(row?.textContent ?? "", /projectors_on \/ projectors_off/);
   });
@@ -300,7 +288,7 @@ describe("a pair", () => {
     // about what a pair is — and it was two, stacked, when the row expanded.
     await mount();
     assert.equal(openEditors(), 0);
-    await click(document.querySelector('[aria-label="the projectors pair"]'), "the pair row");
+    await click(page.querySelector('[aria-label="the projectors pair"]'), "the pair row");
     assert.equal(openEditors(), 1);
     assert.equal(homeSwitches(), 1, "the pair's Home Assistant switch rendered more than once");
   });
@@ -332,14 +320,14 @@ describe("a pair", () => {
 
   test("the pair's switch writes the ON half's rule, and the ON half FIRST", async () => {
     await mount();
-    await click(document.querySelector('[aria-label="the projectors pair"]'), "the pair row");
+    await click(page.querySelector('[aria-label="the projectors pair"]'), "the pair row");
     // One switch for the pair, in "This pair" — an operator who found none on
     // one of the halves would hide one direction of a thing with one entity.
     assert.equal(homeSwitchState(), "true");
 
     await click(homeSwitch(), "the Home Assistant switch");
     await click(
-      [...document.querySelectorAll("button")].find((b) => b.textContent === "Save") ?? null,
+      editorButtons().find((b) => b.textContent === "Save") ?? null,
       "Save",
     );
 

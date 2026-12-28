@@ -223,11 +223,6 @@ const BASES: Base[] = [
     byHandIn: wrapsByHand,
     byHand: [
       "renderer/settings/sections/advanced-search-tab.test.tsx",
-      "renderer/settings/sections/automation-commands-tab.test.tsx",
-      "renderer/settings/sections/automation-multi-enum-field.test.tsx",
-      "renderer/settings/sections/automation-needs-setup-badge.test.tsx",
-      "renderer/settings/sections/automation-owned-and-used.test.tsx",
-      "renderer/settings/sections/automation-pair-row.test.tsx",
       "renderer/settings/sections/automation-propresenter-macro-field.test.tsx",
       "renderer/settings/sections/automation-rule-row.test.tsx",
       "renderer/settings/sections/automation-search.test.tsx",

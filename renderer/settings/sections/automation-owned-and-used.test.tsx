@@ -14,16 +14,14 @@
 //    the only place its Button's absence is said.
 //  - LIST IT WITH THE OTHER COMMANDS RELEASES THE RULE (`ownedBy: null`), and
 //    nothing else changes on it.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — see
-// automation-rule-row.test.tsx for why.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import type { Rule } from "@main/types/automation";
 import { rule as ruleOf } from "../../test-fixtures/automation-rules.js";
@@ -73,23 +71,13 @@ const net = fakeNetwork({
 });
 const writes = () => net.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/automation/"));
 
-const { render, cleanup, act, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
+const { render, act, fireEvent } = await appProviders();
 const { AutomationSection } = await import("./automation-section.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-async function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(AutomationSection, { tab: "commands" }), React.createElement(ConfirmHost, {})),
-    ),
-  );
+/** The page of the latest mount: what the page shows is looked for inside it. */
+let page: HTMLElement;
+async function mount(): Promise<void> {
+  page = render(<AutomationSection tab="commands" />).container;
   await settle();
 }
 async function press(el: Element | null | undefined, what: string) {
@@ -99,8 +87,14 @@ async function press(el: Element | null | undefined, what: string) {
   });
   await settle();
 }
+/** A button the page shows. For "there is none", `buttonAnywhere`: a toast can carry one too. */
 const button = (text: string): HTMLButtonElement | null =>
+  [...page.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === text) ?? null;
+const buttonAnywhere = (text: string): HTMLButtonElement | null =>
   [...document.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === text) ?? null;
+/** The Delete in the confirm, which is an alert dialog drawn outside the page. */
+const confirmDelete = (): HTMLButtonElement | null =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => (b.textContent ?? "").trim() === "Delete") ?? null;
 
 const cue = (name: string, over: Partial<Rule> = {}, params: Record<string, string | number> = {}): Rule => ruleOf({
   id: `rule-${name}`,
@@ -115,12 +109,12 @@ const use = (viewName: string, objectId = "o1", label = ""): Use => ({ viewId: `
 /** The Used on line under a row, as text; null when the row has none. */
 function usedOn(rowName: string): string | null {
   const row =
-    document.querySelector(`[data-cue-pair-row="${rowName}"]`) ??
-    document.querySelector(`[data-rule-name="${rowName}"]`)?.closest("[data-rule-row]");
+    page.querySelector(`[data-cue-pair-row="${rowName}"]`) ??
+    page.querySelector(`[data-rule-name="${rowName}"]`)?.closest("[data-rule-row]");
   assert.ok(row, `no row ${rowName}`);
   return row.querySelector("[data-used-on]")?.textContent ?? null;
 }
-const ownedRows = () => [...document.querySelectorAll("[data-owned-rule]")].map((r) => r.getAttribute("data-owned-rule"));
+const ownedRows = () => [...page.querySelectorAll("[data-owned-rule]")].map((r) => r.getAttribute("data-owned-rule"));
 
 beforeEach(() => {
   RULES = [];
@@ -128,16 +122,7 @@ beforeEach(() => {
   FAIL_WRITES = false;
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  client?.clear();
-  await settle();
-});
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
 describe("Used on", () => {
   test("lists each screen a command's Buttons are on, once, and says nothing yet for none", async () => {
@@ -167,7 +152,7 @@ describe("Used on", () => {
     USAGE = "fail";
     await mount();
     assert.equal(usedOn("Rule take_screens"), null, "a command read as unused over a failed read");
-    assert.match(document.querySelector("[data-cue-usage-error]")?.textContent ?? "", /could not be read/);
+    assert.match(page.querySelector("[data-cue-usage-error]")?.textContent ?? "", /could not be read/);
     assert.ok(
       net.logs.some((l) => l.tag === "automation" && /could not read where each command is used/.test(l.message)),
       `the failed read never reached /log: ${JSON.stringify(net.logs)}`,
@@ -192,7 +177,7 @@ describe("Belongs to a button", () => {
       [...document.querySelectorAll("[data-rule-name]")].map((e) => e.getAttribute("data-rule-name")),
       ["Rule take_screens"],
     );
-    const details = document.querySelector("[data-belongs-to-button]") as HTMLDetailsElement;
+    const details = page.querySelector("[data-belongs-to-button]") as HTMLDetailsElement;
     assert.ok(details, "no Belongs to a button disclosure");
     assert.equal(details.open, false);
     assert.deepEqual(ownedRows(), ["rule-btn_shutter"]);
@@ -208,22 +193,21 @@ describe("Belongs to a button", () => {
     RULES = [held("btn_shutter")];
     USAGE = { btn_shutter: [use("Booth console", "o1", "Shutter")] };
     await mount();
-    const row = document.querySelector('[data-owned-rule="rule-btn_shutter"]');
+    const row = page.querySelector('[data-owned-rule="rule-btn_shutter"]');
     assert.match(row?.textContent ?? "", /Belongs to Booth console · Shutter/);
     assert.equal(row?.querySelector("[data-owner-state]")?.getAttribute("data-owner-state"), "held");
-    assert.equal(button("Delete"), null);
+    assert.equal(buttonAnywhere("Delete"), null);
   });
 
   test("a rule whose Button is gone says Button removed, and Delete asks, then deletes it", async () => {
     RULES = [{ ...held("btn_shutter"), ownerMissing: true }];
     await mount();
-    const row = document.querySelector('[data-owned-rule="rule-btn_shutter"]');
+    const row = page.querySelector('[data-owned-rule="rule-btn_shutter"]');
     assert.equal(row?.querySelector("[data-owner-state]")?.getAttribute("data-owner-state"), "removed");
     assert.match(row?.textContent ?? "", /Button removed/);
     await press(button("Delete"), "Delete");
     assert.equal(writes().length, 0, "Delete wrote before it asked");
-    // Two buttons read Delete now: the row's, and the confirm's, which is last in the DOM.
-    await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Delete").at(-1), "the confirm's Delete");
+    await press(confirmDelete(), "the confirm's Delete");
     assert.deepEqual(
       writes().map((r) => `${r.method} ${r.url.split("/").slice(-2).join("/")}`),
       ["DELETE rules/rule-btn_shutter"],
@@ -234,7 +218,7 @@ describe("Belongs to a button", () => {
     RULES = [{ ...held("btn_shutter"), ownerMissing: true }];
     USAGE = { other_command: [use("Booth console", "o1", "Shutter")] };
     await mount();
-    const row = document.querySelector('[data-owned-rule="rule-btn_shutter"]');
+    const row = page.querySelector('[data-owned-rule="rule-btn_shutter"]');
     assert.equal(row?.querySelector("[data-owner-state]")?.getAttribute("data-owner-state"), "repointed");
     assert.match(row?.textContent ?? "", /No longer used by its button/);
     assert.ok(button("Delete"), "a row that lost its Button offers no Delete");
@@ -261,7 +245,7 @@ describe("Belongs to a button", () => {
     );
     assert.equal(button("List it with the other commands")?.disabled, false, "busy was left set after the failure");
     await press(button("Delete"), "Delete");
-    await press([...document.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "Delete").at(-1), "the confirm's Delete");
+    await press(confirmDelete(), "the confirm's Delete");
     assert.ok(
       net.logs.some((l) => l.tag === "automation" && /could not delete btn_shutter: /.test(l.message)),
       JSON.stringify(net.logs),
