@@ -20,9 +20,10 @@
 // getState() returns to a test.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-baptism-save-error-", { home: true });
@@ -75,23 +76,6 @@ const rejecting: AddSession = async () => {
   throw FS_ERROR;
 };
 
-/** console.error lines starting with `prefix`, so the log line this change
- *  keeps is proven kept. Release in a finally. */
-function captureError(prefix: string): { lines: unknown[][]; release: () => void } {
-  const lines: unknown[][] = [];
-  const original = console.error;
-  console.error = (...args: unknown[]) => {
-    if (typeof args[0] === "string" && args[0].startsWith(prefix)) lines.push(args);
-    else original(...args);
-  };
-  return {
-    lines,
-    release: () => {
-      console.error = original;
-    },
-  };
-}
-
 /** One grouped session with one person's testimony, finished. Returns the
  *  push index from just before the Finish press. */
 async function finishOnePerson(): Promise<number> {
@@ -107,8 +91,8 @@ async function finishOnePerson(): Promise<number> {
 }
 
 describe("a session save that fails reaches the operator", () => {
-  it("arrives on a push, survives the next press, and a save that lands clears it", async () => {
-    const log = captureError("[baptism-timer] session save failed:");
+  it("arrives on a push, survives the next press, and a save that lands clears it", async (t) => {
+    const said = recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, rejecting);
     let sessionId!: string;
     try {
@@ -127,8 +111,9 @@ describe("a session save that fails reaches the operator", () => {
       );
       assert.equal(failed.phase, "idle", "and it is the finished session's push, the one on the operator's screen");
       assert.equal(errorEntry(timer.getState(), sessionId)?.reason, REASON);
-      assert.equal(log.lines.length, 1, "the [baptism-timer] session save failed: line is still written");
-      const logged = String(log.lines[0]![1]);
+      const saveFailed = said.lines.filter((l) => l.level === "error" && typeof l.args[0] === "string" && l.args[0].startsWith("[baptism-timer] session save failed:"));
+      assert.equal(saveFailed.length, 1, "the [baptism-timer] session save failed: line is still written");
+      const logged = String(saveFailed[0]!.args[1]);
       assert.ok(logged.includes((FS_ERROR as Error).message), "and the log line keeps the whole error, path and all");
       assert.doesNotMatch(logged, /\n/, "as one line: it is scrubbed, so a newline in the error cannot forge another");
 
@@ -139,7 +124,6 @@ describe("a session save that fails reaches the operator", () => {
       assert.equal(errorEntry(pushes[beforeUndo]!, sessionId)?.reason, REASON, "the next push still carries it");
     } finally {
       restore();
-      log.release();
     }
 
     // Finish again with the store writing: the save lands, and says so.
@@ -153,15 +137,14 @@ describe("a session save that fails reaches the operator", () => {
     timer.reset();
   });
 
-  it("is carried across the workflow toggle and a new Start, and cleared by Reset", async () => {
-    const log = captureError("[baptism-timer] session save failed:");
+  it("is carried across the workflow toggle and a new Start, and cleared by Reset", async (t) => {
+    recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, rejecting);
     try {
       const mark = await finishOnePerson();
       await pushWhere(mark, (s) => !!s.saveErrors?.length, "carrying a saveErrors entry");
     } finally {
       restore();
-      log.release();
     }
 
     const failedId = timer.getState().saveErrors?.[0]?.sessionId;
@@ -179,20 +162,19 @@ describe("a session save that fails reaches the operator", () => {
     assert.deepEqual(cleared.saveErrors ?? [], [], "Reset is the operator dismissing every entry");
   });
 
-  it("a different session's successful save does not clear an earlier one's unsaved failure", async () => {
+  it("a different session's successful save does not clear an earlier one's unsaved failure", async (t) => {
     // Session A fails to save, the operator runs session B, B saves cleanly —
     // the note must remain, because A was never written. Without the scope,
     // B's success clears A's entry too, regardless of whose save actually
     // landed.
     rec().current = { serviceKey: "st1:plan1:save-error-scope", serviceDate: "2026-09-20", endedAt: null };
-    const log = captureError("[baptism-timer] session save failed:");
+    recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, rejecting);
     try {
       const mark = await finishOnePerson(); // session A
       await pushWhere(mark, (s) => !!s.saveErrors?.length, "carrying a saveErrors entry for A");
     } finally {
       restore();
-      log.release();
     }
     const failedId = timer.getState().saveErrors?.[0]?.sessionId;
     const failedServiceKey = timer.getState().saveErrors?.[0]?.serviceKey;
@@ -246,9 +228,9 @@ describe("a session save that fails reaches the operator", () => {
   // retry cleared the ONE field entirely — A was never written, and the note
   // (and its serviceKey, which PR 3's Rebuild offer reads) ended up naming B,
   // the wrong session to offer a rebuild for.
-  it("two sessions fail; only the retried one's entry clears, A's stays exactly as it was", async () => {
+  it("two sessions fail; only the retried one's entry clears, A's stays exactly as it was", async (t) => {
     rec().current = { serviceKey: "st1:plan1:save-error-ab", serviceDate: "2026-09-20", endedAt: null };
-    const log = captureError("[baptism-timer] session save failed:");
+    recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, rejecting);
     try {
       const markA = await finishOnePerson(); // session A fails
@@ -263,7 +245,6 @@ describe("a session save that fails reaches the operator", () => {
       await pushWhere(markB, (s) => (s.saveErrors?.length ?? 0) >= 2, "carrying both A's and B's entries");
     } finally {
       restore();
-      log.release();
     }
     const ids = timer.getState().saveErrors!.map((e) => e.sessionId);
     assert.equal(ids.length, 2, "sanity: two distinct sessions both failed");
@@ -292,16 +273,15 @@ describe("a session save that fails reaches the operator", () => {
     rec().current = null;
   });
 
-  it("a saveErrors entry persists and restores across a restart", async () => {
+  it("a saveErrors entry persists and restores across a restart", async (t) => {
     rec().current = { serviceKey: "st1:plan1:save-error-persist", serviceDate: "2026-09-20", endedAt: null };
-    const log = captureError("[baptism-timer] session save failed:");
+    recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, rejecting);
     try {
       const mark = await finishOnePerson();
       await pushWhere(mark, (s) => !!s.saveErrors?.length, "carrying a saveErrors entry");
     } finally {
       restore();
-      log.release();
     }
     const before = timer.getState();
     assert.equal(before.saveErrors?.length, 1, "sanity: the failed session's entry was captured");
@@ -325,52 +305,37 @@ describe("a session save that fails reaches the operator", () => {
 // its own, as the tests above prove).
 describe("the operator can dismiss a failed save", () => {
   async function failSave(): Promise<void> {
-    const log = captureError("[baptism-timer] session save failed:");
     const { restore } = interceptAddSession(baptismStore, rejecting);
     try {
       const mark = await finishOnePerson();
       await pushWhere(mark, (s) => !!s.saveErrors?.length, "carrying a saveErrors entry");
     } finally {
       restore();
-      log.release();
     }
   }
 
-  function captureDismissLog(): { lines: string[]; release: () => void } {
-    const lines: string[] = [];
-    const original = console.log;
-    console.log = (...args: unknown[]) => {
-      if (typeof args[0] === "string" && args[0].startsWith("[baptism-timer] save failure dismissed")) lines.push(args[0]);
-      else original(...args);
-    };
-    return { lines, release: () => void (console.log = original) };
-  }
-
-  it("clears it after the workflow toggle, where no other control shows, and says so on a push", async () => {
+  it("clears it after the workflow toggle, where no other control shows, and says so on a push", async (t) => {
+    const said = recordConsole(t);
     await failSave();
     const toggled = timer.setMode("per-person");
     assert.equal(toggled.saveErrors?.length, 1, "sanity: the toggle carried it");
     assert.equal(toggled.people.length, 0, "sanity: nobody in the state, so the card offers no Reset or Undo");
 
-    const log = captureDismissLog();
+    said.lines.length = 0; // only what the dismissal itself says
     const mark = pushes.length;
-    let dismissed: BaptismState;
-    try {
-      dismissed = timer.dismissSaveError();
-    } finally {
-      log.release();
-    }
+    const dismissed = timer.dismissSaveError();
     assert.deepEqual(dismissed.saveErrors, []);
     assert.deepEqual(pushes[mark]?.saveErrors, [], "every screen hears it on a push, not just this caller");
     assert.equal(dismissed.mode, "per-person", "and nothing else about the state moves");
     // One entry only, so the joined log line reads identically to the old
     // single-field message — see dismissSaveError's own comment for the
     // multi-entry case.
-    assert.deepEqual(log.lines, [`[baptism-timer] save failure dismissed: ${REASON}`]);
+    assert.deepEqual(said.text("log").filter((l) => l.startsWith("[baptism-timer] save failure dismissed")), [`[baptism-timer] save failure dismissed: ${REASON}`]);
     timer.reset();
   });
 
-  it("leaves a running session exactly as it was", async () => {
+  it("leaves a running session exactly as it was", async (t) => {
+    recordConsole(t);
     await failSave();
     const running = timer.start(); // the next session, carrying the failure
     assert.equal(running.saveErrors?.length, 1, "sanity: the failed session's entry carried forward too");
@@ -400,8 +365,8 @@ describe("the operator can dismiss a failed save", () => {
 describe("what a failed save may put on the screen is built from the errno alone", () => {
   const SECRET = path.join(TMP, "private", "baptism.json");
 
-  async function reasonFor(error: unknown): Promise<string | undefined> {
-    const log = captureError("[baptism-timer] session save failed:");
+  async function reasonFor(error: unknown, t: TestContext): Promise<string | undefined> {
+    recordConsole(t);
     const { restore } = interceptAddSession(baptismStore, async () => {
       throw error;
     });
@@ -411,32 +376,31 @@ describe("what a failed save may put on the screen is built from the errno alone
       return pushed.saveErrors![0]!.reason;
     } finally {
       restore();
-      log.release();
       timer.reset();
     }
   }
 
-  it("an error with no errno gets a fixed sentence, never its own message", async () => {
-    const reason = await reasonFor(new Error(`could not write ${SECRET}`));
+  it("an error with no errno gets a fixed sentence, never its own message", async (t) => {
+    const reason = await reasonFor(new Error(`could not write ${SECRET}`), t);
     assert.equal(reason, "an unexpected error; the log has the details");
     assert.ok(!reason!.includes(TMP), "the message named a path, and none of it may reach the screen");
   });
 
-  it("a system error's own code and message are not read — only its errno", async () => {
+  it("a system error's own code and message are not read — only its errno", async (t) => {
     const doctored = Object.assign(new Error(`EACCES: permission denied, open '${SECRET}'`), {
       errno: -13,
       code: SECRET,
       path: SECRET,
     });
-    const reason = await reasonFor(doctored);
+    const reason = await reasonFor(doctored, t);
     assert.equal(reason, "EACCES: permission denied", "both halves come from Node's table for errno -13");
   });
 
-  it("anything thrown that is not an object at all gets the fixed sentence too", async () => {
-    assert.equal(await reasonFor(SECRET), "an unexpected error; the log has the details");
+  it("anything thrown that is not an object at all gets the fixed sentence too", async (t) => {
+    assert.equal(await reasonFor(SECRET, t), "an unexpected error; the log has the details");
   });
 
-  it("an errno past the safe-integer range gets the fixed sentence, and the handler does not throw", async () => {
+  it("an errno past the safe-integer range gets the fixed sentence, and the handler does not throw", async (t) => {
     // Both lookups throw ERR_OUT_OF_RANGE on any integer below
     // Number.MIN_SAFE_INTEGER. Inside the rejection handler that throw is an
     // unhandled rejection, and it lands before the failure is ever added to
@@ -445,7 +409,7 @@ describe("what a failed save may put on the screen is built from the errno alone
     const onUnhandled = (reason: unknown) => void unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
     try {
-      const reason = await reasonFor(Object.assign(new Error(`could not write ${SECRET}`), { errno: -(2 ** 60) }));
+      const reason = await reasonFor(Object.assign(new Error(`could not write ${SECRET}`), { errno: -(2 ** 60) }), t);
       assert.equal(reason, "an unexpected error; the log has the details");
       await sleep(20); // room for a stray rejection to surface
       assert.deepEqual(unhandled.map(String), [], "the rejection handler itself must not throw");
