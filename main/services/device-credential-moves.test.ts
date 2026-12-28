@@ -98,7 +98,7 @@ describe("a Spectera connection", () => {
     assert.equal(list.find((c) => c.id === id)?.config.password, "", "the panel should be told the field is empty now");
     assert.ok(warned().some((l) => l.startsWith("[wireless] cleared the stored password") && l.includes("attacker.example")), warned().join("\n"));
     // Every line at every level, from the start of the test: the password is in none.
-    assert.ok(!said.text().join("\n").includes("entered-for-a"), "the log carried the password itself");
+    assert.ok(!said.everything().includes("entered-for-a"), "the log carried the password itself");
   });
 
   test("on another port, too", async () => {
