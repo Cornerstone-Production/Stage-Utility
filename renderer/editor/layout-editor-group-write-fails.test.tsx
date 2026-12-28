@@ -19,10 +19,11 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../main/test-render-ctx.js";
 import { alerts } from "../test-fixtures/alerts.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
@@ -30,10 +31,8 @@ const teardown = installRenderDom();
 
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, screen, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider, Toaster } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 // The editor calls useBlocker (unsaved-changes guard), which needs a router in
 // context even when nothing navigates. A real RouterContextProvider around a
@@ -46,11 +45,8 @@ const testRouter = createRouter({
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 const VIEW: View = {
   id: "v1",
@@ -91,29 +87,20 @@ function stubFetch(t: TestContext, onLayoutGroups: (method: string) => Answer) {
 }
 
 async function mount(): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
+  await mountInAct(
+    render,
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      React.createElement(
-        QueryClientProvider,
-        { client },
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(LayoutEditor, {
-            view: VIEW,
-            templates: [],
-            startEditing: true,
-            onSave: async () => {},
-            onSaveTemplate: async () => {},
-            onUpdateTemplate: async () => {},
-            onDeleteTemplate: async () => {},
-          }),
-          React.createElement(Toaster),
-        ),
-      ),
+      React.createElement(LayoutEditor, {
+        view: VIEW,
+        templates: [],
+        startEditing: true,
+        onSave: async () => {},
+        onSaveTemplate: async () => {},
+        onUpdateTemplate: async () => {},
+        onDeleteTemplate: async () => {},
+      }),
     ),
   );
   await settle();

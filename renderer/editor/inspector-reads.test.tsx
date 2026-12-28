@@ -18,27 +18,24 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, mock, test, type TestContext } from "node:test";
 
-import { eventually, installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork, ok, reply, type Route } from "@main/services/fixtures/fake-network";
 import { alerts } from "../test-fixtures/alerts.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, screen, act, fireEvent } = await appProviders();
 const React = await import("react");
 const { PeopleGraphInspector, PlanAttachmentConfig, RossTalkButtonConfig } = await import("./inspector.js");
 const { formatCommand } = await import("@main/services/rosstalk-commands.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { toast } = await import("../components/ui/toast.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The attachment picker reads the page's one stage state, which is cached for
-// the whole page; the resets keep one case's state out of the next.
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+// the whole page; the reset keeps one case's state out of the next.
+afterEach(resetClientCaches);
 
 type Answer = { status: number; body: unknown } | "throw";
 
@@ -57,7 +54,7 @@ function stubFetch(t: TestContext, route: string, answer: Answer, more: Record<s
 }
 
 async function mount(el: React.ReactElement): Promise<void> {
-  render(React.createElement(TooltipProvider, null, el));
+  await mountInAct(render, el);
   await settle();
   await settle();
 }
@@ -96,8 +93,7 @@ describe("the people graph's recorded-service picker", () => {
       },
       t,
     );
-    const el = (source: "live" | "recorded") =>
-      React.createElement(TooltipProvider, null, React.createElement(PeopleGraphInspector, { c: { ...CONFIG, source }, onConfig: () => {} }));
+    const el = (source: "live" | "recorded") => React.createElement(PeopleGraphInspector, { c: { ...CONFIG, source }, onConfig: () => {} });
     const view = render(el("recorded"));
     await settle();
     view.rerender(el("live"));
@@ -125,8 +121,7 @@ describe("the people graph's recorded-service picker", () => {
       },
       t,
     );
-    const el = (source: "live" | "recorded") =>
-      React.createElement(TooltipProvider, null, React.createElement(PeopleGraphInspector, { c: { ...CONFIG, source }, onConfig: () => {} }));
+    const el = (source: "live" | "recorded") => React.createElement(PeopleGraphInspector, { c: { ...CONFIG, source }, onConfig: () => {} });
     const view = render(el("recorded"));
     await settle();
     await settle();
@@ -436,17 +431,13 @@ describe("the Plan file inspector's Fit box to file", () => {
     const canvas = { width: 1920, height: 1080, background: null };
     const config = { type: "plan-attachment", match: "stage plot" } as Extract<LayoutObjectConfig, { type: "plan-attachment" }>;
     const view = (w: number) =>
-      React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(PlanAttachmentConfig, {
-          c: config,
-          onConfig: () => {},
-          o: { id: "o1", x: 0, y: 0, w, h: 0.5 } as LayoutObject,
-          canvas,
-          onGeom: (g: { h?: number }) => { if (g.h !== undefined) heights.push(g.h); },
-        }),
-      );
+      React.createElement(PlanAttachmentConfig, {
+        c: config,
+        onConfig: () => {},
+        o: { id: "o1", x: 0, y: 0, w, h: 0.5 } as LayoutObject,
+        canvas,
+        onGeom: (g: { h?: number }) => { if (g.h !== undefined) heights.push(g.h); },
+      });
     try {
       const { rerender } = render(view(0.5));
       await settle();
