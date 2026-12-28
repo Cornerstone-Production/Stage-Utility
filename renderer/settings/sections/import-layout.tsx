@@ -13,7 +13,7 @@
 // collide at all — an imported view gets a fresh id, so its boards are keys this
 // machine has never used.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@main/services/errors";
 
 import { invoke } from "../../lib/api";
@@ -30,7 +30,7 @@ import {
 import { cn } from "../../lib/cn";
 import { collectRefsFrom } from "@main/services/view-refs";
 import type { ViewBundle, ImportReport, UnresolvableRef } from "@main/types/view-bundle";
-import { Group, ImportResult, RebindList, Row } from "./import-result";
+import { Group, ImportResult, RebindList, Row, reportSeconds } from "./import-result";
 import type { ServiceTypeDTO } from "@main/types/pco";
 import { plural } from "@main/services/plural";
 import { readBundleFile } from "../../lib/read-bundle-file";
@@ -97,7 +97,9 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
 } = {}) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<Review | null>(null);
-  const [report, setReport] = useState<ImportReport | null>(null);
+  // The last import's report, and whether it is showing. Kept after it closes when it had
+  // work left, so "Last import" can bring it back.
+  const [last, setLast] = useState<{ report: ImportReport; open: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -108,9 +110,14 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   const fileTypeIsHere = !!plan && serviceTypes.some((t) => t.id === plan.serviceTypeId);
   const canClash = !!pending && (pending.patchVariants.length > 0 || pending.presets > 0);
 
+  // Screens is a KEPT page: this state outlives a trip to Home, and leaving destroys the
+  // Effects. So this cleanup IS the leave, as in screens-route.tsx: the report is dropped,
+  // as an unmount used to drop it.
+  useEffect(() => () => setLast(null), []);
+
   async function take(file: File): Promise<void> {
     setError(null);
-    setReport(null);
+    setLast(null);
     try {
       const parsed = await readBundleFile<ViewBundle>(file, "stage-utility-view", "a view export");
       if (!Array.isArray(parsed.views) || parsed.views.length === 0) {
@@ -135,13 +142,15 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   async function confirm(): Promise<void> {
     if (!pending) return;
     setBusy(true);
+    setLast(null);
     try {
-      setReport(await invoke<ImportReport>("views:import", {
+      const report = await invoke<ImportReport>("views:import", {
         bundle: pending.bundle,
         // Only for a plan file. The server ignores them otherwise, but sending
         // them would still read as a choice that was made.
         ...(plan ? { serviceTypeId: landUnder || undefined, onClash } : {}),
-      }));
+      });
+      setLast({ report, open: true });
       setPending(null);
       setError(null);
     } catch (err) {
@@ -181,6 +190,16 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
       >
         Import layout…
       </Button>
+      {last && !last.open && reportSeconds(last.report) !== 10 && (
+        <Button
+          variant="transparent"
+          size="small"
+          className="text-accent"
+          onClick={() => setLast({ report: last.report, open: true })}
+        >
+          Last import
+        </Button>
+      )}
 
       {error && <ErrorNote className="mt-2 basis-full">{error}</ErrorNote>}
 
@@ -296,11 +315,11 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
         </section>
       )}
 
-      {report && (
+      {last?.open && (
         <ImportResult
-          report={report}
+          report={last.report}
           nameOfType={(id) => serviceTypes.find((t) => t.id === id)?.name ?? id}
-          onClose={() => setReport(null)}
+          onClose={() => setLast({ report: last.report, open: false })}
         />
       )}
     </>

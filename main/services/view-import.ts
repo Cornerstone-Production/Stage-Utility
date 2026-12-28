@@ -529,12 +529,19 @@ export async function applyViewBundle(raw: unknown, opts: ImportOptions = {}): P
   let slotRows = 0;
   for (const n of landedBoards.values()) slotRows += n;
 
+  // Named by the view that holds the object, as the report names it: an object
+  // id means nothing to the operator reading the report.
+  const viewOfObject = new Map<string, string>();
+  for (const v of named) {
+    if (v.layout) walkLayoutObjects(v.layout.objects, (o) => viewOfObject.set(o.id, v.name));
+  }
   for (const [oldId, content] of Object.entries(bundle.sideData?.notes ?? {})) {
     const newId = objectIdMap.get(oldId);
     if (!newId) continue;
     const notes = readNotes(content);
-    if (notes.dropped.length > 0) skipped.push(`the notes in object ${oldId}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
-    await afterViews(`the notes in object ${oldId}`, () => notesStore.set(newId, notes.content));
+    const where = `the notes in "${viewOfObject.get(newId) ?? "an imported view"}"`;
+    if (notes.dropped.length > 0) skipped.push(`${where}: ${notes.dropped.join(" and ")} could not be read, and were left out`);
+    await afterViews(where, () => notesStore.set(newId, notes.content));
   }
 
   const svIncoming = bundledServiceCueLayouts(bundle.sideData);

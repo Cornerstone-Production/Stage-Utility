@@ -1255,7 +1255,19 @@ describe("a bundle's notes", () => {
     }));
     const landed = Object.values(notesStore.all());
     assert.deepEqual(landed, [{ items: [{ id: "r1", text: "Mics", done: false }] }]);
-    assert.ok(report.skipped.some((s) => /notes in object n-1: text/.test(s)), JSON.stringify(report.skipped));
+    assert.ok(report.skipped.some((s) => /^the notes in "Left Display": text/.test(s)), JSON.stringify(report.skipped));
+    assert.ok(report.skipped.every((s) => !s.includes("n-1")), "a skipped line names an object id");
+  });
+
+  test("the line names the view as it landed, not as the file called it", async () => {
+    const report = await applyViewBundle(bundle({
+      views: [{
+        id: "view-1", name: "Left\nwall", kind: "custom", createdAt: 0,
+        layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: [{ id: "n-1", x: 0, y: 0, w: 1, h: 1, z: 0, config: { type: "notes" } }] },
+      }],
+      sideData: { slots: {}, notes: { "n-1": { text: { a: 1 } } }, serviceCueLayouts: [] },
+    }));
+    assert.deepEqual(report.skipped.map((s) => s.slice(0, 29)), ['the notes in "Left wall": tex']);
   });
 });
 
@@ -1346,8 +1358,8 @@ describe("a bundle a restore could not take back whole", () => {
       report = await applyViewBundle(structuredClone(file));
     }
     assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
-    assert.match(report.skipped.join("\n"), /the notes in object n1 — could not be saved: disk full/);
-    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in object n1 could not be saved: disk full"]);
+    assert.match(report.skipped.join("\n"), /the notes in "Odd" — could not be saved: disk full/);
+    assert.deepEqual(lines.filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in \"Odd\" could not be saved: disk full"]);
   });
 
   test("a refused file imports once when it is fixed and sent again", async () => {

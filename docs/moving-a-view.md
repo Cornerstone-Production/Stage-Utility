@@ -18,6 +18,15 @@ written, then a report of what landed. If the running server cannot re-read the 
 afterwards, the report says so and asks for a restart before editing them; `/log` has a
 `[view-import]` line.
 
+The report names each object that needs something by its own name or its kind, then the
+view it is in (*Video, in Camera wall*), with the id it points at under it. It closes
+itself: after 10 seconds when nothing is left to do, after 30 when an object needs
+something, and never when anything was skipped or failed. It stays open while keyboard
+focus is inside it or the pointer has moved on it, and counts on from where it was when
+you leave; **Close** closes it at once. When it closed with work left or a failure in it,
+**Last import**, beside **Import layout…**, brings the same report back with a fresh
+count. Opening another import, or leaving the Screens page, clears it.
+
 Imported views are **added**, never merged into existing ones. A view whose name
 is taken arrives as `<name> (imported)`; the one you already had is untouched.
 

@@ -811,6 +811,7 @@ code: the module exists and exports every name in its Call column.
 | `renderer/lib/report-failure.ts` | A failure the operator is told about; a History edit the server refused for a service that is recording (its sentence alone, nothing logged) | `reportFailure` (toast and `/log`), `logFailure`, `reportEditFailure`, `refusalSentence` |
 | `renderer/lib/retry-delay.ts` | The next delay of a backing-off retry; spreading out clients that failed together | `nextRetryDelay`, `withJitter` |
 | `renderer/lib/safe-storage.ts` | Reading and writing `localStorage` | `readStored`, `writeStored` |
+| `renderer/lib/use-auto-close.ts` | A panel that closes itself after some seconds unless focus is in it or the pointer has moved on it (a pointer already there does not hold it) | `useAutoClose` |
 | `renderer/lib/use-copy-feedback.ts` | A Copy button's copied or failed state (a failed copy is a toast and a `/log` line) | `useCopyFeedback` |
 | `renderer/lib/use-element-size.ts` | An element's measured size; the one place a `ResizeObserver` is made | `useElementSize`, `observeResize` |
 | `renderer/lib/use-latest-ref.ts` | A value a once-subscribed callback reads | `useLatestRef` |

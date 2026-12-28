@@ -5,6 +5,8 @@ import { useRouter } from "@tanstack/react-router";
 
 import { Button } from "../../components/ui";
 import { cn } from "../../lib/cn";
+import { useAutoClose } from "../../lib/use-auto-close";
+import { typeLabel } from "../../main/layout-objects";
 import type { ImportReport, UnresolvableRef } from "@main/types/view-bundle";
 import { plural } from "@main/services/plural";
 
@@ -79,7 +81,7 @@ export function RebindList({ list, onOpen }: { list: UnresolvableRef[]; onOpen?:
           {entries.map((u) => (
             <Row
               key={`${u.viewId}:${u.objectId}`}
-              label={u.label}
+              label={`${u.label || typeLabel(u.objectType)}, in ${u.viewName}`}
               sub={u.value}
               mono
               warn
@@ -116,7 +118,21 @@ function patchLine(p: PatchRow): string {
     : PATCH_OUTCOME[p.outcome];
 }
 
-/** What landed, and what is left to do. */
+/**
+ * How long the report stays open by itself: never when anything failed or was skipped,
+ * 30 s when something is left for the operator to do, 10 s when nothing is.
+ */
+export function reportSeconds(report: ImportReport): 10 | 30 | null {
+  if (
+    report.skipped.length > 0
+    || report.images.failed.length > 0
+    || report.patchVariants.some((p) => p.outcome === "no-such-sheet")
+  ) return null;
+  return report.rebind.length > 0 ? 30 : 10;
+}
+
+/** What landed, and what is left to do. Closes itself after reportSeconds(report) unless the
+ *  operator is on it; it never takes focus, and the countdown is never announced. */
 export function ImportResult({ report, nameOfType, onClose }: {
   report: ImportReport;
   /** A PCO service type id means nothing to a human. Resolved here rather than
@@ -125,10 +141,12 @@ export function ImportResult({ report, nameOfType, onClose }: {
   onClose: () => void;
 }) {
   const router = useRouter();
+  const seconds = reportSeconds(report);
+  const { ref, secondsLeft, fractionLeft, held } = useAutoClose({ seconds, onClose });
   return (
-    <section className="mt-3 basis-full overflow-hidden rounded-xl border border-line-strong bg-surface">
+    <section ref={ref} className="mt-3 basis-full overflow-hidden rounded-xl border border-line-strong bg-surface">
       <header className="border-b border-line px-4 py-3">
-        <h3 className="text-callout font-semibold text-fg">
+        <h3 role="status" className="text-callout font-semibold text-fg">
           Imported {plural(report.views.length, "view")}
         </h3>
       </header>
@@ -205,7 +223,21 @@ export function ImportResult({ report, nameOfType, onClose }: {
           <RebindList list={report.rebind} onOpen={(u) => router.navigate({ to: `/screens/${u.viewId}/edit` as never })} />
         )}
       </div>
-      <footer className="flex justify-end border-t border-line bg-fill/40 px-4 py-3">
+      {seconds !== null && (
+        <div
+          aria-hidden="true"
+          className="h-0.5 origin-left bg-accent transition-transform duration-(--motion-settled) ease-linear motion-reduce:hidden"
+          style={{ transform: `scaleX(${fractionLeft})` }}
+        />
+      )}
+      <footer className="flex items-center justify-end gap-2 border-t border-line bg-fill/40 px-4 py-3">
+        <span className="mr-auto text-caption1 text-fg-subtle">
+          {seconds === null
+            ? "Stays open until you close it"
+            : held
+              ? "Stays open while you are on it"
+              : <>Closes in <span className="font-mono">{secondsLeft}</span> s</>}
+        </span>
         <Button variant="transparent" size="small" onClick={onClose}>Close</Button>
       </footer>
     </section>
