@@ -2,6 +2,8 @@ import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dataDir = tempDataDir("backup-");
@@ -58,8 +60,8 @@ async function seed(dir: string, prefix: string, n: number): Promise<void> {
   }
 }
 
-test("keeps the newest N and deletes the rest", async () => {
-  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
+test("keeps the newest N and deletes the rest", async (t) => {
+  const dir = scratchDir(t);
   await seed(dir, "config-", 15);
   await prune(dir, "config-", 10, ".json");
   const left = (await fs.readdir(dir)).sort();
@@ -68,15 +70,15 @@ test("keeps the newest N and deletes the rest", async () => {
   assert.ok(!left.some((n) => n.includes("2026-08-05")), "oldest gone");
 });
 
-test("fewer files than the limit deletes nothing", async () => {
-  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
+test("fewer files than the limit deletes nothing", async (t) => {
+  const dir = scratchDir(t);
   await seed(dir, "config-", 3);
   assert.deepEqual(await prune(dir, "config-", 10, ".json"), []);
   assert.equal((await fs.readdir(dir)).length, 3);
 });
 
-test("pruning one kind leaves the other alone", async () => {
-  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
+test("pruning one kind leaves the other alone", async (t) => {
+  const dir = scratchDir(t);
   await seed(dir, "config-", 12);
   await seed(dir, "archive-", 4);
   await prune(dir, "config-", 10, ".json");
@@ -85,9 +87,9 @@ test("pruning one kind leaves the other alone", async () => {
   assert.equal(left.filter((n) => n.startsWith("archive-")).length, 4, "archives untouched");
 });
 
-test("unrelated files in the destination are never deleted", async () => {
+test("unrelated files in the destination are never deleted", async (t) => {
   // The destination may be a shared folder on a NAS holding other things.
-  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
+  const dir = scratchDir(t);
   await seed(dir, "config-", 12);
   await fs.writeFile(path.join(dir, "someone-elses-file.txt"), "keep me");
   await prune(dir, "config-", 1, ".json");
@@ -96,8 +98,8 @@ test("unrelated files in the destination are never deleted", async () => {
   assert.equal(left.filter((n) => n.startsWith("config-")).length, 1);
 });
 
-test("a keep of zero still leaves one — never prune everything", async () => {
-  const dir = await fs.mkdtemp(path.join(dataDir, "prune-"));
+test("a keep of zero still leaves one — never prune everything", async (t) => {
+  const dir = scratchDir(t);
   await seed(dir, "config-", 5);
   await prune(dir, "config-", 0, ".json");
   assert.equal((await fs.readdir(dir)).length, 1);
@@ -118,8 +120,8 @@ test("a missing destination is not an error", async () => {
 // pointing it at an existing backups folder on the NAS — the obvious thing to do —
 // could already hold files from another tool whose names start the same way. A
 // bare startsWith(prefix) deleted those on the first successful run, silently.
-test("prune leaves files this scheduler did not write", async () => {
-  const dir = await fs.mkdtemp(path.join(dataDir, "stage-prune-foreign-"));
+test("prune leaves files this scheduler did not write", async (t) => {
+  const dir = scratchDir(t);
   const foreign = ["config-2024.json", "config-old.json", "archive-old.zip", "config-notes.txt"];
   for (const n of foreign) await fs.writeFile(path.join(dir, n), "someone else's");
   // More of our own than `keep`, so prune definitely deletes something.
@@ -149,9 +151,8 @@ test("a backup that fails halfway leaves no short file named like a good one", a
   // A torn stage-utility-config-<stamp>.json would count as one of the N kept
   // copies and push a good one out at the next prune, and a restore of it fails.
   const { backupScheduler } = await import("./backup-scheduler.js");
-  const { captureConsole } = await import("./fixtures/capture-console.js");
   const { tearing } = await import("./fixtures/tear-writes.js");
-  captureConsole(t, "error");
+  recordConsole(t);
   const dir = await backupScheduler.destinationDir();
   const before = await fs.readdir(dir).catch(() => [] as string[]);
   // Only the backup's own files: the settings write that records the failure goes
@@ -166,8 +167,7 @@ test("a backup that fails halfway leaves no short file named like a good one", a
 
 test("a failed run stores a sentence in lastError, not the error's own text naming the folder", async (t) => {
   const { backupScheduler } = await import("./backup-scheduler.js");
-  const { captureConsole } = await import("./fixtures/capture-console.js");
-  captureConsole(t, "error");
+  recordConsole(t);
   // A folder that cannot be made: its parent is a file. node's own error names the whole path.
   const file = path.join(dataDir, "not-a-folder");
   await fs.writeFile(file, "x");
@@ -230,9 +230,8 @@ for (const [what, spoil] of [
     // Recorded as failed, lastRunAt stayed put, so every 15-minute check wrote one
     // more copy the same prune could not remove, and Settings said it had failed.
     const { backupScheduler } = await import("./backup-scheduler.js");
-    const { captureConsole } = await import("./fixtures/capture-console.js");
-    const lines = captureConsole(t, "warn", "log");
-    const dir = await fs.mkdtemp(path.join(dataDir, "prune-fails-"));
+    const said = recordConsole(t);
+    const dir = scratchDir(t);
     await backupScheduler.setSchedule({ enabled: false, includeArchive: false, keep: 1, destination: dir });
     backupScheduler.stop();
     await spoil(dir);
@@ -243,8 +242,8 @@ for (const [what, spoil] of [
     assert.equal(after.lastError, null, `a written backup was recorded as failed: ${after.lastError}`);
     assert.ok(after.lastRunAt, "a written backup must advance lastRunAt");
     assert.ok(
-      lines.some((l) => l.startsWith("[backup] the backup was written, but older config-*.json copies") && l.includes("could not be removed")),
-      `no [backup] line said the prune failed:\n${lines.join("\n")}`,
+      said.text("warn").some((l) => l.startsWith("[backup] the backup was written, but older config-*.json copies") && l.includes("could not be removed")),
+      `no [backup] warn said the prune failed:\n${said.text().join("\n")}`,
     );
   });
 }
