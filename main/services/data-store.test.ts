@@ -7,31 +7,29 @@
 // preserved rather than silently replaced by defaults.
 
 import assert from "node:assert/strict";
-import { test, describe, after } from "node:test";
+import { test, describe } from "node:test";
 import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
+
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
 // Point the store at a scratch dir BEFORE importing it — getUserDataPath()
 // memoises on first access, so this cannot be changed later in the process.
 //
-// TMP itself exists (mkdtemp), but the data dir is a NOT-yet-created path beneath
+// TMP itself exists (scratchDir), but the data dir is a NOT-yet-created path beneath
 // it, so every write here also exercises the recursive mkdir. HOME is pinned into
 // the scratch dir as well: app-paths scans ~/.stage-display and ~/.stage-monitor
 // for legacy config to migrate forward, and a developer's real home dir would
 // otherwise leak into the tests.
-const TMP = await fs.mkdtemp(path.join(os.tmpdir(), "stage-utility-datastore-"));
+const TMP = scratchDir();
 const DATA_DIR = path.join(TMP, "nested", "deeper");
 process.env.STAGE_UTILITY_DATA = DATA_DIR;
 process.env.HOME = path.join(TMP, "home");
 
 const { DataStore } = await import("./data-store.js");
 const { enospc } = await import("./fixtures/tear-writes.js");
-
-after(async () => {
-  await fs.rm(TMP, { recursive: true, force: true });
-});
 
 interface Doc {
   count: number;
@@ -170,19 +168,14 @@ describe("DataStore", () => {
 
   // The one reader of the name the store sets a corrupt copy aside under: what a store
   // moved aside is what it lists, and nothing of another store's (a name it is a prefix of).
-  test("setAsideCopies lists the copies a store set aside, sorted, and no other store's", async () => {
+  test("setAsideCopies lists the copies a store set aside, sorted, and no other store's", async (t) => {
     const { store, file } = freshStore();
     const name = path.basename(file);
     const { setAsideCopies } = await import("./data-store.js");
     assert.deepEqual(await setAsideCopies(name), []);
     await fs.writeFile(file, "{not json", "utf8");
-    const real = console.error;
-    console.error = () => {};
-    try {
-      assert.deepEqual(await store.load(), DEFAULTS);
-    } finally {
-      console.error = real;
-    }
+    recordConsole(t);
+    assert.deepEqual(await store.load(), DEFAULTS);
     await fs.writeFile(path.join(DATA_DIR, `${name}.corrupt-1`), "{", "utf8");
     await fs.writeFile(path.join(DATA_DIR, `${name}2.corrupt-1`), "{", "utf8");
     const copies = await setAsideCopies(name);
@@ -194,23 +187,20 @@ describe("DataStore", () => {
   test(
     "a corrupt file that cannot be moved aside says so, not that it was backed up",
     { skip: process.getuid?.() === 0 && "mode bits do not stop root" },
-    async () => {
+    async (t) => {
       const { store, file } = freshStore();
       await store.save({ count: 7, items: ["kept"] });
       await fs.writeFile(file, '{"count": 7, "ite', "utf8");
       const reread = new DataStore<Doc>(path.basename(file), DEFAULTS, "runtime");
-      const said: string[] = [];
-      const real = console.error;
-      console.error = (...args: unknown[]) => void said.push(String(args[0]));
+      const said = recordConsole(t);
       await fs.chmod(DATA_DIR, 0o555);
       try {
         assert.deepEqual(await reread.load(), DEFAULTS);
       } finally {
         await fs.chmod(DATA_DIR, 0o755);
-        console.error = real;
       }
       assert.equal(reread.loadedFromCorrupt, true);
-      const line = said.find((l) => l.includes("could not be parsed")) ?? "";
+      const line = said.text("error").find((l) => l.includes("could not be parsed")) ?? "";
       assert.match(line, /could not be moved aside/);
       assert.doesNotMatch(line, /Backed up/);
       await fs.rm(file, { force: true });
@@ -872,24 +862,18 @@ describe("a file holding valid JSON of a kind the store does not keep", () => {
   // Refusing saves instead locked the store until someone edited the file:
   // a null messages.json answered 503 to every message, restart or not.
   for (const [what, json] of [["null", "null"], ["a number", "5"], ["a list", "[1, null]"]] as const) {
-    test(`${what} in an object store: moved aside whole, defaults, and saves taken`, async () => {
+    test(`${what} in an object store: moved aside whole, defaults, and saves taken`, async (t) => {
       const { store, file } = freshStore();
       await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(file, json);
-      const errors: string[] = [];
-      const real = console.error;
-      console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
-      try {
-        assert.deepEqual(await store.load(), DEFAULTS);
-        assert.deepEqual(await store.load(), DEFAULTS);
-      } finally {
-        console.error = real;
-      }
-      const said = errors.filter((l) => l.startsWith(`[data-store] ${path.basename(file)} holds`));
-      assert.equal(said.length, 1, errors.join("\n"));
+      const said = recordConsole(t);
+      assert.deepEqual(await store.load(), DEFAULTS);
+      assert.deepEqual(await store.load(), DEFAULTS);
+      const told = said.text("error").filter((l) => l.startsWith(`[data-store] ${path.basename(file)} holds`));
+      assert.equal(told.length, 1, said.text().join("\n"));
       const aside = (await fs.readdir(DATA_DIR)).filter((f) => f.startsWith(`${path.basename(file)}.corrupt-`));
       assert.equal(aside.length, 1, `copies: ${aside.join(", ")}`);
-      assert.ok(said[0]!.includes(aside[0]!), `the line does not name the copy: ${said[0]}`);
+      assert.ok(told[0]!.includes(aside[0]!), `the line does not name the copy: ${told[0]}`);
       assert.equal(await fs.readFile(path.join(DATA_DIR, aside[0]!), "utf8"), json, "the copy lost the bytes");
       assert.equal(store.refusingSaves(), null, "saves are refused");
       await store.save({ count: 1, items: [] });
@@ -897,17 +881,12 @@ describe("a file holding valid JSON of a kind the store does not keep", () => {
     });
   }
 
-  test("an object in a list store is the wrong kind too; a store may name the kinds it reads", async () => {
+  test("an object in a list store is the wrong kind too; a store may name the kinds it reads", async (t) => {
     const name = `store-${n++}.json`;
     await fs.mkdir(DATA_DIR, { recursive: true });
     await fs.writeFile(path.join(DATA_DIR, name), "{}");
-    const real = console.error;
-    console.error = () => {};
-    try {
-      assert.deepEqual(await new DataStore<string[]>(name, [], "runtime").load(), []);
-    } finally {
-      console.error = real;
-    }
+    recordConsole(t);
+    assert.deepEqual(await new DataStore<string[]>(name, [], "runtime").load(), []);
     const both = `store-${n++}.json`;
     await fs.writeFile(path.join(DATA_DIR, both), "[1]");
     assert.deepEqual(await new DataStore<unknown>(both, {}, "runtime", { kinds: ["object", "list"] }).load(), [1]);

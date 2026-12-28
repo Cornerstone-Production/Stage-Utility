@@ -7,7 +7,8 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 import type { MediaMtxAsset } from "./mediamtx-pin.js";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const execFileAsync = promisify(execFile);
@@ -43,7 +44,7 @@ async function sha256File(p: string): Promise<string> {
  *  small shell script) with the SYSTEM tar, exactly as a real MediaMTX
  *  release archive is laid out. Returns its path and real SHA-256. */
 async function buildArchive(destDir: string, archiveName: string): Promise<{ archivePath: string; sha256: string }> {
-  const srcDir = await fs.mkdtemp(path.join(TMP, "src-"));
+  const srcDir = scratchDir();
   await fs.writeFile(path.join(srcDir, EXE), "#!/bin/sh\necho fake-mediamtx\n");
   await fs.chmod(path.join(srcDir, EXE), 0o755);
   await fs.mkdir(destDir, { recursive: true });
@@ -123,7 +124,7 @@ test("a checksum mismatch retried three times never logs from inside ensureBinar
   const bytes = await fs.readFile(archivePath);
   const wrongSha = "0".repeat(64);
   const assets = new Map([[KEY, asset("mediamtx-mismatch-repeat.tar.gz", wrongSha)]]);
-  const warns = captureConsole(t, "warn");
+  const said = recordConsole(t);
 
   for (let i = 0; i < 3; i++) {
     const result = await ensureBinary({
@@ -132,7 +133,7 @@ test("a checksum mismatch retried three times never logs from inside ensureBinar
     });
     assert.equal(result.ok, false);
   }
-  assert.deepEqual(warns, [], `ensureBinary itself must never log — got: ${JSON.stringify(warns)}`);
+  assert.deepEqual(said.text(), [], `ensureBinary itself must never log — got: ${JSON.stringify(said.text())}`);
 });
 
 test("a hand-placed archive that matches is verified and extracted without calling fetchImpl", async () => {
@@ -575,16 +576,16 @@ test("relayArchivePresent says an archive problem again when it comes back after
   await fs.mkdir(downloadsDir, { recursive: true });
   await fs.writeFile(path.join(downloadsDir, pinned.name), "placed by hand");
   t.after(() => fs.chmod(downloadsDir, 0o755));
-  const lines = captureConsole(t, "warn");
+  const said = recordConsole(t);
   await fs.chmod(downloadsDir, 0o000);
   assert.equal(await relayArchivePresent(), false);
   await fs.chmod(downloadsDir, 0o755);
   assert.equal(await relayArchivePresent(), true);
-  lines.length = 0;
+  said.lines.length = 0;
   await fs.chmod(downloadsDir, 0o000);
   assert.equal(await relayArchivePresent(), false);
   assert.equal(
-    lines.filter((l) => l.startsWith("[video] cannot look for the MediaMTX archive")).length,
+    said.text("warn").filter((l) => l.startsWith("[video] cannot look for the MediaMTX archive")).length,
     1,
     "the same problem, back after a good read, was not logged again",
   );
@@ -627,7 +628,7 @@ test("once the pinned binary is in place, an old version directory and archive a
   const downloadsDir = path.join(relayDir(), "downloads");
   const { sha256 } = await buildArchive(downloadsDir, "mediamtx-current.tar.gz");
   const assets = new Map([[KEY, asset("mediamtx-current.tar.gz", sha256)]]);
-  const logs = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   const result = await ensureBinary({ assets, fetchImpl: throwIfCalled() });
 
@@ -637,8 +638,8 @@ test("once the pinned binary is in place, an old version directory and archive a
   await fs.access(path.join(relayDir(), MEDIAMTX_VERSION, EXE));
   await fs.access(path.join(downloadsDir, "mediamtx-current.tar.gz")); // the current pin's own archive stays
   for (const f of keep) await fs.access(f); // config, pid, logs, a staging dir, an unrelated file
-  assert.equal(logs.length, 1, JSON.stringify(logs));
-  assert.match(logs[0] ?? "", /^\[video\] removed old relay files \(v0\.0\.1, downloads[\\/]mediamtx_v0\.0\.1_linux_amd64\.tar\.gz\), freeing 6 KB$/);
+  assert.equal(said.lines.length, 1, JSON.stringify(said.text()));
+  assert.match(said.text("log", "warn")[0] ?? "", /^\[video\] removed old relay files \(v0\.0\.1, downloads[\\/]mediamtx_v0\.0\.1_linux_amd64\.tar\.gz\), freeing 6 KB$/);
 });
 
 test("the sweep also runs when the pinned binary was already extracted, and says nothing when there is nothing to remove", async (t: TestContext) => {
@@ -649,15 +650,15 @@ test("the sweep also runs when the pinned binary was already extracted, and says
   await fs.writeFile(exePath, "#!/bin/sh\necho already-here\n");
   await fs.chmod(exePath, 0o755);
   const assets = new Map([[KEY, asset("never-fetched.tar.gz", "a".repeat(64))]]);
-  const logs = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   assert.equal((await ensureBinary({ assets, fetchImpl: throwIfCalled() })).ok, true);
-  assert.deepEqual(logs, [], "nothing old to remove: no log line");
+  assert.deepEqual(said.text(), [], "nothing old to remove: no log line");
 
   const { oldVersionDir } = await seedOldRelay();
   assert.equal((await ensureBinary({ assets, fetchImpl: throwIfCalled() })).ok, true);
   await assert.rejects(fs.access(oldVersionDir));
-  assert.equal(logs.length, 1, JSON.stringify(logs));
+  assert.equal(said.lines.length, 1, JSON.stringify(said.text()));
 });
 
 test("a failed acquire removes nothing", async () => {
@@ -680,7 +681,7 @@ test("a removal that fails is logged, the rest are still removed, and ensureBina
   const downloadsDir = path.join(relayDir(), "downloads");
   const { sha256 } = await buildArchive(downloadsDir, "mediamtx-current.tar.gz");
   const assets = new Map([[KEY, asset("mediamtx-current.tar.gz", sha256)]]);
-  const logs = captureConsole(t, "log", "warn");
+  const said = recordConsole(t);
 
   const result = await ensureBinary({
     assets,
@@ -694,7 +695,7 @@ test("a removal that fails is logged, the rest are still removed, and ensureBina
   assert.equal(result.ok, true, JSON.stringify(result));
   await fs.access(oldVersionDir); // could not be removed
   await assert.rejects(fs.access(oldArchive)); // was
-  assert.equal(logs.length, 2, JSON.stringify(logs));
-  assert.match(logs[0] ?? "", /^\[video\] could not remove old relay file v0\.0\.1: EBUSY: in use$/);
-  assert.match(logs[1] ?? "", /^\[video\] removed old relay files \(downloads[\\/]mediamtx_v0\.0\.1_linux_amd64\.tar\.gz\)/);
+  assert.equal(said.lines.length, 2, JSON.stringify(said.text()));
+  assert.match(said.text("log", "warn")[0] ?? "", /^\[video\] could not remove old relay file v0\.0\.1: EBUSY: in use$/);
+  assert.match(said.text("log", "warn")[1] ?? "", /^\[video\] removed old relay files \(downloads[\\/]mediamtx_v0\.0\.1_linux_amd64\.tar\.gz\)/);
 });

@@ -9,13 +9,16 @@
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 
 import type { WatchdogTimers } from "./capped-download.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { assetDigest, OutputHelperDownloads, parseChecksum, parseHelperPath, pruneOutputHelperCache, releaseHosts, type HelperAsset } from "./output-helper-download.js";
+
+// Every test runs with the console recorded; beforeEach empties the record.
+const said = recordConsole();
 
 const VERSION = "1.2.3-beta.4";
 const ZIP = parseHelperPath("/kiosk/StageUtilityOutput-arm64.zip") as HelperAsset;
@@ -94,12 +97,10 @@ const make = (extra: Partial<ConstructorParameters<typeof OutputHelperDownloads>
 const cacheDir = () => path.join(dataDir, "cache", "output-helper", VERSION);
 const listCache = async () => (await fs.readdir(cacheDir()).catch(() => [])).sort();
 
-beforeEach(async () => {
-  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "su-helper-dl-"));
+beforeEach((t) => {
+  said.lines.length = 0;
+  dataDir = scratchDir(t);
   release = new FakeRelease();
-});
-afterEach(async () => {
-  await fs.rm(dataDir, { recursive: true, force: true });
 });
 
 describe("the helper download path", () => {
@@ -143,8 +144,7 @@ describe("the helper download path", () => {
 });
 
 describe("fetching the helper from the release", () => {
-  it("fetches once on a miss, then serves from the cache without touching the network", async (t) => {
-    const lines = captureConsole(t, "log");
+  it("fetches once on a miss, then serves from the cache without touching the network", async () => {
     const bytes = crypto.randomBytes(300_000);
     release.publish(ZIP.name, bytes);
     const dl = make();
@@ -168,15 +168,14 @@ describe("fetching the helper from the release", () => {
     assert.ok(sum.ok && sum.source === "cache");
     assert.equal(await fs.readFile(sum.file, "utf8"), `${sha(bytes)}  ${ZIP.name}\n`);
     assert.equal(release.requests.length, asked);
-    assert.ok(lines.some((l) => l === `[output-helper] read the SHA-256 of ${ZIP.name} from the release record for v${VERSION}`), lines.join("\n"));
+    assert.ok(said.text("log").some((l) => l === `[output-helper] read the SHA-256 of ${ZIP.name} from the release record for v${VERSION}`), said.text().join("\n"));
 
-    assert.ok(lines.some((l) => l.startsWith("[output-helper] fetched StageUtilityOutput-arm64.zip") && l.includes("verified its SHA-256")), lines.join("\n"));
+    assert.ok(said.text("log").some((l) => l.startsWith("[output-helper] fetched StageUtilityOutput-arm64.zip") && l.includes("verified its SHA-256")), said.text().join("\n"));
     // A cache hit is a success every Mac's every request makes: not logged.
-    assert.ok(!lines.some((l) => l.includes("from the cache")), lines.join("\n"));
+    assert.ok(!said.text().some((l) => l.includes("from the cache")), said.text().join("\n"));
   });
 
-  it("refuses a download whose digest is not the published one, and caches nothing", async (t) => {
-    const lines = captureConsole(t, "warn");
+  it("refuses a download whose digest is not the published one, and caches nothing", async () => {
     release.publish(ZIP.name, crypto.randomBytes(50_000), sha("some other file"));
     const dl = make();
 
@@ -185,7 +184,7 @@ describe("fetching the helper from the release", () => {
     assert.equal(r.status, 502);
     assert.match(r.message, /did not match the release's SHA-256/);
     assert.deepEqual(await listCache(), [], "neither the zip, its checksum nor a partial file may be left");
-    assert.ok(lines.some((l) => l.startsWith("[output-helper] StageUtilityOutput-arm64.zip failed:")), lines.join("\n"));
+    assert.ok(said.text("warn").some((l) => l.startsWith("[output-helper] StageUtilityOutput-arm64.zip failed:")), said.text().join("\n"));
 
     // And it is not remembered as bad or good: the next request tries again, and
     // asks the API for the digest again, since the one it read is not kept.
@@ -196,8 +195,7 @@ describe("fetching the helper from the release", () => {
     assert.equal(release.apiCalls(), asked + 1, "a digest that did not match the zip is not cached");
   });
 
-  it("answers 404 with a plain reason when there is no internet and no cache", async (t) => {
-    captureConsole(t, "warn");
+  it("answers 404 with a plain reason when there is no internet and no cache", async () => {
     release.offline = true;
     const r = await make().resolve(ZIP);
     assert.ok(!r.ok);
@@ -218,34 +216,33 @@ describe("fetching the helper from the release", () => {
 
   describe("a release that cannot give a digest for the zip", () => {
     /** The refusal for `resolve(ZIP)`, with the warning line it logged. */
-    const refused = async (t: Parameters<typeof captureConsole>[0], dl = make()) => {
-      const lines = captureConsole(t, "warn");
+    const refused = async (dl = make()) => {
       const r = await dl.resolve(ZIP);
       assert.ok(!r.ok, "expected a refusal");
       assert.equal(release.count(".zip"), 0, "an unverifiable download must not even start");
       assert.deepEqual(await listCache(), [], "nothing is stored");
-      assert.ok(lines.some((l) => l.startsWith("[output-helper] StageUtilityOutput-arm64.zip failed: ") && l.includes(r.message)), lines.join("\n"));
+      assert.ok(said.text("warn").some((l) => l.startsWith("[output-helper] StageUtilityOutput-arm64.zip failed: ") && l.includes(r.message)), said.text().join("\n"));
       return r;
     };
 
-    it("answers 404 when there is no such release", async (t) => {
+    it("answers 404 when there is no such release", async () => {
       release.record = { status: 404, body: JSON.stringify({ message: "Not Found" }) };
-      const r = await refused(t);
+      const r = await refused();
       assert.equal(r.status, 404);
       assert.equal(r.message, `there is no release v${VERSION} on GitHub`);
     });
 
-    it("answers 502 and says why when the release lists the zip with no digest", async (t) => {
+    it("answers 502 and says why when the release lists the zip with no digest", async () => {
       release.assets = [{ name: ZIP.name }];
-      const r = await refused(t);
+      const r = await refused();
       assert.equal(r.status, 502);
       assert.match(r.message, new RegExp(`lists ${ZIP.name} with no digest \\(GitHub only began serving asset digests in 2025`));
     });
 
-    it("answers 502 for any other status, and says how long a rate limit lasts", async (t) => {
+    it("answers 502 for any other status, and says how long a rate limit lasts", async () => {
       const resetsIn10 = String(Math.floor(Date.now() / 1000) + 600);
       release.record = { status: 403, body: "{}", headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": resetsIn10 } };
-      const limited = await refused(t);
+      const limited = await refused();
       assert.equal(limited.status, 502);
       assert.match(limited.message, /answered 403 for the release record of v.* \(GitHub's hourly limit for this network is used up — it resets in (9|10) min\.\)/);
       release.record = { status: 500, body: "oops" };
@@ -257,13 +254,13 @@ describe("fetching the helper from the release", () => {
 
     // An explicit timeout: with no signal on the request, the fake would never be
     // told to stop and this would await it for ever instead of failing.
-    it("gives up on a releases API that never answers, as the same 404 as no internet", { timeout: 3000 }, async (t) => {
+    it("gives up on a releases API that never answers, as the same 404 as no internet", { timeout: 3000 }, async () => {
       const real = release.fetch;
       release.fetch = (input, init) =>
         new URL(String(input)).pathname === API_PATH
           ? new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))
           : real(input, init);
-      const r = await refused(t, make({ digestTimeoutMs: 50 }));
+      const r = await refused(make({ digestTimeoutMs: 50 }));
       assert.equal(r.status, 404);
       assert.match(r.message, /not in the cache and could not be fetched/);
     });
@@ -273,8 +270,7 @@ describe("fetching the helper from the release", () => {
     const signature = crypto.randomBytes(384);
 
     for (const asset of [ZIP_SIG, LAUNCHER_SIG]) {
-      it(`fetches ${asset.name} once, checked against the release's digest for it, then serves it from the cache`, async (t) => {
-        const lines = captureConsole(t, "log");
+      it(`fetches ${asset.name} once, checked against the release's digest for it, then serves it from the cache`, async () => {
         release.publish(asset.name, signature);
         const dl = make();
         const first = await dl.resolve(asset);
@@ -283,7 +279,7 @@ describe("fetching the helper from the release", () => {
         assert.equal(first.size, 384);
         assert.equal(release.count(`/${asset.name}`), 1);
         assert.equal(release.apiCalls(), 1, "its digest comes from the release record");
-        assert.ok(lines.includes(`[output-helper] fetched ${asset.name} from the release for v${VERSION} and verified its SHA-256`), lines.join("\n"));
+        assert.ok(said.text("log").includes(`[output-helper] fetched ${asset.name} from the release for v${VERSION} and verified its SHA-256`), said.text().join("\n"));
 
         const asked = release.requests.length;
         release.offline = true;
@@ -294,8 +290,7 @@ describe("fetching the helper from the release", () => {
       });
     }
 
-    it("answers 404 when the release lists no signature, fetches nothing else, and stores nothing", async (t) => {
-      const lines = captureConsole(t, "warn");
+    it("answers 404 when the release lists no signature, fetches nothing else, and stores nothing", async () => {
       release.publish(ZIP.name, Buffer.from("zip")); // a release from before signing
       const r = await make().resolve(ZIP_SIG);
       assert.ok(!r.ok);
@@ -303,11 +298,10 @@ describe("fetching the helper from the release", () => {
       assert.equal(r.message, `the release for v${VERSION} has no ${ZIP_SIG.name}`);
       assert.equal(release.count(".sig"), 0, "no digest, no download");
       assert.deepEqual(await listCache(), []);
-      assert.ok(lines.some((l) => l.startsWith(`[output-helper] ${ZIP_SIG.name} failed: the release for v${VERSION} has no`)), lines.join("\n"));
+      assert.ok(said.text("warn").some((l) => l.startsWith(`[output-helper] ${ZIP_SIG.name} failed: the release for v${VERSION} has no`)), said.text().join("\n"));
     });
 
-    it("refuses a signature that does not match the release's digest for it, and stores nothing", async (t) => {
-      captureConsole(t, "warn");
+    it("refuses a signature that does not match the release's digest for it, and stores nothing", async () => {
       release.publish(LAUNCHER_SIG.name, signature, sha("another file"));
       const r = await make().resolve(LAUNCHER_SIG);
       assert.ok(!r.ok);
@@ -316,8 +310,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await listCache(), []);
     });
 
-    it("refuses a signature over 16 KiB without storing it", async (t) => {
-      captureConsole(t, "warn");
+    it("refuses a signature over 16 KiB without storing it", async () => {
       release.publish(ZIP_SIG.name, Buffer.alloc(16 * 1024 + 1, 1));
       const r = await make().resolve(ZIP_SIG);
       assert.ok(!r.ok);
@@ -326,8 +319,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await listCache(), []);
     });
 
-    it("gives up on a signature download that never answers, and stores nothing", { timeout: 3000 }, async (t) => {
-      captureConsole(t, "warn");
+    it("gives up on a signature download that never answers, and stores nothing", { timeout: 3000 }, async () => {
       release.publish(ZIP_SIG.name, signature);
       const real = release.fetch;
       release.fetch = (input, init) =>
@@ -341,8 +333,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await listCache(), []);
     });
 
-    it("shares one fetch between concurrent requests", async (t) => {
-      captureConsole(t, "log");
+    it("shares one fetch between concurrent requests", async () => {
       release.publish(ZIP_SIG.name, signature);
       let open!: () => void;
       release.gate = new Promise<void>((r) => (open = r));
@@ -355,8 +346,7 @@ describe("fetching the helper from the release", () => {
     });
   });
 
-  it("asks the releases API the way the updater does: the GitHub media type and a User-Agent", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("asks the releases API the way the updater does: the GitHub media type and a User-Agent", async () => {
     release.publish(ZIP.name, Buffer.from("zip"));
     assert.ok((await make().resolve(SUM)).ok);
     assert.equal(release.apiHeaders.length, 1);
@@ -364,8 +354,7 @@ describe("fetching the helper from the release", () => {
     assert.equal(release.apiHeaders[0].get("user-agent"), "stage-utility-output-helper");
   });
 
-  it("serves the digest as one shasum line it builds itself, lowercased, whatever case the API used", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("serves the digest as one shasum line it builds itself, lowercased, whatever case the API used", async () => {
     const digest = sha("zip bytes");
     release.assets = [{ name: ZIP.name, digest: `sha256:${digest.toUpperCase()}` }];
     const r = await make().resolve(SUM);
@@ -376,8 +365,7 @@ describe("fetching the helper from the release", () => {
     assert.equal(r.size, Buffer.byteLength(text));
   });
 
-  it("keeps the digest per version, so a restart serves the cached zip without asking the API again", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("keeps the digest per version, so a restart serves the cached zip without asking the API again", async () => {
     release.publish(ZIP.name, crypto.randomBytes(20_000));
     assert.ok((await make().resolve(ZIP)).ok);
     const asked = release.requests.length;
@@ -439,8 +427,7 @@ describe("fetching the helper from the release", () => {
     }
   });
 
-  it("points the API, with the downloads, at one test base, and at GitHub when it is unset", (t) => {
-    captureConsole(t, "warn");
+  it("points the API, with the downloads, at one test base, and at GitHub when it is unset", () => {
     const was = process.env.STAGE_UTILITY_TEST_RELEASE_BASE;
     try {
       delete process.env.STAGE_UTILITY_TEST_RELEASE_BASE;
@@ -474,8 +461,7 @@ describe("fetching the helper from the release", () => {
     assert.deepEqual(await listCache(), [ZIP.name, SUM.name]);
   });
 
-  it("does not let a request for a newer version join the flight fetching the older one", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "log", "warn");
+  it("does not let a request for a newer version join the flight fetching the older one", { timeout: 5000 }, async () => {
     const OLD = "1.0.0";
     release.publishVersion(OLD, ZIP.name, Buffer.from("old zip"));
     release.publish(ZIP.name, Buffer.from("new zip"));
@@ -496,8 +482,7 @@ describe("fetching the helper from the release", () => {
     assert.ok(newer.file.includes(`${path.sep}${VERSION}${path.sep}`), newer.file);
   });
 
-  it("refuses a file that declares itself over the size cap, without reading it", async (t) => {
-    captureConsole(t, "warn");
+  it("refuses a file that declares itself over the size cap, without reading it", async () => {
     const bytes = Buffer.alloc(10_000, 7);
     release.publish(ZIP.name, bytes);
     release.files.get(`/v${VERSION}/${ZIP.name}`)!.headers = { "content-length": "10000" };
@@ -510,8 +495,7 @@ describe("fetching the helper from the release", () => {
     assert.deepEqual(await listCache(), [SUM.name]);
   });
 
-  it("refuses a file that goes past the cap while streaming, and leaves no partial file", async (t) => {
-    captureConsole(t, "warn");
+  it("refuses a file that goes past the cap while streaming, and leaves no partial file", async () => {
     // No content-length: the response is chunked and only the count can catch it.
     const bytes = Buffer.alloc(40_000, 9);
     release.publish(ZIP.name, bytes);
@@ -536,8 +520,7 @@ describe("fetching the helper from the release", () => {
 
   // An explicit timeout: a regression that ignores the abort signal would otherwise
   // leave this awaiting a fetch that never settles, and hang the run instead of failing it.
-  it("gives up on a transfer that stalls, and tries again on the next request", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "warn");
+  it("gives up on a transfer that stalls, and tries again on the next request", { timeout: 5000 }, async () => {
     release.publish(ZIP.name, Buffer.from("zip"));
     const real = release.fetch;
     let stall = true;
@@ -556,8 +539,7 @@ describe("fetching the helper from the release", () => {
     assert.ok(again.ok, JSON.stringify(again));
   });
 
-  it("never shows a half-downloaded zip under its real name", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "log", "warn");
+  it("never shows a half-downloaded zip under its real name", { timeout: 5000 }, async () => {
     const first = Buffer.alloc(30_000, 1);
     const rest = Buffer.alloc(30_000, 2);
     release.publish(ZIP.name, Buffer.concat([first, rest]));
@@ -583,8 +565,7 @@ describe("fetching the helper from the release", () => {
     assert.deepEqual(await listCache(), [ZIP.name, SUM.name], "whole now, under its real name, and no .part left");
   });
 
-  it("leaves no zip, whole or partial, when the connection drops mid-body", { timeout: 5000 }, async (t) => {
-    captureConsole(t, "warn");
+  it("leaves no zip, whole or partial, when the connection drops mid-body", { timeout: 5000 }, async () => {
     release.publish(ZIP.name, Buffer.alloc(60_000, 3));
     const real = release.fetch;
     release.fetch = async (input, init) => {
@@ -605,8 +586,7 @@ describe("fetching the helper from the release", () => {
       return Buffer.concat([json, Buffer.alloc(length - json.length, 0x20)]);
     };
 
-    it("refuses a record over 1 MiB, even when it parses and lists a good digest", async (t) => {
-      captureConsole(t, "warn");
+    it("refuses a record over 1 MiB, even when it parses and lists a good digest", async () => {
       release.record = { body: recordOf(CAP + 1) };
       const r = await make().resolve(SUM);
       assert.ok(!r.ok);
@@ -615,15 +595,13 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await listCache(), [], "nothing is stored");
     });
 
-    it("accepts one of exactly 1 MiB", async (t) => {
-      captureConsole(t, "log", "warn");
+    it("accepts one of exactly 1 MiB", async () => {
       release.record = { body: recordOf(CAP) };
       assert.ok((await make().resolve(SUM)).ok);
     });
   });
 
-  it("reads the running version once per request, however many steps the request takes", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("reads the running version once per request, however many steps the request takes", async () => {
     release.publish(ZIP.name, crypto.randomBytes(1000));
     let reads = 0;
     const dl = make({ version: () => (reads++, VERSION) });
@@ -704,8 +682,7 @@ describe("fetching the helper from the release", () => {
       return bytes;
     };
 
-    it("lets a slow transfer finish when it keeps moving, though it takes far longer than the idle limit", { timeout: 5000 }, async (t) => {
-      captureConsole(t, "log", "warn");
+    it("lets a slow transfer finish when it keeps moving, though it takes far longer than the idle limit", { timeout: 5000 }, async () => {
       // 1.2 s of fake time in all against a 400 ms idle limit: each gap is far
       // inside the limit, the total is three times it, which is what this proves.
       const bytes = publishedFor(16);
@@ -716,8 +693,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await fs.readFile(r.file), bytes);
     });
 
-    it("gives up on a transfer that goes quiet part-way, and leaves nothing but the checksum", { timeout: 5000 }, async (t) => {
-      captureConsole(t, "warn");
+    it("gives up on a transfer that goes quiet part-way, and leaves nothing but the checksum", { timeout: 5000 }, async () => {
       publishedFor(6);
       const clock = fakeClock();
       slowZip(clock, 2, 20, { endless: true });
@@ -728,8 +704,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await listCache(), [SUM.name], "no zip and no partial file");
     });
 
-    it("stops a transfer that trickles for ever at the ceiling", { timeout: 5000 }, async (t) => {
-      captureConsole(t, "warn");
+    it("stops a transfer that trickles for ever at the ceiling", { timeout: 5000 }, async () => {
       publishedFor(6);
       const clock = fakeClock();
       slowZip(clock, 1_000_000, 20); // never idle for 200 ms, never ends
@@ -751,8 +726,7 @@ describe("fetching the helper from the release", () => {
       if (keepStamp) await fs.utimes(zipPath(), before.atime, before.mtime);
     };
 
-    it("is dropped and fetched again by a server that has just started, not served", async (t) => {
-      const lines = captureConsole(t, "log", "warn");
+    it("is dropped and fetched again by a server that has just started, not served", async () => {
       const good = crypto.randomBytes(50_000);
       release.publish(ZIP.name, good);
       assert.ok((await make().resolve(ZIP)).ok);
@@ -765,11 +739,10 @@ describe("fetching the helper from the release", () => {
       assert.equal(r.source, "release", "fetched again, not served from the cache");
       assert.equal(release.count(".zip"), before + 1);
       assert.deepEqual(await fs.readFile(r.file), good, "and what is served is the good file");
-      assert.ok(lines.some((l) => l.startsWith("[output-helper] the cached StageUtilityOutput-arm64.zip is not trusted (its SHA-256 is ")), lines.join("\n"));
+      assert.ok(said.text("log", "warn").some((l) => l.startsWith("[output-helper] the cached StageUtilityOutput-arm64.zip is not trusted (its SHA-256 is ")), said.text().join("\n"));
     });
 
-    it("is not hashed again on every hit: a verified file is one stat call, until its size or mtime moves", async (t) => {
-      captureConsole(t, "log", "warn");
+    it("is not hashed again on every hit: a verified file is one stat call, until its size or mtime moves", async () => {
       const good = crypto.randomBytes(50_000);
       release.publish(ZIP.name, good);
       const dl = make();
@@ -791,8 +764,7 @@ describe("fetching the helper from the release", () => {
       assert.deepEqual(await fs.readFile(r.file), good);
     });
 
-    it("is refetched, with its checksum, when the checksum beside it has gone", async (t) => {
-      captureConsole(t, "log", "warn");
+    it("is refetched, with its checksum, when the checksum beside it has gone", async () => {
       release.publish(ZIP.name, Buffer.from("good zip"));
       assert.ok((await make().resolve(ZIP)).ok);
       await fs.rm(path.join(cacheDir(), SUM.name));
@@ -811,8 +783,7 @@ describe("fetching the helper from the release", () => {
     assert.deepEqual(await fs.readdir(path.join(dataDir, "cache", "output-helper")), [VERSION]);
   });
 
-  it("removes older versions on the first request of the running one, though nothing is fetched", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("removes older versions on the first request of the running one, though nothing is fetched", async () => {
     release.publish(ZIP.name, Buffer.from("current"));
     assert.ok((await make().resolve(ZIP)).ok); // fills the cache, and prunes: nothing old yet
     const root = path.join(dataDir, "cache", "output-helper");
@@ -827,18 +798,16 @@ describe("fetching the helper from the release", () => {
     assert.ok(r.ok && r.source === "cache");
     assert.equal(release.requests.length, asked, "nothing was fetched");
     assert.deepEqual((await fs.readdir(root)).sort(), [VERSION], "the old versions are gone");
-    assert.ok(lines.some((l) => l === "[output-helper] removed older cached releases: 0.9.0, 1.0.0"), lines.join("\n"));
+    assert.ok(said.text("log", "warn").some((l) => l === "[output-helper] removed older cached releases: 0.9.0, 1.0.0"), said.text().join("\n"));
   });
 
   describe("pruneOutputHelperCache", () => {
-    it("is nothing to do when there is no cache yet", async (t) => {
-      const lines = captureConsole(t, "log", "warn");
+    it("is nothing to do when there is no cache yet", async () => {
       assert.deepEqual(await pruneOutputHelperCache(dataDir, VERSION), { removed: [], failed: [] });
-      assert.deepEqual(lines, []);
+      assert.deepEqual(said.text(), []);
     });
 
-    it("names what it could not remove, and still removes the rest", { skip: process.getuid?.() === 0 && "root ignores a read-only directory" }, async (t) => {
-      const lines = captureConsole(t, "log", "warn");
+    it("names what it could not remove, and still removes the rest", { skip: process.getuid?.() === 0 && "root ignores a read-only directory" }, async () => {
       const root = path.join(dataDir, "cache", "output-helper");
       await fs.mkdir(path.join(root, "1.0.0", "inner"), { recursive: true });
       await fs.mkdir(path.join(root, "2.0.0"), { recursive: true });
@@ -848,15 +817,14 @@ describe("fetching the helper from the release", () => {
         assert.deepEqual(r.removed, ["2.0.0"]);
         assert.equal(r.failed.length, 1);
         assert.match(r.failed[0], /^1\.0\.0: /);
-        assert.ok(lines.some((l) => l.startsWith("[output-helper] could not remove an older cached release: 1.0.0: ")), lines.join("\n"));
+        assert.ok(said.text("log", "warn").some((l) => l.startsWith("[output-helper] could not remove an older cached release: 1.0.0: ")), said.text().join("\n"));
       } finally {
         await fs.chmod(path.join(root, "1.0.0"), 0o755);
       }
     });
   });
 
-  it("does not put the data directory in the reply a LAN client reads", async (t) => {
-    captureConsole(t, "warn");
+  it("does not put the data directory in the reply a LAN client reads", async () => {
     release.publish(ZIP.name, Buffer.from("zip"));
     // A directory where the cache file must go makes the rename fail with a path in the message.
     await fs.mkdir(path.join(cacheDir(), ZIP.name), { recursive: true });
