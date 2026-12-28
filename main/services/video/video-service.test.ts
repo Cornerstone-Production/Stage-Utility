@@ -3187,7 +3187,8 @@ test("newPushPassword logs one summary line per rotation, without the password, 
     const summary = said.text("log").find((l) => l.startsWith("[video] Summary line push: new publish password"));
     assert.ok(summary, `expected a rotation summary line; got: ${JSON.stringify(said.text("log"))}`);
     assert.equal(summary, "[video] Summary line push: new publish password; nothing was publishing");
-    assert.equal(summary!.includes(before!), false, "the summary line must never carry the password");
+    const after = (await secretsStore.getSecrets(feedSecretSlot(id))).password;
+    for (const password of [before!, after!]) assert.ok(!said.everything().includes(password), "neither the old password nor the new one may reach the log");
   } finally {
     await videoService.removeFeed(id);
   }
