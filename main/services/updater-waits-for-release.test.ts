@@ -10,16 +10,17 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import { Updater } from "./updater.js";
 import { APP_ROOT } from "./app-root.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { clearReleaseCache, fetchReleases, GitHubReadError, parseReleases, type FetchLike, type ReleaseInfo } from "./update/release-check.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// Every test below runs with the console recorded; one that reads it empties it first.
+const said = recordConsole();
 
 // A real data directory is never resolved by a test: see app-paths.ts.
 tempDataDir("updater-waits-");
@@ -50,26 +51,24 @@ const updaterFor = (tags: string[], fetchReleases: () => Promise<ReleaseInfo[]>,
   new Updater({ git: fakeGit(tags, branch), fetchReleases, version: () => "1.26.0" });
 
 describe("a checkout waits for a tag's release to be published", () => {
-  it("takes the newest tag when its release is published", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("takes the newest tag when its release is published", async () => {
     const s = await updaterFor(["v1.27.0", "v1.26.0"], async () => [release("v1.27.0"), release("v1.26.0")]).checkForUpdate();
     assert.equal(s.targetTag, "v1.27.0");
   });
 
-  it("takes the previous published tag while the newest is unpublished, and says so once", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("takes the previous published tag while the newest is unpublished, and says so once", async () => {
+    said.lines.length = 0;
     const u = updaterFor(["v1.28.0", "v1.27.0", "v1.26.0"], async () => [release("v1.27.0"), release("v1.26.0")]);
     const first = await u.checkForUpdate();
     await u.checkForUpdate();
     assert.equal(first.targetTag, "v1.27.0", "took a tag whose release does not exist");
     assert.equal(first.releasesBehind, 1, "the held tag counted as an update Update cannot bring");
-    const held = lines.filter((l) => /v1\.28\.0 is tagged but its release is not published yet/.test(l));
-    assert.equal(held.length, 1, `the hold must be logged once across two checks: ${JSON.stringify(lines)}`);
+    const held = said.text("log").filter((l) => /v1\.28\.0 is tagged but its release is not published yet/.test(l));
+    assert.equal(held.length, 1, `the hold must be logged once across two checks: ${JSON.stringify(said.text())}`);
     assert.match(held[0], /^\[updater\]/);
   });
 
-  it("offers nothing on a track the list names no release for", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("offers nothing on a track the list names no release for", async () => {
     // main takes stable tags only; the API knows a beta and nothing stable.
     const s = await updaterFor(["v1.27.0", "v1.26.0"], async () => [release("v1.27.0-beta.1")], "main").checkForUpdate();
     assert.equal(s.releasesBehind, 0, "offered a stable tag the list does not name");
@@ -77,8 +76,7 @@ describe("a checkout waits for a tag's release to be published", () => {
     assert.equal(none.releasesBehind, 0, "offered a tag from an empty list");
   });
 
-  it("does not offer a tag HEAD was moved to by hand when the list does not name it", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("does not offer a tag HEAD was moved to by hand when the list does not name it", async () => {
     // A hand `git pull` (or a hand run with the override) left HEAD on v1.28.0, which
     // the list does not name; no update this server started went there.
     const u = new Updater({ git: fakeGit(["v1.28.0", "v1.27.0", "v1.26.0"], "beta", "v1.28.0"), fetchReleases: async () => [release("v1.27.0"), release("v1.26.0")], version: () => "1.26.0" });
@@ -86,24 +84,22 @@ describe("a checkout waits for a tag's release to be published", () => {
     assert.equal(s.targetTag, "v1.27.0", "offered a tag only a hand pull reached");
   });
 
-  it("offers no tag the list does not name, and never the branch tip in its place", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("offers no tag the list does not name, and never the branch tip in its place", async () => {
     // The published release is not among this checkout's tags.
     const s = await updaterFor(["v1.28.0"], async () => [release("v1.27.0")], "main").checkForUpdate();
     assert.equal(s.releasesBehind, 0, "offered v1.28.0, which the list does not name");
     assert.equal(s.tagBased, true, "fell back to following the branch tip");
   });
 
-  it("does not hold an unpublished tag older than the newest published one", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("does not hold an unpublished tag older than the newest published one", async () => {
+    said.lines.length = 0;
     // v1.25.0 fell off the API's first page; v1.27.0 is published.
     const s = await updaterFor(["v1.27.0", "v1.25.0"], async () => [release("v1.27.0")]).checkForUpdate();
     assert.equal(s.targetTag, "v1.27.0");
-    assert.ok(!lines.some((l) => /v1\.25\.0/.test(l)), "an old tag was reported as waiting");
+    assert.ok(!said.text().some((l) => /v1\.25\.0/.test(l)), "an old tag was reported as waiting");
   });
 
-  it("takes the dialog notes from the published release it chose", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("takes the dialog notes from the published release it chose", async () => {
     const s = await updaterFor(
       ["v1.28.0", "v1.27.0", "v1.26.0"],
       async () => [release("v1.27.0", "## New\n\n- **widgets** — notes for the published one"), release("v1.26.0")],
@@ -112,8 +108,7 @@ describe("a checkout waits for a tag's release to be published", () => {
     assert.match(all, /notes for the published one/);
   });
 
-  it("pins the apply to the same tag the check chose", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("pins the apply to the same tag the check chose", async () => {
     const u = updaterFor(["v1.28.0", "v1.27.0", "v1.26.0"], async () => [release("v1.27.0"), release("v1.26.0")]);
     const checked = await u.checkForUpdate();
     // targetTagFor is what switchTrack and the track switch pin to.
@@ -140,8 +135,7 @@ describe("a newer tag the releases page cannot show", () => {
       version: () => "1.30.0-beta.3",
     });
 
-  it("is offered once a lookup by its tag finds its release", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("is offered once a lookup by its tag finds its release", async () => {
     const lookups: string[] = [];
     const s = await probe(async (tag) => release(tag), lookups).checkForUpdate();
     assert.equal(s.targetTag, "v1.30.0-beta.4", "a published release off the page read as nothing to install");
@@ -149,18 +143,17 @@ describe("a newer tag the releases page cannot show", () => {
     assert.deepEqual(lookups, ["v1.30.0-beta.4"], "one lookup, for the newest tag only");
   });
 
-  it("with no release for it, is not offered and is named, said once on [updater]", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("with no release for it, is not offered and is named, said once on [updater]", async () => {
+    said.lines.length = 0;
     const u = probe(async () => null);
     const s = await u.checkForUpdate();
     await u.checkForUpdate();
     assert.equal(s.releasesBehind, 0);
     assert.equal(s.unpublishedTag, "v1.30.0-beta.4", "a newer tag with no release read as up to date");
-    assert.equal(lines.filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(lines));
+    assert.equal(said.text("log").filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 
-  it("is no longer named once its release is published", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("is no longer named once its release is published", async () => {
     let published = false;
     const u = probe(async (tag) => (published ? release(tag) : null));
     assert.equal((await u.checkForUpdate()).unpublishedTag, "v1.30.0-beta.4");
@@ -170,8 +163,7 @@ describe("a newer tag the releases page cannot show", () => {
     assert.equal(s.unpublishedTag, undefined, "a tag offered for install is still named as having no release");
   });
 
-  it("a checkout on its newest tag, which the list names, is up to date and looks nothing up", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("a checkout on its newest tag, which the list names, is up to date and looks nothing up", async () => {
     const lookups: string[] = [];
     const u = new Updater({
       git: fakeGit(["v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
@@ -191,8 +183,7 @@ describe("a newer tag the releases page cannot show", () => {
 // track as it always has: its signed manifest is still checked before anything moves.
 // Pinned before the check stopped failing open, and unchanged by it.
 describe("Switch track while GitHub's releases cannot be read", () => {
-  it("pins the newest tag on the chosen track, as it always has", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("pins the newest tag on the chosen track, as it always has", async () => {
     const spawned: Record<string, string>[] = [];
     const u = new Updater({
       git: fakeGit(["v2.1.0", "v2.0.0", "v2.1.0-beta.3"], "beta"),
@@ -247,8 +238,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
     text: async () => JSON.stringify(url.endsWith("/latest") ? {} : tags.map((tag) => ({ tag_name: tag, name: tag, draft: false, published_at: "2026-10-28T00:00:00Z", body: "" }))),
   });
 
-  it("offers no tag it has not seen published: after a restart with GitHub unreadable, nothing is offered", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("offers no tag it has not seen published: after a restart with GitHub unreadable, nothing is offered", async () => {
     const s = await updaterFor(["v1.28.0", "v1.27.0", "v1.26.0"], async () => {
       throw new Error("Release check failed: GitHub answered 503");
     }).checkForUpdate();
@@ -259,8 +249,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
   });
 
   for (const [name, fails] of Object.entries(answers)) {
-    it(`${name}: offers nothing new, keeps what was confirmed, and offers again once GitHub answers`, async (t: TestContext) => {
-      captureConsole(t, "log", "warn");
+    it(`${name}: offers nothing new, keeps what was confirmed, and offers again once GitHub answers`, async () => {
       clearReleaseCache();
       let doFetch: FetchLike = listing(["v1.27.0", "v1.26.0"]);
       const tags = ["v1.27.0", "v1.26.0"];
@@ -293,8 +282,8 @@ describe("a checkout while GitHub's releases cannot be read", () => {
     });
   }
 
-  it("says so once when GitHub stops answering and once when it answers again, however many checks", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("says so once when GitHub stops answering and once when it answers again, however many checks", async () => {
+    said.lines.length = 0;
     let up = true;
     const u = updaterFor(["v1.27.0", "v1.26.0"], async () => {
       if (!up) throw new Error("Release check failed: GitHub answered 503");
@@ -304,9 +293,9 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       up = state;
       await u.checkForUpdate();
     }
-    const said = lines.filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l));
+    const changes = said.text("log").filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l));
     assert.deepEqual(
-      said.map((l) => l.replace(/ — .*/, "")),
+      changes.map((l) => l.replace(/ — .*/, "")),
       [
         "[updater] cannot check for updates: GitHub's releases could not be read; nothing new is offered until they can",
         "[updater] updates can be checked again; checking for updates as usual",
@@ -320,8 +309,8 @@ describe("a checkout while GitHub's releases cannot be read", () => {
 // fails counts as "cannot be checked" for the schedule, so a scheduled hour inside a
 // network blip never installs from the last check's numbers.
 describe("a check whose fetch of the tags fails", () => {
-  it("keeps the confirmed update offered, says the tags could not be fetched, and clears once they can", async (t: TestContext) => {
-    const lines = captureConsole(t, "log", "warn");
+  it("keeps the confirmed update offered, says the tags could not be fetched, and clears once they can", async () => {
+    said.lines.length = 0;
     let offline = false;
     const base = fakeGit(["v1.27.0", "v1.26.0"]);
     const git = async (args: string[]) => {
@@ -343,10 +332,10 @@ describe("a check whose fetch of the tags fails", () => {
     offline = false;
     const after = await u.checkForUpdate();
     assert.equal(after.checkIncomplete, undefined);
-    assert.ok(!lines.some((l) => l.includes("FAKE_TOKEN_123")), "a credential in the remote's URL reached the log");
-    assert.deepEqual(lines.filter((l) => /the update check failed/.test(l)), [], "each failed check said so again beside the once-per-change line");
-    const said = lines.filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
-    assert.deepEqual(said, [
+    assert.ok(!said.text().some((l) => l.includes("FAKE_TOKEN_123")), "a credential in the remote's URL reached the log");
+    assert.deepEqual(said.text().filter((l) => /the update check failed/.test(l)), [], "each failed check said so again beside the once-per-change line");
+    const changes = said.text("log").filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
+    assert.deepEqual(changes, [
       "[updater] cannot check for updates: the release tags could not be fetched; nothing new is offered until they can",
       "[updater] updates can be checked again; checking for updates as usual",
     ]);
@@ -365,8 +354,8 @@ describe("a by-tag lookup that fails", () => {
     "403": { throw: () => { throw new GitHubReadError("Release read failed: rate limited", "rate-limit"); }, cause: { cause: "rate-limit" } },
   };
   for (const [name, f] of Object.entries(fails)) {
-    it(`${name}: offers nothing new and names nothing, and says the check could not be made`, async (t: TestContext) => {
-      const lines = captureConsole(t, "log", "warn");
+    it(`${name}: offers nothing new and names nothing, and says the check could not be made`, async () => {
+      said.lines.length = 0;
       const u = new Updater({
         git: fakeGit(["v1.30.0-beta.4", "v1.30.0-beta.3"], "release/qsys", "v1.30.0-beta.3"),
         fetchReleases: async () => page,
@@ -379,7 +368,7 @@ describe("a by-tag lookup that fails", () => {
       assert.equal(s.unpublishedTag, undefined, `${name}: named a release as having none when its lookup failed`);
       const { since: _s, lastCompleteAt: _l, ...why } = (s.checkIncomplete ?? {}) as Record<string, unknown>;
       assert.deepEqual(why, f.cause, `${name}: the check did not say why it could not be made`);
-      assert.equal(lines.filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(lines)}`);
+      assert.equal(said.text("log").filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(said.text())}`);
     });
   }
 });
@@ -387,8 +376,7 @@ describe("a by-tag lookup that fails", () => {
 // The operator's Check can land while the hourly check runs. The check the schedule
 // reads must never come back complete when its own lookup failed.
 describe("two checks at once", () => {
-  it("are one check: both see its result, an incomplete one included", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
+  it("are one check: both see its result, an incomplete one included", async () => {
     const page = Array.from({ length: 30 }, (_, i) => release(`v1.32.0-beta.${i + 1}`));
     let lookups = 0;
     const u = new Updater({
@@ -412,8 +400,7 @@ describe("two checks at once", () => {
 });
 
 describe("merge commits never reach the commit-subject list", () => {
-  function realRepo(): { dir: string; git: (args: string[]) => Promise<string> } {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-merge-"));
+  function realRepo(dir: string): { git: (args: string[]) => Promise<string> } {
     const run = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "pipe" })
         .toString()
@@ -436,7 +423,6 @@ describe("merge commits never reach the commit-subject list", () => {
     run("update-ref", "refs/remotes/origin/beta", "HEAD");
     run("reset", "-q", "--hard", "v1.26.0");
     return {
-      dir,
       git: async (args) => {
         if (args.join(" ") === "rev-parse --show-toplevel") return APP_ROOT;
         if (args[0] === "fetch") return "";
@@ -446,9 +432,7 @@ describe("merge commits never reach the commit-subject list", () => {
   }
 
   it("a `Merge origin/beta into x` commit is not in the changelog", async (t: TestContext) => {
-    captureConsole(t, "log", "warn");
-    const { dir, git } = realRepo();
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const { git } = realRepo(scratchDir(t));
     const s = await new Updater({ git, fetchReleases: async () => [release("v1.27.0"), release("v1.26.0")], version: () => "1.26.0" }).checkForUpdate();
     assert.equal(s.targetTag, "v1.27.0");
     const text = (s.changelog ?? []).join("\n");
