@@ -9,7 +9,7 @@ import { after, before, describe, test, beforeEach } from "node:test";
 import sharp from "sharp";
 
 import { serveOnSocket, type SocketServer } from "./fixtures/socket-server.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stageplots-files-", { home: true });
@@ -193,7 +193,7 @@ describe("stage-plot files", () => {
     assert.ok(result.removed >= 2);
   });
 
-  test("the daily tidy removes an aged orphan, and deletes nothing when the document cannot be read", async () => {
+  test("the daily tidy removes an aged orphan, and deletes nothing when the document cannot be read", async (t) => {
     const orphan = await files.storeStagePlotImage(await webp(11), "webp");
     const orphanPdf = await files.storeStagePlotOriginal(tinyPdf("daily orphan"));
     await age(files.STAGEPLOT_IMAGE_DIR, `${orphan}.webp`);
@@ -208,30 +208,27 @@ describe("stage-plot files", () => {
     assert.deepEqual(unreadable, { skipped: "the stage plots could not be read: stageplots.json could not be read" });
     assert.ok((await here()).includes(`${orphan}.webp`), "an unreadable document deleted a file");
     assert.ok((await here()).includes(`${orphanPdf}.pdf`), "an unreadable document deleted a PDF");
-    let tidied: Awaited<ReturnType<typeof files.tidyStagePlotFiles>> | undefined;
-    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
-      tidied = await files.tidyStagePlotFiles(source(async () => EMPTY_DOC));
-    });
+    const heard = recordConsole(t);
+    const tidied = await files.tidyStagePlotFiles(source(async () => EMPTY_DOC));
     assert.ok(tidied && "removed" in tidied && tidied.removed >= 2, JSON.stringify(tidied));
-    assert.deepEqual(said, [`[stageplots] removed ${tidied.removed} background file(s) nothing uses`]);
+    assert.deepEqual(heard.text("warn", "log"), [`[stageplots] removed ${tidied.removed} background file(s) nothing uses`]);
     assert.ok(!(await here()).includes(`${orphan}.webp`));
     assert.ok(!(await here()).includes(`${orphanPdf}.pdf`));
   });
 
-  test("a tidy that is held off says so on one [stageplots] line each time", async () => {
-    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
-      await files.tidyStagePlotFiles(source(async () => {
-        throw new Error("no read");
-      }));
-      await files.tidyStagePlotFiles({ get: async () => EMPTY_DOC, loadedFromCorrupt: true });
-    });
-    assert.deepEqual(said, [
+  test("a tidy that is held off says so on one [stageplots] line each time", async (t) => {
+    const heard = recordConsole(t);
+    await files.tidyStagePlotFiles(source(async () => {
+      throw new Error("no read");
+    }));
+    await files.tidyStagePlotFiles({ get: async () => EMPTY_DOC, loadedFromCorrupt: true });
+    assert.deepEqual(heard.text("warn", "log"), [
       "[stageplots] tidy skipped, nothing deleted: the stage plots could not be read: no read",
       "[stageplots] tidy skipped, nothing deleted: stageplots.json could not be parsed and the plots were started empty; restore from its .corrupt- copy, if one was made, then restart",
     ]);
   });
 
-  test("a damaged stageplots.json, read first by the tidy itself, deletes no file, nor after a restart", async () => {
+  test("a damaged stageplots.json, read first by the tidy itself, deletes no file, nor after a restart", async (t) => {
     const kept = await damagedStore();
     // No read before the tidy: at boot, the daily tidy is the store's first reader.
     const afterDamage = freshStore();
@@ -242,12 +239,10 @@ describe("stage-plot files", () => {
     // The next start: the damaged file is gone, the store reads empty, and the
     // .corrupt- copy beside it holds the tidy off.
     const afterRestart = freshStore();
-    let r2: Awaited<ReturnType<typeof files.tidyStagePlotFiles>> | undefined;
-    const said = await captureConsoleDuringAsync(["warn", "log"], async () => {
-      r2 = await files.tidyStagePlotFiles(afterRestart);
-    });
+    const heard = recordConsole(t);
+    const r2 = await files.tidyStagePlotFiles(afterRestart);
     assert.ok(r2 && "skipped" in r2 && /stageplots\.json\.corrupt-/.test(r2.skipped), JSON.stringify(r2));
-    assert.deepEqual(said, [`[stageplots] tidy skipped, nothing deleted: ${r2.skipped}`]);
+    assert.deepEqual(heard.text("warn", "log"), [`[stageplots] tidy skipped, nothing deleted: ${r2.skipped}`]);
     assert.deepEqual(await missing(kept), []);
     // Once the copy is moved away, the tidy runs again.
     for (const f of await fs.readdir(TMP)) if (f.startsWith("stageplots.json.corrupt-")) await fs.rm(path.join(TMP, f));
@@ -353,7 +348,7 @@ describe("stage-plot files", () => {
     assert.deepEqual(await files.readStagePlotOriginal(`${bg.original.hash}.pdf`), pdf);
   });
 
-  test("a backup past what a downloaded file can restore says so on [config-snapshot]", async () => {
+  test("a backup past what a downloaded file can restore says so on [config-snapshot]", async (t) => {
     assert.equal(restoreCeilingNote(MAX_CONFIG_BODY_BYTES), null);
     assert.match(restoreCeilingNote(MAX_CONFIG_BODY_BYTES + 1) ?? "", /past the 64\.0 MB a downloaded backup can restore/);
     // Five 10 MB phone photos' sources: 50 MB, about 67 MB as the backup carries it.
@@ -361,16 +356,19 @@ describe("stage-plot files", () => {
     await fs.mkdir(dir, { recursive: true });
     const big = Array.from({ length: 5 }, (_, i) => path.join(dir, `${"b".repeat(15)}${i}.jpg`));
     for (const f of big) await fs.writeFile(f, Buffer.alloc(10 * 1024 * 1024, 7));
-    let warned: string[];
+    const heard = recordConsole(t);
     try {
-      warned = await captureConsoleDuringAsync(["warn"], () => configSnapshot.build());
+      await configSnapshot.build();
     } finally {
       for (const f of big) await fs.rm(f);
     }
+    const warned = heard.text("warn");
     assert.equal(warned.filter((w) => w.startsWith("[config-snapshot] this backup carries")).length, 1, warned.join("\n"));
     assert.match(warned.find((w) => w.includes("this backup carries"))!, /6\d\.\d MB of uploaded images and originals/);
     // A small backup says nothing.
-    const quiet = await captureConsoleDuringAsync(["warn"], () => configSnapshot.build());
+    heard.lines.length = 0;
+    await configSnapshot.build();
+    const quiet = heard.text("warn");
     assert.deepEqual(quiet.filter((w) => w.includes("this backup carries")), []);
   });
 
