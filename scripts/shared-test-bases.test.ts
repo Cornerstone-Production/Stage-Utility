@@ -371,9 +371,6 @@ const BASES: Base[] = [
     word: "console",
     byHandIn: recordsConsole,
     byHand: [
-      "main/providers/wireless/shure-charger-quiet.test.ts",
-      "main/providers/wireless/shure-heartbeat.test.ts",
-      "main/providers/wireless/shure-receive-buffer.test.ts",
       "main/providers/wireless/spectera-stream-liveness.test.ts",
       "main/providers/wireless/wireless-failure-log.test.ts",
       "main/providers/wireless/wireless-reconnect-sequence.test.ts",

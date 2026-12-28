@@ -10,8 +10,9 @@
 // sends (captured off `send`), and the parser fed the real refusal frame.
 
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
 
+import { recordConsole } from "../../services/fixtures/console-record.js";
 import { ShureAxient } from "./shure-axient.js";
 import { ShureCharger } from "./shure-charger.js";
 import { ShurePsm } from "./shure-psm.js";
@@ -50,56 +51,40 @@ describe("the heartbeat is a command the device answers", () => {
 });
 
 describe("a refused command says so", () => {
-  it("< REP ERR > is reported, not swallowed at debug", () => {
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      const p = new ShureCharger() as unknown as Inner;
-      p.initChannelStates(8);
-      p.handleData("< REP ERR >");
-      const said = warn.mock.calls.map((c) => String(c.arguments[0])).join("\n");
-      assert.match(
-        said,
-        /REP ERR/,
-        `the device refused a command and nothing said so. Saw: ${JSON.stringify(said)}`,
-      );
-    } finally {
-      warn.mock.restore();
-    }
+  it("< REP ERR > is reported, not swallowed at debug", (t) => {
+    const said = recordConsole(t);
+    const p = new ShureCharger() as unknown as Inner;
+    p.initChannelStates(8);
+    p.handleData("< REP ERR >");
+    const warned = said.text("warn").join("\n");
+    assert.match(
+      warned,
+      /REP ERR/,
+      `the device refused a command and nothing said so. Saw: ${JSON.stringify(warned)}`,
+    );
   });
 
-  it("but only once per connection, not once a minute for ever", () => {
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      const p = new ShureCharger() as unknown as Inner;
-      p.initChannelStates(8);
-      for (let i = 0; i < 5; i++) p.handleData("< REP ERR >");
-      assert.equal(warn.mock.calls.length, 1);
-    } finally {
-      warn.mock.restore();
-    }
+  it("but only once per connection, not once a minute for ever", (t) => {
+    const said = recordConsole(t);
+    const p = new ShureCharger() as unknown as Inner;
+    p.initChannelStates(8);
+    for (let i = 0; i < 5; i++) p.handleData("< REP ERR >");
+    assert.equal(said.text("warn").length, 1);
   });
 
-  it("a torn frame is still just a torn frame", () => {
+  it("a torn frame is still just a torn frame", (t) => {
     // `< REP 1 >` is a truncated read, not a refusal, and must not cry wolf.
-    const warn = mock.method(console, "warn", () => {});
-    try {
-      const p = new ShureCharger() as unknown as Inner;
-      p.initChannelStates(8);
-      p.handleData("< REP 1 >");
-      assert.equal(warn.mock.calls.length, 0);
-    } finally {
-      warn.mock.restore();
-    }
+    const said = recordConsole(t);
+    const p = new ShureCharger() as unknown as Inner;
+    p.initChannelStates(8);
+    p.handleData("< REP 1 >");
+    assert.equal(said.text("warn").length, 0);
   });
 });
 
 describe("a socket error is written to the log escaped", () => {
-  it("an error message with a newline cannot forge a second line", async () => {
-    const warns: string[] = [];
-    const warn = mock.method(console, "warn", (...a: unknown[]) => {
-      warns.push(a.map(String).join(" "));
-    });
-    const log = mock.method(console, "log", () => {});
+  it("an error message with a newline cannot forge a second line", async (t) => {
+    const heard = recordConsole(t);
     const p = new ShureCharger() as unknown as {
       cfg: { host: string; port: number };
       openSocket(): Promise<void>;
@@ -111,14 +96,13 @@ describe("a socket error is written to the log escaped", () => {
       p.cfg = { host: "127.0.0.1", port: 1 };
       await p.openSocket();
       p.socket.emit("error", new Error("boom\n[stage-controller] plan switched to 12345"));
+      const warns = heard.text("warn");
       const said = warns.filter((l) => l.includes("socket error"));
       assert.equal(said.length, 1, warns.join(" | "));
       assert.ok(!said[0]!.includes("\n"), `the error reached the log unescaped: ${JSON.stringify(said[0])}`);
     } finally {
       p.socket.destroy();
       await p.disconnect();
-      warn.mock.restore();
-      log.mock.restore();
     }
   });
 });
