@@ -12,29 +12,22 @@
 // `GET /api/baptism` with an armed session — not a unit test of the boolean
 // expressions in isolation, because the bug this guards is what the operator
 // SEES, not what a helper returns.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND — node:assert inspects
-// `actual` to build its failure message, and inspecting a live jsdom element
-// does not terminate in any useful time (a failing assertion here hung for
-// over 20 seconds before this file coerced every query to a boolean first).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { eventually, installRenderDom, readLedger, settle, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installRenderDom, readLedger, settle } from "../test-dom.js";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 
 import { fakeNetwork, ok } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, screen, cleanup } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen } = await appProviders();
 const { BaptismOperator } = await import("./baptism-operator.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const ARMED_STATE: BaptismState = baptismState({
   phase: "baptism",
@@ -70,15 +63,13 @@ fakeNetwork({
 async function mount(answer: BaptismState = ARMED_STATE): Promise<void> {
   state = answer;
   reads.reset();
-  render(React.createElement(TooltipProvider, null, React.createElement(BaptismOperator)));
+  render(<BaptismOperator />);
   await settle();
   // Wait for the panel to load before checking what it shows.
   await eventually(() => assert.ok(!(document.body.textContent ?? "").includes("Loading…"), "the panel never left Loading…"));
   // Wait until the panel has read every response before ending the test.
   await eventually(reads.landed);
 }
-
-beforeEach(() => cleanup());
 
 test("armed offers the arming press, not Resume", async () => {
   await mount();
