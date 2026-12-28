@@ -1855,7 +1855,7 @@ test("a feed with a 720p address: the row counts the screens on each stream, and
   await pageReady();
   const row = within(rowOf("Program (IMAG)"));
   for (const says of ["Live", "WebRTC · under 1 s behind", "1280 × 720", "2 screens at 720p", "1 screen at full size"]) assert.ok(row.getByText(says));
-  assert.equal(row.queryByText(/^On /), null);
+  assert.ok(row.queryByText(/^On /) === null, "the row still counts screens without saying which stream");
   // Its own address not answering is still what the row has to say.
   assert.equal(probeView(feed, { state: "failed", reason: "x", checkedAt: 0 }, 0)?.pill.label, "Not answering");
   assert.equal(probeView(feed, { state: "ready", checkedAt: 0 }, 0), null);
@@ -1878,7 +1878,7 @@ test("the 720p address: shown, checked while it is the saved one, saved, and lef
   assert.equal(screen.getByRole("status").textContent, "Not answering. Screens play the full feed.");
 
   fireEvent.change(field, { target: { value: "rtsp://192.0.2.21:554/PGM3 " } });
-  assert.equal(screen.queryByRole("status"), null, "nothing has asked the address being typed");
+  assert.ok(screen.queryByRole("status") === null, "nothing has asked the address being typed");
   const sent = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await settle();
