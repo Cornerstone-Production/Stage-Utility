@@ -12,7 +12,7 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
+import { eventually, installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
@@ -67,6 +67,9 @@ async function mount(objects: Obj[]) {
   await settle();
   return { saved };
 }
+
+/** The canvas, which is drawn once the stage state is read, and only where the box it stands in has a size. */
+const canvasDrawn = () => eventually(() => assert.ok(document.querySelector("[data-editor-canvas]") !== null, "the canvas was never drawn"));
 
 async function click(el: HTMLElement) {
   fireEvent.click(el);
@@ -205,6 +208,7 @@ describe("adding a widget", () => {
     };
     const { saved } = await mount([box("p", 0.2, 0.2, 0.5, 0.5, 1)]);
     try {
+      await canvasDrawn();
       const dataTransfer = { data: {} as Record<string, string>, setData(k: string, v: string) { this.data[k] = v; }, getData(k: string) { return this.data[k] ?? ""; }, effectAllowed: "", dropEffect: "" };
       const canvasBox = document.querySelector("[data-editor-canvas]") as HTMLElement;
       const dropAt = async (x: number, y: number) => {
@@ -273,6 +277,7 @@ describe("dragging an object on the canvas", () => {
     Element.prototype.releasePointerCapture = function () {};
     const { saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
     try {
+      await canvasDrawn();
       const node = document.querySelector('[data-obj-id="a"]') as HTMLElement;
       const ptr = (type: string, x: number, y: number) =>
         new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
