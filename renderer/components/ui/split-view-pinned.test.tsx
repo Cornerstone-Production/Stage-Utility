@@ -11,9 +11,10 @@
 // draggable row stopped a touch drag on the pinned sidebar. Driven at 390 px.
 
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { installRenderDom, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installRenderDom();
 // A phone: every max-width query matches, so SplitView takes its drawer branch.
@@ -28,20 +29,16 @@ window.matchMedia = ((query: string) => ({
   dispatchEvent: () => false,
 })) as unknown as typeof window.matchMedia;
 
-const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, screen, act, fireEvent } = await appProviders();
 const { SplitView } = await import("./split-view.js");
-const { TooltipProvider } = await import("./index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 function View({ pinned }: { pinned: boolean }) {
   return (
-    <TooltipProvider>
-      <SplitView pinned={pinned} sidebar={<nav>the rail</nav>}>
-        <main>the page</main>
-      </SplitView>
-    </TooltipProvider>
+    <SplitView pinned={pinned} sidebar={<nav>the rail</nav>}>
+      <main>the page</main>
+    </SplitView>
   );
 }
 

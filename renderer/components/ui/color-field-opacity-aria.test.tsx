@@ -6,9 +6,10 @@
 // The thumb's position and the track's look are CSS jsdom cannot see; not tested here.
 
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 
-import { installDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
@@ -25,25 +26,13 @@ class FakeEventSource {
 }
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent } = await appProviders();
 const { ColorField } = await import("./color-field.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await settle();
-});
+after(teardown);
 
 test("an opacity of 30% reads as 30 of 100, not 0 of 1; the hue slider is unchanged", async () => {
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) },
-      React.createElement(ColorField, { value: "rgba(59, 130, 246, 0.3)", onChange: () => {}, label: "Fill" }),
-    ),
-  );
+  render(<ColorField value="rgba(59, 130, 246, 0.3)" onChange={() => {}} label="Fill" />);
   await settle();
   fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!);
   await settle();

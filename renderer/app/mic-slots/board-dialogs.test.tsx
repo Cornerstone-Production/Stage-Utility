@@ -3,14 +3,12 @@
 //
 // The copy itself, and every other source, is driven through the page in
 // mic-slots-page.test.tsx.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND: node:assert inspects
-// `actual` to build its message, and a live jsdom element does not finish.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, resetClientCaches, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -25,30 +23,13 @@ fakeNetwork({
   "GET /api/state": () => stageState,
 });
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, act, fireEvent, screen } = await appProviders();
 const { CopyFromDialog } = await import("./board-dialogs.js");
 const { planLabel } = await import("../../settings/sections/plan-date-label.js");
 const { serverZoneApartFromBrowser } = await import("../../test-fixtures/zones.js");
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 function mount() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(CopyFromDialog, {
-        title: "Copy every board",
-        description: "From where",
-        boards: [],
-        onClose: () => {},
-        onCopy: async () => true,
-      }),
-    ),
-  );
+  return render(<CopyFromDialog title="Copy every board" description="From where" boards={[]} onClose={() => {}} onCopy={async () => true} />);
 }
 
 /** Every label the dialog's source list offers, as strings. */
@@ -57,17 +38,8 @@ function offered(): string[] {
   return select ? [...select.options].map((o) => o.textContent ?? "") : [];
 }
 
-beforeEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
-afterEach(async () => {
-  cleanup();
-  await settle();
-  client?.clear();
-  client = null;
-});
-after(() => unmountAndTeardown(cleanup, teardown));
+beforeEach(() => resetClientCaches());
+after(teardown);
 
 test("with no app time zone set, a plan is named by its date on the server's clock", async () => {
   const host = serverZoneApartFromBrowser(PLAN.sortDate);
