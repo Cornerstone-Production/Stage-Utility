@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -211,8 +211,9 @@ describe("POST /api/history/item-times", () => {
     // The operator sees the sentence in a toast and nobody else does. "I typed a
     // time and it did not save", with nothing in /log, is the whole story an
     // operator can tell at 9am on a Sunday.
-    const lines = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: "2026-09-17T23:00:00.000Z" });
+    const lines = said.text("warn");
     const refusal = lines.find((l) => l.includes("[history]") && l.includes("refused"));
     assert.ok(refusal, `no refusal was logged: ${JSON.stringify(lines)}`);
     assert.match(refusal!, /vid-1#0/, "the log line does not name the run that was refused");
@@ -220,8 +221,9 @@ describe("POST /api/history/item-times", () => {
   });
 
   it("names the run on the success line too", async (t) => {
-    const lines = captureConsole(t, "log");
+    const said = recordConsole(t);
     await post({ serviceKey: KEY, itemId: "vid-1", sequence: 0, endedAt: FIXED_END });
+    const lines = said.text("log");
     const line = lines.find((l) => l.includes("times edited by operator"));
     assert.ok(line, `nothing logged the edit: ${JSON.stringify(lines)}`);
     assert.match(line!, /vid-1#0/, "an item can run twice; the title alone cannot say which row moved");
