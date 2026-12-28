@@ -169,3 +169,31 @@ test("a pull or external address and a pull username are stored without surround
   assert.ok(pull.ok && pull.source.kind === "pull");
   assert.deepEqual(pull.ok ? pull.source : null, { kind: "pull", url: "rtsp://10.0.0.1:8554/s", username: "admin" });
 });
+
+const withSub = (substreamUrl: unknown, url = "rtsp://192.0.2.10:554/PGM") => parseFeedInput({ name: "P", source: { kind: "pull", url, username: "admin", substreamUrl } }, ALL);
+test("a 720p address is trimmed and kept on the source; an empty one is none", () => {
+  const kept = withSub(" rtsp://192.0.2.10:554/PGM2 ");
+  assert.deepEqual(kept.ok && kept.source, { kind: "pull", url: "rtsp://192.0.2.10:554/PGM", username: "admin", substreamUrl: "rtsp://192.0.2.10:554/PGM2" });
+  for (const none of ["", "  ", undefined]) {
+    const r = withSub(none);
+    assert.deepEqual(r.ok && r.source, { kind: "pull", url: "rtsp://192.0.2.10:554/PGM", username: "admin" });
+  }
+});
+test("a 720p address is refused off the main device or scheme, where the feed's login would go elsewhere", () => {
+  const refused: [unknown, RegExp, string?][] = [
+    ["rtsp://192.0.2.11:554/PGM2", /same device/],
+    ["http://192.0.2.10/PGM2", /same device/],
+    ["rtsp://192.0.2.10/PGM2", /same device/, "rtsps://192.0.2.10/PGM"],
+    ["rtsp://admin:pw@192.0.2.10/PGM2", /own fields/],
+    ["srt://192.0.2.10:9001?Passphrase=correct-horse", /SRT passphrase/, "srt://192.0.2.10:9000"],
+    ["rtsp://192.0.2.10:554/PGM", /same as the main one/],
+    ["PGM2", /invalid/],
+    [`rtsp://192.0.2.10/${"a".repeat(2048)}`, /at most 2048/],
+    [7, /must be text/],
+  ];
+  for (const [address, why, main] of refused) {
+    const r = withSub(address, main);
+    assert.equal(r.ok, false, String(address));
+    assert.match((r as { error: string }).error, why);
+  }
+});
