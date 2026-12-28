@@ -164,7 +164,7 @@ test("an import whose gap repair fails answers without the data folder's path, a
   const warned = heard.text("warn");
 
   // Rides back to the browser (archive-routes.ts) and shows in the Data panel.
-  assert.ok(res?.gapRepairFailed, JSON.stringify(res));
+  assert.ok(res.gapRepairFailed, JSON.stringify(res));
   assert.ok(!res.gapRepairFailed.includes(dataDir), `the reply names the server's data folder: ${res.gapRepairFailed}`);
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes(named)), `the log lost the cause: ${warned.join("\n")}`);
 });
@@ -350,7 +350,7 @@ test("an attendance merge it could not align, or that left samples out, says so 
   const warned = heard.text("warn");
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("without aligning")), warned.join("\n"));
   assert.ok(warned.some((w) => w.startsWith("[archive]") && w.includes("left out 1 attendance sample")), warned.join("\n"));
-  assert.deepEqual(res?.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
+  assert.deepEqual(res.samplesLeftOut, [{ serviceKey: key, count: 1 }]);
 });
 
 // A legacy archive (no baseline: raw counts) converts this box's record to
