@@ -11,29 +11,18 @@
 // and that the segmented control and the switches read as pressed — jsdom loads
 // no stylesheet, so the accent fill on the chosen segment is not observable at
 // all. See the commit for the requests driven and what came back.
-//
-// NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND. node:assert builds its
-// failure message by inspecting `actual`, and inspecting a live jsdom element
-// does not terminate in any useful time — a sibling test file once ran 81.5 s
-// and was killed with no assertion text at all.
 
 import assert from "node:assert/strict";
-import { describe, test, after, afterEach, beforeEach } from "node:test";
+import { describe, test, after, beforeEach } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 const teardown = installDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent, act, within } = await appProviders();
 
-afterEach(cleanup);
-after(() => {
-  cleanup();
-  for (const c of clients) c.clear();
-  teardown();
-});
+after(teardown);
 
 const { ExportPlanDialog, planExportHref } = await import("./export-plan-dialog.js");
 
@@ -53,7 +42,7 @@ const PREVIEW = {
  *  because the stub answers both scopes with the same body. */
 let preview: () => unknown = () => PREVIEW;
 const net = fakeNetwork({ "GET /api/plans/export/preview?serviceTypeId&slots": () => preview() });
-/** Every URL the dialog asked for, as STRINGS — see the note at the top. */
+/** Every URL the dialog asked for. */
 const asked = (): string[] => net.requests.map((r) => r.url);
 
 /** What the preview answers: `body`, or a 400 with it. */
@@ -75,33 +64,24 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
-const clients: InstanceType<typeof QueryClient>[] = [];
+/** The open dialog: what it shows is looked for inside it, and what it must not show in the whole document. */
+const dialog = (): HTMLElement => {
+  const el = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(el, "the dialog is not open");
+  return el;
+};
 
 function open(
   types: { id: string; name: string; itemTypeColors: never[] }[] = [{ id: "st-1", name: "Sunday AM", itemTypeColors: [] }],
   defaultServiceTypeId = "st-1",
 ) {
-  // gcTime 0. The default is five minutes, and react-query holds a timer for it
-  // — so the node process could not exit and the whole FILE was killed at
-  // 300 s ("duration_ms: 301013") in the full suite while passing on its own.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  clients.push(client);
   return render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(ExportPlanDialog, {
-        open: true,
-        onOpenChange: () => {},
-        serviceTypes: types as never,
-        defaultServiceTypeId,
-      }),
-    ),
+    <ExportPlanDialog open onOpenChange={() => {}} serviceTypes={types as never} defaultServiceTypeId={defaultServiceTypeId} />,
   );
 }
 
 function href(): string {
-  return document.querySelector('[data-testid="plan-export-download"]')?.getAttribute("href") ?? "";
+  return document.querySelector('[role="dialog"]')?.querySelector('[data-testid="plan-export-download"]')?.getAttribute("href") ?? "";
 }
 
 /**
@@ -112,9 +92,6 @@ function href(): string {
  * click() call returns. Reading the href immediately after either read the
  * loading state or the value from before the click — which is exactly the bug
  * this file exists to catch, so it must not be the way the test passes.
- *
- * Throws a STRING message, never the element: node:assert inspecting a live
- * jsdom node does not terminate in any useful time.
  */
 async function download(want: RegExp = /./): Promise<string> {
   for (let i = 0; i < 200; i++) {
@@ -133,49 +110,44 @@ async function press(el: Element): Promise<void> {
 describe("the download link reflects the checklist", () => {
   test("the defaults: this type's boards, the patch variant, no presets", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     const href = await download();
     assert.equal(href, "/api/plans/export?serviceTypeId=st-1&slots=type&patch=1&presets=0");
-    unmount();
   });
 
   test("turning presets on puts them in the query", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
-    await press(screen.getByLabelText("Include the slot presets"));
+    await press(within(dialog()).getByLabelText("Include the slot presets"));
     assert.match(await download(/presets=/), /presets=1/);
-    unmount();
   });
 
   test("turning the patch variant off takes it out", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
-    await press(screen.getByLabelText("Include the patch sheet variant"));
+    await press(within(dialog()).getByLabelText("Include the patch sheet variant"));
     assert.match(await download(/patch=0/), /patch=0/);
-    unmount();
   });
 
   test("the other slots scope changes the query, not just the button", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
-    await press(screen.getByRole("button", { name: "Every type on those views" }));
+    await press(within(dialog()).getByRole("button", { name: "Every type on those views" }));
     assert.match(await download(/slots=all/), /slots=all/);
-    unmount();
   });
 
   test("a type with no patch variant cannot turn one on", async () => {
     // The switch is disabled AND the query says 0: a checklist row that reads as
     // on with nothing behind it would promise a section the file does not have.
     serve({ ...PREVIEW, patchVariants: [] });
-    const { unmount } = open();
+    open();
     const href = await download();
     assert.match(href, /patch=0/);
-    const sw = screen.getByLabelText("Include the patch sheet variant") as HTMLButtonElement;
+    const sw = within(dialog()).getByLabelText("Include the patch sheet variant") as HTMLButtonElement;
     assert.equal(sw.disabled, true, "the switch is offered with nothing to include");
-    unmount();
   });
 });
 
@@ -185,10 +157,10 @@ describe("the preview follows the slots scope", () => {
     // alone, the query never refetched: the boards and rows line sat still
     // while the file the Download link points at grew.
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
     const before = asked().filter((u) => u.includes("/api/plans/export/preview")).length;
-    await press(screen.getByRole("button", { name: "Every type on those views" }));
+    await press(within(dialog()).getByRole("button", { name: "Every type on those views" }));
     for (let i = 0; i < 200; i++) {
       if (asked().some((u) => u.includes("/api/plans/export/preview") && u.includes("slots=all"))) break;
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
@@ -196,43 +168,38 @@ describe("the preview follows the slots scope", () => {
     const previews = asked().filter((u) => u.includes("/api/plans/export/preview"));
     assert.equal(previews.length, before + 1, `the preview was asked ${previews.length} times: ${previews.join(", ")}`);
     assert.match(previews.at(-1)!, /slots=all/);
-    unmount();
   });
 
   test("the first ask carries the default scope rather than leaving it off", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
     assert.match(asked().find((u) => u.includes("/api/plans/export/preview"))!, /serviceTypeId=st-1&slots=type/);
-    unmount();
   });
 });
 
 describe("the counts", () => {
   test("come from the preview, so the dialog cannot disagree with the file", async () => {
     serve(PREVIEW);
-    const { unmount } = open();
+    open();
     await download();
-    // Booleans, never the node: see the note at the top of the file.
-    assert.ok(!!screen.queryByText("2 boards, 14 rows"), "the board and row counts are not on screen");
-    assert.ok(!!screen.queryByText("Analog: Sunday rig"), "the patch variant is not named");
-    assert.ok(!!screen.queryByText(/4 saved arrangements/), "the preset count is not on screen");
-    unmount();
+    assert.ok(!!within(dialog()).queryByText("2 boards, 14 rows"), "the board and row counts are not on screen");
+    assert.ok(!!within(dialog()).queryByText("Analog: Sunday rig"), "the patch variant is not named");
+    assert.ok(!!within(dialog()).queryByText(/4 saved arrangements/), "the preset count is not on screen");
   });
 
   test("a preview that fails says so and offers no Download", async () => {
     // Downloading anyway would navigate to the same 400 the preview just got.
     serve({ error: "nothing to export for Youth" }, false);
-    const { unmount } = open();
-    for (let i = 0; i < 200 && !screen.queryByRole("alert"); i++) {
+    open();
+    for (let i = 0; i < 200 && !within(dialog()).queryByRole("alert"); i++) {
       await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     }
-    assert.equal(screen.queryByRole("alert")?.textContent, "nothing to export for Youth");
+    assert.equal(within(dialog()).queryByRole("alert")?.textContent, "nothing to export for Youth");
     assert.ok(
       !document.querySelector('[data-testid="plan-export-download"]'),
       "a Download link that navigates to a 400 is worse than none",
     );
-    unmount();
     // Let the failed query finish settling before the test returns. Without it
     // node:test reports "asynchronous activity after the test ended" from inside
     // react-query's error path and fails the whole FILE.
@@ -258,21 +225,19 @@ describe("what the dialog opens on", () => {
     // The allowlist can hide the type the machine is on. Seeding from it exported
     // a type whose row the picker did not have, so it showed blank.
     serve(PREVIEW);
-    const { unmount } = open([{ id: "st-2", name: "Youth", itemTypeColors: [] }], "st-hidden");
+    open([{ id: "st-2", name: "Youth", itemTypeColors: [] }], "st-hidden");
     assert.match(await download(), /serviceTypeId=st-2&/);
     assert.ok(asked().every((u) => !u.includes("st-hidden")), `it asked about the hidden type: ${asked().join(" ")}`);
-    unmount();
   });
 
   test("with no types it says so rather than spinning forever", async () => {
     serve(PREVIEW);
-    const { unmount } = open([], "st-1");
-    assert.match(document.body.textContent ?? "", /No service types to export\./);
+    open([], "st-1");
+    assert.match(dialog().textContent ?? "", /No service types to export\./);
     assert.equal(
       /Working out what is in it/.test(document.body.textContent ?? ""),
       false,
       "the spinner runs for a query that is disabled and never answers",
     );
-    unmount();
   });
 });
