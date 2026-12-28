@@ -97,13 +97,9 @@ test("the tail is bounded by the requested line count", () => {
   assert.equal(tail.at(-1)?.msg, "line 49");
 });
 
-test("reading before anything is persisted returns nothing rather than throwing", async () => {
-  const prev = process.env.STAGE_UTILITY_DATA;
-  tempDataDir("log-persist-empty-");
-  // app-paths memoises, so this still points at the original dir — the real
-  // guarantee under test is that a missing file yields [] rather than an throw.
-  process.env.STAGE_UTILITY_DATA = prev;
-  assert.ok(Array.isArray(readServerLogTail()));
+test("reading before anything is persisted returns nothing rather than throwing", () => {
+  fs.rmSync(serverLogPath());
+  assert.deepEqual(readServerLogTail(), []);
 });
 
 test("a write that fails is kept for the next flush and reported once per outage", (t) => {
