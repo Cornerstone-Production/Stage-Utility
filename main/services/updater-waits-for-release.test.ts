@@ -63,7 +63,7 @@ describe("a checkout waits for a tag's release to be published", () => {
     await u.checkForUpdate();
     assert.equal(first.targetTag, "v1.27.0", "took a tag whose release does not exist");
     assert.equal(first.releasesBehind, 1, "the held tag counted as an update Update cannot bring");
-    const held = said.text("log").filter((l) => /v1\.28\.0 is tagged but its release is not published yet/.test(l));
+    const held = said.text().filter((l) => /v1\.28\.0 is tagged but its release is not published yet/.test(l));
     assert.equal(held.length, 1, `the hold must be logged once across two checks: ${JSON.stringify(said.text())}`);
     assert.match(held[0], /^\[updater\]/);
   });
@@ -150,7 +150,7 @@ describe("a newer tag the releases page cannot show", () => {
     await u.checkForUpdate();
     assert.equal(s.releasesBehind, 0);
     assert.equal(s.unpublishedTag, "v1.30.0-beta.4", "a newer tag with no release read as up to date");
-    assert.equal(said.text("log").filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(said.text()));
+    assert.equal(said.text().filter((l) => /v1\.30\.0-beta\.4 is tagged but its release is not published yet/.test(l)).length, 1, JSON.stringify(said.text()));
   });
 
   it("is no longer named once its release is published", async () => {
@@ -293,7 +293,7 @@ describe("a checkout while GitHub's releases cannot be read", () => {
       up = state;
       await u.checkForUpdate();
     }
-    const changes = said.text("log").filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l));
+    const changes = said.text().filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l));
     assert.deepEqual(
       changes.map((l) => l.replace(/ — .*/, "")),
       [
@@ -334,7 +334,7 @@ describe("a check whose fetch of the tags fails", () => {
     assert.equal(after.checkIncomplete, undefined);
     assert.ok(!said.text().some((l) => l.includes("FAKE_TOKEN_123")), "a credential in the remote's URL reached the log");
     assert.deepEqual(said.text().filter((l) => /the update check failed/.test(l)), [], "each failed check said so again beside the once-per-change line");
-    const changes = said.text("log").filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
+    const changes = said.text().filter((l) => /^\[updater\] (cannot check for updates|updates can be checked again)/.test(l)).map((l) => l.replace(/ — .*/, ""));
     assert.deepEqual(changes, [
       "[updater] cannot check for updates: the release tags could not be fetched; nothing new is offered until they can",
       "[updater] updates can be checked again; checking for updates as usual",
@@ -368,7 +368,7 @@ describe("a by-tag lookup that fails", () => {
       assert.equal(s.unpublishedTag, undefined, `${name}: named a release as having none when its lookup failed`);
       const { since: _s, lastCompleteAt: _l, ...why } = (s.checkIncomplete ?? {}) as Record<string, unknown>;
       assert.deepEqual(why, f.cause, `${name}: the check did not say why it could not be made`);
-      assert.equal(said.text("log").filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(said.text())}`);
+      assert.equal(said.text().filter((l) => /^\[updater\] (cannot check|.*can be (read|checked) again)/.test(l)).length, 1, `${name}: the state flapped: ${JSON.stringify(said.text())}`);
     });
   }
 });

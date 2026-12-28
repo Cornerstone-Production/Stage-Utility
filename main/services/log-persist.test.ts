@@ -122,7 +122,7 @@ test("a write that fails is kept for the next flush and reported once per outage
     // Ends the outage whatever the asserts below find.
     fs.rmdirSync(serverLogPath());
   }
-  const failures = said.text("error").filter((l) => l.includes("[log-persist] could not write server.log:"));
+  const failures = said.text().filter((l) => l.includes("[log-persist] could not write server.log:"));
   assert.equal(failures.length, 1, `once per outage, not once per flush: ${said.text().join(" | ")}`);
   assert.match(failures[0]!, /EISDIR/, "the cause is named");
 
@@ -132,5 +132,5 @@ test("a write that fails is kept for the next flush and reported once per outage
   t.mock.timers.tick(3 * 60_000);
   persistLogLine(line("after"));
   flushLogQueue();
-  assert.equal(said.text("log").filter((l) => l.includes("[log-persist] could not write server.log: recovered")).length, 1, `no recovery line: ${said.text().join(" | ")}`);
+  assert.equal(said.text().filter((l) => l.includes("[log-persist] could not write server.log: recovered")).length, 1, `no recovery line: ${said.text().join(" | ")}`);
 });
