@@ -13,20 +13,20 @@
 import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
 import { INTEGRATION_DESCRIPTOR_FIXTURE } from "../test-fixtures/integration-descriptors.js";
-import { eventually, installDom, unmountAndTeardown } from "../test-dom.js";
+import { eventually, installDom } from "../test-dom.js";
 
 import { fakeNetwork, reply, type FakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, fireEvent, act } = await appProviders();
 const { blankState, withQueryClientAndRouter, integrationCard, settleFor, actIdle } = await import(
   "../test-fixtures/integrations-harness.js"
 );
 const { IntegrationsPanel, integrationFlashId } = await import("./integrations-panel.js");
-const { ConfirmHost } = await import("./ui/index.js");
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
@@ -41,11 +41,10 @@ const panelRoutes = {
 const dialogRoutes = { ...panelRoutes, "GET /api/update/status": { branch: null } };
 
 beforeEach(() => {
-  cleanup();
   overrides = {};
 });
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 /** What reached /log, as "[tag] message". */
 const logged = (net: FakeNetwork) => net.logs.map(({ tag, message }) => `[${tag}] ${message}`);
@@ -55,14 +54,7 @@ const button = (label: string): HTMLButtonElement =>
   [...dialog().querySelectorAll("button")].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
 
 async function mountAndOpen(id: string) {
-  const c = render(
-    withQueryClientAndRouter(
-      <>
-        <IntegrationsPanel />
-        <ConfirmHost />
-      </>,
-    ),
-  );
+  const c = render(withQueryClientAndRouter(<IntegrationsPanel />));
   await actIdle();
   fireEvent.click(await integrationCard(c.container, id));
   await settleFor(60);

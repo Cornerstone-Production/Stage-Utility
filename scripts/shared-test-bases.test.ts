@@ -222,11 +222,6 @@ const BASES: Base[] = [
     word: /QueryClient|ConfirmHost|HistoryShownProvider|Toaster|TooltipProvider/,
     byHandIn: wrapsByHand,
     byHand: [
-      "renderer/app/rail-host-names-count.test.tsx",
-      "renderer/app/stage-state-reply-after-push.test.tsx",
-      "renderer/components/connection-badge.test.tsx",
-      "renderer/components/integrations-panel-saves.test.tsx",
-      "renderer/settings/panels/scores-favourites-load.test.tsx",
       "renderer/settings/sections/advanced-backup-panels.test.tsx",
       "renderer/settings/sections/advanced-lock-reads.test.tsx",
       "renderer/settings/sections/advanced-search-tab.test.tsx",
