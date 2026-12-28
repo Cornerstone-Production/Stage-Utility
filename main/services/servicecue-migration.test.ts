@@ -18,7 +18,7 @@ import * as fs from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("su-servicecue-migration-", { home: true });
@@ -58,10 +58,12 @@ const CONFIG = { serviceTypeIds: ["st-weekend"] };
 // ── The three data files ────────────────────────────────────────────────────
 
 describe("the three ServiceCue data files, on an install that has the old names", () => {
-  let lines: string[] = [];
+  let heard: ReturnType<typeof recordConsole>;
+  /** What the test has said so far at the levels the log page shows, read afresh each time. */
+  const lines = () => heard.text("log", "warn", "error");
   beforeEach((t) => {
     resetStoreFileAdoptionForTests();
-    lines = captureConsole(t, "log", "warn", "error");
+    heard = recordConsole(t);
   });
 
   test("registered: exactly these three stores declare a rename, sorted, one per line", () => {
@@ -91,8 +93,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
       assert.equal(await has(old), false, `${old} is still there`);
     }
     assert.equal(await read("servicecue-layouts.json"), before, "the bytes changed in the move");
-    const said = lines.filter((l) => l.startsWith("[servicecue] moved scriptview-layouts.json to servicecue-layouts.json"));
-    assert.equal(said.length, 1, `expected one [servicecue] line for the layouts, got ${JSON.stringify(lines)}`);
+    const said = lines().filter((l) => l.startsWith("[servicecue] moved scriptview-layouts.json to servicecue-layouts.json"));
+    assert.equal(said.length, 1, `expected one [servicecue] line for the layouts, got ${JSON.stringify(lines())}`);
 
     // And the stores, read for the first time after the move, hold the work.
     assert.deepEqual(await serviceCueConfigStore.load(), CONFIG);
@@ -103,7 +105,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
   test("a second boot finds nothing to do and says nothing", async () => {
     const { reports } = await adoptLegacyStoreFiles(dir);
     assert.deepEqual(reports.filter((r) => r.outcome !== "none"), []);
-    assert.deepEqual(lines, []);
+    // Nothing at any level, not only at the levels the log page shows.
+    assert.deepEqual(heard.text(), []);
   });
 
   test("a store's first read moves the file itself, with no boot pass", async () => {
@@ -140,8 +143,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
     assert.deepEqual(await store.load(), { which: "new" });
     assert.equal(await read("both-old.json"), oldBytes, "the old file was touched");
     assert.deepEqual(JSON.parse(await read("both-new.json")), { which: "new" });
-    const said = lines.filter((l) => l.includes("both-old.json and both-new.json both exist"));
-    assert.equal(said.length, 1, `expected the standoff to be logged once: ${JSON.stringify(lines)}`);
+    const said = lines().filter((l) => l.includes("both-old.json and both-new.json both exist"));
+    assert.equal(said.length, 1, `expected the standoff to be logged once: ${JSON.stringify(lines())}`);
     assert.ok(said[0]!.startsWith("[servicecue]"), "it is not under the [servicecue] tag");
   });
 
@@ -152,7 +155,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
     assert.deepEqual(await store.load(), { n: 5 });
     assert.equal(await has("none-old.json"), false);
     assert.equal(await has("none-new.json"), false);
-    assert.deepEqual(lines, []);
+    // Nothing at any level, not only at the levels the log page shows.
+    assert.deepEqual(heard.text(), []);
   });
 
   test("new only: left exactly as it is", async () => {
@@ -163,7 +167,8 @@ describe("the three ServiceCue data files, on an install that has the old names"
     });
     assert.deepEqual(await store.load(), { n: 3 });
     assert.equal(await read("only-new.json"), bytes);
-    assert.deepEqual(lines, []);
+    // Nothing at any level, not only at the levels the log page shows.
+    assert.deepEqual(heard.text(), []);
   });
 
   describe("a move that fails", () => {
@@ -271,13 +276,15 @@ describe("restoring a backup taken before the rename", () => {
   // accident, and only the new key first exposes a restore that lets the old one
   // overwrite it.
   for (const order of ["old key first", "new key first"] as const) {
-    test(`a backup listing both spellings restores the new one (${order})`, async () => {
+    test(`a backup listing both spellings restores the new one (${order})`, async (t) => {
       const stale = [{ id: "stale", name: "Stale", columns: [] }];
       const files =
         order === "old key first"
           ? { "scriptview-layouts.json": stale, "servicecue-layouts.json": LAYOUTS }
           : { "servicecue-layouts.json": LAYOUTS, "scriptview-layouts.json": stale };
-      const lines = await captureConsoleDuringAsync(["log", "warn", "error"], () => configSnapshot.apply(oldBackup(files)));
+      const heard = recordConsole(t);
+      await configSnapshot.apply(oldBackup(files));
+      const lines = heard.text("log", "warn", "error");
       assert.deepEqual(JSON.parse(await read("servicecue-layouts.json")), LAYOUTS);
       assert.equal(await has("scriptview-layouts.json"), false);
       assert.ok(
