@@ -12,8 +12,9 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, describe, test } from "node:test";
 
-import { installRenderDom, resetClientCaches, settle, unmountAndTeardown } from "../test-dom.js";
+import { installRenderDom, mountInAct, resetClientCaches, settle } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { NoStream } from "../test-fixtures/no-stream.js";
 import { layoutEditorReads } from "../test-fixtures/idle-reads.js";
 
@@ -21,20 +22,15 @@ const teardown = installRenderDom();
 (globalThis as { EventSource?: unknown }).EventSource = NoStream;
 
 const { DEFAULT_STAGE_STATE } = await import("../main/test-render-ctx.js");
-const { render, screen, cleanup, fireEvent, within } = await import("@testing-library/react");
+const { render, screen, fireEvent, within, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { LayoutEditor } = await import("./layout-editor.js");
 const { RouterContextProvider, createRouter, createRootRoute, createMemoryHistory } = await import("@tanstack/react-router");
 const { snapRectToGrid } = await import("../settings/sections/layout-geometry.js");
 const { nestedGeometry } = await import("./drag-to-place.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(resetClientCaches);
 
 interface Obj { id: string; x: number; y: number; w: number; h: number; z: number; config: { type: string }; children?: Obj[] }
 interface Saved { canvas: { width: number; height: number }; objects: Obj[] }
@@ -58,16 +54,14 @@ fakeNetwork({
 async function mount(objects: Obj[]) {
   const saved: Saved[] = [];
   const router = createRouter({ routeTree: createRootRoute({}), history: createMemoryHistory({ initialEntries: ["/"] }) });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
+  await mountInAct(
+    render,
     React.createElement(RouterContextProvider as never, { router },
-      React.createElement(QueryClientProvider, { client },
-        React.createElement(TooltipProvider, null,
-          React.createElement(LayoutEditor as never, {
-            view: viewWith(objects), templates: [], startEditing: true,
-            onSave: async (l: Saved) => { saved.push(l); },
-            onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
-          })))),
+      React.createElement(LayoutEditor as never, {
+        view: viewWith(objects), templates: [], startEditing: true,
+        onSave: async (l: Saved) => { saved.push(l); },
+        onSaveTemplate: async () => {}, onUpdateTemplate: async () => {}, onDeleteTemplate: async () => {},
+      })),
   );
   await settle();
   await settle();
@@ -279,7 +273,6 @@ describe("dragging an object on the canvas", () => {
     Element.prototype.releasePointerCapture = function () {};
     const { saved } = await mount([box("a", 0.1, 0.1, 0.2, 0.2, 1), box("b", 0.5, 0.5, 0.2, 0.2, 2)]);
     try {
-      const { act } = await import("@testing-library/react");
       const node = document.querySelector('[data-obj-id="a"]') as HTMLElement;
       const ptr = (type: string, x: number, y: number) =>
         new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y });
