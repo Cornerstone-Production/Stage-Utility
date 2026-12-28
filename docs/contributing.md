@@ -921,6 +921,9 @@ Read it at the assertion:
 - `matching("[updater]")` is the lines holding a tag or matching a pattern, at any level.
 - `lines` is all of it, each with its `level`, its `text` and the raw `args`. Empty it with
   `lines.length = 0` to read only what the next call writes.
+- `everything()` is every line and the stack of every Error in one, causes and nested errors
+  included. A check that a secret was not logged reads this: an Error is printed with its stack,
+  and `text()` leaves it out, so a secret only a stack holds passes a check made on `text()`.
 
 A React act warning still fails the file while the console is recorded.
 

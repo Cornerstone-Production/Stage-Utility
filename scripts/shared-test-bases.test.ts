@@ -370,11 +370,8 @@ const BASES: Base[] = [
     use: "recordConsole in main/services/fixtures/console-record.ts",
     word: "console",
     byHandIn: recordsConsole,
-    byHand: [
-      "main/services/fixtures/capture-console.ts",
-    ],
+    byHand: [],
     exceptions: {
-      "main/services/fixtures/capture-console.test.ts": "the older helpers' own test, for as long as a file calls them",
       "main/services/fixtures/console-record.test.ts": "the base's own test: it puts a console of its own under the recorder",
       "main/services/fixtures/console-record.ts": "the base itself",
       "main/services/fixtures/shutdown-child.ts": "a process of its own, with no test in it",
