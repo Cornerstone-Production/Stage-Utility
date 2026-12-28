@@ -15,7 +15,7 @@ import type { SectionHandlers } from "../types.js";
 
 const teardown = installRenderDom();
 
-const { render, screen } = await appProviders();
+const { render, within } = await appProviders();
 const { AdvancedSection } = await import("./advanced-section.js");
 
 // The General tab also reads the update status and the host names; neither is what this tests.
@@ -53,7 +53,7 @@ test("a stored zone the browser does not list is offered as itself, not as not f
   // fallback list, which names UTC anyway.
   intl.supportedValuesOf = () => ["America/Chicago", "Europe/London"];
   try {
-    render(
+    const { container } = render(
       <AdvancedSection
         tab="general"
         stageState={{ timezone: "UTC", hostTimezone: "America/Chicago", hourCycle: "24h" } as unknown as StageState}
@@ -62,7 +62,7 @@ test("a stored zone the browser does not list is offered as itself, not as not f
       />,
     );
     const shown = await eventually(() => {
-      const select = screen.getByRole("combobox", { name: "Time zone" }) as HTMLSelectElement;
+      const select = within(container).getByRole("combobox", { name: "Time zone" }) as HTMLSelectElement;
       return select.selectedOptions[0]?.textContent ?? "NOTHING SELECTED";
     });
     assert.equal(shown, "UTC", `the stored zone UTC is drawn as "${shown}"`);

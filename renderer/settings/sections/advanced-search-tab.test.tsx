@@ -19,7 +19,7 @@ import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
 
-const { client, render, screen, within, cleanup, fireEvent, act } = await appProviders();
+const { render, screen, within, cleanup, fireEvent, act } = await appProviders();
 const { AdvancedSection, offersServerLog } = await import("./advanced-section.js");
 const { __resetHostNamesForTests } = await import("../../app/host-names-query.js");
 const { VIDEO_PORTS_FLASH_ID } = await import("./video-relay-ports.js");
@@ -130,12 +130,6 @@ function mount(props: Props = {}) {
   const view = render(advanced(props));
   page = view.container;
   return { ...view, rerenderWith: (next: Props) => view.rerender(advanced(next)) };
-}
-
-/** A second load in the same test: the page is gone and the cache with it, as a fresh client would have it. */
-function unmount(): void {
-  cleanup();
-  client().clear();
 }
 
 const selectedTab = () => text(within(page).getByRole("tab", { selected: true }));
@@ -396,7 +390,7 @@ describe("the tab strip's keyboard", () => {
     await settle();
     assert.ok(document.activeElement === search, "arrowing onto Search stole focus into the box");
 
-    unmount();
+    cleanup();
     mount();
     await settle();
     fireEvent.click(within(page).getByRole("tab", { name: "Search" }));
@@ -444,7 +438,7 @@ describe("the post-update banner", () => {
       // Above the strip: the banner comes first in document order.
       const strip = within(page).getByRole("tablist");
       assert.ok(banner.compareDocumentPosition(strip) & 4, "the banner is not above the tab strip");
-      unmount();
+      cleanup();
     }
   });
 
@@ -499,7 +493,7 @@ describe("a setting the page is not drawing is not searched", () => {
     await settle();
     assert.ok(drawn("reconnect-wake"));
     for (const [id] of TIMINGS) assert.ok(!drawnAnywhere(id), `${id} drawn with Wake off`);
-    unmount();
+    cleanup();
 
     mount({ tab: "search", stageState: off });
     await settle();
@@ -510,7 +504,7 @@ describe("a setting the page is not drawing is not searched", () => {
     // Only the idle interval's own name matches this query, so a search that still counted it would say "1 setting matches".
     type("idle retry interval");
     assert.match(text(within(page).getByRole("tabpanel")), /No setting matches/, "a hidden row was still counted as a match");
-    unmount();
+    cleanup();
 
     // The control: the same queries find the rows once Wake is on.
     mount({ tab: "search" });
