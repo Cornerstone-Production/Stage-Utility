@@ -7,7 +7,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
@@ -58,7 +58,8 @@ async function archiveOfOpen(key: string): Promise<Uint8Array> {
 }
 
 test("an imported open record is closed at its last witness, not left live", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const key = "st1:p1:open";
   const res = await importArchive(await archiveOfOpen(key));
 
@@ -76,14 +77,14 @@ test("an imported open record is closed at its last witness, not left live", asy
   // Attendance's own last sample is that count, so it ends at its own stamp.
   for (const [store, why] of [["attendance", "the latest stamp it holds"], ["spl", "the last in-service people count"], ["timeline", "the last in-service people count"]]) {
     const said = `[history] import: closed the open ${store} record of ${key} at ${at("09:42")}, ${why}`;
-    assert.ok(lines.includes(said), lines.join("\n"));
+    assert.ok(lines().includes(said), lines().join("\n"));
   }
 });
 
 // A recorder here writing that service has its import left out whole
 // (archive-import-open.test.ts), so the close never sees it.
 test("an open record a recorder here is writing, with no tick lately, is left out rather than closed", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const key = "st1:p1:live";
   const zip = await archiveOfOpen(key);
   // The timeline recorder with that service's record open, and no tick for
@@ -108,7 +109,8 @@ test("an open record a recorder here is writing, with no tick lately, is left ou
 });
 
 test("a close whose save fails is returned, and the others still close", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const heard = recordConsole(t);
+  const lines = () => heard.text("log", "warn", "error");
   const key = "st1:p1:disk";
   const zip = await archiveOfOpen(key);
   // The import writes the record open; only the close's save is refused.
@@ -125,7 +127,7 @@ test("a close whose save fails is returned, and the others still close", async (
   assert.deepEqual(res.openRecordsClosed, [key]);
   assert.match(res.openCloseFailed ?? "", /could not save 1 closed record\(s\): no space left on device/);
   assert.ok(
-    lines.includes(`[history] import: could not close the open spl record of ${key}, so the next start closes it: no space left on device`),
-    lines.join("\n"),
+    lines().includes(`[history] import: could not close the open spl record of ${key}, so the next start closes it: no space left on device`),
+    lines().join("\n"),
   );
 });

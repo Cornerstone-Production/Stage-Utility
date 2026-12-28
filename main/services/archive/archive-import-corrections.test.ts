@@ -7,7 +7,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { timelineItem, timelineRecord } from "../fixtures/history-records.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 import type { ServiceTimelineItem } from "../../types/stage.js";
@@ -82,7 +82,7 @@ const badEdits = (): Edit[] => [
 
 for (const mode of ["merge", "replace"] as const) {
   test(`a service this machine does not have, imported with ${mode}, is written whole and keeps no correction the edit route refuses`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
     const key = `st1:p1:new-${mode}`;
     await serviceTimelineStore.upsert(record(key, [run("song", 0, "09:10", "09:30"), run("talk", 1, "09:30", "09:50")], badEdits()));
     const zip = await buildArchive();
@@ -100,7 +100,7 @@ for (const mode of ["merge", "replace"] as const) {
       corrections: [{ run: "song#0", item: "Great Are You Lord", endedAt: at("09:05") }, { run: "ghost#9", item: "ghost", endedAt: at("09:40") }],
     }]);
     // Its own reason: nothing was merged, so the merge's reasons would not be true.
-    assert.deepEqual(archiveLines(lines), [
+    assert.deepEqual(archiveLines(said.text("log", "warn", "error")), [
       `[archive] import into ${key}: 2 item time correction(s) were not applied ("Great Are You Lord" song#0: end ${clockOf(Date.parse(at("09:05")))}; ` +
         `"ghost" ghost#9: end ${clockOf(Date.parse(at("09:40")))}): the correction does not fit the record as it was imported.`,
     ]);
@@ -108,7 +108,8 @@ for (const mode of ["merge", "replace"] as const) {
 }
 
 test("a replaced service keeps no correction the edit route refuses", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const key = "st1:p1:replaced";
   const res = await importOver(
     record(key, [run("song", 0, "09:10", "09:30")], badEdits()),
@@ -118,11 +119,12 @@ test("a replaced service keeps no correction the edit route refuses", async (t) 
   assert.deepEqual(res.replaced, [key]);
   assert.equal((await serviceTimelineStore.get(key))!.itemTimeEdits, undefined);
   assert.deepEqual(res.itemTimeEditsDropped.map((d) => d.runs), [["song#0", "ghost#9"]]);
-  assert.equal(archiveLines(lines).length, 1, lines.join("\n"));
+  assert.equal(archiveLines(lines()).length, 1, lines().join("\n"));
 });
 
 test("a merge of two open records, closed by the import, keeps no correction past the end it was closed at", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const key = "st1:p1:both-open";
   // Both machines' records were still open when exported and imported, so the
   // window had no end when the correction was judged; the import then closes
@@ -136,12 +138,13 @@ test("a merge of two open records, closed by the import, keeps no correction pas
   assert.notEqual(rec.endedAt, null, "precondition: the import closed the record");
   assert.equal(rec.itemTimeEdits, undefined, "a correction ending after the record now ends is not kept");
   assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"], corrections: [{ run: "song#0", item: "Great Are You Lord", endedAt: at("11:00") }] }]);
-  assert.equal(archiveLines(lines).length, 1, lines.join("\n"));
+  assert.equal(archiveLines(lines()).length, 1, lines().join("\n"));
   await everyCorrectionTaken(key);
 });
 
 test("this machine's own correction the import's record no longer takes is named as this machine's", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const key = "st1:p1:own";
   // This machine's record was open; the archive's end fills it, at 09:40.
   const res = await importOver(
@@ -151,8 +154,8 @@ test("this machine's own correction the import's record no longer takes is named
   );
   assert.deepEqual(res.itemTimeEditsDropped, [], "not the archive's");
   assert.deepEqual(res.ownItemTimeEditsDropped, [{ serviceKey: key, runs: ["song#0"], corrections: [{ run: "song#0", item: "Great Are You Lord", endedAt: at("09:50") }] }]);
-  const own = archiveLines(lines).filter((l) => l.includes("of this machine's own"));
-  assert.equal(own.length, 1, lines.join("\n"));
+  const own = archiveLines(lines()).filter((l) => l.includes("of this machine's own"));
+  assert.equal(own.length, 1, lines().join("\n"));
   assert.ok(
     own[0]!.endsWith(`no longer fit the imported record and were removed ("Great Are You Lord" song#0: end ${clockOf(Date.parse(at("09:50")))}); re-enter them in Edit times if they still apply.`),
     own[0],
@@ -168,7 +171,8 @@ test("this machine's own correction the import's record no longer takes is named
 
 for (const mode of ["merge", "replace"] as const) {
   test(`a flagged record with a null item and a null correction (${mode}, a service this machine lacks) imports whole`, async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const said = recordConsole(t);
+    const lines = () => said.text("log", "warn", "error");
     const key = `st1:p1:flagged-${mode}`;
     const res = await importOver(
       { ...record(key, [], []), items: [null, run("song", 1, "09:10", "09:30")], itemTimeEdits: [null, { itemId: "song", sequence: 1, endedAt: at("09:20"), editedAt: "t" }] } as never,
@@ -180,12 +184,12 @@ for (const mode of ["merge", "replace"] as const) {
     const rec = (await serviceTimelineStore.get(key))!;
     assert.deepEqual(rec.itemTimeEdits?.map((e) => e.endedAt), [at("09:20")], "the real correction is kept");
     assert.deepEqual(res.itemTimeEditsDropped, [{ serviceKey: key, runs: ["(not a correction)#0"], corrections: [{ run: "(not a correction)#0", item: "(not a correction)" }] }]);
-    assert.equal(archiveLines(lines).length, 1, lines.join("\n"));
+    assert.equal(archiveLines(lines()).length, 1, lines().join("\n"));
   });
 }
 
 test("a replaced service whose archive record holds only a null correction imports, and names it", async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const key = "st1:p1:flagged-replace-over";
   const res = await importOver(
     { ...record(key, [run("song", 0, "09:10", "09:30")], []), itemTimeEdits: [null] } as never,
@@ -211,7 +215,7 @@ for (const [name, theirsItems, mineItems, edit, onto] of [
   ],
 ] as const) {
   test(`a flagged archive record holding ${name}, merged over this machine's, keeps the correction on its run`, async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     const key = `st1:p1:flagged-over-${name.length}`;
     const res = await importOver(
       { ...record(key, [], []), items: theirsItems, itemTimeEdits: [edit] } as never,

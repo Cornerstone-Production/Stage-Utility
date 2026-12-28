@@ -41,7 +41,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { timelineRecord } from "../fixtures/history-records.js";
@@ -521,7 +521,7 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
       "",
     ].join("\n"));
 
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     try {
       const outcome = await rebuildServiceBaptisms(KEY);
       const forService = (await baptismStore.listSessions()).filter((s) => s.serviceKey === KEY);
@@ -535,10 +535,12 @@ describe("rebuildServiceBaptisms — the MAX_SESSIONS cap", () => {
         "the store must still hold exactly what it held before — nothing evicted to make room",
       );
 
+      const warnings = said.text("warn");
       const fullLine = warnings.find((w) => w.includes("[baptism]") && w.includes("full"));
       assert.ok(fullLine, `the full store was not logged: ${JSON.stringify(warnings)}`);
       assert.ok(fullLine!.includes("1"), `the log line does not say how many sessions could not be added: ${fullLine}`);
-      assert.ok(!warnings.some((w) => w.includes("evicted")), "nothing should ever be logged as evicted — a rebuild does not evict");
+      // At every level, not only the warn above: nothing said at all may call it evicted.
+      assert.ok(!said.text().some((w) => w.includes("evicted")), "nothing should ever be logged as evicted — a rebuild does not evict");
     } finally {
       // This test's own 2000 sessions dominate the entire shared store (that
       // is the point — see the comment above), so every OTHER describe block

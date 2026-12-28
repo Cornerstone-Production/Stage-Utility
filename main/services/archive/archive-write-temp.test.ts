@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("archive-write-temp-");
@@ -104,7 +104,8 @@ test("a real file that disappears mid-export still fails the export", async () =
 });
 
 test("an import of an archive carrying a scratch file writes the service's files and not that one", async (t) => {
-  const lines = captureConsole(t, "log", "warn", "error");
+  const said = recordConsole(t);
+  const lines = () => said.text("log", "warn", "error");
   const key = "st1:pT:t1";
   const date = "2026-11-01";
   const zip = zipSync({
@@ -123,5 +124,5 @@ test("an import of an archive carrying a scratch file writes the service's files
   await importArchive(zip);
   const written = (await fs.readdir(serviceDirPath(key, date))).sort();
   assert.deepEqual(written, ["spl.csv"]);
-  assert.ok(lines.some((l) => l.startsWith("[archive] skipped a bundle entry that is an unfinished write:")), lines.join("\n"));
+  assert.ok(lines().some((l) => l.startsWith("[archive] skipped a bundle entry that is an unfinished write:")), lines().join("\n"));
 });
