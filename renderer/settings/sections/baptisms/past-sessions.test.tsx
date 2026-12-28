@@ -151,9 +151,6 @@ describe("PastSessionsCard — link guard: a row's link is historyServiceHref(se
   test("a session with no serviceKey renders no link at all", () => {
     mount({ sessions: [session({ serviceKey: null })] });
     const link = historyLink(document.body);
-    // A boolean, never the node itself: asserting a raw jsdom element as the
-    // "actual" value makes a failure's util.inspect walk the live DOM tree,
-    // which hangs for ~22s instead of reporting the mismatch.
     assert.equal(link != null, false, "a keyless session has nothing to link to and must not render a broken link");
   });
 });

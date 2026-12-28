@@ -75,21 +75,18 @@ describe("the History and Trends menus open on a touch", () => {
     const view = await renderCard(recordings());
     await longPress(view.container.querySelector("[data-trend-tile]")!);
     assert.ok(menu(), "a long press on a tile opened no menu");
-    view.unmount();
   });
 
   test("a long press on the plot opens the menu", async () => {
     const view = await renderCard(recordings());
     await longPress(view.container.querySelector("svg[data-domain-end]")!);
     assert.ok(menu(), "a long press on the plot opened no menu");
-    view.unmount();
   });
 
   test("a long press on a legend entry opens the menu", async () => {
     const view = await renderCard(recordings());
     await longPress(view.container.querySelector("[data-series-toggle]")!);
     assert.ok(menu(), "a long press on a legend entry opened no menu");
-    view.unmount();
   });
 
   test("a scrub across the plot does not", { timeout: 8000 }, async () => {
@@ -110,14 +107,12 @@ describe("the History and Trends menus open on a touch", () => {
     await longPress(entry);
     await act(async () => { fireEvent.click(entry); });
     assert.equal(entry.getAttribute("aria-pressed"), before, "the long press's trailing click toggled the series");
-    view.unmount();
   });
 
   test("a right-click still opens it", async () => {
     const view = await renderCard(recordings());
     await act(async () => { fireEvent.contextMenu(view.container.querySelector("[data-trend-tile]")!); });
     assert.ok(menu(), "a right-click on a tile opened no menu");
-    view.unmount();
   });
 
   test("a tap does not", async () => {
@@ -129,6 +124,5 @@ describe("the History and Trends menus open on a touch", () => {
       await new Promise((r) => setTimeout(r, LONG_PRESS_MS + 80));
     });
     assert.equal(menu(), null);
-    view.unmount();
   });
 });
