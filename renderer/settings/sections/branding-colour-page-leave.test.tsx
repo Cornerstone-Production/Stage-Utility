@@ -17,18 +17,17 @@
 // driven in Chrome against a real server over plain HTTP.
 
 import assert from "node:assert/strict";
+import type { ComponentProps } from "react";
 import { after, afterEach, before, beforeEach, mock, test } from "node:test";
 
-import { installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
-const { render, screen, cleanup, fireEvent, act, within } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { TooltipProvider } = await import("../../components/ui/tooltip-provider.js");
+const { client, render, screen, cleanup, fireEvent, act, within } = await appProviders();
 const { BrandingSection } = await import("./branding-section.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { setBranding } = await import("../../app/set-branding.js");
 const { toast } = await import("../../components/ui/toast.js");
 
@@ -43,9 +42,9 @@ before(() => {
     close() {}
   };
 });
-after(async () => {
+after(() => {
   g.EventSource = realEventSource;
-  await unmountAndTeardown(cleanup, teardown);
+  teardown();
 });
 
 /** `Image` and a 2D canvas that always succeed, for the redraw the home-screen colour makes. */
@@ -73,7 +72,6 @@ let restoreCanvas = () => {};
 
 const realTimeout = AbortSignal.timeout;
 afterEach(async () => {
-  cleanup();
   mock.restoreAll();
   restoreCanvas();
   AbortSignal.timeout = realTimeout;
@@ -126,20 +124,14 @@ const pagehide = () => act(() => { window.dispatchEvent(new window.Event("pagehi
 
 /** The dialog open, with the named row's custom colour panel open. */
 async function openCustom(row: "Tab background" | "Home-screen background", state: Record<string, unknown> = BASE) {
-  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
   // The page's own writer: set-branding.ts is what the real handler calls.
   const handlers = {
-    handleSetBranding: (p: Record<string, unknown>, quiet?: boolean) => setBranding(client, p as never, quiet),
+    handleSetBranding: (p: Record<string, unknown>, quiet?: boolean) => setBranding(client(), p as never, quiet),
     handleShowQrChange: () => {},
   };
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(BrandingSection, { stageState: state, handlers } as never)),
-    ),
-  );
-  await press(screen.getByRole("button", { name: /Tab and home-screen icon/ }));
+  const props = { stageState: state, handlers } as unknown as ComponentProps<typeof BrandingSection>;
+  const page = render(<BrandingSection {...props} />);
+  await press(within(page.container).getByRole("button", { name: /Tab and home-screen icon/ }));
   const d = within(await screen.findByRole("dialog", { name: "Tab and home-screen icon" }));
   await press(d.getByRole("button", { name: `${row}, custom colour` }));
   return d;

@@ -10,17 +10,15 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
 
 import { installRenderDom, resetClientCaches, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
-const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { client, render, fireEvent, screen, within } = await appProviders();
 const { CompanionPressFields, ImportPairsDialog } = await import("./companion-cues.js");
 
 const REASON = "the server could not reach Companion";
-let client: InstanceType<typeof QueryClient> | null = null;
 
 const button = (row: number, label: string) => ({ page: 1, pageId: "p1", pageName: "Lights", row, col: 0, label });
 const BUTTONS = [button(0, "House up"), button(1, "House down")];
@@ -32,41 +30,33 @@ fakeNetwork({
   "GET /api/companion/buttons": () => (up ? { ok: true, buttons: BUTTONS } : reply(500, { error: REASON })),
   "GET /api/companion/pairs": () => (up ? { ok: true, pairs: PAIRS, buttons: [], customVariables: [] } : reply(500, { error: REASON })),
 });
-function wrap(child: unknown) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return render(React.createElement(QueryClientProvider, { client }, child as never));
-}
 
 afterEach(async () => {
-  cleanup();
-  client?.clear();
   await resetClientCaches();
   await settle();
 });
-after(async () => {
-  cleanup();
-  await settle();
-  teardown();
-});
+after(teardown);
 
+/** What the open dialog says, and what the whole document says: the second is for "it does not say". */
+const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
 const text = () => document.body.textContent ?? "";
 
 describe("a Companion read that threw", () => {
   test("the button picker says why it has no buttons", async () => {
     up = false;
-    wrap(React.createElement(CompanionPressFields, { params: {}, onChange: () => {} }));
+    const page = render(<CompanionPressFields params={{}} onChange={() => {}} />);
     await settle();
-    fireEvent.click(screen.getByText("Choose Companion button…"));
+    fireEvent.click(within(page.container).getByText("Choose Companion button…"));
     await settle();
-    assert.match(text(), new RegExp(`Could not read Companion.s configuration: .*${REASON}`));
+    assert.match(dialogText(), new RegExp(`Could not read Companion.s configuration: .*${REASON}`));
     assert.doesNotMatch(text(), /Nothing matches/);
   });
 
   test("the import dialog says why it has no pairs", async () => {
     up = false;
-    wrap(React.createElement(ImportPairsDialog, { open: true, onOpenChange: () => {}, onImported: () => {} }));
+    render(<ImportPairsDialog open onOpenChange={() => {}} onImported={() => {}} />);
     await settle();
-    assert.match(text(), new RegExp(`Could not read Companion.s configuration: .*${REASON}`));
+    assert.match(dialogText(), new RegExp(`Could not read Companion.s configuration: .*${REASON}`));
     assert.equal(screen.queryByRole("radio", { name: /Pick by page/ }) === null && !/Pick by page/.test(text()), true, "the pair list is drawn over a failed read");
   });
 });
@@ -76,25 +66,25 @@ describe("a Companion read that threw", () => {
 describe("a Companion read that fails over a list already read", () => {
   test("the button picker keeps its buttons", async () => {
     up = true;
-    wrap(React.createElement(CompanionPressFields, { params: {}, onChange: () => {} }));
+    const page = render(<CompanionPressFields params={{}} onChange={() => {}} />);
     await settle();
-    fireEvent.click(screen.getByText("Choose Companion button…"));
+    fireEvent.click(within(page.container).getByText("Choose Companion button…"));
     await settle();
-    assert.match(text(), /House down/, "precondition: the buttons were never drawn");
+    assert.match(dialogText(), /House down/, "precondition: the buttons were never drawn");
     up = false;
-    await client!.invalidateQueries();
+    await client().invalidateQueries();
     await settle();
-    assert.match(text(), /House down/, "the buttons went away");
+    assert.match(dialogText(), /House down/, "the buttons went away");
     assert.doesNotMatch(text(), /Could not read Companion/);
   });
 
   test("the import dialog keeps its pairs", async () => {
     up = true;
-    wrap(React.createElement(ImportPairsDialog, { open: true, onOpenChange: () => {}, onImported: () => {} }));
+    render(<ImportPairsDialog open onOpenChange={() => {}} onImported={() => {}} />);
     await settle();
-    assert.match(text(), /Import 1 pair/, "precondition: the pair was never listed");
+    assert.match(dialogText(), /Import 1 pair/, "precondition: the pair was never listed");
     up = false;
-    await client!.invalidateQueries();
+    await client().invalidateQueries();
     await settle();
     assert.doesNotMatch(text(), /Could not read Companion/, "the pairs went away and Import is still live");
   });
