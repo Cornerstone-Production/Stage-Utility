@@ -398,8 +398,6 @@ const BASES: Base[] = [
       "main/services/cue-states.test.ts",
       "main/services/device-manager-lifecycle.test.ts",
       "main/services/discovery-wiring.test.ts",
-      "main/services/event-poll.test.ts",
-      "main/services/failed-collection-save.test.ts",
       "main/services/fixtures/capture-console.ts",
       "main/services/home-assistant-yaml.test.ts",
       "main/services/home-snoozes-load-not-a-list.test.ts",

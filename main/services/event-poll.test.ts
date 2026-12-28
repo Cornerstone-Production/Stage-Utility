@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { EventPollHub, POLL_CLIENT_TTL_MS, serializePollResponse, type PollFrame } from "./event-poll.js";
-import { captureConsoleDuring } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 
 /** A movable clock, so 60 s of buffer age costs no wall time. */
 function clock(start = 1_000_000) {
@@ -42,17 +42,10 @@ function makeHub(opts: { now?: () => number } = {}) {
   return { hub, changes, expired };
 }
 
-/**
- * Run `fn` with console.log captured, and hand back what it wrote.
- *
- * The hub has no injectable log sink on purpose: log-injection.test.ts rejects
- * handing a pre-built string to console.log, and it is right to — an injected
- * sink is exactly where a scrub goes missing. So the lines are built in place
- * and read back from the console.
- */
-function captureLog(fn: () => void): string[] {
-  return captureConsoleDuring(["log"], fn);
-}
+// The hub has no injectable log sink on purpose: log-injection.test.ts rejects
+// handing a pre-built string to console.log, and it is right to — an injected
+// sink is exactly where a scrub goes missing. So the lines are built in place
+// and read back from the console, with recordConsole.
 
 describe("event-poll buffer", () => {
   it("numbers frames from 1, monotonically", () => {
@@ -227,36 +220,34 @@ describe("event-poll response", () => {
 });
 
 describe("event-poll client registry", () => {
-  it("announces a new client once, and tells the broadcaster", () => {
+  it("announces a new client once, and tells the broadcaster", (t) => {
     const { hub, changes } = makeHub();
-    const lines = captureLog(() => {
-      hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
-      hub.buildPollResponse("panel-1", 0, wantsAll, snapshot);
-    });
+    const said = recordConsole(t);
+    hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
+    hub.buildPollResponse("panel-1", 0, wantsAll, snapshot);
     assert.equal(changes.length, 1, "a producer gated on subscribers must be started exactly once");
     assert.equal(hub.clientCount(), 1);
     // Said as a count by event-stream.ts, at most once per 10 s. A line per
     // client starting, with the cid a caller chose, was a flood a loop could write.
-    assert.deepEqual(lines, []);
+    assert.deepEqual(said.text(), []);
     hub.stopSweep();
   });
 
-  it("expires a client that stops polling, and tells the broadcaster", () => {
+  it("expires a client that stops polling, and tells the broadcaster", (t) => {
     const c = clock();
     const { hub, changes, expired } = makeHub({ now: c.now });
-    const lines = captureLog(() => {
-      hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
-      c.advance(POLL_CLIENT_TTL_MS + 1);
-      hub.sweep();
-    });
+    const said = recordConsole(t);
+    hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
+    c.advance(POLL_CLIENT_TTL_MS + 1);
+    hub.sweep();
     assert.deepEqual(expired, ["panel-1"]);
     assert.equal(changes.length, 2, "a producer must be allowed to stand down when the last poll client goes");
-    assert.deepEqual(lines, [], "the count is event-stream.ts's to say");
+    assert.deepEqual(said.text(), [], "the count is event-stream.ts's to say");
     assert.deepEqual([...hub.clientIds()], []);
     assert.equal(hub.clientCount(), 0);
   });
 
-  it("resyncs a client that expired and came back, whose seq looks current", () => {
+  it("resyncs a client that expired and came back, whose seq looks current", (t) => {
     // The gap the sequence numbers cannot see. record() is a no-op with no
     // clients attached, so while this cid was expired the counter did not move:
     // the client returns holding the last seq it saw, which still equals the
@@ -266,26 +257,25 @@ describe("event-poll client registry", () => {
     // with an empty frame list for the rest of the service.
     const c = clock();
     const { hub } = makeHub({ now: c.now });
-    captureLog(() => {
-      hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
-      hub.record("pco:live", { mode: "item" });
-      const caught = hub.buildPollResponse("panel-1", 0, wantsAll, snapshot);
-      assert.deepEqual(caught.frames.map((f) => f.channel), ["pco:live"], "premise: it was keeping up");
-      assert.equal(caught.seq, 1);
+    recordConsole(t);
+    hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
+    hub.record("pco:live", { mode: "item" });
+    const caught = hub.buildPollResponse("panel-1", 0, wantsAll, snapshot);
+    assert.deepEqual(caught.frames.map((f) => f.channel), ["pco:live"], "premise: it was keeping up");
+    assert.equal(caught.seq, 1);
 
-      c.advance(POLL_CLIENT_TTL_MS + 1);
-      hub.sweep();
-      // The service runs on with nobody polling, so nothing is recorded.
-      hub.record("pco:live", { mode: "item", label: "much later" });
+    c.advance(POLL_CLIENT_TTL_MS + 1);
+    hub.sweep();
+    // The service runs on with nobody polling, so nothing is recorded.
+    hub.record("pco:live", { mode: "item", label: "much later" });
 
-      const back = hub.buildPollResponse("panel-1", 1, wantsAll, snapshot);
-      assert.equal(back.resync, true, "a returning client is handed a snapshot, not told it is up to date");
-      assert.deepEqual(
-        back.frames.map((f) => f.channel),
-        ["server:hello", "pco:live", "spl:metrics"],
-        "and the snapshot is what rebuilds the state it slept through",
-      );
-    });
+    const back = hub.buildPollResponse("panel-1", 1, wantsAll, snapshot);
+    assert.equal(back.resync, true, "a returning client is handed a snapshot, not told it is up to date");
+    assert.deepEqual(
+      back.frames.map((f) => f.channel),
+      ["server:hello", "pco:live", "spl:metrics"],
+      "and the snapshot is what rebuilds the state it slept through",
+    );
     hub.stopSweep();
   });
 
@@ -301,14 +291,15 @@ describe("event-poll client registry", () => {
     hub.stopSweep();
   });
 
-  it("reset() forgets the clients and the buffer a stopping server was holding", () => {
+  it("reset() forgets the clients and the buffer a stopping server was holding", (t) => {
     // The updater restarts the server inside the same process. stopSweep alone
     // left the registry populated, so the next start counted clients that are
     // not there as subscribers and kept producers running for nobody — with no
     // sweep left to expire them.
     const c = clock();
     const { hub } = makeHub({ now: c.now });
-    captureLog(() => hub.buildPollResponse("panel-1", null, wantsAll, snapshot));
+    recordConsole(t);
+    hub.buildPollResponse("panel-1", null, wantsAll, snapshot);
     hub.record("pco:live", { mode: "item" });
     assert.deepEqual([...hub.clientIds()], ["panel-1"], "premise: a client is attached");
     assert.equal(hub.bufferSize(), 1, "premise: a frame is buffered");
