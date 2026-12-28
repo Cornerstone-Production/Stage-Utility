@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const dir = tempDataDir("su-layout-slugs-", { home: true });
@@ -124,7 +124,7 @@ describe("a duplicate layout name", () => {
   test("the controller refuses it with LayoutNameRefused, saves nothing, and logs it", async (t) => {
     await serviceCueLayoutsStore.save([{ id: "1", name: "Audio", order: 0, columnRoles: [] }]);
     const before = await fs.readFile(FILE, "utf8");
-    const lines = captureConsole(t, "log");
+    const heard = recordConsole(t);
     await assert.rejects(
       stageController.saveServiceCueLayouts([
         { id: "1", name: "Audio", order: 0, columnRoles: [] },
@@ -133,16 +133,17 @@ describe("a duplicate layout name", () => {
       LayoutNameRefused,
     );
     assert.equal(await fs.readFile(FILE, "utf8"), before);
+    const lines = heard.text("log");
     assert.ok(lines.some((l) => l.startsWith("[servicecue]") && l.includes("refused")), lines.join("\n"));
   });
 });
 
 describe("POST /api/servicecue/layouts with a duplicate name", () => {
-  test("answers 400 with the reason, keeps the stored list, and does not wake the publisher", async () => {
+  test("answers 400 with the reason, keeps the stored list, and does not wake the publisher", async (t) => {
     await serviceCueLayoutsStore.save([{ id: "1", name: "Audio", order: 0, columnRoles: [] }]);
     const before = await fs.readFile(FILE, "utf8");
     const nudge = mock.method(servicecuePublisher, "nudge", () => undefined);
-    mock.method(console, "log", () => undefined);
+    recordConsole(t);
     const res = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", {
       method: "POST",
       body: { layouts: [{ id: "1", name: "Audio", order: 0 }, { id: "2", name: "audio", order: 1 }] },
@@ -190,8 +191,8 @@ describe("names in any script", () => {
 });
 
 describe("POST /api/servicecue/layouts with a malformed list", () => {
-  test("answers 400 before the store is asked", async () => {
-    mock.method(console, "log", () => undefined);
+  test("answers 400 before the store is asked", async (t) => {
+    recordConsole(t);
     for (const layouts of [[null], [{ id: "1" }], [{ id: 2, name: "A" }], ["Audio"]]) {
       const res = await callRoute(serviceCueRoutes, "/api/servicecue/layouts", { method: "POST", body: { layouts } });
       assert.equal(res.status, 400, JSON.stringify(layouts));
@@ -224,7 +225,7 @@ describe("an imported layout", () => {
 
   test("through a view import, a clashing name is renamed and reported rather than failing the import", async (t) => {
     const { applyViewBundle } = await import("./view-import.js");
-    const logLines = captureConsole(t, "log");
+    const heard = recordConsole(t);
     await serviceCueLayoutsStore.save([]);
     await serviceCueLayoutsStore.save([{ id: "here", name: "Audio", order: 0, columnRoles: [] }]);
     const report = await applyViewBundle({
@@ -239,7 +240,7 @@ describe("an imported layout", () => {
     assert.deepEqual([f1?.name, f1?.autoNamed], ["AUDIO 2", undefined]);
     assert.ok(report.skipped.some((s) => s.includes('"AUDIO" — imported as "AUDIO 2"')), report.skipped.join("\n"));
     // And on /log, where an operator can find it after the dialog has closed.
-    assert.deepEqual(logLines.filter((l) => l.startsWith("[view-import] ServiceCue layout")), [
+    assert.deepEqual(heard.text("log").filter((l) => l.startsWith("[view-import] ServiceCue layout")), [
       '[view-import] ServiceCue layout "AUDIO" imported as "AUDIO 2": that name was taken here',
     ]);
   });
@@ -256,7 +257,7 @@ describe("an imported layout past a limit a save is held to", () => {
   });
 
   test("is fitted, not refused: what a save would refuse is cut or left out, said once on [servicecue]", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const heard = recordConsole(t);
     await serviceCueLayoutsStore.save([]);
     const LONG = "N".repeat(10_000);
     const { cut } = await serviceCueLayoutsStore.importLayouts([
@@ -276,6 +277,7 @@ describe("an imported layout past a limit a save is held to", () => {
     assert.equal(big.columnRoles?.[0], "role-0");
     assert.ok(big.slug && big.slug.length <= MAX_LAYOUT_TEXT);
     assert.deepEqual(cut.map((c) => [c.id.length, c.dropped]), [[3, false], [201, true]]);
+    const lines = heard.text("log", "warn");
     const said = lines.filter((l) => l.startsWith("[servicecue]") && /to fit/.test(l));
     assert.equal(said.length, 1, lines.join("\n"));
     assert.ok(said[0].length < 2000, "the line carried the long values");
