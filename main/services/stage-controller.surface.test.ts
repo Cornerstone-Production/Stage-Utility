@@ -8,9 +8,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, beforeEach } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { Output, View } from "../types/views.js";
+
+// One recorder for the file: the controller logs as it routes, and `screensLog` reads what one call said.
+const heard = recordConsole();
 
 tempDataDir("stage-surface-", { home: true });
 
@@ -160,8 +163,9 @@ describe("which kinds of view can be made a control surface", () => {
 /** The `[screens]` lines `fn` logged, which is how an operator at 9am learns a
  *  screen started or stopped working. */
 async function screensLog(fn: () => Promise<unknown>): Promise<string[]> {
-  const lines = await captureConsoleDuringAsync(["log"], fn);
-  return lines.filter((l) => l.startsWith("[screens]"));
+  heard.lines.length = 0;
+  await fn();
+  return heard.text("log").filter((l) => l.startsWith("[screens]"));
 }
 
 describe("routing a screen with expectSurface", () => {

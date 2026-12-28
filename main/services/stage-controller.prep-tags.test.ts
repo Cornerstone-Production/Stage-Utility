@@ -13,10 +13,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it, beforeEach, afterEach } from "node:test";
-import { captureConsole, captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 import type { Slot, TeamMemberDTO } from "../types/stage.js";
+
+// One recorder for the file: it keeps the console quiet, and `logged` reads what one call said.
+const heard = recordConsole();
 
 tempDataDir("stage-prep-tags-", { home: true });
 
@@ -62,8 +65,11 @@ let tags: { tagName: string; personIds: string[] }[] = [];
 let tagCalls = 0;
 let broadcasts = 0;
 
-function logged(fn: () => Promise<void>): Promise<string[]> {
-  return captureConsoleDuringAsync(["log"], fn);
+/** What `fn` wrote at the log level, and nothing before it. */
+async function logged(fn: () => Promise<void>): Promise<string[]> {
+  heard.lines.length = 0;
+  await fn();
+  return heard.text("log");
 }
 
 beforeEach(() => {
@@ -129,11 +135,10 @@ describe("prep tags through fetchTeamMembers", () => {
     assert.deepEqual(await resolvedPrep(), { capsule: "KSM9", ownIems: true });
   });
 
-  it("never fail the roster: a tag read that throws leaves the roster and no prep", async (t) => {
+  it("never fail the roster: a tag read that throws leaves the roster and no prep", async () => {
     svc.listPersonPrepTags = async () => {
       throw new Error("tags down");
     };
-    captureConsole(t, "error");
     await ctl.fetchTeamMembers("1001", "2001");
     assert.equal(ctl.teamMembers.length, 1);
     assert.equal(await resolvedPrep(), undefined);

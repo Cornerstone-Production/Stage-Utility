@@ -17,7 +17,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
+
+// Every test fails a save on purpose, and the controller says so. None reads what it said.
+recordConsole();
 
 const TMP = tempDataDir("stage-failed-save-", { home: true });
 
@@ -25,7 +29,6 @@ const { stageController } = await import("./stage-controller.js");
 const { settingsStore } = await import("./settings-store.js");
 const { viewsStore } = await import("./views-store.js");
 const { appTimeZone } = await import("./app-timezone.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 
 // Nothing in this file reads Planning Center; a background plan re-selection this
@@ -137,7 +140,6 @@ const rows: Row[] = [
 describe("a setter whose save fails", () => {
   for (const row of rows) {
     it(`${row.name} leaves ${String(row.field)} as it was, in memory and in the store`, async (t) => {
-      captureConsole(t, "log", "warn", "error");
       const state = stageController.getState();
       const was = structuredClone(state[row.field]);
       const extraWas = row.extra ? structuredClone(row.extra()) : undefined;
@@ -157,7 +159,6 @@ describe("a setter whose save fails", () => {
 
 describe("a failed save with a later write asked for while it was in flight", () => {
   it("leaves what the later write saved, and not the failed one under it", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     const real = viewsStore.save.bind(viewsStore);
     let failFirst!: (err: Error) => void;
     let saving!: () => void;
@@ -185,7 +186,6 @@ describe("a failed save with a later write asked for while it was in flight", ()
 
 describe("a failed save a page already has", () => {
   it("is sent again, so a page that loaded mid-save does not keep it", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     ctl.broadcast = realBroadcast;
     t.after(() => {
       ctl.broadcast = () => {};
@@ -220,7 +220,6 @@ describe("a failed save a page already has", () => {
 // to what last landed.
 describe("overlapping saves of one field", () => {
   it("both failing leaves what is on disk, not the first value", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     await stageController.setShowQr(false);
     await failWrites(t, "settings.json");
     const first = stageController.setShowQr(true);
@@ -231,7 +230,6 @@ describe("overlapping saves of one field", () => {
   });
 
   it("both failing on a view leaves the name on disk", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     await stageController.renameView(viewA, "On disk");
     await failWrites(t, "views.json");
     const first = stageController.renameView(viewA, "First, never saved");
@@ -243,7 +241,6 @@ describe("overlapping saves of one field", () => {
   });
 
   it("the same value twice, the first failing and the second landing, keeps it", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     await stageController.setShowQr(false);
     const real = settingsStore.patch.bind(settingsStore);
     let calls = 0;
@@ -261,7 +258,6 @@ describe("overlapping saves of one field", () => {
 
   it("the first landing and the second failing leaves the first: it is what the disk holds", async (t) => {
     // On a setting: view writes take turns, so two of them never overlap like this.
-    captureConsole(t, "log", "warn", "error");
     await stageController.setShowQr(false);
     const real = settingsStore.patch.bind(settingsStore);
     let landFirst!: () => void;
@@ -289,7 +285,6 @@ describe("overlapping saves of one field", () => {
 // take viewWrites turns, so in the app nothing sets views this way.
 describe("a failed save of a field set meanwhile from elsewhere", () => {
   it("leaves what was set", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     let failSave!: (err: Error) => void;
     let saving!: () => void;
     const inSave = new Promise<void>((r) => { saving = r; });
@@ -310,7 +305,6 @@ describe("a failed save of a field set meanwhile from elsewhere", () => {
 // the state holds the unsaved schedule.
 describe("a failed schedule save", () => {
   it("leaves no warning about the schedule that was never saved", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     const { serviceWindow } = await import("./service-window.js");
     const now = Date.now();
     const day = 24 * 60 * 60_000;
@@ -337,7 +331,6 @@ describe("a failed schedule save", () => {
 // holds the rule; this holds the controller to it).
 describe("the update-window warning across a clock change", () => {
   it("still names next week's hour in the hour after this week's", async (t) => {
-    captureConsole(t, "log", "warn", "error");
     const { serviceWindow } = await import("./service-window.js");
     const NEXT_SUNDAY = Date.parse("2026-11-01T09:00:00Z"); // 03:00 CST, 169 h after 03:00 CDT on 25 Oct
     // Through the controller, as the setting is: a save re-applies the saved zone,
