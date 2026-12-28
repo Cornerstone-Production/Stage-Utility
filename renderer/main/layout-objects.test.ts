@@ -398,7 +398,9 @@ const ADDED_SINCE: { type: string; label: string; group: string; after: string |
   { type: "video", label: "Video", group: "Layout", after: "brand-logo" },
   // One timer for the service clock, a ProPresenter timer and the baptism
   // readouts: it replaces four widgets (see RETIRED) and leads the group's tail.
-  { type: "timer", label: "Timer", group: "Text & time", after: "clock" },
+  { type: "timer", label: "Timer", group: "Text & time", after: "date" },
+  // The day and the date, beside the Clock they are usually read with.
+  { type: "date", label: "Date", group: "Text & time", after: "clock" },
   // The words on the slide with their group's tag. Sits after the two slide-text
   // widgets it is the richer form of.
   { type: "lyrics", label: "Lyrics", group: "ProPresenter", after: "next-slide-text" },

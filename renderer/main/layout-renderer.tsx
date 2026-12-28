@@ -69,6 +69,7 @@ import { TranscriptFeed } from "./transcript-feed";
 import { LiveControls } from "./live-controls";
 import { inLiveItem } from "@main/services/live-service-gate";
 import { Loader2Icon, ZapIcon } from "lucide-react";
+import { dateText } from "./date-text";
 import { displayHourCycle, displayTimeZone, formatClock } from "../lib/clock-format";
 import { externKeyed } from "@main/types/extern-keyed";
 import { VideoObject } from "./video/video-object";
@@ -810,6 +811,10 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       caption?: string | null;
       /** The caption row's end slot — a reading that must not cost a line. */
       captionEnd?: ReactNode;
+      /** A line above the value at the value's own size (the Date's weekday). */
+      above?: string | null;
+      /** Overrides the type's own face, for a value that is digits only sometimes. */
+      mono?: boolean;
       upper?: boolean;
       dim?: boolean;
       /** Overrides Home's uniform value size, for a widget that never took it. */
@@ -1055,6 +1060,10 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       // clock deliberately put on a wall in 24h must not flip because someone
       // changed a preference for the operator app.
       return readout(clockText(ctx.now, c.showSeconds ?? true, c.format ?? displayHourCycle(), c.showMeridiem ?? true));
+    case "date": {
+      const { above, value, numeric } = dateText(ctx.now, c);
+      return readout(value, { above, mono: numeric });
+    }
     case "service-pacing": {
       // Live cumulative drift: how far ahead/behind the whole schedule we are
       // right NOW. See servicePacing() in service-pacing.ts for the math (also

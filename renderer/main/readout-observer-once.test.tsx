@@ -7,6 +7,8 @@
 import { strict as assert } from "node:assert";
 import { after, describe, test, type TestContext } from "node:test";
 
+import type { ReactElement } from "react";
+
 import { installDom } from "../test-dom.js";
 
 const teardown = installDom();
@@ -91,5 +93,13 @@ describe("the width fit", () => {
     fakeBox(t, { w: 50, h: 20 });
     const { container } = render(<Readout value="01234567890123" />);
     assert.equal(px(container).toFixed(1), "6.0", "wider than its tile, so cut off");
+  });
+
+  test("two lines of one size take 0.31 of the height each, and 0.30 beside Home's other tiles", (t) => {
+    fakeBox(t, { w: 5000, h: 200 });
+    const size = (el: ReactElement) => px(render(el).container);
+    assert.equal(size(<Readout above="Sunday" value="Dec 27" />), 62);
+    cleanup();
+    assert.equal(size(<Readout above="Sunday" value="Dec 27" uniform />).toFixed(2), "60.00");
   });
 });

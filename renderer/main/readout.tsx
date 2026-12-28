@@ -22,7 +22,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
-  GAP_SCALE, CAPTION_LEADING, VALUE_LEADING, SUB_LEADING, PAD_SCALE, MIN_VALUE_PX, fitComposition,
+  GAP_SCALE, CAPTION_LEADING, VALUE_LEADING, SUB_LEADING, PAD_SCALE, MIN_VALUE_PX, TWO_LINE_VALUE_SCALE, fitComposition,
 } from "./readout-size";
 import { MeterFill } from "./readout-meter";
 import { DEFAULT_READOUT_ALIGN } from "@main/types/readout-types";
@@ -156,6 +156,10 @@ export interface ReadoutProps {
   /** The value. A string in almost every case; ReactNode for the few that carry
    *  a glyph beside it (RF bars, a status dot). */
   value: ReactNode;
+  /** A line above the value at the value's own size, quieter: the weekday over a
+   *  date. The two shrink together to fit the width. For a readout with no caption
+   *  and no sub-line, whose room it takes. */
+  above?: string | null;
   /** The qualifier under the value — a timecode, a source, a count. */
   sub?: string | null;
   /** Colour for the value when it carries a state: over, behind, recording. */
@@ -268,6 +272,7 @@ export interface ReadoutProps {
 export function Readout({
   caption,
   value,
+  above = null,
   sub,
   valueColor,
   fill,
@@ -291,14 +296,18 @@ export function Readout({
   const [ref, boxH, boxW] = useBoxSize();
   // Lines are dropped rather than clipped when the box cannot hold them — see
   // fitComposition. A caption cut in half is not a caption.
-  const { captionPx, valuePx, subPx, meterPx, footerPx } = fitComposition(
+  const { captionPx, valuePx: oneLinePx, subPx, meterPx, footerPx } = fitComposition(
     boxH,
     !!caption,
     !!sub,
     uniform,
     { meter: meter != null, footer: !!footer },
   );
-  const { wrapRef, elRef, scale } = useShrinkToWidth(valuePx, [value, valuePx, mono]);
+  const valuePx = above ? Math.min(oneLinePx, boxH * TWO_LINE_VALUE_SCALE) : oneLinePx;
+  const { wrapRef, elRef, scale } = useShrinkToWidth(valuePx, [value, above, valuePx, mono]);
+  const numerals: CSSProperties | null = mono
+    ? { fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }
+    : null;
 
   const filled = !!fill;
   const captionStyle: CSSProperties = {
@@ -454,10 +463,17 @@ export function Readout({
             lineHeight: VALUE_LEADING,
             whiteSpace: "nowrap",
             ...(upper ? { textTransform: "uppercase" as const } : null),
-            ...(mono ? { fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" } : null),
+            ...(above ? null : numerals),
           }}
         >
-          {value}
+          {above ? (
+            <>
+              <span style={{ display: "block", opacity: 0.7 }}>{above}</span>
+              <span style={{ display: "block", ...numerals }}>{value}</span>
+            </>
+          ) : (
+            value
+          )}
         </span>
       </div>
       {sub && subPx > 0 ? (

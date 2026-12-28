@@ -521,6 +521,9 @@ const PICK_VALUES: Record<string, [unknown, unknown]> = {
   nowLabel: ["cue", "file"],
   // Full draws a caption and a name; Countdown only draws neither.
   layout: ["full", "countdown"],
+  lines: ["two", "one"],
+  weekday: ["long", "short"],
+  month: ["long", "short"],
 };
 
 describe("every CHOICE Home's card menu offers changes what the widget draws", () => {

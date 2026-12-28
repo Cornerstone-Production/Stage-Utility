@@ -422,10 +422,20 @@ export type TimerSource = "service" | "propresenter" | "baptism";
 export type BaptismTimerField =
   | "live" | "count" | "total" | "average" | "last" | "testimony" | "session" | "phase" | "person";
 
+/** Today's day and date. A choice left out draws the first form named for it. */
+export interface DateConfig {
+  type: "date";
+  lines?: "two" | "one";
+  weekday?: "long" | "short" | "off";
+  month?: "short" | "long" | "numeric";
+  showYear?: boolean;
+}
+
 /** Per-type configuration. The discriminant is `type`. */
 export type LayoutObjectConfig =
   | { type: "text"; text: string }
   | { type: "clock"; showSeconds?: boolean; format?: "12h" | "24h"; showMeridiem?: boolean }
+  | DateConfig
   // PCO Live countdown. `hideWhenIdle` renders nothing (instead of "—") when no
   // timer is live; `warnSeconds` turns the readout amber once the remaining time
   // drops to/below that many seconds (it still goes red on overtime).
