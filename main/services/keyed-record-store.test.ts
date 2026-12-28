@@ -7,7 +7,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 const dataDir = tempDataDir("keyed-store-");
 
 const { KeyedRecordStore } = await import("./keyed-record-store.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
+const { recordConsole } = await import("./fixtures/console-record.js");
 
 interface Rec {
   serviceKey: string;
@@ -321,7 +321,7 @@ async function heldFiles(dir: string): Promise<string[]> {
 }
 
 test("a save for a record that could not be read goes beside it, never over it", { skip: asRoot }, async (t) => {
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
   const first = make("u1", "u1.json");
   await first.upsert(rec("svc", "2026-10-18T14:00:00.000Z", "FIRST HALF"));
   const file = path.join(dataDir, "u1", "svc.json");
@@ -339,6 +339,7 @@ test("a save for a record that could not be read goes beside it, never over it",
     assert.match(held[0], /^svc\.json\.held-\d{4}-\d{2}-\d{2}T[\d-]+Z$/);
     const heldRec = JSON.parse(await fs.readFile(path.join(dataDir, "u1", held[0]), "utf8")) as Rec;
     assert.equal(heldRec.title, "AFTER RESTART, LATER");
+    const lines = said.text("error");
     assert.equal(lines.filter((l) => l.includes(".held-")).length, 1, `held twice in the log:\n${lines.join("\n")}`);
   } finally {
     await fs.chmod(file, 0o644);
@@ -347,7 +348,7 @@ test("a save for a record that could not be read goes beside it, never over it",
 });
 
 test("a record that will not parse is kept too, is not deleted, and the log says why", async (t) => {
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
   const s0 = make("u2", "u2.json");
   await s0.upsert(rec("ok", "2026-10-18T09:00:00.000Z"));
   const file = path.join(dataDir, "u2", "torn.json");
@@ -359,11 +360,11 @@ test("a record that will not parse is kept too, is not deleted, and the log says
   await assert.rejects(s.delete("torn"), /torn\.json in u2 was not deleted/);
   assert.equal(await fs.readFile(file, "utf8"), "{ torn");
   assert.equal(await s.delete("ok"), true, "a record that did read still deletes");
-  assert.match(lines[0], /^\[u2\] torn\.json in u2 will not parse \(error\): .*JSON/);
+  assert.match(said.text("error")[0], /^\[u2\] torn\.json in u2 will not parse \(error\): .*JSON/);
 });
 
 test("listStrict and assertReadable refuse while any of it could not be read; list answers what did", async (t) => {
-  captureConsole(t, "error");
+  recordConsole(t);
   await fs.mkdir(path.join(dataDir, "u3"), { recursive: true });
   await fs.writeFile(path.join(dataDir, "u3", "torn.json"), "{ torn");
   await fs.writeFile(path.join(dataDir, "u3", "ok.json"), JSON.stringify(rec("ok", "2026-10-18T09:00:00.000Z")));
@@ -375,7 +376,7 @@ test("listStrict and assertReadable refuse while any of it could not be read; li
 });
 
 test("a directory that cannot be listed holds every save beside the file it would replace", { skip: asRoot }, async (t) => {
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
   const first = make("u4", "u4.json");
   await first.upsert(rec("svc", "2026-10-18T14:00:00.000Z", "FIRST HALF"));
   const dir = path.join(dataDir, "u4");
@@ -393,11 +394,11 @@ test("a directory that cannot be listed holds every save beside the file it woul
   }
   assert.equal(await fs.readFile(path.join(dir, "svc.json"), "utf8"), before, "a record it never read was replaced");
   assert.equal((await heldFiles("u4")).length, 1);
-  assert.equal(lines.filter((l) => l.startsWith("[u4] The u4 folder")).length, 1, "said again on a reload");
+  assert.equal(said.text("error").filter((l) => l.startsWith("[u4] The u4 folder")).length, 1, "said again on a reload");
 });
 
 test("migrating the legacy file never writes over a per-key file it could not read", async (t) => {
-  captureConsole(t, "error");
+  recordConsole(t);
   await fs.mkdir(path.join(dataDir, "u5"), { recursive: true });
   await fs.writeFile(path.join(dataDir, "u5", "svc.json"), "{ torn");
   await fs.writeFile(
@@ -413,17 +414,18 @@ test("migrating the legacy file never writes over a per-key file it could not re
 test("a legacy file that will not parse leaves the history incomplete, said once", async (t) => {
   // Its services are missing from list(), so an export would leave them out
   // and an import would take them for new.
-  const lines = captureConsole(t, "error");
+  const said = recordConsole(t);
   await fs.writeFile(path.join(dataDir, "u6.json"), "{ not json");
   const s = make("u6", "u6.json");
   await assert.rejects(s.listStrict(), /^StoreReadError: u6\.json will not parse/);
   s.invalidate();
   await s.list();
+  const lines = said.text("error");
   assert.equal(lines.length, 1, lines.join("\n"));
 });
 
 test("a legacy file that cannot be read leaves the history incomplete", { skip: asRoot }, async (t) => {
-  captureConsole(t, "error");
+  recordConsole(t);
   const file = path.join(dataDir, "u7.json");
   await fs.writeFile(file, JSON.stringify({ services: {} }));
   await fs.chmod(file, 0o000);
@@ -449,7 +451,7 @@ test("replaceKeepingPrior keeps the file's old bytes beside it, once, and never 
 });
 
 test("replaceKeepingPrior writes nothing over a record whose file could not be read", async (t) => {
-  captureConsole(t, "error");
+  recordConsole(t);
   const dir = path.join(dataDir, "t-keep-unread");
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, "u-1.json"), "{ not json");

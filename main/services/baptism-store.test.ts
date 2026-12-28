@@ -11,7 +11,7 @@ import { describe, it, beforeEach } from "node:test";
 
 import type { BaptismSession } from "../types/stage.js";
 import { captureLog, dropSessions } from "./baptism-save-harness.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { baptismSession } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -411,8 +411,8 @@ describe("listSessions dedupes a session stored twice under one id", () => {
     } as unknown as BaptismSession;
 
     const internals = internalsOf();
-    const warned = captureConsole(t, "warn");
-    const warnLines = () => warned.filter((l) => l.startsWith("[baptism]") && l.includes("more than once"));
+    const said = recordConsole(t);
+    const warnLines = () => said.text("warn").filter((l) => l.startsWith("[baptism]") && l.includes("more than once"));
     try {
       await internals.update((file) => ({ ...file, sessions: [earlier, later] }));
 

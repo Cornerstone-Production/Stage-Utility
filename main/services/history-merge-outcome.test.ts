@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 
 import type { SplItemHistory } from "../types/stage.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { attendanceRecord, splItem, splRecord, timelineItem, timelineRecord } from "./fixtures/history-records.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
@@ -66,7 +66,7 @@ describe("a merge that cannot be done is refused", () => {
 
 describe("item time corrections a merge cannot keep", () => {
   it("a source correction that differs from the target's own for the run, or names no run, is logged, not dropped silently", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const logged = recordConsole(t);
     const tgt = timeline("m-tgt", [{ itemId: "song", sequence: 0, at: 0 }]);
     tgt.itemTimeEdits = [{ itemId: "song", sequence: 0, startedAt: iso(30_000), editedAt: iso(0) }];
     await serviceTimelineStore.upsert(tgt);
@@ -80,6 +80,7 @@ describe("item time corrections a merge cannot keep", () => {
 
     await mergeServiceRecords("m-src", "m-tgt");
 
+    const lines = logged.text("warn");
     const said = lines.filter((l) => l.startsWith("[history] merge of m-src into m-tgt: 2 item time correction(s) were not applied"));
     assert.equal(said.length, 1, lines.join("\n"));
     assert.match(said[0], /song#0/);
@@ -88,7 +89,7 @@ describe("item time corrections a merge cannot keep", () => {
   });
 
   it("a merge that keeps every correction says nothing about them", async (t) => {
-    const lines = captureConsole(t, "warn");
+    const logged = recordConsole(t);
     await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "doors", sequence: 0, at: 0 }]));
     const src = timeline("m-src", [{ itemId: "song", sequence: 0, at: 600_000 }]);
     src.itemTimeEdits = [{ itemId: "song", sequence: 0, endedAt: iso(700_000), editedAt: iso(0) }];
@@ -96,13 +97,15 @@ describe("item time corrections a merge cannot keep", () => {
 
     await mergeServiceRecords("m-src", "m-tgt");
 
+    // A check that nothing was said, so it reads every level, not only the warn the old capture took.
+    const lines = logged.text();
     assert.deepEqual(lines.filter((l) => l.includes("item time correction")), [], lines.join("\n"));
   });
 });
 
 describe("a merge that fails part-way says what already merged", () => {
   it("names the leg that failed and the ones that landed, on the error and in the log", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const logged = recordConsole(t);
     await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
     await attendanceStore.upsert(attendance("m-tgt"));
@@ -125,6 +128,7 @@ describe("a merge that fails part-way says what already merged", () => {
         return true;
       },
     );
+    const lines = logged.text("log", "warn", "error");
     assert.equal(
       lines.filter((l) => l.startsWith("[history-edit] merge m-src -> m-tgt: could not write the attendance record")).length,
       1,
@@ -134,7 +138,7 @@ describe("a merge that fails part-way says what already merged", () => {
   });
 
   it("a failure on the first leg says nothing had merged", async (t) => {
-    captureConsole(t, "log", "warn", "error");
+    recordConsole(t);
     await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
     t.mock.method(serviceTimelineStore, "upsert", async () => {
@@ -158,7 +162,7 @@ describe("two recordings with different primary readings", () => {
   // that metric where `metrics` lacks it. A source recorded under Peak merged
   // into a target under LAeq showed the source's Peak as LAeq.
   it("puts the source's runs in the target's reading, and keeps the source's own by name", async (t) => {
-    const lines = captureConsole(t, "log", "warn");
+    const logged = recordConsole(t);
     const spl = (key: string, metricKey: string, items: SplItemHistory[]) => splRecord({ ...span(key), metricKey, items });
     await splHistoryStore.upsert(spl("m-tgt", "LAeq", [
       splItem({ itemId: "a", sequence: 0, metrics: { LAeq: { max: 85, avg: null, leq: 80, count: 6 } }, maxSpl: 85, leqSpl: 80, sampleCount: 6, startedAt: iso(0), endedAt: iso(300_000) }),
@@ -175,6 +179,7 @@ describe("two recordings with different primary readings", () => {
       ["c", 2, null, null, 0],
     ]);
     assert.equal(items[2]!.metrics.Peak!.max, 112);
+    const lines = logged.text("log", "warn");
     assert.ok(lines.some((l) => /\[history-edit\] merge m-src -> m-tgt: 1 item\(s\) from the source never read LAeq/.test(l)), lines.join("\n"));
   });
 });
@@ -185,7 +190,7 @@ describe("two recordings with different primary readings", () => {
 // History page to say a page may be out of date.
 describe("a reader that cannot be told of rows the merge held", () => {
   it("does not fail the merge; the reply names it and the log says so", async (t) => {
-    const lines = captureConsole(t, "log", "warn", "error");
+    const logged = recordConsole(t);
     await serviceTimelineStore.upsert(timeline("m-tgt", [{ itemId: "a", sequence: 0, at: 0 }]));
     await serviceTimelineStore.upsert(timeline("m-src", [{ itemId: "b", sequence: 0, at: 600_000 }]));
     const { sampleArchive } = await import("./archive/sample-archive.js");
@@ -202,6 +207,7 @@ describe("a reader that cannot be told of rows the merge held", () => {
 
     const outcome = await mergeServiceRecords("m-src", "m-tgt");
 
+    const lines = logged.text("log", "warn", "error");
     assert.deepEqual(outcome.readersNotTold, ["2026-09-20_m-tgt (attendance)"], lines.join("\n"));
     assert.deepEqual(outcome.merged, ["timeline"]);
     assert.ok(!(await serviceTimelineStore.get("m-src")), "the merge finished: the source is gone");
