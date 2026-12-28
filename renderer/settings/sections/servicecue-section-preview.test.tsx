@@ -12,14 +12,14 @@
 //                              `.kiosk-surface` re-declares it, so notes drew
 //                              black on the near-black panel
 //
-// Driven through the real section with the network stood in for. NOTHING BELOW PASSES A DOM
-// NODE AS AN ASSERT OPERAND — see servicecue-section-reads.test.tsx.
+// Driven through the real section with the network stood in for.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
@@ -27,17 +27,12 @@ import type { PublishSettingsDTO } from "@main/types/servicecue-publish-status";
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent } = await import("@testing-library/react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, fireEvent, within } = await appProviders();
 const React = await import("react");
 const { ServiceCueSection } = await import("./servicecue-section.js");
-const { TooltipProvider } = await import("../../components/ui/index.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+after(teardown);
+afterEach(() => resetClientCaches());
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -81,10 +76,14 @@ function stubFetch(t: TestContext, rundown: ServiceCueRundownDTO = RUNDOWN): voi
   );
 }
 
+/** The section as last drawn: what it shows is looked for inside it, since a toast can say the same. */
+let page: ReturnType<typeof render>;
+
 async function mountOpen(): Promise<void> {
-  render(React.createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }) }, React.createElement(TooltipProvider, null, React.createElement(ServiceCueSection))));
+  page = render(React.createElement(ServiceCueSection));
   for (let i = 0; i < 4; i++) await settle();
-  fireEvent.click(screen.getByRole("button", { name: /^Audio,/ }));
+  // Waited for, not counted in turns: the layouts are a read, and a slow one is still on its way.
+  fireEvent.click(await eventually(() => within(page.container).getByRole("button", { name: /^Audio,/ })));
   await settle();
   await settle();
 }
@@ -94,7 +93,7 @@ test("Under the title offers a Time signature toggle, on for a layout saved with
   await mountOpen();
   // The toggles in the order the row draws them: the time signature sits with the
   // other two pieces of song meta, between BPM and Arrangement.
-  const toggles = screen.getAllByRole("button").filter((b) => b.hasAttribute("aria-pressed") && !b.hasAttribute("data-grip"));
+  const toggles = within(page.container).getAllByRole("button").filter((b) => b.hasAttribute("aria-pressed") && !b.hasAttribute("data-grip"));
   const labels = toggles.map((b) => b.textContent ?? "");
   const at = (name: string) => labels.indexOf(name);
   assert.ok(at("Time signature") > -1, `no Time signature toggle in: ${JSON.stringify(labels)}`);
@@ -106,7 +105,7 @@ test("Under the title offers a Time signature toggle, on for a layout saved with
 test("the layout preview draws the rundown on a kiosk ground", async (t) => {
   stubFetch(t);
   await mountOpen();
-  const table = document.querySelector("table");
+  const table = page.container.querySelector("table");
   assert.equal(!!table, true, "the preview drew no rundown table");
   assert.equal(!!table?.closest(".kiosk-surface"), true, "the preview is off the kiosk ground: department notes draw #000 in the light app");
 });
@@ -127,7 +126,7 @@ test("the preview draws Clock at a card's width, as the Columns row says, where 
   stubFetch(t, { ...RUNDOWN, serviceTimes: ["2026-11-15T15:00:00Z"] });
   try {
     await mountOpen();
-    const heads = [...document.querySelectorAll("[data-preview] th")].map((th) => th.textContent ?? "");
+    const heads = [...page.container.querySelectorAll("[data-preview] th")].map((th) => th.textContent ?? "");
     assert.equal(heads.includes("Clock"), true, `the preview left out the Clock its layout shows: ${JSON.stringify(heads)}`);
   } finally {
     g.ResizeObserver = real;
