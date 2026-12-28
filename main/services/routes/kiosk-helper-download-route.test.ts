@@ -11,13 +11,16 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { testSigningKey } from "../fixtures/test-signing-key.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+// Every test runs with the console recorded; one that reads it starts from an empty record (beforeEach).
+const said = recordConsole();
 
 const dataDir = tempDataDir("su-helper-route-");
 
@@ -84,6 +87,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
+  said.lines.length = 0;
   published.clear();
   githubHits = [];
   process.env.STAGE_UTILITY_TEST_RELEASE_BASE = githubBase;
@@ -96,8 +100,7 @@ function publish(zip: Buffer, digest = sha(zip)): void {
 }
 
 describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
-  it("fetches the release on the first request and serves the cache on the second", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("fetches the release on the first request and serves the cache on the second", async () => {
     const zip = crypto.randomBytes(2_500_000);
     publish(zip);
 
@@ -118,8 +121,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
     assert.equal(await sum.text(), `${sha(zip)}  ${ZIP}\n`);
   });
 
-  it("answers the .sha256 on its own from the release record, as one shasum line, without fetching the zip", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("answers the .sha256 on its own from the release record, as one shasum line, without fetching the zip", async () => {
     const zip = crypto.randomBytes(10_000);
     publish(zip);
     const res = await fetch(`${appBase}/kiosk/${ZIP}.sha256`);
@@ -129,8 +131,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
     assert.deepEqual(githubHits, [`/api/releases/tags/v${VERSION}`], "only the release record is read");
   });
 
-  it("answers the .sha256 with 502 and the reason when the release lists no digest for the zip", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("answers the .sha256 with 502 and the reason when the release lists no digest for the zip", async () => {
     published.set(`/api/releases/tags/v${VERSION}`, Buffer.from(JSON.stringify({ assets: [{ name: ZIP }] })));
     const res = await fetch(`${appBase}/kiosk/${ZIP}.sha256`);
     assert.equal(res.status, 502);
@@ -138,8 +139,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
     assert.deepEqual(await fs.readdir(path.join(dataDir, "cache", "output-helper", VERSION)).catch(() => []), []);
   });
 
-  it("refuses a zip that does not match the published checksum, with 502 and nothing cached", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("refuses a zip that does not match the published checksum, with 502 and nothing cached", async () => {
     publish(crypto.randomBytes(10_000), sha(Buffer.from("not this")));
     const res = await fetch(`${appBase}/kiosk/${ZIP}`);
     assert.equal(res.status, 502);
@@ -148,8 +148,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
     assert.deepEqual(left, []);
   });
 
-  it("answers 404 naming the problem when there is no internet and no cache", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("answers 404 naming the problem when there is no internet and no cache", async () => {
     // A port nothing listens on.
     const dead = http.createServer();
     const deadBase = await listen(dead);
@@ -161,8 +160,7 @@ describe("GET /kiosk/StageUtilityOutput-<arch>.zip", () => {
     assert.match(((await res.json()) as { error: string }).error, /not in the cache and could not be fetched/);
   });
 
-  it("answers 404 for an architecture it does not ship, without asking the release host", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("answers 404 for an architecture it does not ship, without asking the release host", async () => {
     const res = await fetch(`${appBase}/kiosk/StageUtilityOutput-ppc.zip`);
     assert.equal(res.status, 404);
     assert.deepEqual(githubHits, []);
@@ -173,8 +171,7 @@ describe("GET /kiosk/<payload>.sig", () => {
   const record = (assets: object[]) => published.set(`/api/releases/tags/v${VERSION}`, Buffer.from(JSON.stringify({ assets })));
 
   for (const name of [`${ZIP}.sig`, "kiosk-windows.ps1.sig"]) {
-    it(`serves ${name} from the release, checked against its digest, and from the cache after`, async (t) => {
-      captureConsole(t, "log", "warn");
+    it(`serves ${name} from the release, checked against its digest, and from the cache after`, async () => {
       const sig = crypto.randomBytes(384);
       published.set(`/v${VERSION}/${name}`, sig);
       record([{ name, digest: `sha256:${sha(sig)}` }]);
@@ -190,8 +187,7 @@ describe("GET /kiosk/<payload>.sig", () => {
     });
   }
 
-  it("answers 404, with the reason, for a release that has no signature", async (t) => {
-    captureConsole(t, "log", "warn");
+  it("answers 404, with the reason, for a release that has no signature", async () => {
     record([{ name: ZIP, digest: `sha256:${sha(Buffer.from("zip"))}` }]);
     const res = await fetch(`${appBase}/kiosk/${ZIP}.sig`);
     assert.equal(res.status, 404);
@@ -210,22 +206,20 @@ describe("GET /kiosk/<payload>.sig", () => {
     });
     const mismatch = (lines: string[]) => lines.filter((l) => l.startsWith("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed"));
 
-    it("says nothing when the release signed these bytes", async (t) => {
-      const lines = captureConsole(t, "log", "warn");
+    it("says nothing when the release signed these bytes", async () => {
       process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = key.publicFile();
       serveSig(key.sign(await launcher()));
       assert.equal((await fetch(`${appBase}/kiosk/kiosk-windows.ps1.sig`)).status, 200);
-      assert.deepEqual(mismatch(lines), []);
-      assert.ok(!lines.some((l) => l.includes("could not check")), lines.join("\n"));
+      assert.deepEqual(mismatch(said.text()), []);
+      assert.ok(!said.text().some((l) => l.includes("could not check")), said.text().join("\n"));
     });
 
-    it("says once, on a tagged line, when they are not the bytes the release signed, and still serves the signature", async (t) => {
-      const lines = captureConsole(t, "log", "warn");
+    it("says once, on a tagged line, when they are not the bytes the release signed, and still serves the signature", async () => {
       process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = key.publicFile();
       // What a CRLF checkout of the launcher would be.
       serveSig(key.sign(Buffer.from((await launcher()).toString("utf8").replace(/\n/g, "\r\n"))));
       for (let i = 0; i < 2; i++) assert.equal((await fetch(`${appBase}/kiosk/kiosk-windows.ps1.sig`)).status, 200);
-      assert.equal(mismatch(lines).length, 1, lines.join("\n"));
+      assert.equal(mismatch(said.text()).length, 1, said.text().join("\n"));
     });
   });
 
@@ -242,8 +236,7 @@ describe("GET /kiosk/release-signing.pub.pem and .xml", () => {
     delete process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE;
   });
 
-  it("serves this build's key as PEM, and the same key as .NET's RSAKeyValue", async (t) => {
-    captureConsole(t, "warn");
+  it("serves this build's key as PEM, and the same key as .NET's RSAKeyValue", async () => {
     process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = key.publicFile();
     const pem = await fetch(`${appBase}/kiosk/release-signing.pub.pem`);
     assert.equal(pem.status, 200);
@@ -254,21 +247,15 @@ describe("GET /kiosk/release-signing.pub.pem and .xml", () => {
   });
 
   it("answers 500, and says why on a tagged line, when the build's key is not usable", async (t) => {
-    const lines = captureConsole(t, "warn", "error");
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "su-bad-key-"));
-    try {
-      const file = path.join(dir, "release-signing.pub.pem");
-      await fs.writeFile(file, "PLACEHOLDER\n");
-      process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = file;
-      for (const ext of ["pem", "xml"]) {
-        const res = await fetch(`${appBase}/kiosk/release-signing.pub.${ext}`);
-        assert.equal(res.status, 500);
-        assert.equal(((await res.json()) as { error: string }).error, "this build has no usable release signing key");
-      }
-      assert.ok(lines.some((l) => l.startsWith("[helper-update] cannot give an installer the release signing key") && l.includes("is not usable: it is not a PEM public key")), lines.join("\n"));
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
+    const file = path.join(scratchDir(t), "release-signing.pub.pem");
+    await fs.writeFile(file, "PLACEHOLDER\n");
+    process.env.STAGE_UTILITY_TEST_SIGNING_KEY_FILE = file;
+    for (const ext of ["pem", "xml"]) {
+      const res = await fetch(`${appBase}/kiosk/release-signing.pub.${ext}`);
+      assert.equal(res.status, 500);
+      assert.equal(((await res.json()) as { error: string }).error, "this build has no usable release signing key");
     }
+    assert.ok(said.text("warn", "error").some((l) => l.startsWith("[helper-update] cannot give an installer the release signing key") && l.includes("is not usable: it is not a PEM public key")), said.text().join("\n"));
   });
 });
 

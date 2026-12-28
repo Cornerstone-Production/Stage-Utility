@@ -1,11 +1,17 @@
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
-import { test, type TestContext } from "node:test";
+import { beforeEach, test, type TestContext } from "node:test";
 
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+
+// Every test runs with the console recorded; each starts from an empty record.
+const said = recordConsole();
+beforeEach(() => {
+  said.lines.length = 0;
+});
 
 // Deep on any machine: the finder's log lines carry paths, and a failure's cause must
 // not be cut at the 200 characters scrub() allows other values.
@@ -63,21 +69,19 @@ function finderFor(opts: { PATH?: string; configured?: string; extraDirs?: strin
   });
 }
 
-test("a capable ffmpeg on PATH is found with its path and version, and logged once", { skip: SKIP }, async (t: TestContext) => {
+test("a capable ffmpeg on PATH is found with its path and version, and logged once", { skip: SKIP }, async () => {
   const fake = await makeFake();
-  const logs = captureConsole(t, "log", "warn");
   const f = finderFor({ PATH: fake.dir });
   const r = await f.find();
   assert.deepEqual(r, { ok: true, path: fake.exe, resolvedPath: await fs.realpath(fake.exe), version: "9.9-fake", source: "automatic" });
   await f.find();
-  assert.equal(logs.length, 1, JSON.stringify(logs));
-  assert.match(logs[0], /^\[video\] ffmpeg 9\.9-fake at /);
+  assert.equal(said.lines.length, 1, JSON.stringify(said.text()));
+  assert.match(said.text("log", "warn")[0]!, /^\[video\] ffmpeg 9\.9-fake at /);
 });
 
-test("no ffmpeg anywhere: a returned failure saying not installed, with the platform's install command", async (t: TestContext) => {
+test("no ffmpeg anywhere: a returned failure saying not installed, with the platform's install command", async () => {
   const empty = path.join(TMP, "empty");
   await fs.mkdir(empty, { recursive: true });
-  const warns = captureConsole(t, "log", "warn");
   for (const [platform, cmd] of [
     ["linux", "sudo apt install ffmpeg (or your distribution's package)"],
     ["darwin", "brew install ffmpeg"],
@@ -90,22 +94,20 @@ test("no ffmpeg anywhere: a returned failure saying not installed, with the plat
     assert.equal(r.hint, cmd);
     assert.equal(installHint(platform), cmd);
   }
-  assert.equal(warns.filter((l) => l.startsWith("[video] ffmpeg is not installed")).length, 3);
+  assert.equal(said.text().filter((l) => l.startsWith("[video] ffmpeg is not installed")).length, 3);
 });
 
-test("an ffmpeg without libopus is found but incapable, and the reason names what is missing", { skip: SKIP }, async (t: TestContext) => {
+test("an ffmpeg without libopus is found but incapable, and the reason names what is missing", { skip: SKIP }, async () => {
   const fake = await makeFake({ encoders: " A....D aac   AAC\n" });
-  const warns = captureConsole(t, "warn");
   const r = await finderFor({ PATH: fake.dir }).find();
   assert.equal(r.ok, false);
   if (r.ok) return;
   assert.equal(r.reason, "ffmpeg was found but it cannot encode Opus (libopus)");
   assert.equal(r.detail, `found at ${fake.exe} but it cannot encode Opus (libopus)`);
-  assert.deepEqual(warns, [`[video] ${r.detail}`]);
+  assert.deepEqual(said.text("warn"), [`[video] ${r.detail}`]);
 });
 
-test("each requirement is checked on its own: AAC decoder, HTTP input, RTSP muxer", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("each requirement is checked on its own: AAC decoder, HTTP input, RTSP muxer", { skip: SKIP }, async () => {
   const cases: [Fake, string][] = [
     [{ decoders: " A....D mp3  MP3\n" }, "decode AAC"],
     // A row named aac that is not an audio codec is not an AAC decoder.
@@ -123,8 +125,7 @@ test("each requirement is checked on its own: AAC decoder, HTTP input, RTSP muxe
   }
 });
 
-test("a configured path wins over PATH, and a wrong one is reported, not replaced by PATH's", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("a configured path wins over PATH, and a wrong one is reported, not replaced by PATH's", { skip: SKIP }, async () => {
   const onPath = await makeFake({ version: "1.0-path" });
   const configured = await makeFake({ version: "2.0-configured" });
   const wins = await finderFor({ PATH: onPath.dir, configured: configured.exe }).find();
@@ -139,15 +140,13 @@ test("a configured path wins over PATH, and a wrong one is reported, not replace
   assert.equal(await onPath.calls(), 0);
 });
 
-test("the Homebrew directories are searched when PATH lacks ffmpeg", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log");
+test("the Homebrew directories are searched when PATH lacks ffmpeg", { skip: SKIP }, async () => {
   const brew = await makeFake({ version: "3.0-brew" });
   const r = await finderFor({ PATH: path.join(TMP, "empty"), extraDirs: [brew.dir] }).find();
   assert.deepEqual(r, { ok: true, path: brew.exe, resolvedPath: await fs.realpath(brew.exe), version: "3.0-brew", source: "homebrew" });
 });
 
-test("the answer is cached: the binary is run for its five checks once, and again only after a reset", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log");
+test("the answer is cached: the binary is run for its five checks once, and again only after a reset", { skip: SKIP }, async () => {
   const fake = await makeFake();
   const f = finderFor({ PATH: fake.dir });
   await Promise.all([f.find(), f.find(), f.find()]);
@@ -158,8 +157,7 @@ test("the answer is cached: the binary is run for its five checks once, and agai
   assert.equal(await fake.calls(), 10);
 });
 
-test("a changed configured path is checked afresh without a reset", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log");
+test("a changed configured path is checked afresh without a reset", { skip: SKIP }, async () => {
   const a = await makeFake({ version: "a" });
   const b = await makeFake({ version: "b" });
   let configured = a.exe;
@@ -171,9 +169,8 @@ test("a changed configured path is checked afresh without a reset", { skip: SKIP
   assert.equal(r.ok && r.version, "b");
 });
 
-test("a binary that never answers times out into a returned failure", { skip: SKIP }, async (t: TestContext) => {
+test("a binary that never answers times out into a returned failure", { skip: SKIP }, async () => {
   const fake = await makeFake({ hang: true });
-  const warns = captureConsole(t, "warn");
   const started = Date.now();
   const r = await finderFor({ PATH: fake.dir, timeoutMs: 300 }).find();
   assert.ok(Date.now() - started < 5000, "did not wait for the 30 s sleep");
@@ -181,11 +178,10 @@ test("a binary that never answers times out into a returned failure", { skip: SK
   if (r.ok) return;
   assert.match(r.reason, /^ffmpeg was found but it would not run: did not answer within 0\.3 s$/);
   assert.match(r.detail, /found at .* but it would not run: did not answer within 0\.3 s/);
-  assert.equal(warns.length, 1);
+  assert.equal(said.text("warn").length, 1);
 });
 
-test("a file that is not runnable is skipped on PATH", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("a file that is not runnable is skipped on PATH", { skip: SKIP }, async () => {
   const fake = await makeFake();
   await fs.chmod(fake.exe, 0o644);
   const r = await finderFor({ PATH: fake.dir }).find();
@@ -202,8 +198,7 @@ test("parseFfmpegPath: empty is automatic; otherwise one absolute line", () => {
   }
 });
 
-test("setFfmpegPath saves the path, checks it, and findFfmpeg then answers for it", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("setFfmpegPath saves the path, checks it, and findFfmpeg then answers for it", { skip: SKIP }, async () => {
   const fake = await makeFake({ version: "4.0-saved" });
   const r = await setFfmpegPath({ path: fake.exe });
   assert.deepEqual(r, { ok: true, result: { ok: true, path: fake.exe, resolvedPath: await fs.realpath(fake.exe), version: "4.0-saved", source: "configured" } });
@@ -232,7 +227,6 @@ test("the real system ffmpeg, when there is one, passes the check", async (t: Te
     t.skip(`no system ffmpeg on this machine: ${real.reason}`);
     return;
   }
-  captureConsole(t, "log", "warn");
   assert.equal(real.ok, true, real.ok ? "" : real.reason);
   if (real.ok) assert.match(real.version, /\d/);
 });
@@ -256,8 +250,7 @@ test("on Windows the name is ffmpeg.exe in any case; on POSIX the same path is r
   assert.equal(namesFfmpeg("/x/FFMPEG", "linux"), false);
 });
 
-test("a saved path that does not name ffmpeg (a hand-edited or restored file) is refused by the finder too, and never run", { skip: SKIP }, async (t: TestContext) => {
-  const warns = captureConsole(t, "warn");
+test("a saved path that does not name ffmpeg (a hand-edited or restored file) is refused by the finder too, and never run", { skip: SKIP }, async () => {
   const evil = await makeFake();
   const renamed = path.join(evil.dir, "ffmpeg-evil");
   await fs.rename(evil.exe, renamed);
@@ -265,29 +258,26 @@ test("a saved path that does not name ffmpeg (a hand-edited or restored file) is
   assert.equal(r.ok, false);
   if (!r.ok) assert.match(r.reason, /must name an ffmpeg executable/);
   assert.equal(await fs.access(`${evil.exe}.calls`).then(() => true, () => false), false, "the file was never run");
-  assert.equal(warns.length, 1);
+  assert.equal(said.text("warn").length, 1);
 });
 
 test("a Homebrew-style symlink (bin/ffmpeg into a Cellar bin/ffmpeg) is followed, and the log names where it resolves to", { skip: SKIP }, async (t: TestContext) => {
   // Its own short directory: the log line cuts each path at scrub()'s 200 characters, and
   // the padded TMP would leave the assertion comparing only the folder at the start of a path.
-  const short = await fs.mkdtemp(path.join(os.tmpdir(), "ff-link-"));
-  t.after(() => fs.rm(short, { recursive: true, force: true }));
+  const short = scratchDir(t);
   const real = await makeFake({ version: "5.0-linked" }, short);
   const linkDir = path.join(short, "linkdir");
   await fs.mkdir(linkDir, { recursive: true });
   const link = path.join(linkDir, "ffmpeg");
   await fs.symlink(real.exe, link);
-  const logs = captureConsole(t, "log", "warn");
   const r = await finderFor({ PATH: linkDir }).find();
   assert.deepEqual(r, { ok: true, path: link, resolvedPath: await fs.realpath(real.exe), version: "5.0-linked", source: "automatic" });
-  assert.equal(logs.length, 1);
-  assert.ok(logs[0].includes(`at ${link} (resolves to ${await fs.realpath(real.exe)})`), logs[0]);
+  assert.equal(said.lines.length, 1, JSON.stringify(said.text()));
+  assert.ok(said.text("log", "warn")[0]!.includes(`at ${link} (resolves to ${await fs.realpath(real.exe)})`), said.text()[0]);
   assert.equal(await real.calls(), 5, "the target was what ran");
 });
 
-test("a dangling symlink is a returned failure, not a throw", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("a dangling symlink is a returned failure, not a throw", { skip: SKIP }, async () => {
   const dir = path.join(TMP, "dangling");
   await fs.mkdir(dir, { recursive: true });
   await fs.rm(path.join(dir, "ffmpeg"), { force: true });
@@ -316,16 +306,14 @@ test("on Windows a UNC, device or drive-relative path is refused; only a drive p
   if (!r.ok) assert.match(r.error, /local drive/);
 });
 
-test("a saved UNC path is refused by the finder on Windows, and never touched", async (t: TestContext) => {
-  const warns = captureConsole(t, "warn");
+test("a saved UNC path is refused by the finder on Windows, and never touched", async () => {
   const r = await finderFor({ configured: "\\\\evil\\share\\ffmpeg.exe", platform: "win32" }).find();
   assert.equal(r.ok, false);
   if (!r.ok) assert.match(r.reason, /local drive/);
-  assert.equal(warns.length, 1);
+  assert.equal(said.text("warn").length, 1);
 });
 
-test("a link named ffmpeg that points at another program is refused", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("a link named ffmpeg that points at another program is refused", { skip: SKIP }, async () => {
   const other = await makeFake();
   const target = path.join(other.dir, "not-the-one");
   await fs.rename(other.exe, target);
@@ -342,8 +330,7 @@ test("a link named ffmpeg that points at another program is refused", { skip: SK
   assert.equal(await fs.access(`${target}.calls`).then(() => true, () => false), false, "the target was never run");
 });
 
-test("an ffmpeg in a directory anyone can write to (/tmp-style) is refused, on PATH and configured", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("an ffmpeg in a directory anyone can write to (/tmp-style) is refused, on PATH and configured", { skip: SKIP }, async () => {
   const fake = await makeFake();
   await fs.chmod(fake.dir, 0o777);
   try {
@@ -358,8 +345,7 @@ test("an ffmpeg in a directory anyone can write to (/tmp-style) is refused, on P
   }
 });
 
-test("an ffmpeg file that group or other can write is refused", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("an ffmpeg file that group or other can write is refused", { skip: SKIP }, async () => {
   for (const mode of [0o775, 0o757]) {
     const fake = await makeFake();
     await fs.chmod(fake.exe, mode);
@@ -370,8 +356,7 @@ test("an ffmpeg file that group or other can write is refused", { skip: SKIP }, 
   }
 });
 
-test("a refused ffmpeg does not stop the search: a later, acceptable one on PATH is used", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("a refused ffmpeg does not stop the search: a later, acceptable one on PATH is used", { skip: SKIP }, async () => {
   const bad = await makeFake({ version: "bad" });
   await fs.chmod(bad.dir, 0o777);
   const good = await makeFake({ version: "good" });
@@ -383,8 +368,7 @@ test("a refused ffmpeg does not stop the search: a later, acceptable one on PATH
   }
 });
 
-test("a relative or empty PATH entry is never searched: an ffmpeg in the working directory is not used", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("a relative or empty PATH entry is never searched: an ffmpeg in the working directory is not used", { skip: SKIP }, async () => {
   const here = await makeFake({ version: "in-cwd" });
   const elsewhere = path.join(TMP, "abs-empty");
   await fs.mkdir(elsewhere, { recursive: true });
@@ -405,8 +389,7 @@ test("a relative or empty PATH entry is never searched: an ffmpeg in the working
   }
 });
 
-test("output past the buffer is reported as that, not as a timeout", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("output past the buffer is reported as that, not as a timeout", { skip: SKIP }, async () => {
   const fake = await makeFake({ decoders: `${CAPABLE.decoders}${"x".repeat(9 * 1024 * 1024)}\n` });
   const r = await finderFor({ PATH: fake.dir }).find();
   assert.equal(r.ok, false);
@@ -416,8 +399,7 @@ test("output past the buffer is reported as that, not as a timeout", { skip: SKI
   }
 });
 
-test("a binary that ignores SIGTERM is still stopped at the timeout (SIGKILL)", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("a binary that ignores SIGTERM is still stopped at the timeout (SIGKILL)", { skip: SKIP }, async () => {
   const fake = await makeFake({ stubborn: true });
   const started = Date.now();
   const r = await finderFor({ PATH: fake.dir, timeoutMs: 300 }).find();
@@ -425,8 +407,7 @@ test("a binary that ignores SIGTERM is still stopped at the timeout (SIGKILL)", 
   assert.equal(r.ok, false);
 });
 
-test("simultaneous saves of one path share a single check", { skip: SKIP }, async (t: TestContext) => {
-  captureConsole(t, "log", "warn");
+test("simultaneous saves of one path share a single check", { skip: SKIP }, async () => {
   const fake = await makeFake({ version: "6.0-burst" });
   // A path nothing has saved yet, from three clients at once.
   const results = await Promise.all([1, 2, 3].map(() => setFfmpegPath({ path: fake.exe })));
@@ -435,8 +416,7 @@ test("simultaneous saves of one path share a single check", { skip: SKIP }, asyn
   await setFfmpegPath({ path: "" });
 });
 
-test("a resolved path off the machine is refused on Windows, whatever was typed", async (t: TestContext) => {
-  const warns = captureConsole(t, "warn");
+test("a resolved path off the machine is refused on Windows, whatever was typed", async () => {
   const probed: string[] = [];
   for (const target of ["\\\\host\\share\\ffmpeg.exe", "\\\\?\\UNC\\host\\share\\ffmpeg.exe", "//host/share/ffmpeg.exe"]) {
     const f = createFfmpegFinder({
@@ -453,11 +433,10 @@ test("a resolved path off the machine is refused on Windows, whatever was typed"
     }
   }
   assert.deepEqual([...new Set(probed)], ["C:\\tools\\ffmpeg.exe"], "the resolved path was never probed or run");
-  assert.equal(warns.length, 3);
+  assert.equal(said.text("warn").length, 3);
 });
 
-test("a resolved local drive path on Windows passes the resolved-path rule", async (t: TestContext) => {
-  captureConsole(t, "warn");
+test("a resolved local drive path on Windows passes the resolved-path rule", async () => {
   const f = createFfmpegFinder({
     configuredPath: async () => "C:\\tools\\ffmpeg.exe",
     env: () => ({ PATH: "" }),
