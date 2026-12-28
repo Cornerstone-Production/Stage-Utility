@@ -445,11 +445,11 @@ describe("editServiceWindow and recalcAttendance", () => {
 
     const wrote = recordConsole(t);
     await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
-    const warnings = wrote.text("warn");
 
     const tl = (await serviceTimelineStore.get(LIVE_KEY))!;
     assert.equal(tl.items.length, 1, "precondition: the window edit dropped the Message item");
     assert.equal(tl.itemTimeEdits, undefined, "its correction must go with it, not dangle");
+    const warnings = wrote.text("warn");
     assert.equal(
       warnings.filter((l) => l.includes("[history]") && l.includes("b#1")).length,
       1,
@@ -783,10 +783,10 @@ describe("a window edit that would delete recorded data", () => {
     // The end moved to 18:30: the message (18:40) goes, and with the 60-minute
     // taper every sample stays, re-tagged.
     assert.deepEqual(trimmed, { items: 1, itemTimeEdits: 0, samples: 0, splItems: 1 });
-    const warnings = wrote.text("warn");
     const after = await held();
     assert.equal(after.items, 2);
     assert.equal(after.splItems, 2);
+    const warnings = wrote.text("warn");
     assert.equal(
       warnings.filter((l) => l.includes("[history]") && l.includes("trimmed 1 timeline item and 1 SPL item")).length,
       1,

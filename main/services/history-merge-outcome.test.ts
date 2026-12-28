@@ -207,10 +207,10 @@ describe("a reader that cannot be told of rows the merge held", () => {
 
     const outcome = await mergeServiceRecords("m-src", "m-tgt");
 
-    const lines = logged.text("log", "warn", "error");
-    assert.deepEqual(outcome.readersNotTold, ["2026-09-20_m-tgt (attendance)"], lines.join("\n"));
+    assert.deepEqual(outcome.readersNotTold, ["2026-09-20_m-tgt (attendance)"], logged.text("log", "warn", "error").join("\n"));
     assert.deepEqual(outcome.merged, ["timeline"]);
     assert.ok(!(await serviceTimelineStore.get("m-src")), "the merge finished: the source is gone");
+    const lines = logged.text("log", "warn", "error");
     assert.match(lines.join("\n"), /\[archive\] 2026-09-20_m-tgt: telling a reader that rows a hold kept back were written failed: a reader that fails on purpose/);
   });
 });
