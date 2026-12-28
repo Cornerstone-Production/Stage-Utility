@@ -13,7 +13,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { addBroadcastListener } from "./broadcaster.js";
-import { captureConsole } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-osc-manager-", { home: true });
@@ -95,8 +95,7 @@ describe("a keepalive that cannot be sent", () => {
   };
 
   test("marks the target down, says so once per outage, and brings it back on the next success", async (t) => {
-    const warned = captureConsole(t, "warn");
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
     (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
     const sock = (oscManager as unknown as { sendSocket: dgram.Socket }).sendSocket;
     let failing = true;
@@ -108,21 +107,21 @@ describe("a keepalive that cannot be sent", () => {
     const state = () => oscManager.listTargets().find((x) => x.id === DOWN);
     assert.equal(state()?.connection, "error", "a dead target still reads connected");
     assert.match(state()?.message ?? "", /keepalive could not be sent.*ENETUNREACH/);
-    const said = () => warned.filter((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("is down")).length;
-    assert.equal(said(), 1, warned.join("|"));
+    const outages = () => said.text("warn").filter((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("is down")).length;
+    assert.equal(outages(), 1, said.text("warn").join("|"));
 
     // An edit re-fires the keepalive: the outage is neither hidden nor said again.
     oscManager.reapply();
     await flush();
     assert.equal(state()?.connection, "error", "a reapply painted connected over the outage");
-    assert.equal(said(), 1, "the outage was said again");
+    assert.equal(outages(), 1, "the outage was said again");
 
     failing = false;
     oscManager.reapply();
     await flush();
     assert.equal(state()?.connection, "connected");
     assert.equal(state()?.message, null);
-    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("reachable again")), logged.join("|"));
+    assert.ok(said.text("log").some((l) => l.startsWith("[osc]") && l.includes("Keepalive desk") && l.includes("reachable again")), said.text("log").join("|"));
   });
 });
 
@@ -132,8 +131,7 @@ describe("a keepalive that cannot be sent", () => {
 // after it, started none of them.
 describe("a stored subscribe address the codec will not encode", () => {
   test("marks only that target down, says so once, and init() still finishes", async (t) => {
-    const warned = captureConsole(t, "warn");
-    captureConsole(t, "log");
+    const said = recordConsole(t);
     const LONG = "44444444-4444-4444-8444-444444444444";
     const FINE = "55555555-5555-4555-8555-555555555555";
     (oscManager as unknown as { ensureSendSocket: () => void }).ensureSendSocket();
@@ -151,7 +149,7 @@ describe("a stored subscribe address the codec will not encode", () => {
     assert.equal(state(FINE)?.connection, "connected", "the other target's keepalive did not go out");
     assert.equal(state(LONG)?.connection, "error", "a target whose keepalive cannot be built reads connected");
     assert.match(state(LONG)?.message ?? "", /OSC address is at most 256 characters/);
-    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("Long address") && l.includes("is down")).length, 1, warned.join("|"));
+    assert.equal(said.text("warn").filter((l) => l.startsWith("[osc]") && l.includes("Long address") && l.includes("is down")).length, 1, said.text("warn").join("|"));
     await oscManager.whenListening();
   });
 });
@@ -161,7 +159,7 @@ describe("the feedback map is bounded", () => {
   const CAP = 4096;
 
   test("a sender inventing addresses stops growing it at the cap, said once; held keys keep updating", async (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const map = (oscManager as unknown as { feedback: Map<string, unknown> }).feedback;
     t.after(() => map.clear());
     map.clear();
@@ -169,7 +167,7 @@ describe("the feedback map is bounded", () => {
     oscManager.receive(encodeMessage("/held", [{ type: "i", value: 1 }]), stranger);
     for (let i = 0; i < CAP + 500; i++) oscManager.receive(encodeMessage(`/invented/${i}`, [{ type: "i", value: i }]), stranger);
     assert.equal(held(), CAP, "the map did not stop at its cap");
-    assert.equal(warned.filter((l) => l.startsWith("[osc]") && l.includes("feedback map holds")).length, 1, warned.join("|"));
+    assert.equal(said.text("warn").filter((l) => l.startsWith("[osc]") && l.includes("feedback map holds")).length, 1, said.text("warn").join("|"));
     oscManager.receive(encodeMessage("/held", [{ type: "i", value: 2 }]), stranger);
     assert.equal(values()["*::/held"], 2, "a key already held stopped updating at the cap");
     assert.equal(values()[`*::/invented/${CAP + 400}`], undefined, "a new key was stored past the cap");
@@ -178,13 +176,13 @@ describe("the feedback map is bounded", () => {
 
 describe("a packet that will not decode", () => {
   test("is named once per sender on [osc], not once per packet", (t) => {
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const whole = encodeMessage("/x", [{ type: "i", value: 1 }]);
     const truncated = whole.subarray(0, whole.length - 2);
     for (let i = 0; i < 5; i++) oscManager.receive(truncated, "192.0.2.77");
     oscManager.receive(truncated, "192.0.2.78");
-    const lines = warned.filter((l) => l.startsWith("[osc]") && l.includes("would not decode"));
-    assert.equal(lines.length, 2, warned.join("|"));
+    const lines = said.text("warn").filter((l) => l.startsWith("[osc]") && l.includes("would not decode"));
+    assert.equal(lines.length, 2, said.text("warn").join("|"));
     assert.ok(lines[0].includes("192.0.2.77") && lines[1].includes("192.0.2.78"), lines.join("|"));
   });
 });
@@ -243,7 +241,7 @@ describe("two targets on one address", () => {
     const SHARED = "192.0.2.50";
     const A = "aaaaaaaa-0000-4000-8000-000000000001";
     const B = "bbbbbbbb-0000-4000-8000-000000000002";
-    const warnings = captureConsole(t, "warn");
+    const said = recordConsole(t);
     await setTargets([
       { id: A, name: "Desk send", enabled: true, config: { host: SHARED, port: 10023 } },
       { id: B, name: "Desk subscribe", enabled: true, config: { host: SHARED, port: 10024 } },
@@ -252,9 +250,9 @@ describe("two targets on one address", () => {
     const keys = Object.keys(values()).filter((k) => k.endsWith("::/shared")).sort();
     assert.deepEqual(keys, [`${A}::/shared`, "*::/shared"].sort(), "the FIRST target wins the key");
     assert.ok(
-      warnings.some((w) => w.includes(SHARED) && w.includes("Desk send") && w.includes("Desk subscribe")),
+      said.text("warn").some((w) => w.includes(SHARED) && w.includes("Desk send") && w.includes("Desk subscribe")),
       "nothing warned that two enabled targets share an address — a rule scoped to the second " +
-        `would fire never, silently. Warnings seen: ${JSON.stringify(warnings)}`,
+        `would fire never, silently. Warnings seen: ${JSON.stringify(said.text("warn"))}`,
     );
   });
 
@@ -266,7 +264,7 @@ describe("two targets on one address", () => {
     const A = "cccccccc-0000-4000-8000-000000000003";
     const B = "dddddddd-0000-4000-8000-000000000004";
     const ONE_IP = "192.0.2.60";
-    captureConsole(t, "warn");
+    recordConsole(t);
     try {
       oscDeps.lookup = async () => [ONE_IP];
       await setTargets([
@@ -528,7 +526,7 @@ describe("OSC targets are switched on", () => {
   // made) still received every press. Now that off means off, a target an earlier
   // release wrote is read as on; every target saved since says its switch holds.
   test("a target an earlier release left off is read as on, and one switched off since stays off through a restart", async (t) => {
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
     const OFF = "ffffffff-0000-4000-8000-000000000006";
     // As an earlier release wrote it: no mark, a field this build does not know,
     // and its own key order.
@@ -542,7 +540,7 @@ describe("OSC targets are switched on", () => {
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, true, "a stored target left off was not switched on");
     assert.deepEqual(await oscStore.load(), [{ ...stored, enabled: true, offMeansOff: true }], "reading it changed more than the switch");
     assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), [stored], "reading it wrote the file");
-    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Left off")), `no [osc] line names it: ${logged.join("|")}`);
+    assert.ok(said.text("log").some((l) => l.startsWith("[osc]") && l.includes("Left off")), `no [osc] line names it: ${said.text("log").join("|")}`);
 
     await oscManager.updateTarget({ id: OFF, patch: { enabled: false } });
     await oscStore.reload();
@@ -552,8 +550,7 @@ describe("OSC targets are switched on", () => {
   });
 
   test("restoring a backup with no targets in it keeps a target switched off after the upgrade off", async (t) => {
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
+    recordConsole(t);
     const OFF = "efefefef-0000-4000-8000-000000000009";
     await setTargets([{ id: OFF, name: "Switched off since", enabled: true, config: { host: IP_HOST, port: 8000 } }]);
     await settingsStore.patch({ oscFeedbackPort: PORT });
@@ -572,8 +569,7 @@ describe("OSC targets are switched on", () => {
   });
 
   test("a restored backup's targets carry their own answer", async (t) => {
-    const logged = captureConsole(t, "log");
-    captureConsole(t, "warn");
+    const said = recordConsole(t);
     const target = { enabled: false, config: { host: IP_HOST, port: 8000 } };
     const SINCE = "efefefef-0000-4000-8000-00000000000a";
     const EARLIER = "efefefef-0000-4000-8000-00000000000b";
@@ -586,12 +582,12 @@ describe("OSC targets are switched on", () => {
     const enabled = (id: string) => oscManager.listTargets().find((x) => x.id === id)?.enabled;
     assert.equal(enabled(SINCE), false, "a backup's target switched off since the upgrade was restored on");
     assert.equal(enabled(EARLIER), true, "a backup's target an earlier release left off was restored off, and goes silent");
-    assert.ok(logged.some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${logged.join("|")}`);
+    assert.ok(said.text("log").some((l) => l.startsWith("[osc] osc-targets.json") && l.includes("Off earlier") && !l.includes("Off since")), `no [osc] line names only it: ${said.text("log").join("|")}`);
     await oscManager.whenListening();
   });
 
   test("on a 1.29.1-beta.4 install, whose one-time pass already ran, a target switched off since stays off and the flag goes", async (t) => {
-    const logged = captureConsole(t, "log");
+    const said = recordConsole(t);
     // As beta.4 left it: the pass recorded in settings.json, and a target the
     // operator switched off after it, saved without the mark.
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000c";
@@ -602,13 +598,12 @@ describe("OSC targets are switched on", () => {
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the upgrade switched beta.4's off back on");
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(TMP, "osc-targets.json"), "utf8")).map((x: { offMeansOff?: true }) => x.offMeansOff), [true], "the off was not saved with the mark");
     assert.equal("oscTargetsSwitchedOn" in JSON.parse(await fs.readFile(path.join(TMP, "settings.json"), "utf8")), false, "the flag is still in settings.json");
-    assert.ok(logged.some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${logged.join("|")}`);
+    assert.ok(said.text("log").some((l) => l.startsWith("[osc]") && l.includes("Off on beta.4")), `no [osc] line names it: ${said.text("log").join("|")}`);
     await oscManager.whenListening();
   });
 
   test("when the bridge cannot save, the file still says off, so an export carries them off, and the flag stays", async (t) => {
-    captureConsole(t, "log");
-    const warned = captureConsole(t, "warn");
+    const said = recordConsole(t);
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000e";
     await fs.writeFile(path.join(TMP, "osc-targets.json"), JSON.stringify([{ id: OFF, name: "Off on beta.4", enabled: false, config: { host: IP_HOST, port: 8000 } }]), "utf8");
     await settingsStore.patch({ oscFeedbackPort: PORT, oscTargetsSwitchedOn: true });
@@ -625,13 +620,12 @@ describe("OSC targets are switched on", () => {
     assert.equal(onDisk.find((x) => x.id === OFF)?.enabled, false, "the file shows beta.4's off ON after the failed save");
     assert.equal(oscManager.listTargets().find((x) => x.id === OFF)?.enabled, false, "the running targets show beta.4's off ON");
     assert.equal((await settingsStore.load()).oscTargetsSwitchedOn, true, "the flag went with the targets unsaved");
-    assert.ok(warned.some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${warned.join("|")}`);
+    assert.ok(said.text("warn").some((l) => l.includes("runs again at the next start")), `no [osc] warning: ${said.text("warn").join("|")}`);
     await oscManager.whenListening();
   });
 
   test("what a read switched on is judged against the file the start reads, not an earlier read of one since saved over", async (t) => {
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
+    recordConsole(t);
     const T = "bcbcbcbc-0000-4000-8000-00000000000f";
     const target = { id: T, name: "Saved over", config: { host: IP_HOST, port: 8000 } };
     // An earlier release's file: off, unmarked. Reading it switches the target on.
@@ -647,8 +641,7 @@ describe("OSC targets are switched on", () => {
   });
 
   test("restoring a 1.29.1-beta.4 backup keeps the targets switched off there off", async (t) => {
-    captureConsole(t, "log");
-    captureConsole(t, "warn");
+    recordConsole(t);
     const OFF = "bcbcbcbc-0000-4000-8000-00000000000d";
     await configSnapshot.apply({ kind: "stage-utility-config", version: 1, createdAt: "2026-07-26T00:00:00.000Z", files: {
       "settings.json": { oscFeedbackPort: PORT, oscTargetsSwitchedOn: true },
