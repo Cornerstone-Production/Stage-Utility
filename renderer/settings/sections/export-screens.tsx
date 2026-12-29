@@ -14,6 +14,7 @@ import type { Output, View } from "@main/types/views";
 import { Button, Callout, ErrorNote, toast } from "../../components/ui";
 import { fetchDownload } from "../../lib/api";
 import { broughtBy, selectedRoots, withTick, type BundleSelection } from "../../lib/bundle-selection";
+import { cn } from "../../lib/cn";
 import { downloadBlob } from "../../lib/download";
 import { Mono } from "../../main/stageplots/mono";
 import { counts, Panel, PanelFooter, TickGroup, TickRow } from "./bundle-rows";
@@ -84,7 +85,7 @@ export function ExportScreens({ outputs, views, allViews, feeds, onClose }: {
       hint="Tick what goes in the file. A screen brings the view it shows, its friendly link and its display options."
       footer={
         <PanelFooter>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button className="text-fg" onClick={onClose}>Cancel</Button>
           <Button variant="accent" disabled={busy || nothing} onClick={() => void save()}>
             {nothing ? "Export" : `Export ${counts([[screens.length, "screen"], [roots.length + embedded.length, "view"]])}`}
           </Button>
@@ -167,7 +168,7 @@ export function ExportScreens({ outputs, views, allViews, feeds, onClose }: {
         </p>
       )}
       {feedNames.length > 0 && (
-        <Callout tone="warn" className={BOX}>
+        <Callout tone="warn" className={cn(BOX, "text-fg-muted")}>
           The file will hold the network addresses and user names of these video feeds: {feedNames.join(", ")}. Passwords are never in it.
         </Callout>
       )}

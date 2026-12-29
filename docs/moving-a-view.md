@@ -12,20 +12,34 @@ That replaces the destination's configuration; this adds to it.
 **Export.** **Export** in the layout editor's toolbar, with the view open (**Edit
 layout** on its card or in its settings). One file downloads.
 
-**Import.** **Import layout…** beside *New view* on the Screens page, or drop the
-file on that button. You get a review of what is in the file before anything is
-written, then a report of what landed. If the running server cannot re-read the views
+**Import.** **Import…** beside *New view* on the Screens page, or drop the files on that
+button. One file or several: you get one review of what is in them before anything is
+written, then one report of what landed.
+
+In the review, untick anything you do not want. A view that comes with something else, a
+screen that shows it or a view that embeds it, stays ticked until that is unticked, and says
+what it comes with. A view that only a screen brought stays once the screen is unticked, until
+it is unticked too. Under the ticks are what else comes along (slot rows, notes, images,
+targets), the video feeds with [their switch](#the-video-feeds-they-use), and a closed list of
+objects that will need something picked here.
+
+A file that cannot be used (a config snapshot, a [plan file](#moving-a-plan) among others, one
+that is damaged) is a row saying why, and the rest import. The files are sent one at a time, in
+order, and one that fails does not stop the next: the report names it under *Not imported*.
+When nothing at all comes in, the review stays with the reason. If the running server cannot re-read the views
 afterwards, the report says so and asks for a restart before editing them; `/log` has a
 `[view-import]` line.
 
 The report names each object that needs something by its own name or its kind, then the
 view it is in (*Video, in Camera wall*), with the id it points at under it. It closes
 itself: after 10 seconds when nothing is left to do, after 30 when an object needs
-something, and never when anything was skipped or failed. It stays open while keyboard
+something, a video feed needs its login or a pushed one's device its new password, a
+friendly link was left off or a message group is not here, and never when anything was
+skipped, failed or did not come in. It stays open while keyboard
 focus is inside it or the pointer has moved on it, and counts on from where it was when
 you leave; on a touch screen, a tap on it holds it until a tap elsewhere. **Close** closes
 it at once, and so does leaving the Screens page. When it closed with work left or a failure in it,
-**Last import**, beside **Import layout…**, brings the same report back with a fresh
+**Last import**, beside **Import…**, brings the same report back with a fresh
 count, also after a trip to the editor. It goes when another import is opened, and with
 the page, which is dropped 10 minutes after you leave it.
 
@@ -79,9 +93,11 @@ not give the feed to.
 An export with a pull feed in it is refused, with the reason in the panel, while the server cannot read its saved
 passwords, because the file could not say which feeds need one.
 
-`feeds` on the import is the switch. Nothing here is ever changed by it, a feed included:
+**Bring in the video feeds these views use**, in the import's review, is the switch (`feeds` in
+the [API](#api)). It starts on, and the review says under each feed what will become of it.
+Nothing here is ever changed by it, a feed included:
 
-| The file's feed | `feeds: true` | `feeds: false`, or left out |
+| The file's feed | On (`feeds: true`) | Off (`feeds: false`, or left out) |
 |---|---|---|
 | Is here at the same address, whatever its id | The widgets play that one | The same |
 | Has the id of a different feed here | It is added under the next free id, as `<name> (imported)` when the name is taken too, and the widgets follow it | The widgets play the one here |
@@ -118,7 +134,7 @@ The counts beside each row come from the export itself, so what the dialog says
 and what the file holds cannot disagree. A service type with no board anywhere
 cannot be exported — there would be nothing in the file.
 
-**Import.** The same **Import layout…** button. A plan file is recognised by the
+**Import.** The same **Import…** button, with that one file. A plan file is recognised by the
 service type on it, and the review adds two decisions:
 
 - **Import as service type.** Which type on *this* machine the boards and the

@@ -27,7 +27,7 @@ export function Panel({ label, title, hint, status, footer, children, ref }: {
   ref?: Ref<HTMLElement>;
 }) {
   return (
-    <section ref={ref} aria-label={label} className="mt-3 basis-full overflow-hidden rounded-xl border border-line-strong bg-surface">
+    <section ref={ref} aria-label={label} className="mt-3 overflow-hidden rounded-xl border border-line-strong bg-surface">
       <header className="border-b border-line px-4 py-3">
         <h3 role={status ? "status" : undefined} className="text-callout font-semibold text-fg">{title}</h3>
         {hint && <p className="mt-0.5 text-caption1 text-fg-subtle [overflow-wrap:anywhere]">{hint}</p>}

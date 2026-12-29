@@ -8,7 +8,7 @@
 // NOT unit-tested here, and driven in a real browser against a real server
 // instead: the drag-and-drop path onto the Import button, and how the review
 // and report sheets look — jsdom loads no stylesheet, so nothing about the
-// segmented control's pressed fill or the warn dot is observable at all.
+// segmented control's pressed fill or a warning's colour is observable at all.
 //
 // NOTHING BELOW PASSES A DOM NODE AS AN ASSERT OPERAND, and every absence is
 // asserted as `!node`. node:assert builds its failure message by inspecting
@@ -17,13 +17,14 @@
 
 import assert from "node:assert/strict";
 import { describe, test, after, afterEach, mock } from "node:test";
+import type { ComponentProps } from "react";
 import { recordConsole } from "../../../main/services/fixtures/console-record.js";
-import { fakeNetwork } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
 
 const teardown = installDom();
 
-const { render, screen, cleanup, act, fireEvent } = await import("@testing-library/react");
+const { render, screen, cleanup, act, fireEvent, waitFor } = await import("@testing-library/react");
 const React = await import("react");
 
 afterEach(cleanup);
@@ -46,6 +47,20 @@ const testRouter = createRouter({
 
 const { ImportLayout } = await import("./import-layout.js");
 const { reportSeconds } = await import("./import-result.js");
+const { mergeReports } = await import("../../lib/import-batch.js");
+
+/** This server's own screens and feeds, and what a row that opens a screen asked for. */
+const opened: string[] = [];
+const PAGE: Omit<ComponentProps<typeof ImportLayout>, "serviceTypes" | "currentServiceTypeId"> = {
+  outputs: [{ id: "display-1", name: "Lobby TV", slug: "lobby", viewId: null }],
+  views: [],
+  allViews: [],
+  feeds: [
+    { id: "program", name: "Program", source: { kind: "pull", url: "rtsp://192.0.2.21:554/PGM", username: "" } },
+    { id: "wide", name: "Wide", source: { kind: "pull", url: "rtsp://192.0.2.22:554/WIDE", username: "" } },
+  ],
+  onOpenScreen: (id) => opened.push(id),
+};
 
 const TYPES = [
   { id: "st-here", name: "Sunday AM", itemTypeColors: [] },
@@ -71,6 +86,8 @@ function planFile(over: Record<string, unknown> = {}, sideOver: Record<string, u
 }
 
 const REPORT = {
+    screens: [], linksLeftOff: [], groupsMissing: [],
+    feeds: { added: [], used: [], needPassword: [], newPushPasswords: [] },
     views: [{ id: "v-new", name: "Mic Board" }],
     targetsAdded: [], targetsKept: [], images: { written: 0, shared: 0, failed: [] },
     skipped: [], rebind: [],
@@ -80,8 +97,8 @@ const REPORT = {
     presets: { added: 1, kept: 0, replaced: 0 },
 };
 /** What the server answers the next import with; each test that needs another sets it. */
-let answer: Record<string, unknown> = REPORT;
-const net = fakeNetwork({ "POST /api/views/import": () => answer });
+let answer: Record<string, unknown> | (() => unknown) = REPORT;
+const net = fakeNetwork({ "POST /api/views/import": () => (typeof answer === "function" ? answer() : answer) });
 afterEach(() => {
   net.requests.length = 0;
   answer = REPORT;
@@ -97,7 +114,7 @@ function mount(file: unknown) {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" exports={{ outputs: [], views: [], allViews: [], feeds: [] }} />,
+      <ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" {...PAGE} />,
     ),
   );
   return {
@@ -255,15 +272,6 @@ describe("what the review calls each view", () => {
     m.unmount();
   });
 
-  test("a view export still says which layout was picked", async () => {
-    const file = planFile() as Record<string, unknown>;
-    delete file.plan;
-    delete file.roots;
-    const m = mount(file);
-    await m.take();
-    assert.ok(!!screen.queryByText("the layout you picked"));
-    m.unmount();
-  });
 });
 
 describe("the rebind list on the review", () => {
@@ -324,23 +332,24 @@ const REBIND_ROW = (over: Record<string, unknown> = {}) => ({
 const withRebind = () => ({ ...REPORT, plan: undefined, patchVariants: [], rebind: [REBIND_ROW()] });
 
 describe("reportSeconds", () => {
-  const clean = { ...REPORT, patchVariants: [] } as never;
+  const seconds = (over: Record<string, unknown>) =>
+    reportSeconds(mergeReports([{ name: "a.json", report: { ...REPORT, patchVariants: [], ...over } as never }]));
+  const feeds = (over: Record<string, unknown>) => ({ feeds: { ...REPORT.feeds, ...over } });
   test("10 when nothing is left to do", () => {
-    assert.equal(reportSeconds(clean), 10);
+    assert.equal(seconds({}), 10);
   });
-  test("30 when an object needs something", () => {
-    assert.equal(reportSeconds({ ...REPORT, rebind: [REBIND_ROW()] } as never), 30);
+  test("30 when something is", () => {
+    assert.equal(seconds({ rebind: [REBIND_ROW()] }), 30);
+    assert.equal(seconds({ linksLeftOff: [{ id: "display-9", name: "Lobby TV", slug: "lobby" }] }), 30);
+    assert.equal(seconds({ groupsMissing: [{ screen: "Lobby TV", group: "Band" }] }), 30);
+    assert.equal(seconds(feeds({ needPassword: [{ id: "f", name: "Foyer" }] })), 30);
+    assert.equal(seconds(feeds({ newPushPasswords: ["Drone"] })), 30);
   });
-  test("never when something was skipped, an image failed, or a patch variant had no sheet", () => {
-    assert.equal(reportSeconds({ ...REPORT, skipped: ["the notes in \"Left\""] } as never), null);
-    assert.equal(reportSeconds({ ...REPORT, images: { written: 0, shared: 0, failed: ["a.png"] } } as never), null);
-    assert.equal(
-      reportSeconds({ ...REPORT, patchVariants: [{ sheetName: "Analog", variantName: "Rig", outcome: "no-such-sheet" }] } as never),
-      null,
-    );
-  });
-  test("a failure outranks work left", () => {
-    assert.equal(reportSeconds({ ...REPORT, rebind: [REBIND_ROW()], skipped: ["x"] } as never), null);
+  test("never when something was skipped or failed, whatever else is left", () => {
+    assert.equal(seconds({ skipped: ["the notes in \"Left\""], rebind: [REBIND_ROW()] }), null);
+    assert.equal(seconds({ images: { written: 0, shared: 0, failed: ["a.png"] } }), null);
+    assert.equal(seconds({ patchVariants: [{ sheetName: "Analog", variantName: "Rig", outcome: "no-such-sheet" }] }), null);
+    assert.equal(reportSeconds(mergeReports([{ name: "a.json", report: REPORT as never }, { name: "b.json", error: "no" }])), null);
   });
 });
 
@@ -367,7 +376,7 @@ function mountKept() {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" exports={{ outputs: [], views: [], allViews: [], feeds: [] }} /></React.Activity>,
+      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" {...PAGE} /></React.Activity>,
     );
   const r = render(tree("visible"));
   return {
@@ -483,7 +492,7 @@ describe("a needs row never leads with an id", () => {
     };
     const m = mount(plainFile());
     await importIt(m);
-    const rows = [...document.querySelectorAll("section .text-footnote")].map((e) => e.textContent);
+    const rows = [...document.querySelectorAll("section button > span > span:first-child")].map((e) => e.textContent);
     assert.equal(rows[0], "Video, in Mic Board", "what is left to do comes before what was added");
     assert.ok(rows.includes("Video, in Mic Board"), rows.join(" | "));
     assert.ok(rows.includes("Embedded screen, in Mic Board"), rows.join(" | "));
@@ -493,4 +502,160 @@ describe("a needs row never leads with an id", () => {
     assert.ok(!!screen.queryByText("program"), "the bound id is not under the row");
     m.unmount();
   });
+});
+
+// ── Screens and views, one file or several ──────────────────────────────────
+
+const videoView = (id: string, name: string, ...feedIds: string[]) => ({
+  id, name, kind: "custom", createdAt: 0,
+  layout: {
+    version: 1, canvas: { width: 1920, height: 1080 },
+    objects: feedIds.map((feedId, i) => ({ id: `${id}-${i}`, x: 0, y: 0, w: 1, h: 1, z: i, style: {}, config: { type: "video", feedId } })),
+  },
+});
+const viewFile = (name: string) => ({ ...plainFile(), views: [videoView("v1", name)], sideData: { slots: {}, notes: {}, serviceCueLayouts: [] } });
+const SCREENS_FILE = {
+  ...plainFile(), kind: "stage-utility-screens", roots: ["a", "b"], source: { server: "Venue two" },
+  sideData: { slots: {}, notes: {}, serviceCueLayouts: [] },
+  screens: [
+    { id: "display-1", name: "Lobby TV", slug: "lobby", viewId: "a" },
+    { id: "display-2", name: "Overflow", viewId: "b" },
+  ],
+  views: [videoView("a", "Two big", "program", "foyer"), videoView("b", "Words")],
+  feeds: [
+    { id: "program", name: "Program", source: { kind: "pull", url: "rtsp://192.0.2.121:554/PGM", username: "" } },
+    { id: "foyer", name: "Foyer camera", source: { kind: "pull", url: "rtsp://192.0.2.140:554/1", username: "" } },
+  ],
+};
+
+/** Pick several files at once, and wait for what comes of it. */
+async function pick(files: Record<string, unknown>): Promise<void> {
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const list = Object.entries(files).map(([name, content]) => ({ name, text: async () => JSON.stringify(content) }));
+  Object.defineProperty(input, "files", { value: list, configurable: true });
+  await act(async () => { fireEvent.change(input); });
+  await waitFor(() => assert.ok(document.querySelector("section, [role=alert]") !== null));
+}
+const button = (name: RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const press = (el: HTMLElement) => act(async () => { fireEvent.click(el); });
+const page = () => document.body.textContent ?? "";
+const landed = (name: string) => ({ ...REPORT, plan: undefined, patchVariants: [], presets: { added: 0, kept: 0, replaced: 0 }, views: [{ id: `new-${name}`, name }] });
+
+describe("several files", () => {
+  test("one review, a row for the one that cannot be used, and one POST a file in order", async () => {
+    answer = () => landed(String(posted().length));
+    const m = mount(null);
+    await pick({ "clock.json": viewFile("Clock"), "lyrics.json": viewFile("Lyrics"), "backup.json": { kind: "stage-utility-config" }, "plan.json": planFile(), "schedule.json": viewFile("Schedule") });
+    assert.ok(page().includes("Import from 5 files"));
+    assert.ok(page().includes("backup.jsonWill not be importedThis is a config snapshot, not a screens or view file. Restore it in Settings, Advanced, Data."), page());
+    assert.ok(page().includes("plan.jsonWill not be importedThis is a plan file. Import it on its own, so you can choose its service type."), page());
+    await press(button(/^Import 3 views$/));
+    await waitFor(() => assert.equal(screen.getByRole("status").textContent, "Imported 3 views"));
+    assert.deepEqual(posted().map((b) => (b.bundle as { views: { name: string }[] }).views[0]!.name), ["Clock", "Lyrics", "Schedule"]);
+    assert.ok(page().includes("Not importedbackup.json"), "the report does not name what was left out");
+    assert.ok(page().includes("Stays open until you close it"));
+    m.unmount();
+  });
+
+  test("the third of four failing still sends the fourth, and the one report names the third", async () => {
+    answer = () => (posted().length === 3 ? reply(400, { error: "import — no room" }) : landed(`Number ${posted().length}`));
+    const m = mount(null);
+    await pick({ "1.json": viewFile("A"), "2.json": viewFile("B"), "3.json": viewFile("C"), "4.json": viewFile("D") });
+    await press(button(/^Import 4 views$/));
+    await waitFor(() => assert.equal(screen.getByRole("status").textContent, "Imported 3 views"));
+    assert.equal(posted().length, 4);
+    assert.ok(page().includes("Not imported3.jsonimport — no room"), page());
+    for (const n of [1, 2, 4]) assert.ok(page().includes(`Number ${n}`), page());
+    m.unmount();
+  });
+
+  test("when nothing comes in, the review stays with the reasons", async () => {
+    answer = () => reply(400, { error: "import — no room" });
+    const m = mount(null);
+    await pick({ "1.json": viewFile("A"), "2.json": viewFile("B") });
+    await press(button(/^Import 2 views$/));
+    await waitFor(() => assert.equal(screen.getByRole("alert").textContent, "1.json: import — no room 2.json: import — no room"));
+    assert.equal(button(/^Import 2 views$/).disabled, false);
+    m.unmount();
+  });
+});
+
+describe("a file of screens", () => {
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+
+  test("a view is ticked and locked with its screen, stays in its own right, and nothing ticked turns Import off", async () => {
+    const m = mount(null);
+    await pick({ "venue.json": SCREENS_FILE });
+    assert.ok(page().includes("venue.json, from Venue two. Untick anything you do not want."), page());
+    assert.ok(page().includes("The link /lobby is in use here, so it is left off"));
+    assert.equal(box("Two big").getAttribute("aria-disabled"), "true");
+    await press(box("Two big"));
+    assert.equal(box("Two big").getAttribute("aria-checked"), "true");
+    await press(box("Lobby TV"));
+    assert.equal(box("Two big").getAttribute("aria-checked"), "true", "it left with the screen");
+    await press(box("Two big"));
+    assert.equal(box("Two big").getAttribute("aria-checked"), "false");
+    assert.ok(!page().includes("Bring in the video feeds"), "the feeds of a view that is not coming are listed");
+    assert.equal(box("All").getAttribute("aria-checked"), "mixed");
+    button(/^Import 1 screen and 1 view$/);
+    await press(box("All"));
+    await press(box("All"));
+    assert.equal(button(/^Import nothing$/).disabled, true);
+    m.unmount();
+  });
+
+  test("the feeds switch starts on, says what each feed becomes, and is sent", async () => {
+    answer = landed("Two big");
+    const m = mount(null);
+    for (const [bring, said] of [
+      [true, ["A different Program is here, so this one arrives as Program (imported)", "New"]],
+      [false, ["Its widgets will play the Program that is here", "Not here. Its widgets will need a feed"]],
+    ] as const) {
+      await pick({ "venue.json": SCREENS_FILE });
+      const toggle = screen.getByRole("switch", { name: "Bring in the video feeds these views use" });
+      assert.equal(toggle.getAttribute("aria-checked"), "true", "a new review starts with it on");
+      if (!bring) await press(toggle);
+      for (const text of said) assert.ok(page().includes(text), `${text}: ${page()}`);
+      net.requests.length = 0;
+      await press(button(/^Import 2 screens and 2 views$/));
+      await waitFor(() => assert.equal(posted().length, 1));
+      assert.equal(posted()[0]!.feeds, bring);
+      assert.deepEqual(posted()[0]!.include, { screens: ["display-1", "display-2"], views: ["a", "b"] });
+    }
+    m.unmount();
+  });
+
+  test("the report lists screens, feeds and what was left off, and a left-off link opens its screen", async () => {
+    answer = {
+      ...landed("Two big"),
+      screens: [{ id: "display-9", name: "Lobby TV (imported)", renamedFrom: "Lobby TV" }],
+      linksLeftOff: [{ id: "display-9", name: "Lobby TV (imported)", slug: "lobby" }],
+      groupsMissing: [{ screen: "Lobby TV (imported)", group: "Band" }],
+      feeds: { added: [{ id: "foyer", name: "Foyer camera" }], used: [], needPassword: [{ id: "foyer", name: "Foyer camera" }], newPushPasswords: [] },
+    };
+    const m = mount(null);
+    await pick({ "venue.json": SCREENS_FILE });
+    await press(button(/^Import 2 screens and 2 views$/));
+    await waitFor(() => assert.equal(screen.getByRole("status").textContent, "Imported 1 screen and 1 view"));
+    assert.ok(page().includes("/lobby was in use here. The screen works at /display-9"), page());
+    assert.ok(page().includes("/display-9, renamed because Lobby TV was already here"));
+    assert.ok(page().includes("Message groups that are not hereBand"));
+    button(/^Foyer camera/);
+    await press(button(/^Lobby TV \(imported\)/));
+    assert.deepEqual(opened, ["display-9"]);
+    m.unmount();
+  });
+});
+
+test("one panel at a time: Export… takes the review's place, and a new file takes the picker's", async () => {
+  const m = mount(null);
+  const labels = () => [...document.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
+  await pick({ "a.json": viewFile("A") });
+  assert.deepEqual(labels(), ["Import review"]);
+  await press(button(/^Export…$/));
+  assert.deepEqual(labels(), ["Export"]);
+  assert.equal(button(/^Export…$/).getAttribute("aria-expanded"), "true");
+  await pick({ "a.json": viewFile("A") });
+  await waitFor(() => assert.deepEqual(labels(), ["Import review"]));
+  m.unmount();
 });

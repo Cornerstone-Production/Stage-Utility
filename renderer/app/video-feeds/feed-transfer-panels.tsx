@@ -41,7 +41,7 @@ const MONO = "font-mono text-caption1 text-fg-muted [overflow-wrap:anywhere]";
 
 
 /** The short line under a feed's name: the address, or the kind and protocol. */
-function briefSource(s: VideoSource): string {
+export function briefSource(s: VideoSource): string {
   switch (s.kind) {
     case "pull":
     case "external":

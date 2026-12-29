@@ -34,7 +34,7 @@ import { classifyWindow, LAGGING_ADVICE } from "@main/services/video/playback-he
 import type { SectionProps } from "../types";
 import { useNameDraft, type RenameResult } from "../../lib/use-name-draft";
 import { useSortableRow } from "../../lib/use-sortable-row";
-import { useVideoState } from "../../main/video/use-video-state";
+import { useVideoStatus } from "../../main/video/use-video-state";
 import type { StreamInUse } from "@main/types/video";
 import { joinWithAnd } from "@main/services/plural";
 import { Mono } from "../../main/stageplots/mono";
@@ -875,7 +875,7 @@ export function OutputsSection({
   // playing every feed cleanly gets no box at all, and `episode` is null
   // exactly then (see ScreenVideoHealth's own comment) — never read off the
   // live window fields, which dilute out from under a still-struggling pair.
-  const video = useVideoState();
+  const { value: video, failed: videoFailed } = useVideoStatus();
   // The same for an output of a Mac output helper: whether its own last health
   // report says it is falling behind, by the screen it shows.
   const { bound, health: outputHealth } = useDevices();
@@ -1053,7 +1053,12 @@ export function OutputsSection({
         <ImportLayout
           serviceTypes={serviceTypes}
           currentServiceTypeId={stageState.serviceTypeId ?? null}
-          exports={{ outputs, views, allViews: stageState.views ?? [], feeds: video?.feeds ?? null }}
+          outputs={outputs}
+          views={views}
+          allViews={stageState.views ?? []}
+          feeds={video?.feeds ?? null}
+          feedsFailed={videoFailed}
+          onOpenScreen={(outputId) => onSelect({ kind: "edit", outputId })}
         >
           {outputs.length > 0 && (
             <Button
