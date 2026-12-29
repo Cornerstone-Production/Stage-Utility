@@ -10,10 +10,11 @@
 
 import assert from "node:assert/strict";
 import { afterEach, test, mock } from "node:test";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
 
+const heard = recordConsole();
 tempDataDir("su-seed-log-", { home: true });
 
 const { stageController } = await import("./stage-controller.js");
@@ -24,17 +25,16 @@ setPcoAccount(pcoHttp, "app", "secret");
 
 afterEach(() => mock.restoreAll());
 
-/** Every console.log line `run` writes. */
+/** Every [servicecue] console.log line `run` writes. */
 async function linesOf(run: () => Promise<unknown>): Promise<{ lines: string[]; error: unknown }> {
   let error: unknown = null;
-  const lines = await captureConsoleDuringAsync(["log"], async () => {
-    try {
-      await run();
-    } catch (err) {
-      error = err;
-    }
-  });
-  return { lines: lines.filter((l) => l.startsWith("[servicecue]")), error };
+  heard.lines.length = 0;
+  try {
+    await run();
+  } catch (err) {
+    error = err;
+  }
+  return { lines: heard.text("log").filter((l) => l.startsWith("[servicecue]")), error };
 }
 
 test("a seed that adds roles names them", async () => {

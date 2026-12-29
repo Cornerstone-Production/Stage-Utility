@@ -8,8 +8,9 @@
 // Each case that refuses something also checks nothing was stored.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 
+import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { PUBLISH_MAX_BODY_BYTES, PUBLISH_MIN_TOKEN_LENGTH, viewerBuildTag } from "../../../main/types/servicecue-publish.js";
 import { __resetBuildNoticesForTests } from "./build.js";
 import { handle, type HandlerDeps } from "./handle.js";
@@ -633,12 +634,14 @@ describe("the live socket", () => {
 
 describe("telling a page which build is being served", () => {
   // A deploy whose page carries no id says so on the Worker's log (build.test.ts holds
-  // the wording); here it is kept off the test output.
-  beforeEach(() => void mock.method(console, "warn", () => {}));
-  afterEach(() => {
-    mock.restoreAll();
-    __resetBuildNoticesForTests();
+  // the wording); here it is kept off the test output. A test that is about the errors
+  // reads them from `said`: the arguments themselves, as the console was handed them.
+  let said: ReturnType<typeof recordConsole>;
+  beforeEach((t) => {
+    said = recordConsole(t);
   });
+  afterEach(() => __resetBuildNoticesForTests());
+  const errorArgs = () => said.lines.filter((l) => l.level === "error").map((l) => l.args);
 
   test("a heartbeat and a handshake are each given the id of the deployed page, read from its document", async () => {
     const s = setup();
@@ -663,8 +666,6 @@ describe("telling a page which build is being served", () => {
   });
 
   test("the status still answers, with no build and a line on the log, when the asset service throws", async () => {
-    const logged: unknown[][] = [];
-    mock.method(console, "error", (...args: unknown[]) => void logged.push(args));
     const s = setup({
       assets: async () => {
         throw new Error("the asset service is down");
@@ -676,13 +677,12 @@ describe("telling a page which build is being served", () => {
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.build, null);
     assert.deepEqual(body.docs, ["state"]);
+    const logged = errorArgs();
     assert.equal(logged.length, 1);
     assert.match(String(logged[0]![0]), /^\[servicecue-worker\] the status could not read/);
   });
 
   test("a heartbeat is still recorded, and answered, when the asset service throws", async () => {
-    const logged: unknown[][] = [];
-    mock.method(console, "error", (...args: unknown[]) => void logged.push(args));
     const s = setup({
       assets: async () => {
         throw new Error("the asset service is down");
@@ -692,13 +692,12 @@ describe("telling a page which build is being served", () => {
     assert.equal(res.status, 204);
     assert.notEqual(s.hub.heartbeatAt, null, "the heartbeat was not recorded");
     assert.equal(s.hub.heartbeatSentAt, 1_000);
+    const logged = errorArgs();
     assert.equal(logged.length, 1);
     assert.match(String(logged[0]![0]), /^\[servicecue-worker\] the heartbeat could not read/);
   });
 
   test("a viewer's handshake is still served, with no build, when the asset service throws", async () => {
-    const logged: unknown[][] = [];
-    mock.method(console, "error", (...args: unknown[]) => void logged.push(args));
     const s = setup({
       assets: async () => {
         throw new Error("the asset service is down");
@@ -707,7 +706,7 @@ describe("telling a page which build is being served", () => {
     const res = await s.run("GET", "/api/live", { headers: { Upgrade: "websocket" } });
     assert.equal(res.status, 200);
     assert.deepEqual(s.upgrades, [null]);
-    assert.match(String(logged[0]![0]), /^\[servicecue-worker\] the viewer handshake could not read/);
+    assert.match(String(errorArgs()[0]![0]), /^\[servicecue-worker\] the viewer handshake could not read/);
   });
 
   test("an id a visitor puts on the handshake is not the one passed on", async () => {
@@ -732,7 +731,7 @@ describe("telling a page which build is being served", () => {
 });
 
 describe("a failure in storage", () => {
-  test("is a 500 that is neither a refusal nor an explanation, and is on the Worker's log", async () => {
+  test("is a 500 that is neither a refusal nor an explanation, and is on the Worker's log", async (t) => {
     const s = setup();
     s.hub.getDoc = async () => {
       throw new Error("SQLITE_FULL: the disk is full");
@@ -740,25 +739,21 @@ describe("a failure in storage", () => {
     s.hub.putDoc = async () => {
       throw new Error("SQLITE_TOOBIG");
     };
-    const logged: unknown[][] = [];
-    const real = console.error;
-    console.error = (...args: unknown[]) => void logged.push(args);
-    try {
-      const read = await s.run("GET", "/api/state");
-      const write = await s.run("PUT", "/_publish/v1/doc/state", { headers: AUTH, body: "{}" });
-      for (const res of [read, write]) {
-        assert.equal(res.status, 500);
-        assert.deepEqual(await res.clone().json(), { error: "The Worker could not answer that" });
-        assert.doesNotMatch(await res.text(), /SQLITE|disk/, "an internal error reached the response");
-        for (const [name, value] of BASE_HEADERS) assert.equal(res.headers.get(name), value, name);
-      }
-      assert.equal(logged.length, 2, "a failure was not written to the log");
-      assert.match(String(logged[0]![0]), /^\[servicecue-worker\] GET \/api\/state failed:/);
-      assert.match(String(logged[1]![0]), /^\[servicecue-worker\] PUT \/_publish\/v1\/doc\/state failed:/);
-      assert.match(String((logged[0]![1] as Error).message), /SQLITE_FULL/, "the reason is on the log, whole");
-    } finally {
-      console.error = real;
+    const said = recordConsole(t);
+    const read = await s.run("GET", "/api/state");
+    const write = await s.run("PUT", "/_publish/v1/doc/state", { headers: AUTH, body: "{}" });
+    for (const res of [read, write]) {
+      assert.equal(res.status, 500);
+      assert.deepEqual(await res.clone().json(), { error: "The Worker could not answer that" });
+      assert.doesNotMatch(await res.text(), /SQLITE|disk/, "an internal error reached the response");
+      for (const [name, value] of BASE_HEADERS) assert.equal(res.headers.get(name), value, name);
     }
+    // The arguments as the console was handed them, so the Error itself can be read.
+    const logged = said.lines.filter((l) => l.level === "error").map((l) => l.args);
+    assert.equal(logged.length, 2, "a failure was not written to the log");
+    assert.match(String(logged[0]![0]), /^\[servicecue-worker\] GET \/api\/state failed:/);
+    assert.match(String(logged[1]![0]), /^\[servicecue-worker\] PUT \/_publish\/v1\/doc\/state failed:/);
+    assert.match(String((logged[0]![1] as Error).message), /SQLITE_FULL/, "the reason is on the log, whole");
   });
 
   test("does not hide a refusal: a 4xx stays a 4xx", async () => {
