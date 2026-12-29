@@ -553,7 +553,7 @@ function EditorBody({
     // Saved elsewhere over this draft's base: its base stays, so Save stays refused. A kept
     // draft opened that way holds the plot's newer items as "saved" ones, which are not its base.
     if (conflict && isDirty(draft)) return;
-    if (sameItems(plot.items, draft.savedItems)) setBase(plot.version);
+    if (!conflict && sameItems(plot.items, draft.savedItems)) setBase(plot.version);
     else if (!isDirty(draft)) {
       dispatch({ type: "load", items: plot.items, height });
       setBase(plot.version);

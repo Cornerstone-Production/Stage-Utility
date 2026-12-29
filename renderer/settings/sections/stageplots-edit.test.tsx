@@ -2035,6 +2035,38 @@ describe("the kept draft", () => {
     assert.match(document.body.textContent!, /This plot was saved elsewhere/);
   });
 
+  test("Discard and switch on a kept draft that opened as saved elsewhere takes the saved plot and clears the banner", async () => {
+    DOC.plots[0].items = [item({ id: "theirs" })];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Background"), { target: { value: "" } });
+    });
+    await click(within(screen.getByTestId("background-switch")).getByRole("button", { name: "Discard and switch" }));
+    await settle();
+    assert.deepEqual(ids(), ["theirs"]);
+    assert.doesNotMatch(document.body.textContent!, /This plot was saved elsewhere/, "the banner stayed with nothing unsaved");
+  });
+
+  test("editing a draft that opened as saved elsewhere until it matches the saved plot takes that plot, with no undo back to the old items", async () => {
+    DOC.plots[0].items = [];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => {
+      fireEvent.pointerDown(canvas().querySelector('[data-id="drafted"] rect')!, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+      fireEvent.pointerUp(canvas(), { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    });
+    await act(async () => {
+      fireEvent.keyDown(canvas(), { key: "Delete" });
+    });
+    await settle();
+    assert.deepEqual(ids(), []);
+    assert.doesNotMatch(document.body.textContent!, /This plot was saved elsewhere/);
+    assert.equal((screen.getByTestId("undo") as HTMLButtonElement).disabled, true, "Undo brings back items drawn on the older version");
+  });
+
   test("a draft the server cannot take turns the banner red, is tried again, and is kept once it can", async () => {
     DRAFTS_DOWN = true;
     await mount();
