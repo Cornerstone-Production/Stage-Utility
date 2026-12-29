@@ -175,12 +175,15 @@ describe("startServer", () => {
     const dir = scratchDir(t);
     const dataDir = path.join(dir, "data");
     fs.mkdirSync(dataDir);
+    // The folder by two other names, the run's and the server's: it is the same folder.
+    const [asked, answered] = ["asked", "answered"].map((name) => path.join(dir, name)) as [string, string];
+    for (const link of [asked, answered]) fs.symlinkSync(dataDir, link, "dir");
     const free = http.createServer();
     await new Promise<void>((r) => free.listen(0, "127.0.0.1", r));
     const port = (free.address() as AddressInfo).port;
     await new Promise((r) => free.close(r));
 
-    const version = http.createServer((_req, res) => res.end(JSON.stringify({ dataDir })));
+    const version = http.createServer((_req, res) => res.end(JSON.stringify({ dataDir: answered })));
     const fake = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => (fake.emit("exit"), true) });
     const guarded: unknown[] = [];
     const deps: StartDeps = {
@@ -191,7 +194,7 @@ describe("startServer", () => {
       guard: (child) => void guarded.push(child),
     };
     try {
-      const server = await startServer({ dataDir, port, now: new Date(), stateFile: path.join(dir, "state.json"), logFile: path.join(dir, "server.log") }, deps);
+      const server = await startServer({ dataDir: asked, port, now: new Date(), stateFile: path.join(dir, "state.json"), logFile: path.join(dir, "server.log") }, deps);
       assert.deepEqual(guarded, [fake]);
       await server.stop();
     } finally {

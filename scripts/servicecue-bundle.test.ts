@@ -202,6 +202,8 @@ describe("an output folder that is or holds the checkout is refused", () => {
     for (const out of [checkout, root, path.join(checkout, "build", ".."), path.join(root, "link-to-parent")]) {
       assert.match(outDirProblem(out, checkout) ?? "", /is or holds the checkout/, out);
     }
+    // The checkout itself reached through a link, as one under a Mac's /tmp is.
+    assert.match(outDirProblem(checkout, path.join(root, "link-to-parent", "repo")) ?? "", /is or holds the checkout/);
     // A checkout whose name starts with "..": inside the folder, though its relative path starts like a parent's.
     assert.match(outDirProblem(root, path.join(root, "..repo-sibling")) ?? "", /is or holds the checkout/);
   });
