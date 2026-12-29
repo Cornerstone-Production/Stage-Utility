@@ -12,14 +12,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 import { assertNoEscapes, git, gitEnv, gitRewrite, moveTag, pushedTag, signableTree, signedSet, StepJail } from "./release-tag-test-helpers.ts";
 
 const KEY = testSigningKey();
@@ -42,11 +43,8 @@ const push = jobs["release"]?.steps?.find((s) => s.id === "push");
 const create = jobs["artifacts"]?.steps?.find((s) => s.name === "Create the release with its assets");
 
 let dir: string;
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-tag-commit-"));
-});
-afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
+beforeEach((t) => {
+  dir = scratchDir(t);
 });
 
 describe("the release job hands over the commit it tagged", () => {
@@ -146,8 +144,7 @@ describe("the release job hands over the commit it tagged", () => {
     let before = { beta: "", tagged: false };
     const r = runPush((origin) => {
       // A tag ruleset, as the remote applies it: every tag update is refused.
-      const hook = path.join(origin, "hooks", "update");
-      fs.writeFileSync(hook, '#!/bin/sh\ncase "$1" in refs/tags/*) echo "tags are protected" >&2; exit 1 ;; esac\n', { mode: 0o755 });
+      writeShim(path.join(origin, "hooks"), "update", 'case "$1" in refs/tags/*) echo "tags are protected" >&2; exit 1 ;; esac');
       before = originState(origin);
     });
     assert.equal(r.status, 1, r.err);

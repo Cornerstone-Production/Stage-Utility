@@ -68,20 +68,14 @@ describe("GET /api/servicecue/note-categories", () => {
   it("does not remember the failure past the hold: the next read, once Planning Center answers, has the categories", async (t) => {
     status = 401;
     recordConsole(t);
-    const realNow = Date.now;
-    const start = realNow();
-    try {
-      Date.now = () => start;
-      await callRoute(serviceCueRoutes, "/api/servicecue/note-categories?serviceTypeId=100", { method: "GET" });
-      status = 200;
-      Date.now = () => start + 31_000;
-      const res = await callRoute(serviceCueRoutes, "/api/servicecue/note-categories?serviceTypeId=100", { method: "GET" });
-      assert.equal(res.status, 200);
-      assert.deepEqual(res.json, ["Audio"]);
-      assert.equal(asked(), 2, "the failed answer was cached as data");
-    } finally {
-      Date.now = realNow;
-    }
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    await callRoute(serviceCueRoutes, "/api/servicecue/note-categories?serviceTypeId=100", { method: "GET" });
+    status = 200;
+    t.mock.timers.tick(31_000);
+    const res = await callRoute(serviceCueRoutes, "/api/servicecue/note-categories?serviceTypeId=100", { method: "GET" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, ["Audio"]);
+    assert.equal(asked(), 2, "the failed answer was cached as data");
   });
 });
 

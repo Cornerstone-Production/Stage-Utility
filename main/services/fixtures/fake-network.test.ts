@@ -5,18 +5,17 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { fakeNetwork, ok, reply } from "./fake-network.js";
+import { scratchDir } from "./scratch-dir.js";
 
 const real = globalThis.fetch;
 
-const dir = mkdtempSync(path.join(tmpdir(), "su-fake-network-"));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = scratchDir();
 
 /** Run `body` as a test file of its own, with the way the app reads: a failure is caught. */
 function runFile(body: string): { failed: boolean; output: string } {

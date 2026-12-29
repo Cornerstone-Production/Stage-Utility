@@ -439,3 +439,39 @@ describe("createScreen — a caller's last step that fails", () => {
     assert.equal(given, output.id);
   });
 });
+
+describe("addImportedOutputs — the screens of an imported file", () => {
+  const made = (id: string, slug?: string): Output => ({ id, name: id, viewId: "wall-a", ...(slug ? { slug } : {}) });
+
+  it("a friendly link another screen takes while the import waits its turn is left off, not doubled", async () => {
+    const [id] = await stageController.allocateOutputIds(1);
+    // Queued first, so the link is free when the import is asked for and taken when it writes.
+    const taking = stageController.setOutputSlug("display-1", "wing");
+    const { added, slugsLeftOff } = await stageController.addImportedOutputs([made(id!, "wing")]);
+    await taking;
+    assert.deepEqual(slugsLeftOff, [{ id, slug: "wing" }]);
+    assert.deepEqual(added, [made(id!)]);
+    assert.deepEqual((await outputsOnDisk()).filter((o) => o.slug === "wing").map((o) => o.id), ["display-1"]);
+  });
+
+  it("an id that became another screen's link meanwhile adds none of them", async () => {
+    const [a, b] = await stageController.allocateOutputIds(2);
+    await stageController.setOutputSlug("display-1", b!);
+    await assert.rejects(() => stageController.addImportedOutputs([made(a!), made(b!)]), /given to another screen/);
+    assert.equal(outputs().length, 5);
+  });
+
+  it("a view deleted before the write leaves its screen showing nothing", async () => {
+    const [id] = await stageController.allocateOutputIds(1);
+    await stageController.deleteView("wall-b");
+    const { added } = await stageController.addImportedOutputs([{ ...made(id!), viewId: "wall-b" }]);
+    assert.equal(added[0]!.viewId, null);
+  });
+
+  it("allocates ids that are never a live id, a link, or one handed out before", async () => {
+    const [first] = await stageController.allocateOutputIds(1);
+    const n = Number(first!.slice("display-".length));
+    await stageController.setOutputSlug("display-1", `display-${n + 2}`);
+    assert.deepEqual(await stageController.allocateOutputIds(2), [`display-${n + 1}`, `display-${n + 3}`]);
+  });
+});

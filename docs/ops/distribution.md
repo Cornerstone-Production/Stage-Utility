@@ -170,17 +170,18 @@ the release is published complete, but GitHub marks the run failed because a job
 it was cancelled. That is expected. To confirm the release is whole:
 
 - the `artifacts` job succeeded, and its **Check the release is complete** step
-  printed `[release] v<version> has all 12 assets` (8 for a tree without the
+  printed `[release] v<version> has all 15 assets` (11 for a tree without the
   helper);
 - the release page lists both `StageUtilityOutput-arm64.zip` and
-  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`, and the release
-  manifest `release-commit.txt` beside its `.sig`.
+  `StageUtilityOutput-x86_64.zip`, each beside its `.sig`, the release
+  manifest `release-commit.txt` beside its `.sig`, and `web-build.tar.gz` with
+  `web-build.txt` and its `.sig`.
 
 A red run is a problem when `helper fallback (Intel)` failed, when `sign` or
 `artifacts` failed, or when **Check the release is complete** stopped the release
 and named what is missing. Recover those as
 [Recovering a stopped stable release](#recovering-a-stopped-stable-release)
-describes. A beta short of an archive or a helper zip is published without it; one
+describes. A beta short of an archive, the built pages or a helper zip is published without it; one
 short of its signatures is stopped and published not at all, as
 [below](#a-release-is-checked-complete-before-it-is-published).
 
@@ -193,12 +194,13 @@ the artifacts job's **Check the release is complete** step compares what the rel
 would carry with every file a release of that tree must carry
 (`scripts/release-assets.ts`): an archive for each platform `scripts/build-artifacts.sh`
 builds, `kiosk-windows.ps1.sig`, the release manifest `release-commit.txt` and its
+`.sig`, the [built pages](#the-built-pages) `web-build.tar.gz`, `web-build.txt` and its
 `.sig`, and, when the tagged tree has the helper, each architecture's zip and its `.sig`.
 A `sign` job that failed or never ran leaves every signature and the manifest missing,
 and so does a set that does not verify, since a partial set is never attached.
 
-- **A beta** short of an archive or a helper zip is published without it, with an error
-  annotation naming each file. The next beta carries it.
+- **A beta** short of an archive, the built pages or a helper zip is published without it,
+  with an error annotation naming each file. The next beta carries it.
 
   ```
   [release] v1.29.1-beta.5 published without: StageUtilityOutput-x86_64.zip, StageUtilityOutput-x86_64.zip.sig; a published release cannot be added to, so the next release carries them
@@ -210,7 +212,7 @@ and so does a set that does not verify, since a partial set is never attached.
   why the set was not attached, and the jobs to re-run, as for a stable release below:
 
   ```
-  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for <n> payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
+  [release] v1.32.0-beta.2 is not published: it is missing kiosk-windows.ps1.sig, release-commit.txt, release-commit.txt.sig, web-build.txt, web-build.txt.sig, and a release is published signed or not at all, a beta included (the sign job left 0 signature(s) for <n> payload(s)). Re-run failed jobs on this run: it runs the jobs that failed and the jobs after them, this one included; `sign` makes these files, and one of them that did not fail is re-run from its own page instead. The release job succeeded, so it is not re-run, and nothing is tagged or bumped again.
   ```
 
 - **A stable release** is not published. The step stops the job, naming every missing
@@ -218,8 +220,8 @@ and so does a set that does not verify, since a partial set is never attached.
   with no release, which no server updates to. How to recover depends on whether the
   release job, which tagged, succeeded, and the message says which.
 
-A failed `archives` job stops the artifacts job earlier, at **Fetch the archives**,
-before the check, on a beta and a stable release alike; the error names the
+An `archives` job that failed before it uploaded the platform archives stops the artifacts
+job earlier, at **Fetch the archives**, before the check, on a beta and a stable release alike; the error names the
 `archives` artifact rather than each file. Recover it the same way: by the release
 job's result, below.
 
@@ -263,7 +265,7 @@ failed):
 
 Press **Re-run failed jobs** on that run (`gh run rerun <run-id> --failed`) within a
 week. GitHub re-runs the failed jobs and the jobs that depend on them, so the helper
-builds again (on the fallback if Apple silicon is still short), `sign` signs both zips,
+builds again (on the fallback if Apple silicon is still short), `sign` signs every payload,
 and the artifacts job publishes every asset. The jobs that succeeded are not re-run and
 keep their outputs, so the release job does not bump or tag again, and the archives are
 taken from the first attempt's artifact; every release artifact is kept for 7 days. Do
@@ -273,7 +275,7 @@ nothing.
 GitHub documents re-running *failed* jobs and does not say whether a *cancelled* job (a
 helper job that never got a runner, say) counts as one. If the re-run leaves a cancelled
 job as it was, re-run each cancelled one by hand from its own page on the run, in this
-order, skipping any that succeeded: `helper-gate`, `helper`, `helper-fallback`, `sign`,
+order, skipping any that succeeded: `archives`, `helper-gate`, `helper`, `helper-fallback`, `sign`,
 then `artifacts`. Re-running a job from its page also re-runs the jobs after it, so starting
 at the first cancelled one is usually enough.
 
@@ -307,10 +309,11 @@ tag: `package.json` on `main` is already at its version, and every later run wou
 at `npm version`. Two ways out:
 
 - **Publish it by hand** from the run's artifacts, when they are all there (the first
-  attempt's archives, both helper zips and the signatures; they are kept 7 days):
+  attempt's archives, the built pages, both helper zips and the signatures; they are kept 7 days):
 
   ```bash
   gh run download <run-id> -n archives -D dist
+  gh run download <run-id> -n web-build -D web-dist
   gh run download <run-id> -n output-helper-arm64 -D helper-dist/arm64
   gh run download <run-id> -n output-helper-x86_64 -D helper-dist/x86_64
   gh run download <run-id> -n release-signatures -D sig-dist
@@ -318,7 +321,8 @@ at `npm version`. Two ways out:
   node --no-warnings scripts/release-notes.ts <version> v<previous stable> > notes.md
   gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'
   gh release create v<version> --verify-tag --title v<version> --notes-file notes.md --latest=<true|false> \
-    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig sig-dist/release-commit.txt
+    dist/*.tar.gz helper-dist/*/StageUtilityOutput-*.zip sig-dist/*.sig sig-dist/release-commit.txt \
+    web-dist/web-build.tar.gz sig-dist/web-build.txt
   ```
 
   `--latest=true` only when `<version>` is above every stable release the list prints,
@@ -331,7 +335,10 @@ at `npm version`. Two ways out:
   way a git install checks it (`node scripts/verify-release.ts check
   sig-dist/release-commit.txt sig-dist/release-commit.txt.sig
   scripts/kiosk/release-signing.pub.pem v<version> "$(git rev-parse 'v<version>^{commit}')"`),
-  and that the asset list is the one above, before you create it: a published release
+  that the built pages do too (`node scripts/fetch-web-build.ts check
+  sig-dist/web-build.txt sig-dist/web-build.txt.sig
+  scripts/kiosk/release-signing.pub.pem v<version> "$(git rev-parse 'v<version>^{commit}')"
+  web-dist/web-build.tar.gz`), and that the asset list is the one above, before you create it: a published release
   cannot be corrected. The check matters because `gh run download -n` takes the first artifact the
   run lists under that name, and attempts of a re-run upload under the same names, so a
   zip and its signature can come from different attempts.
@@ -379,6 +386,8 @@ Every release also carries a signature of each payload a machine
 kiosk-windows.ps1.sig              the Windows kiosk's launcher, as in scripts/kiosk
 release-commit.txt                 the release manifest: `v<version> <commit>`
 release-commit.txt.sig             what a git checkout checks before it moves to the tag
+web-build.txt                      the built pages: `v<version> <commit> <sha256 of web-build.tar.gz>`
+web-build.txt.sig                  what a git checkout checks before it takes them
 StageUtilityOutput-arm64.zip.sig   when the helper was built
 StageUtilityOutput-x86_64.zip.sig  when the helper was built
 ```
@@ -392,7 +401,8 @@ signed](updates-and-logs.md#a-release-must-be-signed)). The release gate runs
 `scripts/release-signing-dry-run.sh` before anything is tagged: a manifest signed with
 a key made for the run must verify with the check a git install runs
 (`scripts/verify-release.ts check`), and a tampered one, another key, another tag and
-another commit must each be refused. The same job runs lint, type-check and the build,
+another commit must each be refused. The built pages get the same, with an archive that is
+not the one signed (`scripts/fetch-web-build.ts check`). The same job runs lint, type-check and the build,
 then checks the display bundle for what an old panel browser cannot parse and holds the
 ServiceCue Worker bundle to `wrangler deploy --dry-run` (no account, nothing sent); the test suite runs in four shards beside it, failing rather
 than skipping the PowerShell update-script tests if the runner has no pwsh.
@@ -401,7 +411,8 @@ Each is RSA-3072, PKCS#1 v1.5 over SHA-256, made by
 `scripts/sign-release-assets.sh` in a `sign` job of its own, with the private key in
 the `RELEASE_SIGNING_KEY` secret of the `release` environment. That job installs and runs nothing from npm: it checks
 out the tag, signs the launcher as the tagged blob (`git show v<version>:…`) and the
-helper's zips from the helper job's artifact, and verifies each signature against the
+helper's zips from the helper job's artifact, writes and signs `web-build.txt` for the
+archive the `archives` job packed, without unpacking it, and verifies each signature against the
 committed public key. The artifacts job checks the set again before it attaches it: one
 signature per payload, each verifying. No secret, or a secret that is not the committed
 key's private half, stops the run before it tags. A release is published signed or
@@ -413,6 +424,32 @@ v1.32.0 is not published: <why>. A release is published signed or not at all; re
 `sign` from its own page on this run, which re-runs this job after it.``). The tag stays
 pushed with no release, which no server updates to, until a re-run of `sign` signs and
 publishes it.
+
+### The built pages
+
+`web-build.tar.gz` holds the pages the archives were made from, for a git checkout to take
+instead of building them ([The pages come
+built](updates-and-logs.md#the-pages-come-built)): `renderer/`, the interface, and
+`servicecue/`, the public ServiceCue page, and nothing else. The `archives` job packs it
+(`scripts/pack-web-build.sh`) from the same build, after `scripts/build-artifacts.sh` has
+checked that both folders are there and current. It is not in `SHA256SUMS`, which lists
+the platform archives. What it packed is read back by the reader an update uses
+(`scripts/fetch-web-build.ts read`), so an archive no update would take, for what is in it
+or for its size, fails there. The packaged updater, the Homebrew tap, the Mac helper and the kiosks
+choose their files by name and never read it.
+
+Packing comes after the platform archives are uploaded. When it fails, the `archives` job
+is red and the archives are on the run all the same, so `sign` and `artifacts` go on: a
+beta is published without its pages, with the error annotation naming the three files, and
+git installs build their own; a stable release is stopped by the completeness check.
+
+`sign` runs after `archives`, writes `web-build.txt` (`scripts/release-manifest.sh
+web-build`) and signs it; when no pages were packed there is no archive to name, and
+it says so and signs the rest: `[release] the archives job left no web-build.tar.gz, so
+v1.33.0 gets no web-build.txt; signing the rest`. The artifacts job writes the line again
+from the commit it publishes and the archive it attaches, and checks the signature against
+those bytes, before it attaches the three. `release-commit.txt` says nothing of the pages: a
+git checkout compares it byte for byte, so its one line never changes.
 
 ### The first signed release
 
@@ -481,7 +518,7 @@ now). Nothing was tagged, so nothing is cut twice.
 **The `sign` job failed, or its set does not verify.** The tag is pushed and stays
 with no release, which no server updates to. **Check the release is complete** stops
 the `artifacts` job, naming the missing signatures, why the set was not attached
-(`the sign job left 0 signature(s) for <n> payload(s)`, where n is the launcher and the manifest plus one per helper zip when the Mac helper is built, or `sig-dist/<name>.sig is
+(`the sign job left 0 signature(s) for <n> payload(s)`, where n is the launcher, the manifest and `web-build.txt` when the pages were packed, plus one per helper zip when the Mac helper is built, or `sig-dist/<name>.sig is
 missing or does not verify against scripts/kiosk/release-signing.pub.pem`) and the jobs
 to re-run ([above](#a-release-is-checked-complete-before-it-is-published)). **Create the
 release with its assets** refuses an unsigned release on its own as well. Fix what
@@ -535,7 +572,11 @@ The private key exists only as the secret `RELEASE_SIGNING_KEY` of the `release`
 environment, read only by the jobs that name `environment: release` (the release, sign
 and artifacts jobs). The
 public half is `scripts/kiosk/release-signing.pub.pem`, the one copy in the tree; the
-server serves it to the installers and never has the private half.
+server serves it to the installers and never has the private half. A git install also
+accepts a release signed by a second key when its tree has one, in
+`scripts/kiosk/release-signing-also.pub.pem` ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). That file is optional, and is
+not served to a kiosk or used for the built pages.
 
 The release job checks the secret (`scripts/sign-release-assets.sh --check`) before it
 tags, in a step that nothing from npm has run before, so a missing or wrong key stops a
@@ -575,9 +616,10 @@ runs the first release with the new key, run the installer on every Mac with
 and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first. Until
 then they stay on the version they have.
 
-**Every git install is stranded by a rotation.** A git checkout checks each release
-against the key in the tree it runs. The first release signed with the new key is the
-one that carries the new public key, and the checkout still holds the old one, so it
+**Every git install is stranded by a rotation**, unless the tree it runs already has the
+new key as its second one. A git checkout checks each release
+against the keys in the tree it runs. The first release signed with the new key is the
+one that carries the new public key, and the checkout still holds only the old one, so it
 refuses that release and every one after it (`[update] release-commit.txt.sig does not
 verify against the installed release signing key`). The release workflow stops too,
 until `FIRST_SIGNED` names a release signed with the new key ([The first signed
@@ -705,7 +747,7 @@ track, and how it gets there depends on how the server was installed:
 |---|---|---|
 | discover | tags reachable from the tracked branch | GitHub releases |
 | fetch | verify the tag's signed manifest, then `git merge --ff-only <the tag's commit>` | download the archive, verify SHA256 |
-| install | `npm ci` + `npm run build`, only if needed | extract, move the pointer |
+| install | [the release's built pages](updates-and-logs.md#the-pages-come-built), checked, and `npm ci --omit=dev`; or `npm ci` + `npm run build` when they cannot be taken; only if needed | extract, move the pointer |
 
 Both compare versions with the same semver ordering. Ordering is not delegated to
 `git tag --sort=-v:refname`, which ranks a prerelease *above* its own release unless

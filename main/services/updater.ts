@@ -41,7 +41,7 @@ import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type R
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { CheckoutCheck, TagFetchError, TagListError } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
-import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
+import { isThisRunsResult, RunMonitor, type RunDeps, type RunStep } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 import { answerExitForUpdate, EXIT_ACCEPTED, ExitTicket } from "./update/exit-for-update.js";
@@ -224,7 +224,7 @@ export class Updater {
   // parameter properties are assigned, so reading `this.deps` here crashes.
   // Harmless to skip the seam — this initial value is never observed, because
   // getStatus() overwrites `version` on every read.
-  private status: UpdateStatus = {
+  private status: Omit<UpdateStatus, "step"> & { step: RunStep } = {
     isGitRepo: false,
     branch: null,
     tracks: TRACKS,
@@ -391,6 +391,7 @@ export class Updater {
     const ready = this.ready();
     const lastResult = this.monitor.readResult();
     const failedUpdate = this.failedUpdate(lastResult);
+    const step = this.status.phase === "updating" ? this.status.step : null;
     const status: UpdateStatus = {
       ...this.status,
       canUpdate: ready.strategy !== null,
@@ -401,8 +402,8 @@ export class Updater {
       selfRecovers: selfRecovers(this.kind),
       ...(this.canDeferRestart() ? {} : { canDeferRestart: false }),
       version: this.version(),
-      step: this.status.phase === "updating" ? this.status.step : null,
-      restartPending: this.isRestartPending(),
+      ...(step === "pages" ? { step: "pull", pages: true } : { step }),
+      restartPending: this.monitor.restartWaits || this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),
       ...(this.checkIncomplete ? { checkIncomplete: this.checkIncomplete } : {}),
@@ -817,6 +818,21 @@ export class Updater {
     }
   }
 
+  /**
+   * As an update starts: a restart the last one left waiting is remembered in memory, and
+   * its marker removed. A marker there afterwards is this run's own. Left behind, it read
+   * as this run deferring its restart, and outlived the restart that took both builds.
+   */
+  private takeOverRestartPending(): void {
+    if (!this.isRestartPending()) return;
+    this.monitor.restartWaits = true;
+    try {
+      fs.rmSync(this.restartPendingFile());
+    } catch (err) {
+      logUpdateEvent(`could not remove the last update's restart-pending marker, so the page may offer a restart this update has already made: ${scrubError(err)}`);
+    }
+  }
+
   get phase(): UpdateStatus["phase"] {
     return this.status.phase;
   }
@@ -1127,6 +1143,7 @@ export class Updater {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
     // Taking the restart resolves the pending state; clear it before we exit so a
     // relaunch does not come up still claiming an update is waiting.
+    this.monitor.restartWaits = false;
     try {
       fs.rmSync(this.restartPendingFile(), { force: true });
     } catch {
@@ -1149,7 +1166,9 @@ export class Updater {
    * reply has gone; the caller sends the reply this returns.
    */
   exitForUpdate(req: http.IncomingMessage, lock: { active: boolean; reasons: string[] }): { status: number; body: object } {
-    const answer = answerExitForUpdate({ req, runInProgress: this.status.phase === "updating", lock, ticket: this.exitTicket });
+    // A script that outlived RESTART_BOUND_MS still asks for its own run: refused as "no
+    // update", it would signal the server without the lock being asked.
+    const answer = answerExitForUpdate({ req, runInProgress: this.status.phase === "updating" || this.monitor.running(), lock, ticket: this.exitTicket });
     if (!answer.ok) {
       console.warn(`[updater] refused a request to stop the server for an update: ${scrub(answer.reason)}`);
       return { status: answer.status, body: { error: `Not stopping for an update: ${answer.reason}.`, reason: answer.code } };
@@ -1188,6 +1207,7 @@ export class Updater {
       logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
+    this.takeOverRestartPending();
     // Throws when the last result cannot be moved aside: nothing has started.
     const reporting = this.monitor.prepare(tag);
     let child: ReturnType<typeof spawn>;

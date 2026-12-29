@@ -1351,12 +1351,363 @@ describe("a bundle a restore could not take back whole", () => {
     }
     assert.equal((await viewsStore.load()).length, 1, "the retry stored the views a second time");
     assert.match(report.skipped.join("\n"), /the notes in "Odd" — could not be saved: disk full/);
-    assert.deepEqual(said.text("error").filter((l) => l.startsWith("[view-import]")), ["[view-import] the notes in \"Odd\" could not be saved: disk full"]);
+    assert.deepEqual(said.text("error").filter((l) => l.startsWith("[view-import]")), ["[view-import] could not save (disk full): the notes in \"Odd\""]);
   });
 
   test("a refused file imports once when it is fixed and sent again", async () => {
     await assert.rejects(() => applyViewBundle(bundle({ missingImages: 5 })), /missingImages/);
     await applyViewBundle(bundle({ missingImages: ["layout-images/gone.png"] }));
     assert.equal((await viewsStore.load()).length, 1);
+  });
+});
+
+// ── Screens ─────────────────────────────────────────────────────────────────
+
+const { settingsStore } = await import("./settings-store.js");
+const { messagingStore } = await import("./messaging-store.js");
+import type { Output } from "../types/views.js";
+
+describe("a file's screens", () => {
+  const LAYOUT = { version: 1, canvas: { width: 1920, height: 1080 } };
+  const layoutView = (id: string, objects: unknown[] = []) => ({ id, name: `View ${id}`, kind: "custom", createdAt: 0, layout: { ...LAYOUT, objects } });
+  const watch = (id: string, outputId: string) => ({ id, x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "screen-embed", outputId } });
+  const screensFile = (screens: unknown, views: unknown[], over: Record<string, unknown> = {}) =>
+    bundle({ kind: "stage-utility-screens", screens, views, ...over });
+  /** Put exactly these screens here, in memory and on disk. */
+  const seedScreens = async (outputs: Output[]) => {
+    await settingsStore.patch({ outputs });
+    const ctl = stageController as unknown as { state: Record<string, unknown> };
+    ctl.state = { ...ctl.state, outputs };
+  };
+  const stored = async () => (await settingsStore.load()).outputs ?? [];
+  const embeds = (viewId: string) =>
+    (stageController.getViews().find((v) => v.id === viewId)!.layout!.objects).map((o) => (o.config as { outputId?: string }).outputId);
+
+  beforeEach(async () => {
+    await seedScreens([]);
+  });
+
+  test("each shows its own view, two on one view share it, and one that showed nothing still does", async (t) => {
+    const said = recordConsole(t);
+    const report = await applyViewBundle(screensFile(
+      [
+        { id: "display-1", name: "Left", slug: "Left ", viewId: "a", locked: true, rotation: 90, textSize: 120.4, videoQuality: "720p", allowHls: false, blackout: true, videoMode: "1080p50" },
+        { id: "display-2", name: "Right", viewId: "a" },
+        { id: "display-3", name: "Lobby", viewId: "b" },
+        { id: "display-4", name: "Spare", viewId: null },
+      ],
+      [layoutView("a"), layoutView("b")],
+    ));
+    const [a, b] = report.views.map((v) => v.id);
+    const outputs = await stored();
+    assert.deepEqual(outputs.map((o) => o.viewId), [a, a, b, null]);
+    const { id, ...left } = outputs[0]!;
+    assert.match(id, /^display-\d+$/);
+    assert.deepEqual(left, { name: "Left", slug: "left", viewId: a, locked: true, rotation: 90, textSize: 120, videoQuality: "720p", allowHls: false });
+    assert.deepEqual(stageController.getOutputs(), outputs);
+    assert.deepEqual(report.screens[0], { id, name: "Left", slug: "left" });
+    assert.deepEqual(said.matching("[view-import]"), ["[view-import] Elsewhere (stage-utility-screens): 4 screens, 2 views, 0 feeds added; skipped 0"]);
+  });
+
+  test("the same file twice makes a second set and leaves the first as it was", async () => {
+    const file = screensFile([{ id: "display-1", name: "Left", slug: "left", viewId: "a" }], [layoutView("a", [watch("w", "display-1")])]);
+    await applyViewBundle(structuredClone(file));
+    const [screen, views] = [JSON.stringify(await stored()), JSON.stringify(await viewsStore.load())];
+    const second = await applyViewBundle(structuredClone(file));
+    assert.equal(JSON.stringify((await stored()).slice(0, 1)), screen);
+    assert.equal(JSON.stringify((await viewsStore.load()).slice(0, 1)), views);
+    assert.deepEqual(second.screens.map((s) => [s.name, s.renamedFrom, s.slug]), [["Left (imported)", "Left", undefined]]);
+    assert.deepEqual(second.linksLeftOff, [{ id: second.screens[0]!.id, name: "Left (imported)", slug: "left" }]);
+    assert.notEqual(second.screens[0]!.id, (await stored())[0]!.id);
+    assert.deepEqual(embeds(second.views[0]!.id), [second.screens[0]!.id]);
+  });
+
+  test("an embedded screen from the file follows its copy; one that was not in it keeps its id, and is work only when no screen here has it", async () => {
+    await seedScreens([{ id: "display-20", name: "Here", viewId: null }]);
+    const report = await applyViewBundle(screensFile(
+      [{ id: "display-20", name: "Lobby", viewId: "a" }],
+      [layoutView("a", [watch("w1", "display-20"), watch("w2", "display-77")])],
+    ));
+    const copy = report.screens[0]!.id;
+    assert.notEqual(copy, "display-20");
+    assert.deepEqual(embeds(report.views[0]!.id), [copy, "display-77"]);
+    assert.deepEqual(report.rebind.map((r) => r.value), ["display-77"]);
+    // Left behind, the same embed is this server's display-20.
+    const alone = await applyViewBundle(bundle({ views: [layoutView("a", [watch("w1", "display-20")])] }));
+    assert.deepEqual(embeds(alone.views[0]!.id), ["display-20"]);
+    assert.deepEqual(alone.rebind, []);
+  });
+
+  test("a friendly link in use here, one wanted twice, and one that is an app page are each left off, named and logged", async (t) => {
+    const said = recordConsole(t);
+    await seedScreens([{ id: "display-1", name: "Here", slug: "lobby", viewId: null }]);
+    const report = await applyViewBundle(screensFile(
+      [["One", "lobby"], ["Two", "wing"], ["Three", "wing"], ["Four", "settings"]].map(([name, slug], i) => ({ id: `s${i}`, name, slug, viewId: null })),
+      [],
+    ));
+    assert.deepEqual(report.linksLeftOff.map((l) => [l.name, l.slug]), [["One", "lobby"], ["Three", "wing"], ["Four", "settings"]]);
+    assert.deepEqual((await stored()).map((o) => o.slug), ["lobby", undefined, "wing", undefined, undefined]);
+    assert.deepEqual(said.matching("; left off "), ["[view-import] Elsewhere (stage-utility-screens): 4 screens, 0 views, 0 feeds added; left off /lobby, /wing, /settings; skipped 0"]);
+  });
+
+  test("a friendly link equal to the id a screen of the file is given is left off", async () => {
+    const first = await applyViewBundle(screensFile([{ id: "x", name: "First", viewId: null }], []));
+    const next = `display-${Number(first.screens[0]!.id.slice("display-".length)) + 1}`;
+    const report = await applyViewBundle(screensFile([{ id: "x", name: "Second", slug: next, viewId: null }], []));
+    assert.equal(report.screens[0]!.id, next, "the test guessed the next id wrong");
+    assert.deepEqual(report.linksLeftOff.map((l) => l.slug), [next]);
+  });
+
+  test("a message group is joined by its exact name, and one not here is reported, not made", async () => {
+    const { config } = await messagingStore.replace({ version: messagingStore.get().version, groups: [{ name: "Front of house" }], quickMessages: [], quickReplies: [] });
+    const report = await applyViewBundle(screensFile([{ id: "x", name: "Lobby", viewId: null, groups: ["Front of house", "front of house", "Band"] }], []));
+    assert.deepEqual((await stored())[0]!.groups, [config.groups[0]!.id]);
+    assert.deepEqual(report.groupsMissing, [{ screen: "Lobby", group: "front of house" }, { screen: "Lobby", group: "Band" }]);
+    assert.deepEqual(messagingStore.get().groups, config.groups);
+  });
+
+  test("a save of the screens that fails leaves the views, names the screens and says its embeds need one", async (t) => {
+    const said = recordConsole(t);
+    t.mock.method(settingsStore, "patch").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    const report = await applyViewBundle(screensFile(
+      [{ id: "x", name: "Lobby", viewId: "a" }, { id: "y", name: "Hall", viewId: "a" }],
+      [layoutView("a", [watch("w", "x")])],
+    ));
+    assert.deepEqual(report.skipped, ['the screens "Lobby", "Hall" — could not be saved: disk full']);
+    assert.deepEqual(report.screens, []);
+    assert.equal(report.rebind.length, 1);
+    assert.deepEqual([(await viewsStore.load()).length, (await stored()).length, stageController.getOutputs().length], [1, 0, 0]);
+    assert.deepEqual(said.text("error"), ['[view-import] could not save (disk full): the screens "Lobby", "Hall"']);
+  });
+
+  test("a failed save of more screens than a log line holds still logs why", async (t) => {
+    const said = recordConsole(t);
+    t.mock.method(settingsStore, "patch").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    await applyViewBundle(screensFile(Array.from({ length: 400 }, (_, i) => ({ id: `s${i}`, name: `Screen number ${i}`, viewId: null })), []));
+    assert.match(said.text("error").join("\n"), /^\[view-import\] could not save \(disk full\): the screens "Screen number 0"/);
+  });
+
+  test("two screens of one name in the file land under two", async () => {
+    const report = await applyViewBundle(screensFile([{ id: "x", name: "Lobby", viewId: null }, { id: "y", name: "Lobby", viewId: null }], []));
+    assert.deepEqual(report.screens.map((s) => [s.name, s.renamedFrom]), [["Lobby", undefined], ["Lobby (imported)", "Lobby"]]);
+  });
+
+  test("a file of screens that lists no roots reports what every view in it needs, not only the first's", async () => {
+    const report = await applyViewBundle(screensFile(
+      [{ id: "x", name: "One", viewId: "a" }, { id: "y", name: "Two", viewId: "b" }],
+      [layoutView("a"), layoutView("b", [watch("w", "display-77")])],
+      { roots: undefined },
+    ));
+    assert.deepEqual(report.rebind.map((r) => r.value), ["display-77"]);
+  });
+
+  const ok = { id: "x", name: "Lobby", viewId: "a" };
+  const refusals: [string, Record<string, unknown>, RegExp][] = [
+    ["screens in a view file", { kind: "stage-utility-view", screens: [ok] }, /holds no screens/],
+    ["no list of screens", { screens: undefined }, /no screens in the file/],
+    ["an empty list", { screens: [] }, /no screens in the file/],
+    ["a screen that is null", { screens: [null] }, /screen 1 is not an object/],
+    ["a screen with no id", { screens: [{ ...ok, id: "" }] }, /screen 1 has no id/],
+    ["a name that is not text", { screens: [ok, { ...ok, id: "y", name: 7 }] }, /screen 2 has no name/],
+    ["a view that is not in the file", { screens: [{ ...ok, viewId: "z" }] }, /screen "Lobby" shows a view that is not in the file/],
+    ["no view named at all", { screens: [{ id: "x", name: "Lobby" }] }, /shows a view that is not in the file/],
+    ["two screens with one id", { screens: [ok, ok] }, /two screens with id x/],
+    ["a rotation a screen does not take", { screens: [{ ...ok, rotation: 45 }] }, /rotation is not one/],
+    ["a text size out of range", { screens: [{ ...ok, textSize: 900 }] }, /text size is not one/],
+    ["a video quality of the wrong type", { screens: [{ ...ok, videoQuality: 720 }] }, /video quality is not one/],
+    ["a lock that is text", { screens: [{ ...ok, locked: "yes" }] }, /locked must be true or false/],
+    ["groups that are not text", { screens: [{ ...ok, groups: [1] }] }, /message groups must be a list of text/],
+    ["a group name longer than a group may have", { screens: [{ ...ok, groups: ["g".repeat(41)] }] }, /at most 20 message groups, each one line of at most 40 characters/],
+    ["more groups than a server keeps", { screens: [{ ...ok, groups: Array.from({ length: 21 }, (_, i) => `G${i}`) }] }, /at most 20 message groups/],
+    ["a friendly link with a slash", { screens: [{ ...ok, slug: "a/b" }] }, /friendly link must be/],
+    ["10,000 screens", { screens: Array.from({ length: 10_000 }, (_, i) => ({ ...ok, id: `x${i}` })) }, /holds 10000 screens; one import takes at most 500/],
+  ];
+  for (const [what, over, why] of refusals) {
+    test(`${what} refuses the file, and nothing is written`, async () => {
+      const before = JSON.stringify(await settingsStore.load());
+      const boards = (await slotsStore.listBoards()).size;
+      const file = screensFile([ok], [{ id: "a", name: "Mics", kind: "slots", createdAt: 0, boardId: "b" }], { sideData: { slots: {}, boards: { b: { name: "B", columnWidthIn: null } }, notes: {}, serviceCueLayouts: [] }, ...over });
+      await assert.rejects(() => applyViewBundle(file), why);
+      assert.deepEqual(await viewsStore.load(), []);
+      assert.equal((await slotsStore.listBoards()).size, boards);
+      assert.equal(JSON.stringify(await settingsStore.load()), before);
+    });
+  }
+});
+
+// ── Video feeds ─────────────────────────────────────────────────────────────
+
+const { videoFeedsStore, loadFeedsFile } = await import("./video/feed-store.js");
+const { DEFAULT_VIDEO_PORTS } = await import("../types/video.js");
+import type { VideoFeed } from "../types/video.js";
+
+describe("a file's video feeds", () => {
+  const cam = (id: string, name: string, host: number, over: Record<string, unknown> = {}) =>
+    ({ id, name, source: { kind: "pull", url: `rtsp://192.0.2.${host}/s`, username: "viewer" }, ...over }) as VideoFeed;
+  const plays = (id: string, feedId: string) => ({ id, x: 0, y: 0, w: 1, h: 1, z: 0, style: {}, config: { type: "video", feedId } });
+  /** One view with a Video widget on each of `feedIds`. */
+  const wall = (feedIds: string[], feeds?: unknown, over: Record<string, unknown> = {}) => bundle({
+    views: [{ id: "view-1", name: "Wall", kind: "custom", createdAt: 0, layout: { version: 1, canvas: { width: 1920, height: 1080 }, objects: feedIds.map((f, i) => plays(`w${i}`, f)) } }],
+    ...(feeds === undefined ? {} : { feeds }),
+    ...over,
+  });
+  const seedFeeds = (feeds: VideoFeed[]) => videoFeedsStore.save({ feeds, ports: DEFAULT_VIDEO_PORTS });
+  const widgets = () => stageController.getViews()[0]!.layout!.objects.map((o) => (o.config as { feedId?: string }).feedId);
+  const NOTHING = { added: [], used: [], needPassword: [], newPushPasswords: [] };
+
+  beforeEach(() => seedFeeds([]));
+
+  test("switched on: one here at the same address is used, a different one of the same id is left alone, and a new one is added", async (t) => {
+    const said = recordConsole(t);
+    const here = [cam("main", "Main", 1), cam("wide", "Wide", 9)];
+    await seedFeeds(here);
+    const report = await applyViewBundle(
+      wall(["program", "wide", "keys", "encoder"], [
+        cam("program", "Program", 1),
+        cam("wide", "Wide", 2, { needsPassword: true, source: { kind: "pull", url: "rtsp://192.0.2.2/s", username: "viewer", substreamUrl: "rtsp://192.0.2.2/small" } }),
+        cam("keys", "Keys", 3),
+        { id: "encoder", name: "Encoder", source: { kind: "push", protocol: "srt" } },
+      ]),
+      { feeds: true },
+    );
+    const { feeds } = await loadFeedsFile();
+    assert.deepEqual(feeds, [
+      ...here,
+      { id: "wide-2", name: "Wide (imported)", source: { kind: "pull", url: "rtsp://192.0.2.2/s", username: "viewer", substreamUrl: "rtsp://192.0.2.2/small" } },
+      cam("keys", "Keys", 3),
+      { id: "encoder", name: "Encoder", source: { kind: "push", protocol: "srt" } },
+    ]);
+    assert.deepEqual(widgets(), ["main", "wide-2", "keys", "encoder"]);
+    assert.deepEqual(report.feeds, {
+      added: [{ id: "wide-2", name: "Wide (imported)", renamedFrom: "Wide" }, { id: "keys", name: "Keys" }, { id: "encoder", name: "Encoder" }],
+      used: [{ id: "main", name: "Main" }],
+      needPassword: [{ id: "wide-2", name: "Wide (imported)" }],
+      newPushPasswords: ["Encoder"],
+    });
+    assert.deepEqual([report.rebind, report.skipped], [[], []]);
+    assert.deepEqual(said.matching("[view-import]"), ["[view-import] Elsewhere (stage-utility-view): 0 screens, 1 view, 3 feeds added; skipped 0"]);
+  });
+
+  test("switched off, or not asked: nothing is added, a widget plays the feed here of its id or address, and one with neither is work", async () => {
+    const here = [cam("main", "Main", 1), cam("wide", "Wide", 9)];
+    await seedFeeds(here);
+    const file = wall(["program", "wide", "keys"], [cam("program", "Program", 1), cam("wide", "Wide", 2), cam("keys", "Keys", 3)]);
+    for (const opts of [{}, { feeds: false }]) {
+      await seedViews([] as never);
+      const report = await applyViewBundle(structuredClone(file), opts);
+      assert.deepEqual((await loadFeedsFile()).feeds, here);
+      assert.deepEqual(widgets(), ["main", "wide", "keys"]);
+      assert.deepEqual(report.feeds, { ...NOTHING, used: [{ id: "main", name: "Main" }, { id: "wide", name: "Wide" }] });
+      assert.deepEqual(report.rebind.map((r) => [r.kind, r.value]), [["video-feed", "keys"]]);
+    }
+  });
+
+  test("a file from before feeds travelled keeps its widgets' ids, and lists only those with no feed here", async () => {
+    await seedFeeds([cam("wide", "Wide", 9)]);
+    const report = await applyViewBundle(wall(["wide", "keys"]), { feeds: true });
+    assert.deepEqual(widgets(), ["wide", "keys"]);
+    assert.deepEqual(report.rebind.map((r) => r.value), ["keys"]);
+    assert.deepEqual(report.feeds, NOTHING);
+  });
+
+  test("a feed with a login in an address, or of a kind this build lacks, is left out by name, logged, and the views land", async (t) => {
+    const said = recordConsole(t);
+    const report = await applyViewBundle(
+      wall(["login", "small", "later", "keys"], [
+        cam("login", "Login", 1, { source: { kind: "pull", url: "rtsp://viewer:sesame-1@192.0.2.1/s", username: "" } }),
+        cam("small", "Small", 2, { source: { kind: "pull", url: "rtsp://192.0.2.2/s", username: "", substreamUrl: "rtsp://viewer:sesame-1@192.0.2.2/t" } }),
+        cam("later", "Later", 3, { source: { kind: "ndi", name: "X" } }),
+        cam("keys", "Keys", 4),
+      ]),
+      { feeds: true },
+    );
+    assert.deepEqual(report.feeds.added.map((f) => f.id), ["keys"]);
+    assert.deepEqual(report.rebind.map((r) => r.value), ["login", "small", "later"]);
+    assert.deepEqual(report.skipped.map((s) => s.split(":")[0]), ['video feed "Login" — left out', 'video feed "Small" — left out', 'video feed "Later" — left out']);
+    assert.deepEqual(said.text("warn"), report.skipped.map((s) => `[view-import] ${s}`));
+    assert.ok(!JSON.stringify([report, said.text()]).includes("sesame-1"), "the report or the log repeats the login");
+  });
+
+  test("with the switch off, a feed this server could not add is not reported: nobody asked for it", async () => {
+    const report = await applyViewBundle(wall(["later"], [cam("later", "Later", 3, { source: { kind: "ndi", name: "X" } })]), { feeds: false });
+    assert.deepEqual([report.skipped, report.rebind.map((r) => r.value)], [[], ["later"]]);
+  });
+
+  test("feeds the server refuses once the views are in are named with why, and none is counted as added", async (t) => {
+    const said = recordConsole(t);
+    const real = stageController.addViews.bind(stageController);
+    t.mock.method(stageController, "addViews").mock.mockImplementationOnce(async (views) => {
+      await real(views);
+      await seedFeeds(Array.from({ length: 200 }, (_, i) => cam(`c${i}`, `C${i}`, 9)));
+    });
+    const report = await applyViewBundle(wall(["keys"], [cam("keys", "Keys", 3)]), { feeds: true });
+    assert.match(report.skipped.join("\n"), /^the video feed "Keys" — could not be saved: .*200/);
+    assert.deepEqual(report.feeds.added, []);
+    assert.equal(said.matching("[view-import] could not save (").length, 1);
+  });
+
+  test("a save of the feeds that fails leaves the views, names the feeds and lists their widgets", async (t) => {
+    const said = recordConsole(t);
+    t.mock.method(videoFeedsStore, "update").mock.mockImplementationOnce(async () => {
+      throw new Error("disk full");
+    });
+    const report = await applyViewBundle(wall(["keys"], [cam("keys", "Keys", 3)]), { feeds: true });
+    assert.deepEqual(report.skipped, ['the video feed "Keys" — could not be saved: disk full']);
+    assert.deepEqual([report.feeds, report.rebind.map((r) => r.value)], [NOTHING, ["keys"]]);
+    assert.equal((await viewsStore.load()).length, 1);
+    assert.equal(said.matching('[view-import] could not save (disk full): the video feed "Keys"').length, 1);
+  });
+
+  test("a feed made here under a new feed's id while the import ran is never replaced", async (t) => {
+    recordConsole(t);
+    const real = stageController.addViews.bind(stageController);
+    t.mock.method(stageController, "addViews").mock.mockImplementationOnce(async (views) => {
+      await real(views);
+      await seedFeeds([cam("keys", "Mine", 8)]);
+    });
+    const report = await applyViewBundle(wall(["keys"], [cam("keys", "Keys", 3)]), { feeds: true });
+    assert.deepEqual((await loadFeedsFile()).feeds, [cam("keys", "Mine", 8)]);
+    assert.deepEqual(report.feeds.added, []);
+    assert.match(report.skipped.join(), /video feed "Keys" — Changed on this server/);
+  });
+
+  const refusals: [string, unknown, RegExp][] = [
+    ["feeds that are not a list", {}, /no list of feeds/],
+    ["a feed that is not an object", [null], /Feed 1 .* not an object/],
+    ["an id no feed can have", [cam("../x", "X", 1)], /an id this server cannot use/],
+    ["one id twice", [cam("a", "A", 1), cam("a", "B", 2)], /more than once/],
+    ["a name that is not text", [cam("a", 7 as never, 1)], /video feed a has no name or source/],
+    ["a password", [cam("a", "A", 1, { password: "sesame-1" })], /video feed a has a password in it/],
+    ["a password in the source", [cam("a", "A", 1, { source: { kind: "pull", url: "rtsp://192.0.2.1/s", password: "sesame-1" } })], /video feed a has a password in it/],
+    ["a needsPassword of the wrong type", [cam("a", "A", 1, { needsPassword: "yes" })], /needsPassword must be true/],
+  ];
+  for (const [what, feeds, why] of refusals) {
+    test(`${what} refuses the file, switch on or off, and nothing is written`, async () => {
+      for (const on of [true, false]) {
+        await assert.rejects(() => applyViewBundle(wall(["a"], structuredClone(feeds)), { feeds: on }), (err: Error) => {
+          assert.match(err.message, why);
+          assert.ok(!err.message.includes("sesame-1"), "the refusal repeats the password");
+          return true;
+        });
+        assert.deepEqual(await viewsStore.load(), []);
+        assert.deepEqual((await loadFeedsFile()).feeds, []);
+      }
+    });
+  }
+
+  test("an import past the most feeds a server keeps is refused before anything is written, and lands with the switch off", async () => {
+    const full = Array.from({ length: 199 }, (_, i) => ({ id: `cam-${i}`, name: `Cam ${i}`, source: { kind: "push", protocol: "srt" } }) as VideoFeed);
+    await seedFeeds(full);
+    const file = wall(["x", "y"], [cam("x", "X", 1), cam("y", "Y", 2)]);
+    const boards = (await slotsStore.listBoards()).size;
+    const settings = JSON.stringify(await settingsStore.load());
+    await assert.rejects(() => applyViewBundle(structuredClone(file), { feeds: true }), /at most 200 video feeds and has 199; the file would add 2\. Turn the video feeds switch off/);
+    assert.deepEqual([(await viewsStore.load()).length, (await slotsStore.listBoards()).size, (await loadFeedsFile()).feeds.length], [0, boards, 199]);
+    assert.equal(JSON.stringify(await settingsStore.load()), settings);
+    assert.equal((await applyViewBundle(file)).views.length, 1);
   });
 });

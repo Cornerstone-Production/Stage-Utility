@@ -21,15 +21,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
+
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "installer-untried-"));
-// Nothing the rows start outlives them (each run is synchronous), so the stand-ins go last.
-after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" }).status === 0;
 const pwshRequired = process.env.UPDATE_REQUIRE_PWSH === "1";
@@ -41,10 +40,10 @@ const TAG = "v9.9.9";
 const ARCHIVE_BYTES = "not a real archive, only bytes to hash\n";
 const GOOD = createHash("sha256").update(ARCHIVE_BYTES).digest("hex");
 
-const REFUSING = path.join(SCRATCH, "refusing");
+const REFUSING = path.join(scratchDir(), "refusing");
 fs.mkdirSync(REFUSING, { recursive: true });
 for (const tool of ["launchctl", "brew", "systemctl", "sudo", "tar", "git"]) {
-  fs.writeFileSync(path.join(REFUSING, tool), `#!/bin/sh\necho "refusing fake ${tool}: an installer under test reached it" >&2\nexit 97\n`, { mode: 0o755 });
+  writeShim(REFUSING, tool, `#!/bin/sh\necho "refusing fake ${tool}: an installer under test reached it" >&2\nexit 97\n`);
 }
 
 /** The release JSON the API answers, pretty-printed as GitHub sends it. */
@@ -73,8 +72,9 @@ function stubCurl(dir: string, row: Row, archive: string): string {
   fs.writeFileSync(json, releaseJson(archive, row === "no-checksum" ? null : row === "mismatch" ? "0".repeat(64) : GOOD));
   const bytes = path.join(dir, "archive-bytes");
   fs.writeFileSync(bytes, ARCHIVE_BYTES);
-  fs.writeFileSync(
-    path.join(bin, "curl"),
+  writeShim(
+    bin,
+    "curl",
     [
       "#!/bin/sh",
       'out=""; url=""',
@@ -89,7 +89,6 @@ function stubCurl(dir: string, row: Row, archive: string): string {
       "esac",
       "",
     ].join("\n"),
-    { mode: 0o755 },
   );
   return bin;
 }
@@ -106,8 +105,8 @@ function platformOf(): string {
   return `${os_}-${arch}`;
 }
 
-function runInstallSh(row: Row): Ran {
-  const dir = fs.mkdtempSync(path.join(SCRATCH, "sh-"));
+function runInstallSh(t: TestContext, row: Row): Ran {
+  const dir = scratchDir(t);
   const prefix = path.join(dir, "prefix");
   fs.mkdirSync(prefix);
   const archive = `stage-utility-${TAG.slice(1)}-${platformOf()}.tar.gz`;
@@ -151,8 +150,8 @@ function installPs1Region(): string {
   return `${head}\n$platform = "win-x64"\n${body}\n} finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }\n"REACHED THE UNPACK"\n`;
 }
 
-function runInstallPs1(row: Row): Ran {
-  const dir = fs.mkdtempSync(path.join(SCRATCH, "ps-"));
+function runInstallPs1(t: TestContext, row: Row): Ran {
+  const dir = scratchDir(t);
   const archive = `stage-utility-${TAG.slice(1)}-win-x64.tar.gz`;
   const json = path.join(dir, "release.json");
   fs.writeFileSync(json, releaseJson(archive, row === "no-checksum" ? null : row === "mismatch" ? "0".repeat(64) : GOOD));
@@ -198,7 +197,7 @@ const ROWS: [Row, string, RegExp, boolean][] = [
   ["release-read-fails", "the release read for the checksum fails", /Could not read release v9\.9\.9 to verify the download/, true],
 ];
 
-const RUNNERS: [string, (row: Row) => Ran, boolean | string][] = [
+const RUNNERS: [string, (t: TestContext, row: Row) => Ran, boolean | string][] = [
   ["install.sh", runInstallSh, process.platform === "win32" ? "install.sh runs on Linux and macOS" : true],
   ["install.ps1", runInstallPs1, pwsh || pwshRequired ? true : "pwsh is not installed (CI requires it)"],
 ];
@@ -206,8 +205,8 @@ const RUNNERS: [string, (row: Row) => Ran, boolean | string][] = [
 for (const [name, run, available] of RUNNERS) {
   describe(`${name}: a run that could not read or download is untried`, { skip: available === true ? false : String(available) }, () => {
     for (const [row, label, says, untried] of ROWS) {
-      test(`${label}: ${untried ? "untried" : "a real failure, not untried"}, exit status 1`, () => {
-        const r = run(row);
+      test(`${label}: ${untried ? "untried" : "a real failure, not untried"}, exit status 1`, (t) => {
+        const r = run(t, row);
         assert.equal(r.status, 1, r.out);
         assert.ok(r.result, `no result was written: ${r.out}`);
         assert.equal(r.result.ok, false);

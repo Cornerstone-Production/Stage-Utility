@@ -11,20 +11,19 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { PUBLISH_PROTOCOL_VERSION, VIEWER_HTML, viewerBuildFromHtml } from "../main/types/servicecue-publish.js";
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { staticHeaders } from "../publish/servicecue/src/headers.js";
 import { CARRIED_KEYS, DEPLOYED_ELSEWHERE_KEYS, DURABLE_BINDING_KEYS, DURABLE_OBJECTS_KEYS, bundleServiceCue, deployManifest, outDirProblem, parseWranglerConfig } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WRANGLER_TEXT = fs.readFileSync(path.join(ROOT, "publish/servicecue/wrangler.jsonc"), "utf8");
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-bundle-"));
-after(() => fs.rmSync(OUT, { recursive: true, force: true }));
+const OUT = scratchDir();
 const bundled = await bundleServiceCue(OUT, true);
 
 const written = JSON.parse(fs.readFileSync(path.join(OUT, "deploy.json"), "utf8")) as Record<string, unknown>;
@@ -193,17 +192,18 @@ describe("parseWranglerConfig", () => {
 // path deletes the folder too) is not: a test that left either call out would delete this
 // checkout, so it was proved by hand in a throwaway clone instead.
 describe("an output folder that is or holds the checkout is refused", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-out-"));
+  const root = scratchDir();
   const checkout = path.join(root, "repo");
   fs.mkdirSync(path.join(checkout, "build"), { recursive: true });
   fs.mkdirSync(path.join(root, "..repo-sibling"), { recursive: true });
-  after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   test("the checkout, an ancestor of it, or a link to one", () => {
     fs.symlinkSync(root, path.join(root, "link-to-parent"));
     for (const out of [checkout, root, path.join(checkout, "build", ".."), path.join(root, "link-to-parent")]) {
       assert.match(outDirProblem(out, checkout) ?? "", /is or holds the checkout/, out);
     }
+    // The checkout itself reached through a link, as one under a Mac's /tmp is.
+    assert.match(outDirProblem(checkout, path.join(root, "link-to-parent", "repo")) ?? "", /is or holds the checkout/);
     // A checkout whose name starts with "..": inside the folder, though its relative path starts like a parent's.
     assert.match(outDirProblem(root, path.join(root, "..repo-sibling")) ?? "", /is or holds the checkout/);
   });

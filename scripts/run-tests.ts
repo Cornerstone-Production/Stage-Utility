@@ -67,6 +67,16 @@ export const TEST_CONCURRENCY = 3;
 export const TSX_PRELOAD = pathToFileURL(path.join(import.meta.dirname, "tsx-cached.mjs")).href;
 
 /**
+ * What every test's process, and what it starts with that environment, is given.
+ *
+ * PowerShell rewrites one file in its cache folder (StartupProfileData-*, which .NET keeps
+ * to start faster) and trusts what it reads there: a damaged one ends it at once with "The
+ * given assembly name was invalid". The tests start several at the same time, all with that
+ * one file. .NET neither reads nor writes it on a machine with fewer cores than this.
+ */
+export const TEST_ENV = { DOTNET_MultiCoreJitMinNumCpus: "FFFF" };
+
+/**
  * The runner's command line for run-tests.ts's own arguments. A test file named among
  * them replaces the patterns; everything else is the runner's, in its order, so a flag's
  * value given after a space stays with it and the patterns stay. With no arguments at all
@@ -100,7 +110,7 @@ function main(): void {
   }
   const result = spawnSync(process.execPath, argv, {
     stdio: "inherit",
-    env: { ...process.env, STAGE_UTILITY_TEST_READS: reads },
+    env: { ...process.env, ...TEST_ENV, STAGE_UTILITY_TEST_READS: reads },
   });
   const violations = [...new Set(fs.readdirSync(reads).flatMap((f) => fs.readFileSync(path.join(reads, f), "utf8").split("\n").filter(Boolean)))].sort();
   fs.rmSync(reads, { recursive: true, force: true });

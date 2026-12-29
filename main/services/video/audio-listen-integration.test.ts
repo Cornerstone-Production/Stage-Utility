@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { sleep, untilValue } from "../fixtures/within.js";
 import { tcpPort, udpPort } from "../fixtures/free-port.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
+import { writeShim } from "../fixtures/write-shim.js";
 
 const execFileP = promisify(execFile);
 
@@ -164,8 +165,7 @@ test("AAC in, Opus out: one ffmpeg per feed shared by two readers, started by th
   // MediaMTX splits the command with shell quoting; a path with a space is the case that proves the quoting.
   const dir = path.join(TMP, "dir with space");
   await fs.mkdir(dir);
-  const wrapper = path.join(dir, "ffmpeg");
-  await fs.writeFile(wrapper, `#!/bin/sh\nexec '${ffmpeg.resolvedPath}' "$@"\n`, { mode: 0o755 });
+  const wrapper = writeShim(dir, "ffmpeg", `exec '${ffmpeg.resolvedPath}' "$@"`);
   await withRelay(async ({ rtsp }) => {
     assert.equal(await converters(rtsp), 0, "a converter ran with nobody listening");
     const url = `rtsp://127.0.0.1:${rtsp}/cam-listen`;

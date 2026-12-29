@@ -170,41 +170,15 @@ updater.recoverApplyRecord();
 // Wire the remote URL into stage state so clients can see it.
 stageController.setRemoteUrl(remoteServer.getLanUrl());
 
-// Fetch current plan on startup if PCO is already configured.
-if (stageController.getState().pcoConfigured) {
-  try {
-    await stageController.refresh();
-  } catch (err) {
-    console.error("[server] startup PCO refresh failed:", scrubError(err));
-  }
-}
-
-// Start the LAN HTTP server (also wires SSE broadcast listener internally).
-await remoteServer.start();
-await deviceManager.start();
-
-// Start the PCO Services Live poller (dashboard countdown). Self-idles when no
-// plan is selected / PCO isn't configured.
-livePoller.start();
-
-// Push ServiceCue out to the public page, if the operator switched that on. This waits
-// for the settings and the token, which are files, and for no request: a page that is
-// down must not hold the server back, and its first request is a timer away.
-await servicecuePublisher.start();
-// A venue's published stage plots follow its changes, and the plan, from here on. It makes no request until one changes.
-stageplotsPublisher.start();
-
-// Keep the photo + attachment disk caches from growing unbounded over months.
-cacheMaintenance.start();
-calendarBroadcaster.start();
-
-console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl())}`);
-
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 // What stops the services. shutdown.ts calls it first on the way out, writes what
-// the archive holds beside it, bounds every step, and exits.
+// the archive holds beside it, bounds every step, and exits. Registered before the
+// first Planning Center read, which can take a minute: a stop then has services here
+// that have not started, and each stop() is safe on one.
+let leaving = false;
 exitOnSignals(async () => {
+  leaving = true;
   stageController.stopAutoRefresh();
   stageController.stopUpdateChecks();
   stageController.stopDeviceStatusUpdates();
@@ -224,5 +198,40 @@ exitOnSignals(async () => {
   await remoteServer.stop();
   await deviceManager.stop();
 });
+
+// ── Serving ───────────────────────────────────────────────────────────────────
+
+// With the names saved before the restart, screens are answered at once and keep them
+// while Planning Center is read. Without, it is read first, so none connects to a slot
+// board with no names. (start() also wires the SSE broadcast listener, and does nothing
+// the second time.)
+const shown = await stageController.restoreRoster();
+if (shown) {
+  await remoteServer.start();
+  // The live state too: it was read for this plan before the restart.
+  if (!leaving) livePoller.start();
+}
+if (stageController.getState().pcoConfigured) await stageController.firstRefresh();
+// A stop that arrived meanwhile is under way: nothing it stopped is started again.
+if (leaving) await new Promise(() => {});
+await remoteServer.start();
+await deviceManager.start();
+
+// Start the PCO Services Live poller (dashboard countdown). Self-idles when no
+// plan is selected / PCO isn't configured. If already started, reads a plan the refresh chose.
+livePoller.firstRefreshDone();
+
+// Push ServiceCue out to the public page, if the operator switched that on. This waits
+// for the settings and the token, which are files, and for no request: a page that is
+// down must not hold the server back, and its first request is a timer away.
+await servicecuePublisher.start();
+// A venue's published stage plots follow its changes, and the plan, from here on. It makes no request until one changes.
+stageplotsPublisher.start();
+
+// Keep the photo + attachment disk caches from growing unbounded over months.
+cacheMaintenance.start();
+calendarBroadcaster.start();
+
+console.log(`[server] ready — control panel at ${scrub(remoteServer.getLanUrl())}`);
 
 // Crash handlers are registered at the top of this file, above the awaits.

@@ -2,7 +2,10 @@
 #
 # update.sh — Applies an in-app update, then triggers a restart.
 #
-#   fast-forward to a release tag → npm ci → npm run build
+#   fast-forward to a release tag → take the pages the release was built with →
+#   npm ci (without the build tools) → swap the pages in ; or, when they cannot be
+#   taken or swapped in, npm ci with the build tools → npm run build. Each only when
+#   it is needed.
 #   on success: write the result file + kill the running server (the service
 #               manager — systemd Restart=always / launchd KeepAlive / NSSM —
 #               relaunches it with the new build).
@@ -232,12 +235,54 @@ stop_server() {
   fi
   local pending="the new build is installed and waits for a restart from Settings"
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
-    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app offers the restart in Settings only after a few minutes"
   fi
   echo "$why; $pending"
   return 1
 }
 SERVER_ID="$(server_identity)"
+
+# Run a command of the release's scripts/fetch-web-build.ts, and log the one line it says.
+# Returns 0 only for its own exit 0; anything else is logged as why the pages are built here.
+web_build() {
+  local rc=0 why
+  why="$(node --no-warnings "$REPO/scripts/fetch-web-build.ts" "$@" 2>/dev/null)" || rc=$?
+  why="${why%%$'\n'*}"
+  if [ "$rc" = 0 ] && [ -n "$why" ]; then
+    echo "[update] $why"
+    return 0
+  fi
+  if [ "$rc" != 1 ] || [ -z "$why" ]; then
+    why="the check of the built pages (scripts/fetch-web-build.ts $1) exited $rc without deciding"
+  fi
+  echo "[update] $why - building the pages here"
+  return 1
+}
+
+# The install a build needs: with the build tools, and also when the dependencies did not
+# change but node_modules lacks them. An install that takes built pages has none, or old
+# ones, whatever the lockfile did this time: judged by what is there (scripts/build-tools.ts).
+choose_build_install() {
+  local missing
+  NPM_CI=(ci --include=dev --no-audit --no-fund)
+  if [ "$NEED_BUILD" = "1" ] && [ "$NEED_INSTALL" = "0" ]; then
+    if missing="$(node --no-warnings "$REPO/scripts/build-tools.ts" 2>/dev/null)"; then :; else
+      echo "[update] ${missing:-build-tools.ts ended without deciding} - installing the build tools first"
+      NEED_INSTALL=1
+    fi
+  fi
+}
+
+# --include=dev is REQUIRED to build: the service runs with NODE_ENV=production (set in
+# the systemd unit), which this detached updater inherits. Under that env npm
+# omits devDependencies by default — but the build tooling (vite, etc.) lives
+# in devDependencies, so a plain `npm ci` installs prod-only deps and the next
+# step fails with "vite: not found". Forcing dev deps keeps the build working.
+npm_ci() {
+  write_progress install
+  echo "[update] npm ${NPM_CI[*]}"
+  npm "${NPM_CI[@]}"
+}
 
 # `write_result true unchanged`: finished, and nothing was moved, installed or restarted.
 # `write_result false untried`: a read that failed before anything changed (the fetch):
@@ -387,9 +432,11 @@ write_result() {
   fi
   NEED_INSTALL=1
   NEED_BUILD=1
+  # Whether a package the server runs changed, or only the build tools did.
+  RUNTIME_CHANGED=1
   # What is installed and built is judged from the commit the last clean install and build
   # finished on (build/.built-rev, removed before any install or build and written again
-  # only once both have succeeded), not from HEAD before
+  # only once the install has succeeded and the pages are in place), not from HEAD before
   # the pull: a failed `npm ci` or build leaves HEAD on the new commit, and a retry that diffed
   # from there would see nothing to do and restart onto a tree that never built.
   BASE=none
@@ -424,10 +471,11 @@ write_result() {
     # A helper that exits non-zero keeps the safe default, and the log says which one.
     if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$BASE" "$NEW_REV" 2>/dev/null)"; then :; else
       echo "[update] manifest-changed.ts exited $? - reinstalling and rebuilding"
-      MANIFEST='{"deps":true,"manifest":true}'
+      MANIFEST='{"deps":true,"manifest":true,"runtime":true}'
     fi
     case "$MANIFEST" in *'"deps":true'*) NEED_INSTALL=1; NEED_BUILD=1 ;; esac
     case "$MANIFEST" in *'"manifest":true'*) NEED_BUILD=1 ;; esac
+    case "$MANIFEST" in *'"runtime":false'*) RUNTIME_CHANGED=0 ;; esac
     # Any build input change (scripts/build-inputs.ts lists them: the interface, and the
     # public ServiceCue page's Worker and contract) -> rebuild. Unreadable means rebuild.
     if INPUTS="$(node --no-warnings "$REPO/scripts/build-inputs.ts" 2>/dev/null <<<"$CHANGED")"; then :; else
@@ -451,27 +499,71 @@ write_result() {
     rm -f build/.built-rev || { echo "[update] could not remove build/.built-rev before the install and build"; write_result false; exit 1; }
   fi
 
-  if [ "$NEED_INSTALL" = "1" ]; then
-    write_progress install
-    echo "[update] npm ci --include=dev"
-    # --include=dev is REQUIRED: the service runs with NODE_ENV=production (set in
-    # the systemd unit), which this detached updater inherits. Under that env npm
-    # omits devDependencies by default — but the build tooling (vite, etc.) lives
-    # in devDependencies, so a plain `npm ci` installs prod-only deps and the next
-    # step fails with "vite: not found". Forcing dev deps keeps the build working.
-    npm ci --include=dev || { echo "[update] npm ci failed"; write_result false; exit 1; }
+  # The pages this release was built with, in place of building them here: the most of an
+  # update's time on a small machine. Only a release has them, never a branch tip.
+  # scripts/fetch-web-build.ts, which came with the release, checks them with the release
+  # signing key of the tree installed before the move ($OLD_REV), as the release itself was
+  # checked, and only its own exit 0 takes them. Anything else, a refused signature
+  # included, builds here and never fails the update: what is built is the release's own
+  # source, which was verified before the move. Taken now and swapped in last, after the
+  # install, so an install that fails leaves the old pages under the old server.
+  PAGES_READY=0
+  BUILD_INSTALL=$NEED_INSTALL
+  if [ "$NEED_BUILD" = "1" ] && [ -n "$TAG" ]; then
+    if [ ! -f scripts/fetch-web-build.ts ]; then
+      echo "[update] $TAG is from before releases carried their built pages - building them here"
+    else
+      write_progress pages
+      if web_build take "$TAG" "$NEW_REV" "$OLD_REV"; then PAGES_READY=1; fi
+    fi
+  fi
+  UNCHANGED="dependencies unchanged"
+  if [ "$PAGES_READY" = "1" ]; then
+    # The server runs without the build tools, so none are installed for it.
+    NPM_CI=(ci --omit=dev --no-audit --no-fund)
+    if [ "$NEED_INSTALL" = "1" ] && [ "$RUNTIME_CHANGED" = "0" ]; then
+      UNCHANGED="only build tools changed, and the pages came built"
+      NEED_INSTALL=0
+    fi
   else
-    echo "[update] dependencies unchanged — skipping npm ci"
+    choose_build_install
+  fi
+
+  if [ "$NEED_INSTALL" = "1" ]; then
+    if ! npm_ci; then
+      # Nothing was swapped, so the pages in use are still the old ones and nothing here is needed.
+      if [ "$PAGES_READY" = "1" ]; then rm -rf build/.web-build; fi
+      echo "[update] npm ci failed"; write_result false; exit 1
+    fi
+  else
+    echo "[update] $UNCHANGED — skipping npm ci"
+  fi
+
+  # On what this run took, never on finding the folder there.
+  if [ "$PAGES_READY" = "1" ]; then
+    if web_build place "$TAG" "$NEW_REV"; then
+      NEED_BUILD=0
+    else
+      # As if nothing had been taken: this run may have left the build tools out, or removed them.
+      NEED_INSTALL=$BUILD_INSTALL
+      choose_build_install
+      if [ "$NEED_INSTALL" = "1" ]; then
+        npm_ci || { echo "[update] npm ci failed"; write_result false; exit 1; }
+      fi
+    fi
   fi
 
   if [ "$NEED_BUILD" = "1" ]; then
     write_progress build
     echo "[update] npm run build"
     npm run build || { echo "[update] npm run build failed"; write_result false; exit 1; }
-  else
+    # What a run that could not swap the pages in, or was stopped, left. Only now: its old/
+    # may hold the only copy of the pages the build has just replaced.
+    rm -rf build/.web-build
+  elif [ "$PAGES_READY" = "0" ]; then
     echo "[update] no renderer changes — skipping npm run build (backend runs via tsx)"
   fi
-  # Installed and built on this commit: the next update judges what it needs from here.
+  # Installed, and its pages in place, on this commit: the next update judges what it needs from here.
   # A record that cannot be written costs the next update a full install and build.
   if ! { mkdir -p build && printf '%s\n' "$NEW_REV" > build/.built-rev.tmp && mv build/.built-rev.tmp build/.built-rev; }; then
     echo "[update] could not record $NEW_REV as installed and built (build/.built-rev); the next update reinstalls and rebuilds"
@@ -493,7 +585,7 @@ if [ -n "${STAGE_UPDATE_DEFER_RESTART:-}" ] || [ -n "$RESTART_HELD" ]; then
     # The marker is how the app learns a restart is pending; without it the update
     # is applied but nothing says so. Log the failure, and carry on: the build is done.
     date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
-      echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting" >>"$LOG" 2>&1
+      echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app offers the restart in Settings only after a few minutes" >>"$LOG" 2>&1
   fi
   [ -n "$RESTART_HELD" ] || echo "[update] build applied; restart deferred (auto-install mode)" >>"$LOG" 2>&1
   exit 0

@@ -156,6 +156,7 @@ const EXPECTED_RUNTIME = [
   "home-snoozes.json",
   "host-names-seen.json",
   // The day's stage messages: an observation, cleared nightly.
+  "last-roster.json",
   "messages.json",
   // A minute-by-minute record of what the Resi devices reported.
   "resi-history.json",

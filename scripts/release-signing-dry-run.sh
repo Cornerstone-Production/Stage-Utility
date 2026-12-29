@@ -12,7 +12,10 @@
 # scripts/update.sh and scripts/update.ps1 run). Then it
 # tampers with the manifest, checks against another key, another tag and another
 # commit, and requires each to be refused. Exit 0 only when the genuine manifest
-# passes and every tampered one is refused.
+# passes and every tampered one is refused. The same for the pages a git install
+# takes: a small build packed the way the archives job packs one
+# (scripts/pack-web-build.sh), its web-build.txt written and signed the way the sign
+# job does, and checked the way a git install does (scripts/fetch-web-build.ts check).
 #
 # The release workflow's gate runs this before a release is tagged, and
 # scripts/release-signing-workflow.test.ts runs it on every pull request. It holds
@@ -37,6 +40,12 @@ openssl pkey -in "$work/other.pem" -pubout -out "$work/other.pub.pem" 2>/dev/nul
 version=1.2.3-beta.4
 commit=0123456789abcdef0123456789abcdef01234567
 "$here/release-manifest.sh" write "$version" "$commit" >"$work/release-commit.txt"
+mkdir -p "$work/build/renderer" "$work/build/servicecue"
+printf 'display\n' >"$work/build/renderer/index.html"
+printf 'app\n' >"$work/build/renderer/app.html"
+printf '{}\n' >"$work/build/servicecue/deploy.json"
+"$here/pack-web-build.sh" "$work/build" "$work/pages" >/dev/null || fail "the pages could not be packed"
+"$here/release-manifest.sh" web-build "$version" "$commit" "$work/pages/web-build.tar.gz" >"$work/web-build.txt"
 # The signer checks the secret against the public key it finds where a checkout has
 # it, scripts/kiosk/release-signing.pub.pem beside scripts/sign-release-assets.sh,
 # and nothing in the environment points it elsewhere. So it runs from a copy in a
@@ -47,23 +56,30 @@ mkdir -p "$work/tree/scripts/kiosk"
 cp "$here/sign-release-assets.sh" "$work/tree/scripts/sign-release-assets.sh"
 cp "$work/pub.pem" "$work/tree/scripts/kiosk/release-signing.pub.pem"
 (cd "$work/tree" && env -u SIGN_TEST_PUBLIC_KEY RELEASE_SIGNING_KEY="$(cat "$work/key.pem")" \
-  bash scripts/sign-release-assets.sh "$work/sig" "$work/release-commit.txt" >/dev/null) ||
-  fail "sign-release-assets.sh could not sign the manifest"
-sig="$work/sig/release-commit.txt.sig"
+  bash scripts/sign-release-assets.sh "$work/sig" "$work/release-commit.txt" "$work/web-build.txt" >/dev/null) ||
+  fail "sign-release-assets.sh could not sign the manifest and web-build.txt"
 
 check() { # manifest key tag commit
-  node --no-warnings "$here/verify-release.ts" check "$1" "$sig" "$2" "$3" "$4"
+  node --no-warnings "$here/verify-release.ts" check "$1" "$work/sig/release-commit.txt.sig" "$2" "$3" "$4"
+}
+check_pages() { # web-build.txt key tag commit archive
+  node --no-warnings "$here/fetch-web-build.ts" check "$1" "$work/sig/web-build.txt.sig" "$2" "$3" "$4" "$5"
 }
 
 said="$(check "$work/release-commit.txt" "$work/pub.pem" "v$version" "$commit")" ||
   fail "the genuine manifest was refused: $said"
 echo "accepted: $said"
 
-refused() { # label manifest key tag commit
+said="$(check_pages "$work/web-build.txt" "$work/pub.pem" "v$version" "$commit" "$work/pages/web-build.tar.gz")" ||
+  fail "the genuine pages were refused: $said"
+echo "accepted: $said"
+
+checker=check
+refused() { # label, then what $checker takes
   local label="$1"
   shift
   local rc=0
-  said="$(check "$@")" || rc=$?
+  said="$("$checker" "$@")" || rc=$?
   [ "$rc" -ne 0 ] || fail "$label was accepted: $said"
   # A refusal is exit 1 with its reason; anything else is the check failing to run.
   [ "$rc" -eq 1 ] && [ -n "$said" ] || fail "the check of $label exited $rc without deciding"
@@ -77,4 +93,16 @@ refused "a manifest with a line added after signing" "$work/longer.txt" "$work/p
 refused "a signature checked against another key" "$work/release-commit.txt" "$work/other.pub.pem" "v$version" "$commit"
 refused "a manifest for another tag" "$work/release-commit.txt" "$work/pub.pem" "v1.2.3-beta.5" "$commit"
 refused "a manifest for another commit" "$work/release-commit.txt" "$work/pub.pem" "v$version" "fedcba9876543210fedcba9876543210fedcba98"
-echo "release signing dry run: the signed manifest verifies, and every tampered one is refused"
+
+checker=check_pages
+archive="$work/pages/web-build.tar.gz"
+printf 'another build\n' >"$work/build/renderer/index.html"
+"$here/pack-web-build.sh" "$work/build" "$work/pages-other" >/dev/null || fail "the second pages could not be packed"
+other="$work/pages-other/web-build.tar.gz"
+"$here/release-manifest.sh" web-build "$version" "$commit" "$other" >"$work/web-build-other.txt"
+refused "pages other than the ones signed" "$work/web-build.txt" "$work/pub.pem" "v$version" "$commit" "$other"
+refused "a web-build.txt changed after signing to name them" "$work/web-build-other.txt" "$work/pub.pem" "v$version" "$commit" "$other"
+refused "pages checked against another key" "$work/web-build.txt" "$work/other.pub.pem" "v$version" "$commit" "$archive"
+refused "another tag's pages" "$work/web-build.txt" "$work/pub.pem" "v1.2.3-beta.5" "$commit" "$archive"
+refused "another commit's pages" "$work/web-build.txt" "$work/pub.pem" "v$version" "fedcba9876543210fedcba9876543210fedcba98" "$archive"
+echo "release signing dry run: the signed manifest and pages verify, and every tampered one is refused"

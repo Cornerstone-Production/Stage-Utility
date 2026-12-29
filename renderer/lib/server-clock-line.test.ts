@@ -14,7 +14,7 @@ test("a correction names its reading, transport and visibility, and the browser"
   Object.defineProperty(globalThis, "document", { value: { visibilityState: "hidden" }, configurable: true });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
   t.mock.method(navigator, "userAgent", () => "Panel/1.0", { getter: true });
-  t.mock.method(Date, "now", () => 1_000_000);
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
 
   serverClock.observe(1_000_000 - 60_100, 200);
 

@@ -7,8 +7,9 @@
 
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+
+import { scratchDir } from "./scratch-dir.ts";
 
 export interface TestSigningKey {
   /** PKCS#8 PEM of the private half. */
@@ -36,9 +37,7 @@ function makeKey(bits: number): TestSigningKey {
     sign: (data) => crypto.sign("sha256", typeof data === "string" ? Buffer.from(data) : data, privateKey),
     publicFile: () => {
       if (file) return file;
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-test-signing-key-"));
-      process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
-      file = path.join(dir, "TEST-ONLY-release-signing.pub.pem");
+      file = path.join(scratchDir(), "TEST-ONLY-release-signing.pub.pem");
       fs.writeFileSync(file, publicPem);
       return file;
     },

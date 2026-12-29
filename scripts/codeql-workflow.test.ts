@@ -23,7 +23,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { type Entry, type Event, RELEASE_PUSH, changedFilesAction, listChanged } from "./changed-files-test-helpers.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -247,26 +247,22 @@ describe("the per-language workflow", () => {
     assert.equal(category(emptyResult), category(analyze));
   });
 
-  it("writes a SARIF file that names CodeQL and holds one run with no results", () => {
+  it("writes a SARIF file that names CodeQL and holds one run with no results", (t) => {
     const step = emptyResult.steps?.find((s) => s.run?.includes("empty.sarif"));
     assert.ok(step?.run, "no step writes the empty result");
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-codeql-sarif-"));
-    try {
-      const r = spawnSync("bash", ["-c", step.run], { cwd: tmp, encoding: "utf8" });
-      assert.equal(r.status, 0, r.stderr);
-      const sarif = JSON.parse(fs.readFileSync(path.join(tmp, "empty.sarif"), "utf8")) as {
-        version: string;
-        runs: { tool: { driver: { name: string } }; results: unknown[] }[];
-      };
-      assert.equal(sarif.version, "2.1.0");
-      assert.equal(sarif.runs.length, 1);
-      assert.equal(sarif.runs[0].tool.driver.name, "CodeQL");
-      assert.deepEqual(sarif.runs[0].results, []);
-      const upload = emptyResult.steps?.find((s) => s.uses?.startsWith("github/codeql-action/upload-sarif@"));
-      assert.equal(upload?.with?.["sarif_file"], "empty.sarif");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const tmp = scratchDir(t);
+    const r = spawnSync("bash", ["-c", step.run], { cwd: tmp, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const sarif = JSON.parse(fs.readFileSync(path.join(tmp, "empty.sarif"), "utf8")) as {
+      version: string;
+      runs: { tool: { driver: { name: string } }; results: unknown[] }[];
+    };
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs.length, 1);
+    assert.equal(sarif.runs[0].tool.driver.name, "CodeQL");
+    assert.deepEqual(sarif.runs[0].results, []);
+    const upload = emptyResult.steps?.find((s) => s.uses?.startsWith("github/codeql-action/upload-sarif@"));
+    assert.equal(upload?.with?.["sarif_file"], "empty.sarif");
   });
 });
 
@@ -279,32 +275,28 @@ describe("the gate decides which languages run", () => {
   function decide(c: Case): { flags: Flags; log: string; calls: string[] } {
     assert.ok(gate?.run, "no gate step");
     const listed = listChanged({ via: c.event === "pull_request" ? "pr" : c.event === "push" ? "compare" : "none", ...c });
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-codeql-gate-"));
-    try {
-      const out = path.join(tmp, "output");
-      const file = path.join(tmp, "files.txt");
-      fs.writeFileSync(out, "");
-      fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
-      // Actions runs a `run:` step with no `shell:` as `bash -e {0}`.
-      const r = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", gate.run as string], {
-        encoding: "utf8",
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          GITHUB_OUTPUT: out,
-          EVENT: c.event,
-          REF: c.ref ?? "refs/heads/beta",
-          ALL: String(listed.all),
-          FILES: file,
-        },
-      });
-      assert.equal(r.status, 0, r.stderr);
-      const lines = fs.readFileSync(out, "utf8").split("\n").filter(Boolean);
-      assert.equal(lines.length, GATED.length, `one output per gated job, got ${lines.join(", ")}`);
-      const flags = Object.fromEntries(lines.map((l) => l.split("=") as [string, string]).map(([k, v]) => [k, v === "true"]));
-      return { flags: flags as Flags, log: listed.log + r.stdout, calls: listed.calls };
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const tmp = scratchDir();
+    const out = path.join(tmp, "output");
+    const file = path.join(tmp, "files.txt");
+    fs.writeFileSync(out, "");
+    fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
+    // Actions runs a `run:` step with no `shell:` as `bash -e {0}`.
+    const r = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", gate.run as string], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        GITHUB_OUTPUT: out,
+        EVENT: c.event,
+        REF: c.ref ?? "refs/heads/beta",
+        ALL: String(listed.all),
+        FILES: file,
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const lines = fs.readFileSync(out, "utf8").split("\n").filter(Boolean);
+    assert.equal(lines.length, GATED.length, `one output per gated job, got ${lines.join(", ")}`);
+    const flags = Object.fromEntries(lines.map((l) => l.split("=") as [string, string]).map(([k, v]) => [k, v === "true"]));
+    return { flags: flags as Flags, log: listed.log + r.stdout, calls: listed.calls };
   }
   const pr = (...files: Entry[]) => decide({ event: "pull_request", files }).flags;
 

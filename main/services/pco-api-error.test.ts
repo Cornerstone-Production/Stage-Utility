@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { setPcoAccount } from "./fixtures/pco-request.js";
-import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { recordConsole, type ConsoleRecord } from "./fixtures/console-record.js";
 
 import { pcoLive } from "./pco-live.js";
@@ -36,7 +36,6 @@ describe("a refused Planning Center answer", () => {
     said = recordConsole(t);
   });
   afterEach(() => {
-    mock.restoreAll();
     Object.assign(svc, real);
   });
 
@@ -94,16 +93,15 @@ describe("a refused Planning Center answer", () => {
     assert.equal(said.text("log").filter((l) => l.startsWith("[pco] 404 from ")).length, 2, "a different URL is its own outage");
   });
 
-  it("says once when a URL that answered 404 reads again, and logs its next 404 afresh", async () => {
-    let now = Date.now();
-    mock.method(Date, "now", () => now);
+  it("says once when a URL that answered 404 reads again, and logs its next 404 afresh", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const lines = () => said.text("log").filter((l) => l.includes("/plans/12/plan_times"));
     answer(404, JSON.stringify({ errors: [{ title: "Not Found" }] }));
     pcoServicesApi.clearCache();
     await assert.rejects(() => pcoLive.listPlanTimes("11", "12"));
     assert.equal(lines().length, 1);
     answer(200, JSON.stringify({ data: [] }));
-    now += 5 * 60_000;
+    t.mock.timers.tick(5 * 60_000);
     pcoServicesApi.clearCache();
     await pcoLive.listPlanTimes("11", "12");
     assert.equal(lines().filter((l) => l.includes("reads again")).length, 1, JSON.stringify(said.text("log")));

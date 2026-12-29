@@ -127,11 +127,6 @@ export function ActionTile({
 /** Every control on a tile is at least 44px square under a coarse pointer. */
 const TOUCH = "coarse:h-11 coarse:min-w-11 coarse:px-4";
 
-/** A button that is busy says so with aria-disabled, not `disabled`: a disabled
- *  button drops keyboard focus to <body>, and the operator's next key press
- *  would start from the top of the page. */
-const BUSY = "aria-disabled:pointer-events-none aria-disabled:opacity-40";
-
 function Note({ children }: { children: ReactNode }) {
   return (
     <span role="alert" className="max-w-40 text-right text-caption1 text-danger-11">
@@ -238,7 +233,7 @@ export function RecordingAction({ chosen }: { chosen: readonly Recorder[] }) {
           variant="filled"
           aria-disabled="true"
           onClick={() => {}}
-          className={cn(TOUCH, BUSY)}
+          className={TOUCH}
           aria-label={pending.verb === "start" ? "Starting" : "Stopping"}
         >
           <Loader2Icon className="size-4 animate-spin" />
@@ -278,12 +273,12 @@ export function StepAction({ showPrev }: { showPrev: boolean }) {
     <div className="flex flex-col items-end gap-1">
     <div className="flex items-center gap-2">
       {showPrev && (
-        <Button variant="filled" onClick={() => void go("previous")} aria-disabled={busy !== null} className={cn(TOUCH, BUSY)}>
+        <Button variant="filled" onClick={() => void go("previous")} aria-disabled={busy !== null} className={TOUCH}>
           {busy === "previous" ? <Loader2Icon className="size-4 animate-spin" /> : <ChevronLeftIcon className="size-4" />}
           Prev
         </Button>
       )}
-      <Button variant="accent" onClick={() => void go("next")} aria-disabled={busy !== null} className={cn(TOUCH, BUSY)}>
+      <Button variant="accent" onClick={() => void go("next")} aria-disabled={busy !== null} className={TOUCH}>
         Next
         {busy === "next" ? <Loader2Icon className="size-4 animate-spin" /> : <ChevronRightIcon className="size-4" />}
       </Button>
