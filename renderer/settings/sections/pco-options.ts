@@ -30,3 +30,15 @@ export function optionsFor<T>(
     ...missing.map((c) => ({ value: id(c), label: `${label(c)} ${NOT_OFFERED}` })),
   ];
 }
+
+/**
+ * The saved service types Planning Center no longer lists, each as a type named by its
+ * id and marked. None while `listed` is null: a list that is loading, could not be read,
+ * or has no Planning Center behind it says nothing about what is gone from it.
+ */
+export function goneTypes(saved: readonly string[], listed: readonly { id: string }[] | null): { id: string; name: string }[] {
+  if (!listed) return [];
+  return [...new Set(saved)]
+    .filter((id) => !listed.some((t) => t.id === id))
+    .map((id) => ({ id, name: `${id} ${NOT_OFFERED}` }));
+}

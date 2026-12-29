@@ -21,6 +21,7 @@ import type { SectionProps } from "../types";
 import { ChecklistSources } from "./checklist-sources";
 import { ExportPlanDialog } from "./export-plan-dialog";
 import { useSentValue } from "../../lib/use-sent-pair";
+import { goneTypes } from "./pco-options";
 import { nextAllowedTypes } from "./plan-allowed-types";
 import { listLoadState } from "../../components/integration-row-list";
 
@@ -43,6 +44,10 @@ export function PlanSection({
   // A list that is unread, or that failed, is not an empty one: each picker says so
   // in place of "No types found" / "No plans found".
   const typesUnread = serviceTypesRead && listLoadState({ ...serviceTypesRead, noun: "the service types" });
+  // Only an answer can say a saved type is gone from Planning Center.
+  const listedTypes = serviceTypesRead?.hasRows ? serviceTypes : null;
+  const goneAllowed = goneTypes(allowed, listedTypes);
+  const goneChosen = goneTypes(stageState.serviceTypeId ? [stageState.serviceTypeId] : [], listedTypes);
   const plansUnread = plansRead && listLoadState({ ...plansRead, noun: "the plans" });
 
   // Toggle which service types are "active" — the ones auto plan mode follows and
@@ -103,7 +108,7 @@ export function PlanSection({
                     />
                   </SelectTrigger>
                   <SelectContent>
-                    {visibleServiceTypes.map((st) => (
+                    {[...visibleServiceTypes, ...goneChosen].map((st) => (
                       <SelectItem key={st.id} value={st.id}>
                         {st.name}
                       </SelectItem>
@@ -184,14 +189,14 @@ export function PlanSection({
         </FieldGroup>
       </FieldSet>
 
-      {serviceTypes.length > 0 && (() => {
+      {(typesUnread || serviceTypes.length > 0 || goneAllowed.length > 0) && (() => {
         // Active types (or all, when none are singled out) stay visible; the rest
         // collapse behind a disclosure so a short active set isn't buried under a
         // wall of off-switches for types you never run.
         const isActive = (id: string) => allowed.length === 0 || allowed.includes(id);
-        const active = serviceTypes.filter((st) => isActive(st.id));
+        const active = [...serviceTypes.filter((st) => isActive(st.id)), ...goneAllowed];
         const inactive = serviceTypes.filter((st) => !isActive(st.id));
-        const row = (st: (typeof serviceTypes)[number]) => (
+        const row = (st: { id: string; name: string }) => (
           <Field key={st.id} orientation="horizontal">
             <FieldContent>
               <FieldLabel>{st.name}</FieldLabel>
@@ -217,9 +222,11 @@ export function PlanSection({
                     them. Turning all off is the same as having them all active.
                   </FieldDescription>
                 </FieldContent>
-                <Button variant="filled" size="small" onClick={() => setExporting(true)}>
-                  <DownloadIcon className="size-3.5" /> Export plan…
-                </Button>
+                {typesUnread ?? (
+                  <Button variant="filled" size="small" onClick={() => setExporting(true)}>
+                    <DownloadIcon className="size-3.5" /> Export plan…
+                  </Button>
+                )}
               </Field>
               {/* Mounted only while open, so the picker seeds from the types and
                   the current plan as they are NOW. Mounted permanently it seeded
