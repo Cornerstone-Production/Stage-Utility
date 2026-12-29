@@ -97,7 +97,7 @@ function mount(file: unknown) {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" />,
+      <ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" exports={{ outputs: [], views: [], allViews: [], feeds: [] }} />,
     ),
   );
   return {
@@ -366,7 +366,7 @@ function mountKept() {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" /></React.Activity>,
+      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" exports={{ outputs: [], views: [], allViews: [], feeds: [] }} /></React.Activity>,
     );
   const r = render(tree("visible"));
   return {

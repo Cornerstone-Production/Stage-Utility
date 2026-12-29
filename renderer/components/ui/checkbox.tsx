@@ -42,6 +42,8 @@ export const Checkbox = React.forwardRef<
       "transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
       "disabled:cursor-not-allowed disabled:opacity-40",
       "aria-checked:border-accent aria-checked:bg-accent",
+      // Partly ticked ("indeterminate") is aria-checked="mixed", which aria-checked: does not match.
+      "aria-[checked=mixed]:border-accent aria-[checked=mixed]:bg-accent",
       className,
     )}
     {...props}

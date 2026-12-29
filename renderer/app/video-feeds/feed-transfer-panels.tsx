@@ -147,8 +147,7 @@ export function ExportPanel({ feeds, ports }: { feeds: VideoFeedView[]; ports: V
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-field p-2.5">
           <label className="flex items-start gap-2 text-footnote text-fg">
             <Checkbox
-              // A partly-ticked group paints as `mixed`, which the base look does not cover.
-              className="mt-0.5 aria-[checked=mixed]:border-accent aria-[checked=mixed]:bg-accent"
+              className="mt-0.5"
               checked={groupState(chosen.length, feeds.length)}
               onCheckedChange={(v) => setUnticked(v === true ? new Set() : new Set(feeds.map((f) => f.id)))}
               aria-label="All feeds"

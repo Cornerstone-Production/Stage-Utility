@@ -36,8 +36,14 @@ is taken arrives as `<name> (imported)`; the one you already had is untouched.
 
 A file can also hold any mix of screens and views: each screen with the view it shows,
 each view with what it embeds, and everything carried once however many screens use it.
-It is made and picked apart through the [API](#api) (`GET /api/outputs/export`, and
-`include` on the import), not from the Screens page.
+
+**Export…**, under the cards on the Screens page, makes one. Tick screens and views: a
+ticked screen ticks the view it shows, and a ticked view the views it embeds, and those stay
+ticked for as long as something brings them. The panel says what the file will hold and
+names the video feeds whose network addresses go in it. When a view has an Embedded screen
+widget showing a screen that is not ticked, it offers to tick that one too, so the widget
+finds its screen on the other server. Home is not offered. A refused export says why in the
+panel.
 
 | A screen carries | |
 |---|---|
@@ -70,7 +76,7 @@ A secret under another name, or written straight into a path, looks like any oth
 an address and stays. Read the addresses in the file before giving it to someone you would
 not give the feed to.
 
-An export with a pull feed in it is refused while the server cannot read its saved
+An export with a pull feed in it is refused, with the reason in the panel, while the server cannot read its saved
 passwords, because the file could not say which feeds need one.
 
 `feeds` on the import is the switch. Nothing here is ever changed by it, a feed included:
