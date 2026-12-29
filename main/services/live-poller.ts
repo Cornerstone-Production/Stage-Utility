@@ -201,10 +201,9 @@ class LivePoller {
     };
   }
 
-  /** start(), unless the followed plan is being read: a second start drops a read that is out. */
+  /** Read now, unless a read is out: a second start would drop it. */
   ensureReading(): void {
-    const read = !this.answeredFor || isReadFor(this.answeredFor, stageController.getState());
-    if (!this.running || !read || stageController.liveFeedState() !== "reading") this.start();
+    if (!this.running || this.ticker.armed) this.start();
   }
 
   /** The start's first refresh is over: a plan it chose is read now, not at the next tick. */
@@ -319,7 +318,7 @@ class LivePoller {
       // Saving credentials still restarts the poller, so the fast path is intact;
       // this is only the floor under it.
       const auth = err instanceof PcoAuthError;
-      const first = this.answered ? "" : "; nothing read since the start, so screens connected before this keep the live state they had until a read succeeds";
+      const first = this.answered ? "" : "; the followed plan has not been read since the start, so screens connected before this keep the live state they had until a read succeeds";
       const message = `${errorMessage(err)}${auth ? " — retrying every 5 minutes" : ""}${first}`;
       const decision = this.errors.fail(message, Date.now());
       if (decision.line) console.error(decision.line);

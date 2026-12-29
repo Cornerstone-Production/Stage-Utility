@@ -26,7 +26,7 @@ process.env.STAGE_UTILITY_FRIENDLY_PORT = "0";
 const { RemoteServer } = await import("./remote-server.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
 const { livePoller } = await import("./live-poller.js");
-const { pcoHttp } = await import("./pco-http.js");
+const { PcoAuthError, pcoHttp } = await import("./pco-http.js");
 const { pcoLive } = await import("./pco-live.js");
 const { splRecorder } = await import("./spl-recorder.js");
 const { stageController } = await import("./stage-controller.js");
@@ -154,7 +154,7 @@ test("a first read that fails ends the hold, said once: who was connected keeps 
   livePoller.start();
   const early = await stream();
   answer.reject(new Error("Planning Center did not answer"));
-  const failed = (): string[] => heard.text("error").filter((l) => /^\[live-poller\] fetch error: Planning Center did not answer; nothing read since the start, so screens/.test(l));
+  const failed = (): string[] => heard.text("error").filter((l) => /^\[live-poller\] fetch error: Planning Center did not answer; the followed plan has not been read since the start, so screens/.test(l));
   await until(() => failed().length === 1, "the failure was not said");
   assert.deepEqual(early.got(), {}, "a failed read was told as no service");
   const later = await stream();
@@ -196,10 +196,14 @@ test("the end of the first refresh and the boot's credential check keep a read t
   livePoller.firstRefreshDone();
   assert.deepEqual(asked, ["200"], "the first read was dropped for a second");
 
-  answer.reject(new Error("Planning Center did not answer"));
+  // Refused, so the poller waits five minutes; then a page's own read is answered.
+  answer.reject(new PcoAuthError());
   await until(() => ctl.liveStale, "the failure never landed");
-  livePoller.ensureReading();
-  assert.deepEqual(asked, ["200", "200"]);
+  const page = stageController.fetchLive();
+  answer.resolve(makeLive());
+  await page;
+  livePoller.firstRefreshDone();
+  assert.deepEqual(asked, ["200", "200", "200"], "the poller sleeps on with nothing read");
 });
 
 test("a recording is told once it is resumed, not as none while its recorder reads the disk", async (t) => {

@@ -87,9 +87,10 @@ started and is still reading Planning Center`), and a stop is taken as at any ot
 The live state is read as soon as screens are answered. Until that read has an answer the
 server says nothing of a live service, so a screen that was open through the restart keeps
 its countdown running. A page loaded meanwhile (every screen reloads itself after an update)
-waits 15 seconds for it, then reads `No live service` until the read is in. If the read fails
-the countdown stays as it is in any outage, and a `[live-poller]` line says so; a screen
-opened after that reads `No live service` until Planning Center answers.
+asks for itself, and if Planning Center has not answered in 15 seconds shows no live service
+until it does. If the read fails the countdown stays as it is in any outage, and a
+`[live-poller]` line says so; a screen opened after that shows no live service until Planning
+Center answers.
 
 A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
 import or recall) and a crash all leave the same way, each step with its own
