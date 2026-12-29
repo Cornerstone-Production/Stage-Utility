@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../fixtures/scratch-dir.js";
+import { writeShim } from "../fixtures/write-shim.js";
 import { isThisRunsResult } from "./run-monitor.js";
 
 // The result file is the ONLY thing that tells the UI an apply is over, and five
@@ -155,11 +156,7 @@ describe("the installer records which track it was asked for", () => {
     fs.mkdirSync(bin, { recursive: true });
 
     const DIGEST = "0".repeat(64);
-    const stub = (name: string, body: string) => {
-      const f = path.join(bin, name);
-      fs.writeFileSync(f, `#!/usr/bin/env bash\n${body}\n`);
-      fs.chmodSync(f, 0o755);
-    };
+    const stub = (name: string, body: string) => writeShim(bin, name, `#!/usr/bin/env bash\n${body}\n`);
     // -o means "download the archive"; anything else is the releases API call,
     // which must name the archive and carry its digest.
     stub(

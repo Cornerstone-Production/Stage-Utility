@@ -7,11 +7,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { ASSET_CAP, checkManifest, downloadAsset, ManifestRefused, Refused } from "./verify-release.ts";
@@ -23,8 +23,7 @@ const SHA = "0123456789abcdef0123456789abcdef01234567";
 const TAG = "v1.2.3";
 const ASSET_URL = "https://release-assets.githubusercontent.com/x/release-commit.txt?sig=signed-url-token";
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "verify-release-"));
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+const TMP = scratchDir();
 
 type Answer = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -281,8 +280,8 @@ describe("verify-release <tag> <commit>, as the update scripts run it", () => {
     return r.stdout.trim();
   };
   /** A checkout whose installed tree holds the key, and GitHub serving the manifest for TAG at SHA. */
-  const checkout = (tagAt: "nowhere" | "its-own-commit") => {
-    const dir = fs.mkdtempSync(path.join(TMP, "checkout-"));
+  const checkout = (t: TestContext, tagAt: "nowhere" | "its-own-commit") => {
+    const dir = scratchDir(t);
     git(dir, "init", "-q", "-b", "main");
     fs.mkdirSync(path.join(dir, "scripts/kiosk"), { recursive: true });
     fs.writeFileSync(path.join(dir, "scripts/kiosk/release-signing.pub.pem"), KEY.publicPem);
@@ -309,24 +308,24 @@ globalThis.fetch = async (input) => {
       spawnSync(process.execPath, ["--no-warnings", `--import=${pathToFileURL(stub).href}`, SCRIPT, ...args], { cwd: dir, encoding: "utf8" });
   };
 
-  it("verifies the commit it is given, wherever the checkout's tag is, or with no tag at all", () => {
+  it("verifies the commit it is given, wherever the checkout's tag is, or with no tag at all", (t) => {
     for (const tagAt of ["nowhere", "its-own-commit"] as const) {
-      const r = checkout(tagAt)(TAG, SHA);
+      const r = checkout(t, tagAt)(TAG, SHA);
       assert.equal(r.status, 0, `${tagAt}: ${r.stdout}${r.stderr}`);
       assert.equal(r.stdout, `release-commit.txt is signed by the installed release signing key and names ${TAG} at ${SHA.slice(0, 12)}\n`);
     }
   });
 
-  it("refuses a commit the signed manifest does not name, even one the checkout's tag is at", () => {
-    const run = checkout("its-own-commit");
+  it("refuses a commit the signed manifest does not name, even one the checkout's tag is at", (t) => {
+    const run = checkout(t, "its-own-commit");
     const other = "f".repeat(40);
     const r = run(TAG, other);
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stdout, new RegExp(`^the signed manifest names '${TAG} ${SHA}', not ${TAG.replace(/\./g, "\\.")} at ${other}\n$`));
   });
 
-  it("refuses without a full commit, and is a usage error without one at all", () => {
-    const run = checkout("nowhere");
+  it("refuses without a full commit, and is a usage error without one at all", (t) => {
+    const run = checkout(t, "nowhere");
     const short = run(TAG, SHA.slice(0, 12));
     assert.equal(short.status, 1, short.stderr);
     assert.match(short.stdout, /is not a full commit sha/);
