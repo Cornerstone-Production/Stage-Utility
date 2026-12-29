@@ -245,6 +245,8 @@ test("a refused untick of a gone type brings its row back", async (t) => {
   await mount();
   await eventually(() => assert.equal(rows().includes(`99 ${GONE}: ticked`), true));
   fireEvent.click(box(`99 ${GONE}`));
+  await settle();
+  assert.equal(rows().some((r) => r.startsWith("99 ")), false, "the untick did not draw");
   await server.drain();
   await eventually(() => assert.equal(rows().includes(`99 ${GONE}: ticked`), true, "the row did not come back"));
   assert.deepEqual(server.stored(), ["99", "22"]);
