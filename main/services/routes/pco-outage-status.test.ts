@@ -16,7 +16,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { captureConsole } from "../fixtures/capture-console.js";
+import { recordConsole } from "../fixtures/console-record.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 tempDataDir("pco-outage-");
@@ -95,7 +95,7 @@ describe("a PCO read that fails answers 502, not 500", () => {
       controller[method] = () => Promise.reject(new Error(OUTAGE));
       // The operator's only evidence: pco-http logs a retry, never the read
       // that finally failed, so the route has to say it or nothing does.
-      const warned = captureConsole(t, "warn");
+      const said = recordConsole(t);
       try {
         const out = await callRoute(route, routePath);
         assert.equal(
@@ -104,6 +104,7 @@ describe("a PCO read that fails answers 502, not 500", () => {
           `${routePath} answered ${out.status} for an upstream outage — a 500 blames this app`,
         );
         assert.deepEqual(out.json, { error: OUTAGE }, "the upstream's reason did not reach the caller");
+        const warned = said.text("warn");
         assert.deepEqual(
           warned.filter((l) => l.startsWith("[pco] ")).map((l) => l.replace(/^\[pco\] .+ read failed: /, "")),
           [OUTAGE],

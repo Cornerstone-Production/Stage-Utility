@@ -10,6 +10,7 @@
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 tempDataDir("stage-pco-boot-order-", { home: true });
@@ -22,7 +23,6 @@ const { pcoServicesApi } = await import("./pco-services-api.js");
 const { livePoller } = await import("./live-poller.js");
 const { restartLock } = await import("./service-activity.js");
 const { zonedParts } = await import("./app-timezone.js");
-const { captureConsole } = await import("./fixtures/capture-console.js");
 
 after(() => {
   livePoller.stop();
@@ -31,7 +31,7 @@ after(() => {
 });
 
 test("a box with stored Planning Center credentials is not applied before they load", { timeout: 15_000 }, async (t) => {
-  captureConsole(t, "log", "warn", "error");
+  recordConsole(t);
   const now = new Date();
   // Stored as an operator's box holds them, with the update scheduled for this hour.
   await settingsStore.patchIntegrationConfig("planning-center", { appId: "app-id-for-test" });

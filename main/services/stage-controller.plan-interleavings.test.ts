@@ -64,10 +64,13 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { after, before, it } from "node:test";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import { captureConsoleDuringAsync } from "./fixtures/capture-console.js";
+import { recordConsole } from "./fixtures/console-record.js";
 import { within } from "./fixtures/within.js";
 import { jsonApi, restorePcoRequest, setPcoAccount, stubPcoRequest } from "./fixtures/pco-request.js";
 import type { StageState } from "../types/stage.js";
+
+// One recorder for the file. The three tests that read what was logged empty it first.
+const heard = recordConsole();
 
 tempDataDir("plan-interleavings-", { home: true });
 
@@ -736,10 +739,9 @@ it("every seeded interleaving ends on the pair the rules name, and keeps it whol
   const seeds = ONLY ? [Number(ONLY)] : SEEDS;
   const failures: string[] = [];
   for (const seed of seeds) {
-    let broke: string[] = [];
-    const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-      broke = await runSeed(seed);
-    });
+    heard.lines.length = 0;
+    const broke = await runSeed(seed);
+    const lines = heard.text("log", "warn", "error", "info");
     if (saveFailed && !lines.some((l) => l.includes("settings.json could not record it"))) broke.push("(b) a save failed and nothing said so");
     if (broke.length > 0) {
       failures.push(`seed ${seed}:\n  ${broke.join("\n  ")}\n  schedule:\n    ${schedule.join("\n    ")}`);
@@ -828,70 +830,62 @@ const followedNow = (): string => name({ t: ctl.state.serviceTypeId, p: ctl.stat
 
 it("on paper (N1): in Auto, a service type whose plans cannot be read is still followed, with no plan, and the failure is handed back", async () => {
   scripted("auto");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    failing.add("upcoming 2");
-    const choosing = start("type 2").then(() => null, (err: unknown) => err);
-    await settle();
-    await drain();
-    const err = await choosing;
-    assert.match(String((err as Error)?.message), /503/, "the plan read's failure was not handed back");
-  });
+  failing.add("upcoming 2");
+  const choosing = start("type 2").then(() => null, (err: unknown) => err);
+  await settle();
+  await drain();
+  const err = await choosing;
+  assert.match(String((err as Error)?.message), /503/, "the plan read's failure was not handed back");
   assert.equal(followedNow(), "2:null", "the type asked for was lost with its plan read");
   assert.equal(name(disk), "2:null");
 });
 
 it("on paper (N3a): a pick made after Auto was pressed is not replaced by Auto's own scan", async () => {
   scripted("manual");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const auto = start("mode Auto");
-    await settle();
-    const pick = start("pick 2003");
-    await settle();
-    await release("setting save"); // Auto applies; its scan starts reading
-    await release("upcoming 1", "pick 2003"); // the pick applies
-    await drain(); // the scan lands
-    await Promise.all([auto, pick.catch(() => null)]);
-    await Promise.resolve(ctl.reselectInFlight);
-    await settle();
-  });
+  const auto = start("mode Auto");
+  await settle();
+  const pick = start("pick 2003");
+  await settle();
+  await release("setting save"); // Auto applies; its scan starts reading
+  await release("upcoming 1", "pick 2003"); // the pick applies
+  await drain(); // the scan lands
+  await Promise.all([auto, pick.catch(() => null)]);
+  await Promise.resolve(ctl.reselectInFlight);
+  await settle();
   assert.equal(followedNow(), "1:2003", "the scan of the earlier press of Auto replaced the later pick");
 });
 
 it("on paper (N4a): a pick made after the rollover began is not replaced by the rollover's scan", async () => {
   scripted("auto");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const rolling = start("rollover");
-    await settle();
-    const pick = start("pick 2003");
-    await settle();
-    await release("end 2001"); // ended over an hour ago: the rollover's scan starts reading
-    await release("upcoming 1", "pick 2003"); // the pick applies
-    await drain(); // the scan lands
-    await Promise.all([rolling, pick.catch(() => null)]);
-    await settle();
-  });
+  const rolling = start("rollover");
+  await settle();
+  const pick = start("pick 2003");
+  await settle();
+  await release("end 2001"); // ended over an hour ago: the rollover's scan starts reading
+  await release("upcoming 1", "pick 2003"); // the pick applies
+  await drain(); // the scan lands
+  await Promise.all([rolling, pick.catch(() => null)]);
+  await settle();
   assert.equal(followedNow(), "1:2003", "the rollover's scan replaced a pick made after the rollover began");
 });
 
 it("on paper (R6): a newer roster read that fails does not keep an older good one off the screen", async () => {
   scripted("manual");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const pick = start("pick 2002");
-    await settle();
-    await release("upcoming 1");
-    await release("save"); // the pick's roster read is out
-    const older = pool.find((p) => p.label === "roster 1:2002")!;
-    const refresh = start("Refresh now"); // Manual: its own, newer roster read of 2002
-    await settle();
-    const newer = pool.find((p) => p.label === "roster 1:2002" && p !== older)!;
-    newer.fails = true;
-    pool.splice(pool.indexOf(newer), 1)[0]!.go();
-    await settle();
-    pool.splice(pool.indexOf(older), 1)[0]!.go();
-    await settle();
-    await drain();
-    await Promise.all([pick.catch(() => null), refresh.catch(() => null)]);
-  });
+  const pick = start("pick 2002");
+  await settle();
+  await release("upcoming 1");
+  await release("save"); // the pick's roster read is out
+  const older = pool.find((p) => p.label === "roster 1:2002")!;
+  const refresh = start("Refresh now"); // Manual: its own, newer roster read of 2002
+  await settle();
+  const newer = pool.find((p) => p.label === "roster 1:2002" && p !== older)!;
+  newer.fails = true;
+  pool.splice(pool.indexOf(newer), 1)[0]!.go();
+  await settle();
+  pool.splice(pool.indexOf(older), 1)[0]!.go();
+  await settle();
+  await drain();
+  await Promise.all([pick.catch(() => null), refresh.catch(() => null)]);
   assert.deepEqual(ctl.teamMembers.map((m) => m.id), ["m1:2002"], "the good roster read was kept off by a newer one that failed");
 });
 
@@ -908,21 +902,20 @@ it("on paper (R7-2a): a pick in Manual whose every board read fails shows those 
   scripted("manual");
   failing.add("roster 1:2002");
   failing.add("boards 1:2002");
-  let reply: { status: number | null; json: unknown } = { status: null, json: null };
-  const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const op = opNames.push("pick 2002") - 1;
-    events.push({ kind: "start", op });
-    const answering = opOf.run(op, () => callRoute(serviceCueRoutes, "/api/plan", { method: "POST", body: { id: "2002" } })).catch((err: unknown) => ({ status: 500, json: String(err) }));
-    await settle();
-    await drain();
-    reply = await within(answering, "the pick's reply");
-    // Refresh now in Manual reads the roster again, and no boards: they stay as they are.
-    failing.clear();
-    const refresh = start("Refresh now");
-    await settle();
-    await drain();
-    await refresh.catch(() => null);
-  });
+  heard.lines.length = 0;
+  const op = opNames.push("pick 2002") - 1;
+  events.push({ kind: "start", op });
+  const answering = opOf.run(op, () => callRoute(serviceCueRoutes, "/api/plan", { method: "POST", body: { id: "2002" } })).catch((err: unknown) => ({ status: 500, json: String(err) }));
+  await settle();
+  await drain();
+  const reply = await within(answering, "the pick's reply");
+  // Refresh now in Manual reads the roster again, and no boards: they stay as they are.
+  failing.clear();
+  const refresh = start("Refresh now");
+  await settle();
+  await drain();
+  await refresh.catch(() => null);
+  const lines = heard.text("log", "warn", "error", "info");
   assert.equal(followedNow(), "1:2002");
   assert.equal(name(disk), "1:2002");
   assert.deepEqual(Object.values(boardTags()), Object.values(boardTags()).map(() => "empty"), `a board shows another plan's rows: ${JSON.stringify(boardTags())}`);
@@ -941,34 +934,32 @@ it("on paper (seed 463530561): an edit saved for 1:2002, then 2003 and 2002 foll
   const ops: Promise<unknown>[] = [];
   let pickReads = 0;
   let failed = false;
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    ops.push(start("Next plan").catch(() => null));
+  ops.push(start("Next plan").catch(() => null));
+  await settle();
+  await releaseIf("upcoming 1", "Next plan");
+  await releaseIf("save", "Next plan");
+  await releaseIf("roster 1:2002", "Next plan");
+  ops.push(start("pick 2003").catch(() => null));
+  await settle();
+  await releaseIf("boards 1:2002", "Next plan");
+  ops.push(start("slot edit").catch(() => null)); // saved under 1:2002, followed now
+  await settle();
+  await releaseIf("boards 1:2002", "Next plan");
+  await releaseIf("slots save", "slot edit");
+  await releaseIf("upcoming 1", "pick 2003"); // 1:2003 is followed
+  await releaseIf("boards 1:2002", "slot edit");
+  ops.push(start("pick 2002").catch(() => null));
+  await settle();
+  await releaseIf("boards 1:2002", "Next plan");
+  await releaseIf("upcoming 1", "pick 2002"); // 1:2002 again
+  // From here the pick of 2002's read of the edited board fails.
+  for (let i = 0; i < 300 && pool.length > 0; i++) {
+    const next = pool.shift()!;
+    if (opNames[next.op] === "pick 2002" && next.label === "boards 1:2002" && ++pickReads === 2) failed = next.fails = true;
+    next.go();
     await settle();
-    await releaseIf("upcoming 1", "Next plan");
-    await releaseIf("save", "Next plan");
-    await releaseIf("roster 1:2002", "Next plan");
-    ops.push(start("pick 2003").catch(() => null));
-    await settle();
-    await releaseIf("boards 1:2002", "Next plan");
-    ops.push(start("slot edit").catch(() => null)); // saved under 1:2002, followed now
-    await settle();
-    await releaseIf("boards 1:2002", "Next plan");
-    await releaseIf("slots save", "slot edit");
-    await releaseIf("upcoming 1", "pick 2003"); // 1:2003 is followed
-    await releaseIf("boards 1:2002", "slot edit");
-    ops.push(start("pick 2002").catch(() => null));
-    await settle();
-    await releaseIf("boards 1:2002", "Next plan");
-    await releaseIf("upcoming 1", "pick 2002"); // 1:2002 again
-    // From here the pick of 2002's read of the edited board fails.
-    for (let i = 0; i < 300 && pool.length > 0; i++) {
-      const next = pool.shift()!;
-      if (opNames[next.op] === "pick 2002" && next.label === "boards 1:2002" && ++pickReads === 2) failed = next.fails = true;
-      next.go();
-      await settle();
-    }
-    await Promise.all(ops);
-  });
+  }
+  await Promise.all(ops);
   assert.equal(followedNow(), "1:2002");
   assert.ok(failed, "the schedule did not reach the failed read");
   // Plan 2002 was followed again after the save, and its read failed while
@@ -985,12 +976,10 @@ it("a service type picked in Manual reads no plans, and lands while Planning Cen
     throw new Error("Planning Center is unreachable");
   };
   try {
-    await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-      const choosing = start("type 2");
-      await settle();
-      await drain();
-      await choosing;
-    });
+    const choosing = start("type 2");
+    await settle();
+    await drain();
+    await choosing;
   } finally {
     pco.listUpcomingPlans = realUpcoming;
   }
@@ -1018,12 +1007,10 @@ const framed = (byName: Record<string, string>): string[] => [...ctl.rawSlotsByB
 /** Manual, plan 2002 picked and every board read for it, each board holding the read named in START. */
 async function follow2002(): Promise<void> {
   scripted("manual");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const p = start("pick 2002");
-    await settle();
-    await drain();
-    await p;
-  });
+  const p = start("pick 2002");
+  await settle();
+  await drain();
+  await p;
   assert.deepEqual(rowsByName(), START, "the starting rows moved; renumber the rows below");
 }
 /** A request, run as an operation of the harness so its reads are held. */
@@ -1039,13 +1026,12 @@ it("R8-1: a slot edit whose read back fails shows the rows it saved, sends them,
   failing.add("boards 1:2002");
   frames = [];
   recording = true;
-  let reply: Reply = { status: null, json: null };
-  const lines = await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const r = request("slot edit", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD] });
-    await settle();
-    await drain();
-    reply = await within(r, "the slot edit's reply");
-  });
+  heard.lines.length = 0;
+  const r = request("slot edit", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD] });
+  await settle();
+  await drain();
+  const reply = await within(r, "the slot edit's reply");
+  const lines = heard.text("log", "warn", "error", "info");
   recording = false;
   assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0");
   assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
@@ -1061,29 +1047,27 @@ it("R8-1: a slot edit whose read back fails shows the rows it saved, sends them,
 it("R8-1b: a read begun before the save, landing after its read back failed, does not put the old rows back", async () => {
   await follow2002();
   const left = boardNamed("Stage left");
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    // 2002 picked again: its board reads are out, begun before the save.
-    const again = start("pick 2002");
-    await settle();
-    await release("upcoming 1", "pick 2002");
-    await release("save", "pick 2002");
-    await release("roster 1:2002", "pick 2002");
-    const older = pool.filter((p) => p.label === "boards 1:2002");
-    assert.equal(older.length, 1, "the pick's read of Stage left is not out");
-    pool.splice(pool.indexOf(older[0]!), 1);
-    const edit = start("slot edit").then(() => null, (err: unknown) => err);
-    await settle();
-    await release("slots save", "slot edit");
-    const back = pool.find((p) => p.label === "boards 1:2002" && opNames[p.op] === "slot edit")!;
-    back.fails = true;
-    pool.splice(pool.indexOf(back), 1)[0]!.go();
-    await settle();
-    await edit;
-    older[0]!.go(); // the older read of Stage left lands last
-    await settle();
-    await drain();
-    await again.catch(() => null);
-  });
+  // 2002 picked again: its board reads are out, begun before the save.
+  const again = start("pick 2002");
+  await settle();
+  await release("upcoming 1", "pick 2002");
+  await release("save", "pick 2002");
+  await release("roster 1:2002", "pick 2002");
+  const older = pool.filter((p) => p.label === "boards 1:2002");
+  assert.equal(older.length, 1, "the pick's read of Stage left is not out");
+  pool.splice(pool.indexOf(older[0]!), 1);
+  const edit = start("slot edit").then(() => null, (err: unknown) => err);
+  await settle();
+  await release("slots save", "slot edit");
+  const back = pool.find((p) => p.label === "boards 1:2002" && opNames[p.op] === "slot edit")!;
+  back.fails = true;
+  pool.splice(pool.indexOf(back), 1)[0]!.go();
+  await settle();
+  await edit;
+  older[0]!.go(); // the older read of Stage left lands last
+  await settle();
+  await drain();
+  await again.catch(() => null);
   assert.equal(tagOf(ctl.rawSlotsByBoard.get(left)), "1:2002#w0", "a read begun before the save put the rows from before it back");
   assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
 });
@@ -1092,18 +1076,15 @@ it("R8-2: a save of two boards, the first read back failing, shows what it saved
   await follow2002();
   const [left, right] = [boardNamed("Stage left"), boardNamed("Stage right")];
   let boardReads = 0;
-  let reply: Reply = { status: null, json: null };
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const r = request("save boards", boardRoutes, "/api/boards/slots", { boards: [{ boardId: left, slots: [LEAD] }, { boardId: right, slots: [LEAD] }] });
+  const r = request("save boards", boardRoutes, "/api/boards/slots", { boards: [{ boardId: left, slots: [LEAD] }, { boardId: right, slots: [LEAD] }] });
+  await settle();
+  for (let i = 0; i < 300 && pool.length > 0; i++) {
+    const next = pool.shift()!;
+    if (next.label.startsWith("boards") && ++boardReads === 1) next.fails = true;
+    next.go();
     await settle();
-    for (let i = 0; i < 300 && pool.length > 0; i++) {
-      const next = pool.shift()!;
-      if (next.label.startsWith("boards") && ++boardReads === 1) next.fails = true;
-      next.go();
-      await settle();
-    }
-    reply = await within(r, "the save's reply");
-  });
+  }
+  const reply = await within(r, "the save's reply");
   assert.equal(boardReads, 2);
   assert.deepEqual(rowsByName(), { ...START, "Stage left": "1:2002#w0", "Stage right": "1:2002#5" });
   assert.deepEqual(ctl.rawSlotsByBoard.get(left), [LEAD]);
@@ -1115,18 +1096,15 @@ it("R8-3: an edit of another plan's layout reads back the board shown, and, that
   await follow2002();
   failing.add("boards 1:2002");
   let boardReads = 0;
-  let reply: Reply = { status: null, json: null };
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const r = request("edit 2003", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD], target: { kind: "plan", planId: "2003", serviceTypeId: "1" } });
+  const r = request("edit 2003", viewRoutes, `/api/views/${slotsView()}/slots`, { slots: [LEAD], target: { kind: "plan", planId: "2003", serviceTypeId: "1" } });
+  await settle();
+  for (let i = 0; i < 300 && pool.length > 0; i++) {
+    const next = pool.shift()!;
+    if (next.label.startsWith("boards")) boardReads++;
+    next.go();
     await settle();
-    for (let i = 0; i < 300 && pool.length > 0; i++) {
-      const next = pool.shift()!;
-      if (next.label.startsWith("boards")) boardReads++;
-      next.go();
-      await settle();
-    }
-    reply = await within(r, "the edit's reply");
-  });
+  }
+  const reply = await within(r, "the edit's reply");
   assert.equal(followedNow(), "1:2002");
   assert.equal(boardReads, 1, "the board a screen shows was not read back after the save");
   // Plan 2002's rows as the file the save left holds them, never plan 2003's.
@@ -1140,13 +1118,10 @@ it("Refresh now in Auto that moves the plan but cannot read a board answers 200 
   scripted("auto");
   ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
   failing.add("boards 1:2002");
-  let reply: Reply = { status: null, json: null };
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const r = request("Refresh now", serviceCueRoutes, "/api/refresh", undefined);
-    await settle();
-    await drain();
-    reply = await within(r, "the refresh's reply");
-  });
+  const r = request("Refresh now", serviceCueRoutes, "/api/refresh", undefined);
+  await settle();
+  await drain();
+  const reply = await within(r, "the refresh's reply");
   assert.equal(followedNow(), "1:2002");
   assert.equal(reply.status, 200, `the scan applied and was answered as a failure: ${JSON.stringify(reply.json)}`);
   assert.deepEqual((reply.json as { unreadBoards?: unknown }).unreadBoards, [
@@ -1161,33 +1136,31 @@ it("R8-4: a board saved for plan 2001 while 2002 is followed shows nothing, neve
   const left = boardNamed("Stage left");
   let reads = 0;
   let failed = false;
-  await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
-    const edit = start("slot edit").catch(() => null); // saved under 1:2001, followed now
+  const edit = start("slot edit").catch(() => null); // saved under 1:2001, followed now
+  await settle();
+  for (let i = 0; i < 20 && !pool.some((p) => p.label === "slots save"); i++) {
+    pool.shift()?.go();
     await settle();
-    for (let i = 0; i < 20 && !pool.some((p) => p.label === "slots save"); i++) {
-      pool.shift()?.go();
-      await settle();
-    }
-    const away = start("pick 2002").catch(() => null);
+  }
+  const away = start("pick 2002").catch(() => null);
+  await settle();
+  await release("upcoming 1", "pick 2002"); // 1:2002 is followed; its board reads are held
+  await release("save", "pick 2002");
+  await release("slots save", "slot edit"); // the edit lands, for 2001
+  await release("boards 1:2002", "slot edit"); // read back for the plan followed, 2002
+  await within(edit, "the slot edit");
+  const back = start("pick 2001").catch(() => null);
+  await settle();
+  // Plan 2001 again: its boards are read in order (display-1, Stage left,
+  // Stage right), and its read of Stage left, the second, fails.
+  for (let i = 0; i < 300 && pool.length > 0; i++) {
+    const at = pool.findIndex((p) => opNames[p.op] !== "pick 2002");
+    const next = pool.splice(at >= 0 ? at : 0, 1)[0]!;
+    if (opNames[next.op] === "pick 2001" && next.label === "boards 1:2001" && ++reads === 2) failed = next.fails = true;
+    next.go();
     await settle();
-    await release("upcoming 1", "pick 2002"); // 1:2002 is followed; its board reads are held
-    await release("save", "pick 2002");
-    await release("slots save", "slot edit"); // the edit lands, for 2001
-    await release("boards 1:2002", "slot edit"); // read back for the plan followed, 2002
-    await within(edit, "the slot edit");
-    const back = start("pick 2001").catch(() => null);
-    await settle();
-    // Plan 2001 again: its boards are read in order (display-1, Stage left,
-    // Stage right), and its read of Stage left, the second, fails.
-    for (let i = 0; i < 300 && pool.length > 0; i++) {
-      const at = pool.findIndex((p) => opNames[p.op] !== "pick 2002");
-      const next = pool.splice(at >= 0 ? at : 0, 1)[0]!;
-      if (opNames[next.op] === "pick 2001" && next.label === "boards 1:2001" && ++reads === 2) failed = next.fails = true;
-      next.go();
-      await settle();
-    }
-    await within(Promise.all([away, back]), "the picks");
-  });
+  }
+  await within(Promise.all([away, back]), "the picks");
   assert.equal(followedNow(), "1:2001");
   assert.ok(failed, "the schedule did not reach the failed read");
   // It held plan 2002's rows when 2001's read failed: nothing, until it is
@@ -1208,7 +1181,7 @@ for (const third of ["fails", "lands late"] as const) {
     const left = boardNamed("Stage left");
     const column = (): number => [...ctl.rawSlotsByBoard.keys()].indexOf(left);
     let r1: Pending | undefined;
-    let r1Read = 0;
+    let r1Read: number;
     let r3: Pending | undefined;
     frames = [];
     recording = true;
@@ -1223,7 +1196,6 @@ for (const third of ["fails", "lands late"] as const) {
       send.call(stageController);
     };
     try {
-    await captureConsoleDuringAsync(["log", "warn", "error", "info"], async () => {
       // 2002 picked again: its read of display-1 lands, its read of Stage left (R1) is held.
       const first = start("pick 2002").catch(() => null);
       await settle();
@@ -1270,7 +1242,6 @@ for (const third of ["fails", "lands late"] as const) {
       }
       await drain();
       await within(Promise.all([first, away, back]), "the picks");
-    });
     } finally {
       delete (stageController as unknown as Record<string, unknown>).broadcast;
       recording = false;
