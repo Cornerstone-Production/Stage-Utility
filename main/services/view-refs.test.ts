@@ -114,20 +114,49 @@ describe("what a view points at", () => {
     );
   });
 
-  test("two screen tiles on the same wall get labels that tell them apart", () => {
-    // A bundle carries no outputs (see the test above), so there is no output
-    // name to read here — but every screen tile used to push the literal
-    // "Screen" as its label regardless, and an imported producer wall of a
-    // dozen screens showed a dozen identical rows differing only by a raw
-    // output id nobody could act on.
+  test("two screen tiles on the same wall are told apart by the id they point at", () => {
+    // A bundle carries no outputs, so there is no screen name to read. The row
+    // reads "Embedded screen, in <view>" for both, and the bound id under it
+    // (`value`) is what tells them apart. The label is "", never an object id.
     const v = view("view-1", [
       obj("o1", { type: "screen-embed", outputId: "out-1" }),
       obj("o2", { type: "screen-embed", outputId: "out-2" }),
     ]);
-    const labels = collectRefs([v], "view-1").unresolvable.map((u) => u.label);
-    assert.equal(labels.length, 2);
-    assert.notEqual(labels[0], labels[1], "two different screen tiles read as the same rebind row");
-    assert.notEqual(labels[0], "Screen", "the row still carries the old placeholder");
+    const u = collectRefs([v], "view-1").unresolvable;
+    assert.deepEqual(u.map((x) => x.value), ["out-1", "out-2"]);
+    assert.deepEqual(u.map((x) => x.label), ["", ""]);
+  });
+
+  test("a row never leads with an object id, and says its type and its view", () => {
+    // Video, Embedded screen, SPL meter and people counter widgets have no name
+    // of their own here: label is "" and the type and view name the row.
+    const v = { ...view("view-1", [
+      obj("o-video", { type: "video", feedId: "program" }),
+      obj("o-screen", { type: "screen-embed", outputId: "out-1" }),
+      obj("o-spl", { type: "spl-meter", meterId: "m-1" }),
+      obj("o-zone", { type: "people-counter", zoneId: "z-1" }),
+      obj("o-mic", { type: "wireless-channel", channelId: "c-1::1", label: "Handheld 3" }),
+      obj("o-zone2", { type: "people-counter", zoneId: "z-2", label: "Lobby" }),
+    ]), name: "Wall" } as View;
+    const u = collectRefs([v], "view-1").unresolvable;
+    assert.deepEqual(
+      u.map((x) => [x.objectType, x.label, x.viewName]),
+      [
+        ["video", "", "Wall"],
+        ["screen-embed", "", "Wall"],
+        ["spl-meter", "", "Wall"],
+        ["people-counter", "", "Wall"],
+        ["wireless-channel", "Handheld 3", "Wall"],
+        ["people-counter", "Lobby", "Wall"],
+      ],
+    );
+    for (const x of u) assert.ok(!x.label.startsWith("o-"), `label "${x.label}" is an object id`);
+  });
+
+  test("an embedded view's object carries the embedded view's name", () => {
+    const a = view("view-1", [obj("o1", { type: "view-embed", viewId: "view-2" })]);
+    const b = { ...view("view-2", [obj("o2", { type: "video", feedId: "cam" })]), name: "Camera wall" } as View;
+    assert.equal(collectRefs([a, b], "view-1").unresolvable[0].viewName, "Camera wall");
   });
 
   test("a screen tile with no screen chosen yet is not work", () => {
