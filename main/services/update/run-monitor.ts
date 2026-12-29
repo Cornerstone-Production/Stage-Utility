@@ -165,9 +165,10 @@ export class RunMonitor {
   private noticeSince = 0;
   /** The script being watched was adopted at boot, not spawned by this process. */
   private adoptedRun = false;
-  /** An update is installed and this process outlived the restart into it
-   *  (RESTART_BOUND_MS). In memory: whatever starts next runs the new build. */
-  restartMissed = false;
+  /** An update is installed and waits for a restart, with no marker file to say so: this
+   *  process outlived the restart into it (RESTART_BOUND_MS), or a newer update has started
+   *  since. In memory: whatever starts next runs the new build. */
+  restartWaits = false;
   /** The script's last `[update]` line, for why a restart did not happen. */
   private lastSaid: string | null = null;
   /** The release this run installs, for its log lines; null when it pins none, or for an adopted script. */
@@ -392,7 +393,7 @@ export class RunMonitor {
               `the restart into the new version did not happen within ${scrub(plural(RESTART_BOUND_MS / 60_000, "minute"))}; ` +
                 `this server keeps running the old one, and the new build waits for a restart from Settings (the update script ${scrub(script + last, 600)})`,
             );
-            this.restartMissed = true;
+            this.restartWaits = true;
             this.host.set("idle", null);
             this.stopProgressPolling();
           }

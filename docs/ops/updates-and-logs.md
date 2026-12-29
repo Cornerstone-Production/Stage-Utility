@@ -258,6 +258,9 @@ running the old one, and the new build waits for a restart from Settings (the up
 script has exited; it last said: <its last line>)`, or `see update.log` where the script
 said nothing the server could read.
 
+An update started while another waits for its restart takes that restart over: one
+restart runs the newest build, and an update that fails leaves the earlier one waiting.
+
 A one-line install (`install.sh`, `install.ps1`) updates by downloading the
 current installer from the track's branch to a temporary file and running it. A
 download that fails or comes back empty ends the update at once: the result carries

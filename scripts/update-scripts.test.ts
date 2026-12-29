@@ -1226,7 +1226,7 @@ for (const [script, available] of SCRIPT_LIST) {
         fs.writeFileSync(path.join(DATA, "update-live.log"), r.liveLog);
         monitor.follow({} as ReturnType<typeof spawn>);
         for (let i = 0; i < 200; i++) t.mock.timers.tick(1000);
-        assert.deepEqual([run.phase, run.step, monitor.restartMissed], ["idle", null, true], "the page says the server is restarting for ever");
+        assert.deepEqual([run.phase, run.step, monitor.restartWaits], ["idle", null, true], "the page says the server is restarting for ever");
         // update.ps1 writes no live log, only update.log.
         const why = script === "update.sh" ? /it last said: could not write the restart-pending marker at .*restart-pending; the app offers/ : /has exited; see update\.log\)$/;
         assert.match(said.text("log").find((l) => /did not happen/.test(l)) ?? "", why, "the line says why");

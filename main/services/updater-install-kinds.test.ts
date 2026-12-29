@@ -693,6 +693,36 @@ describe("the restart decision, once the script reports", () => {
     assert.deepEqual([back.version, back.phase, back.restartPending], ["1.10.0-beta.31", "idle", false]);
   });
 
+  it("the wait for a restart is counted from the success, not from the last thing the script said", async (t: TestContext) => {
+    t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const { u, report } = await started(t, process.pid);
+    seconds(t, 240); // a quiet build
+    report(true);
+    seconds(t, 3);
+    assert.deepEqual([u.getStatus().phase, u.getStatus().step], ["updating", "restarting"], "a restart 3 s away was given up on");
+  });
+
+  // Auto-install left a restart waiting, and the operator pressed Update now for a newer
+  // release: the old marker read as this run's, so the page went idle with the restart on
+  // its way, and the new server came back still asking for one.
+  it("an update started over a waiting restart is not taken for a deferred one, and its server waits for nothing", async (t: TestContext) => {
+    const marker = path.join(TMP, "update-restart-pending");
+    fs.writeFileSync(marker, "now");
+    const { u, report } = await started(t);
+    report(true);
+    await until(() => u.getStatus().step === "restarting" || u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    assert.equal(u.getStatus().step, "restarting", "the last update's marker was read as this one's");
+    assert.equal(updaterFor(false, { version: "1.10.0-beta.31" }).getStatus().restartPending, false, "the new server asks for the restart that started it");
+  });
+
+  it("an update that fails over a waiting restart leaves that restart waiting", async (t: TestContext) => {
+    fs.writeFileSync(path.join(TMP, "update-restart-pending"), "now");
+    const { u, report } = await started(t);
+    report(false);
+    await until(() => u.getStatus().phase === "idle", "the poller to read the result", 5000);
+    assert.equal(u.getStatus().restartPending, true, "the build installed before it lost its restart");
+  });
+
   // The script asks may-restart before it reports, so one that was frozen (a laptop asleep)
   // and carries on after the restart was given up on has only this question left to be held by.
   it("a script still running once its restart was given up on is still held by a live service", async (t: TestContext) => {

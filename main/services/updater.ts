@@ -403,7 +403,7 @@ export class Updater {
       ...(this.canDeferRestart() ? {} : { canDeferRestart: false }),
       version: this.version(),
       ...(step === "pages" ? { step: "pull", pages: true } : { step }),
-      restartPending: this.monitor.restartMissed || this.isRestartPending(),
+      restartPending: this.monitor.restartWaits || this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),
       ...(this.checkIncomplete ? { checkIncomplete: this.checkIncomplete } : {}),
@@ -818,6 +818,21 @@ export class Updater {
     }
   }
 
+  /**
+   * As an update starts: a restart the last one left waiting is remembered in memory, and
+   * its marker removed. A marker there afterwards is this run's own. Left behind, it read
+   * as this run deferring its restart, and outlived the restart that took both builds.
+   */
+  private takeOverRestartPending(): void {
+    if (!this.isRestartPending()) return;
+    this.monitor.restartWaits = true;
+    try {
+      fs.rmSync(this.restartPendingFile());
+    } catch (err) {
+      logUpdateEvent(`could not remove the last update's restart-pending marker, so the page may offer a restart this update has already made: ${scrubError(err)}`);
+    }
+  }
+
   get phase(): UpdateStatus["phase"] {
     return this.status.phase;
   }
@@ -1128,7 +1143,7 @@ export class Updater {
     if (this.status.phase === "updating") throw new Error("An update is already running.");
     // Taking the restart resolves the pending state; clear it before we exit so a
     // relaunch does not come up still claiming an update is waiting.
-    this.monitor.restartMissed = false;
+    this.monitor.restartWaits = false;
     try {
       fs.rmSync(this.restartPendingFile(), { force: true });
     } catch {
@@ -1192,6 +1207,7 @@ export class Updater {
       logUpdateEvent(`could not record the update track: ${String(err)}`);
     }
 
+    this.takeOverRestartPending();
     // Throws when the last result cannot be moved aside: nothing has started.
     const reporting = this.monitor.prepare(tag);
     let child: ReturnType<typeof spawn>;
