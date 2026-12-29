@@ -423,8 +423,8 @@ function PvpNowReading({
         value={valueText}
         mono={!!progress}
         valueColor={ink}
-        // NEVER dimmed here: whatever is showing (a countdown, a cue name, a
-        // file name) is real content, unlike the empty/not-found dash above.
+        // No `dim`: whatever is showing (a countdown, a cue name, a file name) is
+        // real content, unlike the empty/not-found dash above. A held time has its own ink.
         meter={meter}
         meterKey={pvpMeterKey(layer)}
         meterColor={ink}

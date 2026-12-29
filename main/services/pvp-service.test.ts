@@ -4,8 +4,8 @@ import { afterEach, describe, test, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
 
-import { addBroadcastListener, setNamedSubscriberCheck, setSubscriberCheck } from "./broadcaster.js";
-import { PvpService } from "./pvp-service.js";
+import { addBroadcastListener, setNamedSubscriberCheck, setSubscriberCheck, subscriptionsChanged } from "./broadcaster.js";
+import { PvpService, pvpService } from "./pvp-service.js";
 import { parseWorkspace } from "./pvp-parse.js";
 import { PVP_READ_MS, PVP_TIME_CHANNEL, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "../types/pvp.js";
 
@@ -765,6 +765,12 @@ describe("each read's clip times, for a page showing a countdown", () => {
     setNamedSubscriberCheck((c) => c === PVP_TIME_CHANNEL);
     // Its video paused, which keeps its length and its place.
     assert.equal(times(reads(t, () => LAYERS.map((l) => ({ ...l, playbackRate: 0 })))), 0);
+  });
+
+  test("the running service is told when what pages ask for changes", (t) => {
+    const told = t.mock.method(pvpService, "subscriptionsChanged", () => {});
+    subscriptionsChanged();
+    assert.equal(told.mock.callCount(), 1);
   });
 
   test("a display that opens during the idle wait is read for at once; a retry's back-off is not cut short", async (t) => {

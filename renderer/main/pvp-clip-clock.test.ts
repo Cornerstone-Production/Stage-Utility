@@ -31,8 +31,8 @@ interface Shown extends PvpClip {
 
 /** What is on screen every 100 ms, reading `at(ms)` every `everyMs`. A change of
  *  media or rate arrives as a status, as the server sends it, and the rest as times. */
-function play(at: (ms: number) => Position, endMs: number, { everyMs = PVP_READ_MS, stepMs = PVP_READ_MS } = {}): Shown[] {
-  const clock = new PvpClipClock(stepMs);
+function play(at: (ms: number) => Position, endMs: number, { everyMs = PVP_READ_MS, delayMs = 0 } = {}): Shown[] {
+  const clock = new PvpClipClock(delayMs);
   const out: Shown[] = [];
   let last = "";
   for (let ms = 0; ms <= endMs; ms += 100) {
@@ -97,7 +97,7 @@ describe("a clip that is moving", () => {
   });
 
   test("polling, with a reading every 2 s, it is within 2 s", () => {
-    within(2, play(rolling, 30_000, { everyMs: 2000, stepMs: 2000 }), rolling);
+    within(2, play(rolling, 30_000, { everyMs: 2000, delayMs: 2000 }), rolling);
   });
 
   test("two readings collected at once leave the later one", () => {
@@ -111,7 +111,7 @@ describe("a clip that is moving", () => {
 
   test("half speed counts at half speed", () => {
     const at = (ms: number) => ({ remainingSec: 60 - ms / 2000, rate: 0.5 });
-    within(0.5, play(at, 30_000), at);
+    within(0.001, play(at, 30_000), at, 1000);
   });
 
   // Each is followed on the reading that shows it, and never less than 2 s later.
@@ -144,7 +144,7 @@ describe("a clip that is moving", () => {
   });
 
   test("a new clip a second longer than what the last had left is shown at its own time", () => {
-    const clock = new PvpClipClock(1000);
+    const clock = new PvpClipClock();
     clock.noteStatus(status(layer({ remainingSec: 10 })), 0);
     clock.noteStatus(status(layer({ remainingSec: 9 })), 1000);
     clock.noteStatus(status(layer({ remainingSec: 9, media: "m2" })), 2000);
@@ -164,20 +164,27 @@ describe("a clip that is moving", () => {
 describe("when readings stop", () => {
   const at = (ms: number) => ({ remainingSec: 60 - ms / 1000 });
   const clockAt = (ms: number, over: Partial<Position> = {}): PvpClipClock => {
-    const clock = new PvpClipClock(1000);
+    const clock = new PvpClipClock();
     for (let t = 0; t <= ms; t += 1000) clock.noteStatus(status(layer({ ...at(t), ...over })), t);
     return clock;
   };
 
-  test("no update from the server: it counts one gap, holds, and is stale after 5 s", () => {
+  test("no update from the server: it counts one gap, holds, and is stale after 6 s", () => {
     const clock = clockAt(10_000);
     const clip = (ms: number) => clock.view(ms)!.clips.get("l1")!;
     assert.deepEqual(clip(11_000), { remainingSec: 49, stale: null });
-    assert.deepEqual(clip(14_999), { remainingSec: 49, stale: null });
-    assert.deepEqual(clip(15_000), { remainingSec: 49, stale: "server" });
+    assert.deepEqual(clip(15_999), { remainingSec: 49, stale: null });
+    assert.deepEqual(clip(16_000), { remainingSec: 49, stale: "server" });
     assert.deepEqual(clip(600_000), { remainingSec: 49, stale: "server" });
     clock.noteTime({ layers: [{ uuid: "l1", remainingSec: 30 }] }, 600_000);
     assert.deepEqual(clip(600_000), { remainingSec: 30, stale: null });
+  });
+
+  test("on the polling transport a page waits out the 2 s a frame may be held before it calls it stale", () => {
+    const clock = new PvpClipClock(2000);
+    clock.noteStatus(status(layer({ remainingSec: 60 })), 0);
+    assert.equal(clock.view(7999)!.clips.get("l1")!.stale, null);
+    assert.equal(clock.view(8000)!.clips.get("l1")!.stale, "server");
   });
 
   test("ProVideoPlayer down: held and stale until the clip would have ended, then gone", () => {
@@ -206,7 +213,7 @@ describe("when readings stop", () => {
   test("the next change is the next digit while it counts, then the moment it is stale", () => {
     const clock = clockAt(10_000);
     assert.equal(clock.nextChangeAt(10_000), 10_500);
-    assert.equal(clock.nextChangeAt(10_500), 15_000);
-    assert.equal(clock.nextChangeAt(15_000), null);
+    assert.equal(clock.nextChangeAt(10_500), 16_000);
+    assert.equal(clock.nextChangeAt(16_000), null);
   });
 });

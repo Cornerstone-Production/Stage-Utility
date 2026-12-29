@@ -6,11 +6,12 @@
 // display whose clock is wrong shows the same countdown as one whose clock is
 // right. PURE: the caller passes the time in.
 
-import type { PvpLayerDTO, PvpStatusDTO, PvpTimeDTO } from "@main/types/pvp";
+import { PVP_READ_MS, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "@main/types/pvp";
 
-/** A playing clip with no reading for this long is stale. A read ProVideoPlayer
- *  is slow over takes up to 4 s, a second after the last. */
-export const PVP_STALE_MS = 5000;
+/** A playing clip with no reading for this long, past what the transport may hold one
+ *  back, is stale. A second over the server's own worst: it gives up on a read 4 s after
+ *  asking, a second after the last, and says ProVideoPlayer is down. */
+export const PVP_STALE_MS = 6000;
 
 /** How far above the shown time a reading may be, past one gap's count, and still
  *  be the same clip running late rather than a seek. */
@@ -71,8 +72,16 @@ export class PvpClipClock {
   /** The layers when ProVideoPlayer last answered. */
   private layers: readonly PvpLayerDTO[] = [];
 
-  /** @param stepMs the longest expected gap between two readings, and the most a time is counted down on its own. */
-  constructor(private readonly stepMs: number) {}
+  /** The longest expected gap between two readings, and the most a time is counted down on its own. */
+  private readonly stepMs: number;
+  /** How long after the last reading a playing clip is stale. */
+  readonly staleMs: number;
+
+  /** @param delayMs how long this page's transport may hold a frame back. */
+  constructor(delayMs = 0) {
+    this.stepMs = Math.max(PVP_READ_MS, delayMs);
+    this.staleMs = PVP_STALE_MS + delayMs;
+  }
 
   noteStatus(status: PvpStatusDTO, atMs: number): void {
     if (status.connected) {
@@ -106,7 +115,7 @@ export class PvpClipClock {
     if (!this.status) return null;
     const clips = new Map<string, PvpClip>();
     for (const [uuid, r] of this.readings) {
-      clips.set(uuid, { remainingSec: this.shown(r, atMs), stale: atMs >= staleAt(r) ? "server" : null });
+      clips.set(uuid, { remainingSec: this.shown(r, atMs), stale: atMs >= this.staleAt(r) ? "server" : null });
     }
     const held = this.held.filter((h) => atMs < h.untilMs);
     for (const h of held) clips.set(h.uuid, { remainingSec: h.remainingSec, stale: "pvp" });
@@ -117,7 +126,7 @@ export class PvpClipClock {
   nextChangeAt(atMs: number): number | null {
     const at = this.held.map((h) => h.untilMs);
     for (const r of this.readings.values()) {
-      at.push(staleAt(r));
+      at.push(this.staleAt(r));
       if (!r.moving || r.rate <= 0) continue;
       // The digits round to the nearest second, so they change a half second past it.
       const nextDigitSec = Math.round(this.shown(r, atMs)) - 0.5;
@@ -155,7 +164,9 @@ export class PvpClipClock {
     const countedSec = r.moving && r.rate > 0 ? (r.rate * Math.min(atMs - r.atMs, this.stepMs)) / 1000 : 0;
     return Math.max(0, Math.min(r.remainingSec - countedSec, r.capSec));
   }
-}
 
-/** Only a playing clip goes stale: nothing is sent for one that is paused. */
-const staleAt = (r: Reading): number => (r.rate > 0 ? r.atMs + PVP_STALE_MS : Infinity);
+  /** Only a playing clip goes stale: nothing is sent for one that is paused. */
+  private staleAt(r: Reading): number {
+    return r.rate > 0 ? r.atMs + this.staleMs : Infinity;
+  }
+}

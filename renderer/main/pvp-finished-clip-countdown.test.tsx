@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { addBroadcastListener, setNamedSubscriberCheck } from "@main/services/broadcaster";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { PvpService } from "@main/services/pvp-service";
-import { PVP_READ_MS, PVP_TIME_CHANNEL, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "@main/types/pvp";
+import { PVP_TIME_CHANNEL, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "@main/types/pvp";
 import { PvpClipClock } from "./pvp-clip-clock";
 import { PvpNowObject, type PvpNowConfig } from "./pvp-now";
 
@@ -60,7 +60,7 @@ async function tiles(
     emitFresh: (l: PvpLayerDTO[], at: number) => void;
     fetchWorkspace: (target: object) => Promise<PvpLayerDTO[]>;
   };
-  const clock = new PvpClipClock(PVP_READ_MS);
+  const clock = new PvpClipClock();
   const sent: Frame[] = [];
   const reads: { atMs: number; text: string }[] = [];
   try {

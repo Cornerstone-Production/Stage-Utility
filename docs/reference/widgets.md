@@ -346,9 +346,11 @@ lists have the word and the dimmed time, and no ring). Full names the cause unde
 the number:
 
 - **No answer from PVP**: ProVideoPlayer stopped answering. The clip is held until
-  it would have ended, and then the widget reads as offline.
-- **No server updates**: nothing has reached this display for 5 seconds. It clears
-  with the next update.
+  it would have ended, and then the widget reads as offline. Turning the integration
+  off while a clip plays reads the same way.
+- **No server updates**: nothing has reached this display for 6 seconds, or 8 on the
+  [polling transport](../display-urls.md#polling-transport). It clears with the next
+  update.
 
 Only a clip that was playing is held. A still, a paused clip and an empty layer go
 to the offline state at once.
@@ -361,7 +363,7 @@ how much of it is left. A layer with nothing on it reads **empty**.
 The word after the time says what is unusual — **still** for a graphic, which has
 no duration to count and so shows no time at all; **paused** for a clip that has
 stopped where it was; **ended** for a clip that ran out and is holding its last
-frame; **stale** for a time that is held ([below](#stale)); **hidden** or **muted** for live
+frame; **stale** for a time that is held ([above](#stale)); **hidden** or **muted** for live
 content nobody can see or hear; and a percentage for a layer that has been faded. A still also reads **on screen
 m:ss**, counting UP from when its current file first appeared — there is no
 per-layer hold to count DOWN against here; that lives on **ProVideoPlayer now**,

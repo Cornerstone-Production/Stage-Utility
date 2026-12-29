@@ -81,7 +81,7 @@ import { useResyncOn } from "../lib/use-resync-on";
  *
  * @param options.skipReplay  do not apply a replayed frame: for a caller whose
  *   value is only true as it is sent (a clip's time left). Nothing is drawn until
- *   the read or a live frame answers.
+ *   the read or a live frame answers, and a read that lands after one is dropped.
  * @param options.onValue  told each value as it is applied, in the order frames
  *   arrive, for a caller that keeps something beside `value` in step with it.
  *
@@ -199,6 +199,8 @@ export function useStatusChannel<T extends object>(
         if (!s) return;
         const seen = pushedRev.current;
         const mine = revOf(s);
+        // For such a caller a live frame is always the newer, even at an equal rev.
+        if (skipReplay && pushedLive.current) return;
         // Revs on both sides: the counter decides, and only STRICTLY older loses.
         if (seen !== null && mine !== null) {
           if (mine < seen) return;

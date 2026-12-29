@@ -171,14 +171,16 @@ function replayTo(port: MessagePort, channels: Iterable<string>): void {
 // burst lets a stale report land last and drop channels added after it.
 const reporter = createSubscribeReporter(
   union,
-  (channels) =>
-    fetch("/api/events/subscribe", {
+  async (channels) => {
+    const res = await fetch("/api/events/subscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cid, channels }),
       // Without it, a request that hangs holds back every later report.
       signal: AbortSignal.timeout(SUBSCRIBE_REPORT_TIMEOUT_MS),
-    }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  },
   // The old filter (or send-all) stays until the reporter sends it again.
   (err) => console.warn("[sse-worker] subscribe report failed", err),
 );

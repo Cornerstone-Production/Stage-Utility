@@ -88,25 +88,48 @@ describe("usePvpView", () => {
     assert.equal(tile.digits(), "0:20");
   });
 
-  test("silence: it holds, is marked stale at 5 s and says so once on /log, and clears on the next time", async (t) => {
+  test("silence: it holds, is marked stale at 6 s and says so once on /log, and clears on the next time", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const tile = await open();
     await pass(t, 1000);
     await time(59);
-    await pass(t, 4900);
+    await pass(t, 5900);
     assert.equal(tile.digits(), "0:58");
     assert.equal(tile.stale(), false);
     await pass(t, 60_000);
     assert.equal(tile.digits(), "0:58");
     assert.equal(tile.stale(), true);
     const said = () => net.logs.filter((l) => l.tag === "pvp").map((l) => l.message);
-    assert.deepEqual(said(), ["no clip time has reached this page for 5 s: its countdown is held and marked stale"]);
+    assert.deepEqual(said(), ["no clip time has reached this page for 6 s: its countdown is held and marked stale"]);
 
     await time(30);
     assert.equal(tile.digits(), "0:30");
     assert.equal(tile.stale(), false);
     assert.equal(said().length, 2);
-    assert.match(said()[1], /^clip times are reaching this page again after \d+ s$/);
+    assert.equal(said()[1], "clip times are reaching this page again after 66 s without");
+  });
+
+  test("two widgets on one page say a silence once, and ProVideoPlayer going down is not updates returning", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    render(<><Tile /><Tile /></>);
+    await settle();
+    await pass(t, 7000);
+    await push("pvp:status", PVP_OFFLINE);
+    assert.equal(net.logs.filter((l) => l.tag === "pvp").length, 1);
+    await push("pvp:status", status(40));
+    assert.equal(net.logs.filter((l) => l.tag === "pvp").length, 2);
+  });
+
+  test("a read that lands after a live frame does not put an older time back", async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    hydrate = held.then(() => ({ ...status(60), rev: 5 })) as unknown as PvpStatusDTO;
+    const tile = await open();
+    await push("pvp:status", { ...status(60), rev: 5 });
+    await time(57);
+    await act(async () => answer());
+    await settle();
+    assert.equal(tile.digits(), "0:57");
   });
 
   test("ProVideoPlayer down: held and stale, then no time once the clip would have ended", async (t) => {

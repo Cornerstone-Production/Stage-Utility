@@ -254,10 +254,11 @@ Under `[pvp]` on `/log`:
 - `[pvp] <host>:<port> unreachable (…) — backing off quietly`, once per outage; the card
   reads *Can't reach …* and every layer widget goes to its offline state until a poll
   answers. A clip that was playing is held, marked stale, until it would have ended
-- `[pvp] no clip time has reached this page for 5 s: its countdown is held and marked
-  stale`, from a display, and `[pvp] clip times are reaching this page again after N s`
-  when they return. ProVideoPlayer is answering or its outage has a line of its own, so
-  look at the network between that display and the server
+- `[pvp] no clip time has reached this page for 6 s: its countdown is held and marked
+  stale`, from a display, and `[pvp] clip times are reaching this page again after N s
+  without` when they return. ProVideoPlayer is answering or its outage has a line of its
+  own, so look at the network between that display and the server. While that network is
+  down the first line cannot arrive either, so the second may be the only one
 - `[pvp] playlist tree unavailable (…) — the next-cue line will stay blank` and
   `[pvp] playlist refresh failed (…) — the next-cue line may be stale`, when the
   playlist read fails; layers keep updating
