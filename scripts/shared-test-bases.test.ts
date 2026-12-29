@@ -275,12 +275,8 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "scripts/release-assets.test.ts",
       "scripts/release-signing-workflow.test.ts",
-      "scripts/release-tag-commit-workflow.test.ts",
-      "scripts/release-tag-test-helpers.ts",
       "scripts/release-workflow-helper.test.ts",
-      "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
       "scripts/verify-release.test.ts",
     ],
@@ -339,9 +335,6 @@ const BASES: Base[] = [
     byHandIn: writesProgram,
     byHand: [
       "scripts/changed-files-test-helpers.ts",
-      "scripts/release-tag-commit-workflow.test.ts",
-      "scripts/release-tag-test-helpers.ts",
-      "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
     ],
     exceptions: {
