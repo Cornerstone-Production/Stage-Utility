@@ -9,16 +9,14 @@
 //   roles           every note column vanished, which reads as a plan with no
 //                   notes in it
 //
-// Driven through the real component with a stubbed fetch. NOTHING BELOW PASSES
-// A DOM NODE AS AN ASSERT OPERAND — node:assert inspects `actual` to build its
-// failure message, and inspecting a live jsdom element does not finish in any
-// useful time. Every query is coerced to a boolean or a string first.
+// Driven through the real component with a stubbed fetch.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { alerts } from "../test-fixtures/alerts.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
@@ -27,25 +25,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, within, act } = await appProviders();
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stage state is one cache for the whole page, and the stream replays its
 // last frame to a late subscriber; without both resets, one case's
 // `pcoConfigured` is the next case's starting state.
-// The page asks for the plan switcher's list through react-query, as the real
-// app's provider allows. A fresh client per case so one case's cached list is not
-// the next one's starting state.
-let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-afterEach(async () => {
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -104,17 +91,13 @@ function stubFetch(t: TestContext, failing: Failing, pcoConfigured = true, answe
   };
 }
 
-async function mount(serviceTypeParam = "weekend"): Promise<void> {
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam, layoutParam: "audio" })),
-    ),
-  );
+/** The page's own element: a note the page says is in it, and a toast is not. */
+async function mount(serviceTypeParam = "weekend"): Promise<HTMLElement> {
+  const { container } = render(<ServiceCuePlan serviceTypeParam={serviceTypeParam} layoutParam="audio" />);
   await settle();
   await settle();
   await settle();
+  return container;
 }
 
 const logged = (logs: { tag: string; message: string }[], re: RegExp) =>
@@ -210,8 +193,8 @@ test("a failed role read says the note columns are missing, rather than dropping
 
 test("Planning Center not connected says so quietly under a slug URL — no alert, no log, no service-type read", async (t) => {
   const f = stubFetch(t, null, false);
-  await mount();
-  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  const page = await mount();
+  await eventually(() => assert.equal(!!within(page).queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
   assert.equal(alerts(), "", "not connected is a state, not a failed read");
   assert.deepEqual(f.logs, []);
   assert.equal(f.asked.some((u) => u.includes("/api/service-types")), false, "without credentials the read can only fail");
@@ -219,9 +202,9 @@ test("Planning Center not connected says so quietly under a slug URL — no aler
 
 test("a stage state that cannot be read does not leave the page spinning for ever", async (t) => {
   const f = stubFetch(t, "state");
-  await mount();
+  const page = await mount();
   await eventually(() => assert.equal(f.asked.some((u) => u.includes("/api/service-types")), true, "the service types are still tried"));
-  await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true, "and the slug resolves to its plan"));
+  await eventually(() => assert.equal(!!within(page).queryByText(/No items in this plan/i), true, "and the slug resolves to its plan"));
 });
 
 test("a failure from before the state said not connected gives way to the notice", async (t) => {
@@ -230,18 +213,18 @@ test("a failure from before the state said not connected gives way to the notice
   stubFetch(t, "state", true, {
     types: () => reply(502, { error: "PCO not configured — add App ID and Secret in Integrations settings" }),
   });
-  await mount();
+  const page = await mount();
   await eventually(() => assert.match(alerts(), /Couldn't load the service types/i, "tried while the state was unknown, and failed"));
   await act(async () => FakeEventSource.last?.push("stage:state-changed", { pcoConfigured: false }));
   await settle();
-  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  await eventually(() => assert.equal(!!within(page).queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
   assert.equal(alerts(), "", "not connected is the notice, not an error");
 });
 
 test("an id URL with Planning Center not connected says so too, and reads no plan", async (t) => {
   const f = stubFetch(t, null, false);
-  await mount("12345");
-  await eventually(() => assert.equal(!!screen.queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
+  const page = await mount("12345");
+  await eventually(() => assert.equal(!!within(page).queryByText(/Planning Center isn't connected, so this page can't find its plan/i), true));
   assert.equal(f.asked.some((u) => u.includes("/api/servicecue/rundown")), false, "without credentials the plan can only come back empty");
   assert.equal(alerts(), "");
   assert.deepEqual(f.logs, []);
@@ -275,18 +258,12 @@ test("a slug switch whose new rundown fails to load drops the stale plan, rather
     },
     t,
   );
-  const el = (serviceTypeParam: string) =>
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam, layoutParam: "audio" })),
-    );
-  const view = render(el("weekend"));
+  const view = render(<ServiceCuePlan serviceTypeParam="weekend" layoutParam="audio" />);
   await settle();
   await settle();
   await settle();
   await eventually(() => assert.equal(document.body.textContent?.includes("Sunday service"), true, "Weekend's plan is on screen"));
-  view.rerender(el("youth"));
+  view.rerender(<ServiceCuePlan serviceTypeParam="youth" layoutParam="audio" />);
   await settle();
   // The failure for Youth is what ends the move, so it is waited for before the
   // stale plan is checked to be gone.
@@ -300,8 +277,8 @@ test("a slug switch whose new rundown fails to load drops the stale plan, rather
 
 test("control: every read loads, the plan's own empty state shows, nothing alerts", async (t) => {
   const f = stubFetch(t, null);
-  await mount();
-  await eventually(() => assert.equal(!!screen.queryByText(/No items in this plan/i), true));
+  const page = await mount();
+  await eventually(() => assert.equal(!!within(page).queryByText(/No items in this plan/i), true));
   assert.equal(alerts(), "");
   assert.deepEqual(f.logs, []);
 });

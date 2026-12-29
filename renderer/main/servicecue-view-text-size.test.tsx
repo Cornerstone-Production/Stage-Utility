@@ -10,30 +10,27 @@
 // `zoom` on the element inside its measured wrapper (rundown-table.tsx); that
 // inline style is what is asserted. NOT asserted, because jsdom loads no
 // stylesheet and does no layout: that the text is visibly bigger and the header
-// is not. Driven in a browser instead. NOTHING BELOW PASSES A DOM NODE AS AN
-// ASSERT OPERAND.
+// is not. Driven in a browser instead.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { eventually, installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { eventually, installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
 const teardown = installRenderDom();
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { render, screen, cleanup, client, fireEvent, act } = await appProviders();
 const { ServiceCue } = await import("./servicecue-view.js");
 const { DisplayServiceCue } = await import("./servicecue-display.js");
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
 const { displayTextSizeKey, PAGE_TEXT_SIZE_KEY, readStoredSize } = await import("./servicecue-text-size.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 
 const DISPLAY_KEY = displayTextSizeKey("display-1");
 
@@ -44,10 +41,7 @@ beforeEach(() => {
   localStorage.clear();
   window.history.replaceState({}, "", "/");
 });
-afterEach(async () => {
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const RUNDOWN = {
   serviceTypeId: "st1",
@@ -104,11 +98,7 @@ async function settleAll(): Promise<void> {
 /** A display as StageView renders it: the size the server keeps for it
  *  (`server`, null = none) and whether it is a Screens preview. */
 function displayElement(server: number | null, isPreview = false) {
-  return React.createElement(
-    TooltipProvider,
-    null,
-    React.createElement(DisplayServiceCue, { displayId: "display-1", serviceCueLayoutId: null, serverTextSize: server, isPreview }),
-  );
+  return <DisplayServiceCue displayId="display-1" serviceCueLayoutId={null} serverTextSize={server} isPreview={isPreview} />;
 }
 
 async function mountDisplay(server: number | null = null, isPreview = false): Promise<ReturnType<typeof render>> {
@@ -117,15 +107,10 @@ async function mountDisplay(server: number | null = null, isPreview = false): Pr
   return view;
 }
 
+/** A page load: nothing a page read before in the same test is carried over. */
 async function mountPage(): Promise<void> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam: "weekend", layoutParam: "all-columns" })),
-    ),
-  );
+  client().clear();
+  render(<ServiceCuePlan serviceTypeParam="weekend" layoutParam="all-columns" />);
   await settleAll();
 }
 
@@ -233,7 +218,7 @@ test("a rundown embedded in a layout object ignores ?text= and anything remember
   localStorage.setItem(DISPLAY_KEY, "200");
   window.history.replaceState({}, "", "/display-1?text=150");
   // What embedded-view.tsx passes: no size, and "" so the box sets the size.
-  render(React.createElement(TooltipProvider, null, React.createElement(ServiceCue, { serviceCueLayoutId: null, textSizeClass: "" })));
+  render(<ServiceCue serviceCueLayoutId={null} textSizeClass="" />);
   await settleAll();
   assert.equal(zoom(), "");
   assert.deepEqual(patches(), []);

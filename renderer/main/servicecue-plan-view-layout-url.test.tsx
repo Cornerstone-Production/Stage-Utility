@@ -10,14 +10,14 @@
 //   - nothing is said before the layouts have answered (every pinned address would
 //     flash it), and a failed read has its own note, not this one
 //
-// Driven through the real component with a stubbed fetch. NOTHING BELOW PASSES A DOM
-// NODE AS AN ASSERT OPERAND — see servicecue-plan-view-reads.test.tsx.
+// Driven through the real component with a stubbed fetch.
 
 import { strict as assert } from "node:assert";
 import { after, afterEach, test, type TestContext } from "node:test";
 
+import { appProviders } from "../test-fixtures/app-providers.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
-import { installRenderDom, settle, unmountAndTeardown, resetClientCaches } from "../test-dom.js";
+import { installRenderDom, settle, resetClientCaches } from "../test-dom.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "./test-render-ctx.js";
 
@@ -25,25 +25,14 @@ const teardown = installRenderDom();
 
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, screen, cleanup, act } = await import("@testing-library/react");
-const React = await import("react");
+const { render, screen, act } = await appProviders();
 const { ServiceCuePlan } = await import("./servicecue-plan-view.js");
-const { TooltipProvider } = await import("../components/ui/index.js");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 // The stage state is one cache for the whole page, and the stream replays its
 // last frame to a late subscriber; without both resets, one case's
 // `pcoConfigured` is the next case's starting state.
-// The page asks for the plan switcher's list through react-query, as the real
-// app's provider allows. A fresh client per case so one case's cached list is not
-// the next one's starting state.
-let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-afterEach(async () => {
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  cleanup();
-  await resetClientCaches();
-});
+afterEach(resetClientCaches);
 
 const RUNDOWN: ServiceCueRundownDTO = {
   serviceTypeId: "st1",
@@ -81,19 +70,14 @@ function stubFetch(t: TestContext, failing: Failing, layouts: unknown[] | (() =>
   );
 }
 
-async function mount(layoutParam: string): Promise<void> {
-  render(
-    React.createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      React.createElement(TooltipProvider, null, React.createElement(ServiceCuePlan, { serviceTypeParam: "weekend", layoutParam })),
-    ),
-  );
+/** The page's own element: a note the page says is in it, and a toast is not. */
+async function mount(layoutParam: string): Promise<HTMLElement> {
+  const { container } = render(<ServiceCuePlan serviceTypeParam="weekend" layoutParam={layoutParam} />);
   await settle();
   await settle();
   await settle();
+  return container;
 }
-
 
 const page = () => document.body.textContent ?? "";
 
@@ -108,8 +92,8 @@ test("an address finds a layout by its stored slug, whatever it is called now", 
 
 test("an address naming no layout says so and shows All columns under it", async (t) => {
   stubFetch(t, null, PINNED);
-  await mount("audio-crew"); // the NEW name's slug: this is what a rename used to do to every pin
-  assert.match(page(), /Layout "audio-crew" not found. Showing All columns./);
+  const own = await mount("audio-crew"); // the NEW name's slug: this is what a rename used to do to every pin
+  assert.match(own.textContent ?? "", /Layout "audio-crew" not found. Showing All columns./);
   assert.equal(screen.getByRole("alert").textContent, 'Layout "audio-crew" not found. Showing All columns.');
   assert.equal(document.title.endsWith("All columns"), true, document.title);
   // The fallback content stays under the notice.
@@ -135,7 +119,7 @@ test("nothing is said while the layouts have not answered yet", async (t) => {
 
 test("a failed layouts read is not reported as a missing layout", async (t) => {
   stubFetch(t, "layouts", PINNED);
-  await mount("audio");
-  assert.match(page(), /Couldn't load the layouts/);
+  const own = await mount("audio");
+  assert.match(own.textContent ?? "", /Couldn't load the layouts/);
   assert.doesNotMatch(page(), /not found/);
 });
