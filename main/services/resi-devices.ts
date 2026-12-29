@@ -99,10 +99,10 @@ class ResiDevices {
       const read = this.readings.get(entry.id);
       const state = !row ? "unknown" : live ? "live" : encoderIsSilent(row, now) ? "stopped-reporting" : "off-air";
       const shown = state === "live" || state === "off-air" ? read : undefined;
-      const { name: reportedName, eventId: _, ...telemetry } = shown?.telemetry ?? NO_TELEMETRY;
+      const { name: _name, eventId: _event, ...telemetry } = shown?.telemetry ?? NO_TELEMETRY;
       const inputs = shown?.inputs ?? NO_INPUTS;
       const stream = streams.get(encoderEvents[i]) ?? null;
-      const name = entry.name || client.names.get(entry.id) || reportedName || `Encoder ${i + 1}`;
+      const name = entry.name || client.names.get(entry.id) || read?.telemetry.name || `Encoder ${i + 1}`;
       const reportAge = now - Date.parse(inputs.reportedAt ?? "");
       return {
         kind: "encoder",

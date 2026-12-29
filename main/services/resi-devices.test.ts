@@ -242,6 +242,16 @@ describe("what the page is given", () => {
     assert.equal(device(await start(), "juniper").stream, null);
   });
 
+  test("an encoder that stopped reporting keeps its name, and none of its readings", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    resi.events = () => [];
+    resi.telemetry = () => ({ encoderName: "Basalt Encoder", averageBandwidth: 19 });
+    resi.status = () => [{ uuid: "basalt", status: "started", operationalState: "start", lastUpdate: iso(11 * MIN) }];
+    const basalt = encoder(await start(), "basalt");
+    assert.deepEqual([basalt.name, basalt.state, basalt.mbps], ["Basalt Encoder", "stopped-reporting", null]);
+  });
+
   test("a watched device Resi does not list, or that has no name, is still there", async (t) => {
     fakeResi(t);
     resi.events = () => [];
