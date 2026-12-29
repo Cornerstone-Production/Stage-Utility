@@ -51,7 +51,7 @@ const ORIGIN = "https://servicecue.example-account.example";
 
 /** The server's publish settings, which a write changes as the real route does. `refuse` are the reads that fail,
  *  `hostNames` what the page's host names read answers, `ticked` the landing page's service types. */
-function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
+function publishServer(t: TestContext, refuse: readonly ("layouts" | "config" | "types")[] = [], hostNames: unknown = idleReads(HOST_NAMES)[HOST_NAMES], ticked: string[] = ["sun"]) {
   let dto = { enabled: false, url: "", token: "", status: { enabled: false, state: "off", lastSentAt: null, lastError: null, sourceProblem: null, counts: { types: 0, plans: 0, layouts: 0 }, now: 0 }, deploy: { state: "off" } };
   const saves: Record<string, unknown>[] = [];
   const server = serviceCueSettingsServer({ layouts: LAYOUTS, shown: ticked, types: TYPES });
@@ -61,7 +61,7 @@ function publishServer(t: TestContext, refuse: readonly ("layouts" | "config")[]
       // What the Advanced page reads beside the card it shows.
       ...idleReads("GET /api/update/status"),
       [HOST_NAMES]: () => hostNames,
-      ...Object.fromEntries(refuse.map((read) => [`GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
+      ...Object.fromEntries(refuse.map((read) => [read === "types" ? "GET /api/service-types" : `GET /api/servicecue/${read}`, () => reply(500, { error: "boom" })])),
       "POST /api/servicecue/publish/test": { ok: true, message: "Reached the page." },
       "GET /api/servicecue/publish": () => dto,
       "POST /api/servicecue/publish": (req) => {
@@ -137,6 +137,18 @@ test("a ticked type Planning Center no longer lists is named, and is not among w
   const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
   await waitFor(() => assert.ok(region().includes("Ticked on the landing page: 99 (not in Planning Center)."), region()));
   assert.ok(region().includes("Sunday Morning · follows Landing page"), region());
+});
+
+test("a list of service types that could not be read calls no ticked type gone", async (t) => {
+  publishServer(t, ["types"], undefined, ["99", "sun"]);
+  mount("public-link");
+  await waitFor(() => assert.ok(sw()));
+  fireEvent.change(screen.getByLabelText(/^Page address/), { target: { value: ORIGIN } });
+  fireEvent.change(screen.getByLabelText(/^Publishing token/), { target: { value: "t".repeat(40) } });
+  fireEvent.click(sw());
+  const region = () => (screen.getByRole("region", { name: "Public link" }).textContent ?? "");
+  await waitFor(() => assert.ok(region().includes("Couldn't load the service types"), region()));
+  assert.doesNotMatch(region(), /not in Planning Center/);
 });
 
 test("the switch still publishes when the page's host names cannot be read", async (t) => {
