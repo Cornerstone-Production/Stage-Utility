@@ -44,8 +44,10 @@ import { KeepPageUpToDate, Note, RAISED_BUTTON } from "./servicecue-deploy-secti
 import { GenerateToken, MakeTokenHere, useGenerateToken, type SetupCredentials } from "./servicecue-generate-token";
 import { useResyncOn } from "../../lib/use-resync-on";
 import { advancedTabPath } from "./advanced-settings";
+import { goneTypes } from "./pco-options";
 import { byOrder } from "./servicecue-layouts-model";
 import { formatAge } from "../../lib/age-label";
+import { joinWithAnd } from "../../lib/join-with-and";
 import type { ServiceCueConfig, ServiceCueLayout, ServiceTypeDTO } from "../../../main/types/pco.js";
 import type {
   PublishProblem,
@@ -221,6 +223,7 @@ function useReadFailure<K extends string>({ fail, clear }: FailedReads<K>, which
  */
 export function usePublishScope(): {
   typeNames: string[];
+  goneTypeNames: string[];
   layoutNames: string[];
   timeZone: string | undefined;
   failed: ScopeFailed;
@@ -241,6 +244,7 @@ export function usePublishScope(): {
   const shown = new Set(config.data?.serviceTypeIds ?? []);
   return {
     typeNames: (types.data ?? []).filter((t) => shown.has(t.id)).map((t) => t.name),
+    goneTypeNames: goneTypes([...shown], types.error ? null : (types.data ?? null)).map((t) => t.name),
     layoutNames: byOrder(layouts.data ?? []).map((l) => l.name),
     timeZone: appZoneOf(stage.state),
     failed: { layouts: !!layouts.error, types: !!config.error || !!types.error },
@@ -298,6 +302,7 @@ const EMBEDDED_LOOK = { failed: undefined, card: "flex flex-col gap-3", title: "
 
 export function PublicLinkCard({
   typeNames,
+  goneTypeNames = [],
   layoutNames,
   timeZone,
   failed: scopeFailed,
@@ -305,6 +310,8 @@ export function PublicLinkCard({
   embedded = false,
 }: {
   typeNames: string[];
+  /** Ticked landing page types Planning Center no longer lists, marked as such (goneTypes). */
+  goneTypeNames?: string[];
   layoutNames: string[];
   /** The app's zone, which the page's deploy time is written in. The browser's own when the app's is not known yet. */
   timeZone?: string;
@@ -668,6 +675,16 @@ export function PublicLinkCard({
           last received.{" "}
           <AppLink to={INTEGRATIONS_ROUTE} className="font-semibold underline underline-offset-2">
             Open Integrations
+          </AppLink>
+        </Note>
+      )}
+
+      {/* Only the operator unticks one: it is their saved choice. */}
+      {dto && view !== "off" && goneTypeNames.length > 0 && (
+        <Note>
+          Ticked on the landing page: {joinWithAnd(goneTypeNames)}. The public page doesn't list {goneTypeNames.length === 1 ? "it" : "them"}.{" "}
+          <AppLink to="/servicecue/presets" hash="landing" className="font-semibold underline underline-offset-2">
+            Untick under Landing page
           </AppLink>
         </Note>
       )}

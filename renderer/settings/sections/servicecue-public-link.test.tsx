@@ -966,6 +966,22 @@ describe("Planning Center can't be read", () => {
   });
 });
 
+describe("a ticked type that has gone from Planning Center", () => {
+  test("is named, with the way to untick it, and the page still reads as publishing", async () => {
+    server.dto = publishing();
+    await mountInAct(render, inApp(React.createElement(PublicLinkCard, { ...NAMES, goneTypeNames: ["99 (not in Planning Center)"] })));
+    await eventually(() => assert.ok(text().startsWith(head("Publishing")), text()));
+    assert.equal(alerts(), "Ticked on the landing page: 99 (not in Planning Center). The public page doesn't list it. Untick under Landing page");
+    assert.equal(screen.getByRole("link", { name: "Untick under Landing page" }).getAttribute("href"), "/servicecue/presets#landing");
+  });
+
+  test("is not mentioned while publishing is off", async () => {
+    await mountInAct(render, inApp(React.createElement(PublicLinkCard, { ...NAMES, goneTypeNames: ["99 (not in Planning Center)"] })));
+    await eventually(() => assert.ok(text().startsWith(head("Off")), text()));
+    assert.equal(alerts(), "");
+  });
+});
+
 describe("a read that fails", () => {
   test("says so, instead of drawing a card that is off", async () => {
     server.failRead = true;
