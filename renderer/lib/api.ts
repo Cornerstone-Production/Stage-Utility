@@ -459,10 +459,17 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * GET a file the server answers as an attachment: its bytes and the name its
  * Content-Disposition gives (`fallback` when there is none). A refusal throws the
  * same Error any other request does, with the reply's text, rather than navigating
- * to the route and showing its JSON in place of the page.
+ * to the route and showing its JSON in place of the page. `cancel` gives it up early,
+ * rejecting with that signal's reason.
  */
-export async function fetchDownload(path: string, fallback: string): Promise<{ filename: string; blob: Blob }> {
-  const res = await fetchWithin(path, {}, DOWNLOAD_TIMEOUT_MS);
+export async function fetchDownload(path: string, fallback: string, cancel?: AbortSignal): Promise<{ filename: string; blob: Blob }> {
+  // Two signals joined by hand: AbortSignal.any is newer than some browsers this runs in.
+  const either = new AbortController();
+  for (const signal of [AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), ...(cancel ? [cancel] : [])]) {
+    if (signal.aborted) either.abort(signal.reason);
+    signal.addEventListener("abort", () => either.abort(signal.reason), { once: true });
+  }
+  const res = await fetchWithin(path, { signal: either.signal }, DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) throw httpError(res.status, res.statusText, await errorBody(res));
   const named = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
   return { filename: named?.[1] ?? fallback, blob: await res.blob() };
@@ -492,8 +499,8 @@ function del<T>(path: string): Promise<T> {
   return apiFetch<T>(path, { method: "DELETE" });
 }
 
-/** How long an upload may take: a 25 MB PDF over a slow LAN, or a 12 MP photo a
- *  Raspberry Pi converts, takes longer than an ordinary request. */
+/** How long an upload may take: a 25 MB PDF over a slow LAN, a 12 MP photo a Raspberry
+ *  Pi converts, or a file of screens with its images takes longer than an ordinary request. */
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** A POST whose body is the bytes of a file, not JSON. */
@@ -1605,17 +1612,10 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
     case "update:releaseNotes":
       return apiFetch<T>("/api/update/release-notes");
 
-    // The bundle IS the payload — a view export file, posted verbatim — unless
-    // the caller also names a service type or a clash choice, which only a plan
-    // file can carry. Then it is wrapped, and the server tells the two apart by
-    // the `kind` a bundle always has.
+    // One file and what the review chose: { bundle, include?, feeds? }, or for a plan file
+    // { bundle, serviceTypeId?, onClash }.
     case "views:import":
-      return post<T>(
-        "/api/views/import",
-        p.serviceTypeId || p.onClash
-          ? { bundle: p.bundle, serviceTypeId: p.serviceTypeId, onClash: p.onClash }
-          : p.bundle,
-      );
+      return apiFetch<T>("/api/views/import", { method: "POST", body: JSON.stringify(p), signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
 
     // `slots` too: the scope changes the counts, and a preview that ignored it
     // described a different file than the Download link points at.

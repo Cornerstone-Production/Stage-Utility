@@ -253,6 +253,7 @@ test("leaves a streamid with no password, and words that only end in pass, alone
 const SECRET_NAMES = [
   "authToken", "accessToken", "streamKey", "apiToken", "wmsAuthSign", "passKey", "api_key", "x-api-key", "client_secret",
   "p%61ssword", "Credentials", "credential", "authorization", "PassWord",
+  "jwt", "pw", "user_pw", "loginpas", "hdnts", "hdnea", "hdntl", "hmac",
 ];
 for (const n of SECRET_NAMES) {
   for (const [sep, form] of [["?", "a"], ["&", "b"], [";", "c"], ["#", "d"]] as const) {
@@ -271,7 +272,7 @@ test("the camelCase set from the review, in one address", () => {
   assert.equal(urlWithoutCredentials(url), "rtsp://192.0.2.5/s?authToken=<redacted>&accessToken=<redacted>&streamKey=<redacted>&apiToken=<redacted>&wmsAuthSign=<redacted>&passKey=<redacted>");
 });
 
-for (const n of ["auth_mode", "key_frame", "keyint", "author", "passthrough", "tokens", "passes", "passive", "sigma", "monkey", "bypass", "keyframe"]) {
+for (const n of ["auth_mode", "key_frame", "keyint", "author", "passthrough", "tokens", "passes", "passive", "sigma", "monkey", "bypass", "keyframe", "pwm", "pw_mode", "loginuse", "jwts"]) {
   test(`keeps ${n}`, () => {
     const text = `rtsp://192.0.2.5/s?${n}=basic&fps=30`;
     assert.equal(withoutCredentials(text), text);

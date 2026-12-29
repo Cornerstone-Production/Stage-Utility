@@ -15,10 +15,7 @@
 // screen's address has since become a built-in page (the start-up migration
 // renames one that has, and says so).
 
-import { isRotation, isVideoMode } from "../types/output-format.js";
-import { isVideoQuality } from "../types/video.js";
 import { isUpdateMode } from "../types/state.js";
-import { isStorableTextSize } from "../types/text-size.js";
 import { isDisplayKind } from "../types/views.js";
 import { ICON_IMAGE_KEYS, iconPngProblem, isTabBackground, parseCrop, type IconImageField } from "./app-icon.js";
 import { isValidTimeZone } from "./app-timezone.js";
@@ -33,7 +30,6 @@ import {
   refuse,
   required,
   safeKeys,
-  textList,
   textOrNull,
   restoredAround,
   restoredName,
@@ -42,6 +38,7 @@ import {
   restoredEntry,
 } from "./restore-check.js";
 import { isSafeKey } from "./safe-key.js";
+import { screenOptionProblem } from "./screen-bundle.js";
 import { isRecord } from "../types/is-record.js";
 import { idNumberTooLarge, MAX_ID_NUMBER } from "./id-allocator.js";
 import { isWireKey } from "./field-rules.js";
@@ -249,13 +246,8 @@ const outputs: KeyCheck = (v, k, keptAsIs) => {
         );
       }
     }
-    textOrNull(o.viewId, `${what}'s view`);
-    for (const f of ["blackout", "locked", "hideTopBar", "allowHls"]) optional(o[f], "boolean", `${what}'s ${f}`);
-    if (o.groups !== undefined) textList(o.groups, `${what}'s message groups`);
-    if (o.textSize !== undefined && !isStorableTextSize(o.textSize)) refuse(`${what}'s text size is not one a screen takes`);
-    if (o.rotation !== undefined && !isRotation(o.rotation)) refuse(`${what}'s rotation is not one a screen takes`);
-    if (o.videoMode !== undefined && !isVideoMode(o.videoMode)) refuse(`${what}'s video mode is not one a screen takes`);
-    if (o.videoQuality !== undefined && !isVideoQuality(o.videoQuality)) refuse(`${what}'s video quality is not one a screen takes`);
+    const problem = screenOptionProblem(o, what);
+    if (problem) refuse(problem);
     const { slug: _slug, ...rest } = o;
     return slug ? { ...rest, name, slug } : { ...rest, name };
   });

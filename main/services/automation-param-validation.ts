@@ -84,9 +84,8 @@ export function seedNumberDefaults(specs: ParamDef[]): Record<string, number> {
   return out;
 }
 
-/** A multi-enum param's stored value as a list: the comma-separated string every
- *  multi-enum is kept as, trimmed, blanks dropped. One reader for the rule editor,
- *  the validator and the actions that take a list. */
+/** Comma-separated text as a list, trimmed, blanks dropped, none when it is absent: how
+ *  every multi-enum param is stored, and how a query names its ids (`?screens=a,b`). */
 export function choiceList(value: unknown): string[] {
   return String(value ?? "").split(",").map((v) => v.trim()).filter(Boolean);
 }
