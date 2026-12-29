@@ -43,6 +43,7 @@ const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } = a
 type VideoState = import("@main/types/video").VideoState;
 type VideoFeedView = import("@main/types/video").VideoFeedView;
 type VideoProbeState = import("@main/types/video").VideoProbeState;
+type ResiFeedsDTO = import("@main/types/resi").ResiFeedsDTO;
 
 after(teardown);
 
@@ -155,6 +156,8 @@ interface ServeOptions {
   videoIntegrationEnabled?: boolean;
   /** Answers GET /api/video/state with a 500, so the page's first read fails. */
   stateFails?: boolean;
+  /** Resi is on, and this is what GET /api/resi/feeds answers. Default: off. */
+  resi?: ResiFeedsDTO;
   /** What GET /api/video/probe answers — the camera checks. Default: none yet. */
   probe?: VideoProbeState;
 }
@@ -172,8 +175,10 @@ function serve(t: TestContext, state: VideoState, opts: ServeOptions = {}) {
       "GET /api/video/probe": () => opts.probe ?? { feeds: {}, at: Date.now() },
       "GET /api/integrations": () => ({
         descriptors: [{ id: "video", kind: "control", label: "Video feeds", description: "Runs the relay that turns encoder and camera streams into video for layouts and Home.", docs: "video-feeds", configSchema: [] }],
-        states: [{ id: "video", enabled: opts.videoIntegrationEnabled ?? false, connection: "disconnected", message: null, config: {} }],
+        states: [{ id: "video", enabled: opts.videoIntegrationEnabled ?? false, connection: "disconnected", message: null, config: {} }, { id: "resi", enabled: opts.resi !== undefined, connection: "connected", message: null, config: {} }],
       }),
+      "GET /api/resi/feeds": () => opts.resi,
+      "GET /api/resi/inventory": () => ({ encoders: [{ id: "enc-slate", name: "Slate Encoder" }, { id: "enc-basalt", name: "" }], decoders: [{ id: "ven-juniper", name: "Juniper Room" }] }),
       "POST /api/integrations/video/enabled": (req) => ({ id: "video", enabled: (req.body as { enabled: boolean }).enabled, connection: "disconnected", message: null, config: {} }),
       "GET /api/video/feeds/:id/usage": () => {
         if (opts.usage === "fail") throw new TypeError("fetch failed");
@@ -2096,4 +2101,90 @@ test("a pull feed stored with no username opens, and its save sends an empty one
   const patch = g.calls.find((c) => c.method === "PATCH" && c.url.includes("/api/video/feeds/feed-pull"));
   assert.ok(patch, "expected a video:updateFeed request");
   assert.equal((patch!.body as { source: { username: string } }).source.username, "");
+});
+
+const RESI: ResiFeedsDTO = {
+  account: "connected",
+  encoders: [
+    { id: "enc-slate", site: "Larkspur Hall", state: "live", event: null, stream: "one", format: { video: { codec: "HEVC", width: 1920, height: 1080, fps: 59.94, kbps: 6000 }, audio: { codec: "AAC", sampleRate: 48000, channels: 8, kbps: 1024 } } },
+    { id: "enc-basalt", site: "", state: "off-air", event: null, stream: null, format: null },
+  ],
+  decoders: [{ id: "ven-juniper", site: "Juniper Room", state: "live", event: "Morning service", stream: "one", format: null }],
+};
+const resiFeed = (over: Partial<VideoFeedView> = {}): VideoFeedView => ({
+  id: "hall", name: "Hall feed", kind: "resi", sourceLine: "Resi stream · Encoder", source: { kind: "resi", device: "encoder", id: "enc-slate" }, play: { via: "resi", device: "encoder", id: "enc-slate" }, status: { state: null }, ...over,
+});
+const withResi = (feeds: VideoFeedView[] = []): VideoState => ({ ...makeState(feeds), kinds: ["external", "resi"] });
+const sourceSelect = () => screen.getByLabelText("Source") as HTMLSelectElement;
+const sources = () => [...sourceSelect().options].map((o) => o.textContent);
+const nameField = () => screen.getByLabelText("Name") as HTMLInputElement;
+
+test("a Resi stream is added by choosing any device on the account, which fills in the name until one is typed", async (t) => {
+  let sent: unknown;
+  serve(t, withResi(), { resi: RESI, onAddFeed: (body) => ((sent = body), { status: 200, body: { feed: resiFeed() } }) });
+  mount();
+  await pageReady();
+  await eventually(() => assert.deepEqual(sources(), ["Another WebRTC or HLS address", "Resi stream"]));
+  fireEvent.change(sourceSelect(), { target: { value: "resi" } });
+  await settle();
+  const rows = await eventually(() => {
+    const labels = screen.getAllByRole("radio").map((r) => r.closest("label")!);
+    assert.equal(labels.length, 3);
+    return labels;
+  });
+  assert.deepEqual(rows.map((r) => [...r.querySelectorAll("span > span.block")].map((s) => s.textContent)), [
+    ["Slate Encoder", "Larkspur Hall · Encoder", "1080p59.94 HEVC, 8 ch"],
+    ["Encoder 2", "Encoder", "Off air"],
+    ["Juniper Room", "Juniper Room · Decoder · Current event: Morning service", "Live"],
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  assert.equal(sent, undefined, "saved with no name and no stream");
+  const pick = async (i: number) => (fireEvent.click(screen.getAllByRole("radio")[i]!), settle());
+  await pick(0);
+  assert.equal(nameField().value, "Slate Encoder");
+  await pick(1);
+  assert.equal(nameField().value, "Encoder 2");
+  fireEvent.change(nameField(), { target: { value: "Hall feed" } });
+  await pick(0);
+  assert.equal(nameField().value, "Hall feed", "a typed name was replaced");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await settle();
+  assert.deepEqual(sent, { name: "Hall feed", source: { kind: "resi", device: "encoder", id: "enc-slate" } });
+});
+
+test("Resi stream is offered only while Resi is connected, and the editor says when it is out of reach", async (t) => {
+  for (const [resi, note] of [[undefined, false], [{ account: "unreachable", encoders: null, decoders: null }, true]] as const) await t.test(resi?.account ?? "off", async (t) => {
+    const g = serve(t, withResi(), { resi });
+    mount();
+    await pageReady();
+    await settle();
+    assert.equal(screen.queryByText("Resi unreachable") !== null, note);
+    assert.deepEqual(sources(), ["Another WebRTC or HLS address"]);
+    assert.equal(g.calls.some((c) => c.path === "/api/resi/feeds"), note, "Resi was asked about while it is off");
+    cleanup();
+    __resetReplayCacheForTests();
+  });
+});
+
+test("a Resi feed's row says what its device is doing, and one Resi has dropped says so in the editor", async (t) => {
+  const row = (id: string, shows: string, gone: boolean) => t.test(id, async (t) => {
+    const feed = resiFeed({ source: { kind: "resi", device: "encoder", id }, play: { via: "resi", device: "encoder", id } });
+    serve(t, withResi([feed]), { resi: RESI });
+    mount();
+    await pageReady();
+    await settle();
+    const text = screen.getByRole("button", { current: true }).textContent ?? "";
+    const dropped = await eventually(() => {
+      assert.ok(screen.queryAllByRole("radio").length === 3);
+      return screen.queryByText("Resi no longer lists the encoder this feed was set to.") !== null;
+    });
+    assert.deepEqual([text, dropped], [shows, gone]);
+    cleanup();
+    __resetReplayCacheForTests();
+  });
+  await row("enc-slate", "Hall feedLiveResi stream · EncoderLarkspur HallHLS, direct from Resi", false);
+  await row("enc-basalt", "Hall feedOff airResi stream · EncoderHLS, direct from Resi", false);
+  await row("enc-gone", "Hall feedResi stream · EncoderHLS, direct from Resi", true);
 });

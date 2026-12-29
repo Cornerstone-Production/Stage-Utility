@@ -22,6 +22,20 @@ export type PlaybackChoice =
   | { method: "embed"; url: string }
   | { method: "none"; reason: "hls-off-here" | "no-player" };
 
+/** Codecs some browsers lack, as a stream of each is asked about: under either of HEVC's two names. */
+const ASK_ABOUT: Partial<Record<string, string[]>> = { HEVC: ["hvc1.1.6.L123.B0", "hev1.1.6.L123.B0"], AV1: ["av01.0.08M.08"] };
+
+/** Whether this browser says it can decode `codec`, by the name Resi's format gives it. One it is not asked about is taken to play. */
+export function canDecode(codec: string): boolean {
+  const g = globalThis as { MediaSource?: typeof MediaSource; ManagedMediaSource?: typeof MediaSource };
+  const source = g.MediaSource ?? g.ManagedMediaSource;
+  const types = ASK_ABOUT[codec]?.map((c) => `video/mp4; codecs="${c}"`);
+  if (!types) return true;
+  if (source) return types.some((t) => source.isTypeSupported(t));
+  const v = document.createElement("video");
+  return types.some((t) => v.canPlayType(t) !== "");
+}
+
 export function choosePlayback(i: PlaybackInput): PlaybackChoice {
   const p = i.play;
   if (p.via === "embed") return { method: "embed", url: p.src };
@@ -35,6 +49,8 @@ export function choosePlayback(i: PlaybackInput): PlaybackChoice {
     if (p.protocol === "hls") return hls(p.url);
     return i.caps.webrtc && !i.webrtcFailed ? { method: "webrtc", url: p.url } : { method: "none", reason: "no-player" };
   }
+  // Never as it is: use-resi-feed.ts hands it over as the address it found.
+  if (p.via === "resi") return { method: "none", reason: "no-player" };
   const webrtcOk = i.caps.webrtc && !i.webrtcFailed && i.status.delayedBecause !== "b-frames";
   return webrtcOk ? { method: "webrtc", url: p.whep } : hls(p.hls);
 }

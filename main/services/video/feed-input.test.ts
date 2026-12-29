@@ -4,7 +4,7 @@ import { parseFeedInput, externalProtocol } from "./feed-input.js";
 
 /** The kinds this build offers. */
 const OFFERED = new Set(["embed", "external"] as const);
-const ALL = new Set(["pull", "push", "embed", "external"] as const);
+const ALL = new Set(["pull", "push", "embed", "external", "resi"] as const);
 
 test("a name is required and trimmed", () => {
   assert.equal(parseFeedInput({ name: "  ", source: { kind: "external", url: "http://x/a.m3u8" } }, OFFERED).ok, false);
@@ -195,5 +195,13 @@ test("a 720p address is refused off the main device or scheme, where the feed's 
     const r = withSub(address, main);
     assert.equal(r.ok, false, String(address));
     assert.match((r as { error: string }).error, why);
+  }
+});
+
+test("a Resi feed is a device's kind and id, and nothing else that was sent with it", () => {
+  const r = parseFeedInput({ name: "Hall", source: { kind: "resi", device: "encoder", id: " enc-slate ", url: "https://resi.media/x.m3u8" }, audioConversion: "always" }, ALL);
+  assert.deepEqual(r, { ok: true, name: "Hall", source: { kind: "resi", device: "encoder", id: "enc-slate" } });
+  for (const source of [{ device: "screen", id: "x" }, { device: "encoder" }, { device: "decoder", id: " " }, { device: "encoder", id: "x".repeat(101) }]) {
+    assert.equal(parseFeedInput({ name: "Hall", source: { kind: "resi", ...source } }, ALL).ok, false, JSON.stringify(source));
   }
 });

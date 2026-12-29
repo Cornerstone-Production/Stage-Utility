@@ -891,6 +891,7 @@ Listen button.
 | Live | The picture |
 | Live, over HLS | The picture, with a badge counting how many seconds behind live it is |
 | Offline | Your **When the feed is offline** setting |
+| Off air, or no stream | Your **When the feed is offline** setting, whose message says why: a [Resi stream](../integrations/video-feeds.md#resi-stream) feed whose device is running nothing that can be played |
 | Can't play here | "This screen can't play video" and "\<feed name\> plays on the other screens" |
 
 A picture that stops moving is not left frozen on its last frame. Once a

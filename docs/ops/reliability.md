@@ -433,7 +433,8 @@ A list the server reads at start-up can hold one entry it cannot use beside
 good ones: a hand edit, a file an older build wrote, a restored backup. An OSC,
 RossTalk or wireless entry with no `id` or no `config`, a rule, view or screen
 with no `id`, a video feed with no `id` or `source` (or an embed with no usable
-player or reference, an external feed with no usable address), a saved colour
+player or reference, an external feed with no usable address, a Resi
+stream with no usable device), a saved colour
 that is not text, a followed team this build cannot poll, a saved layout or group
 that is not an object, a stage-message group, quick message or quick reply that
 breaks a rule `PUT /api/messaging` holds it to (a group id this app did not

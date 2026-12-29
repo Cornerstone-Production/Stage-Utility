@@ -44,6 +44,7 @@ const HELLO_BURST = [
   "scores:status",
   "resi:status",
   "resi:devices",
+  "resi:feeds",
   "youtube:status",
   "update:status",
   "companion:signals",

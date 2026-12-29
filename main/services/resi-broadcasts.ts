@@ -77,6 +77,18 @@ export function currentEventFor(
   return events.filter((row) => row.encoderId?.trim() === encoderId && isRunning(row, now)).sort((a, b) => start(b) - start(a))[0] ?? null;
 }
 
+/** What an encoder is broadcasting: the event it `named` itself, or by the clock when it named none. */
+export function encoderEvent(events: readonly ResiEvent[], encoderId: string, named: string | null, now: number): ResiEvent | null {
+  // One not on the list yet is a new broadcast: the encoder's last one is not it.
+  return named ? (events.find((e) => e.uuid === named) ?? null) : currentEventFor(events, encoderId, now);
+}
+
+/** The one running broadcast of this name. A decoder reports only a name, so two of them is no answer. */
+export function eventNamed(events: readonly ResiEvent[], name: string | null, now: number): ResiEvent | null {
+  const running = events.filter((e) => name !== null && e.name?.trim() === name && isRunning(e, now));
+  return running.length === 1 ? running[0]! : null;
+}
+
 /** How long an encoder record may go unrefreshed before it stops being evidence. */
 const ENCODER_STALE_AFTER_MS = 10 * 60_000;
 

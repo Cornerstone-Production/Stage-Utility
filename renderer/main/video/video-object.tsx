@@ -22,6 +22,7 @@ import { registerPlayback } from "./playback-reports";
 import { useDrawnHeight } from "./use-drawn-height";
 import { useFeedPicture } from "./use-feed-picture";
 import { useOnScreen } from "./use-on-screen";
+import { useResiFeed, type ResiCover } from "./use-resi-feed";
 import { useVideoState } from "./use-video-state";
 
 const HIDDEN_TEARDOWN_MS = 3000;
@@ -126,6 +127,8 @@ function VideoObjectBody({
   const onLog = useCallback((reason: string) => logToServer("video", reason), []);
   const active = onScreen && !previewPaused && !previewHidden;
 
+  const resi = useResiFeed(feed, active, onLog);
+
   // One control per page holds the sound, and only a relay feed has audio the server can describe.
   const listenId = useId();
   const listenOwner = useListenOwner();
@@ -154,9 +157,9 @@ function VideoObjectBody({
   }, [wanted, active, feedListenPath, listenId]);
   useEffect(() => () => releaseListen(listenId), [listenId]);
 
-  const { phase, embedUrl, latency, sample, stream, fullPhase, listen: listenOutcome } = useFeedPicture({
+  const { phase: playing, embedUrl, latency, sample, stream, fullPhase, listen: listenOutcome } = useFeedPicture({
     active,
-    feed,
+    feed: resi.feed,
     feedDeleted,
     video: videoEl,
     subVideo: subVideoEl,
@@ -168,6 +171,7 @@ function VideoObjectBody({
     listenPath,
     onListenFailed,
   });
+  const phase = resi.cover?.phase ?? playing;
   // A listening session that dropped is not a feed gone offline: the control says the audio is retrying, and the cover reads Connecting.
   const coverPhase = listenPath !== null && phase === "offline" && feed?.status.state !== "offline" ? "connecting" : phase;
   const view = offersListen && !previewPaused ? listenView({ audio, wanted, phase: listenPath === null ? phase : fullPhase, outcome: listenOutcome, failure: failureStands ? failure.reason : null }) : null;
@@ -252,11 +256,12 @@ function VideoObjectBody({
                   mode={config.whenOffline ?? "message"}
                   name={name}
                   deleted={feedDeleted}
+                  why={resi.cover}
                   appLogo={appLogo}
                   appLogoMonochrome={appLogoMonochrome}
                 />
               )}
-              {phase === "cant-play" && <CantPlayBody name={name} />}
+              {phase === "cant-play" && (resi.cover ? <StateText big={resi.cover.big} small={resi.cover.small} /> : <CantPlayBody name={name} />)}
             </div>
           )}
           {!isEmbed && phase === "delayed" && latency !== null && (
@@ -333,6 +338,7 @@ function OfflineBody({
   mode,
   name,
   deleted,
+  why,
   appLogo,
   appLogoMonochrome,
 }: {
@@ -344,6 +350,8 @@ function OfflineBody({
    *  same fact: "will appear when the source comes back" is a promise a
    *  deleted feed can never keep. */
   deleted: boolean;
+  /** What a Resi feed knows about why, which is more than that it is offline. */
+  why: ResiCover | null;
   appLogo: string | null;
   appLogoMonochrome: boolean;
 }) {
@@ -359,6 +367,7 @@ function OfflineBody({
     );
   }
   if (deleted) return <StateText big="This feed was removed" small="Choose another feed for this widget" />;
+  if (why) return <StateText big={why.big} small={why.small} />;
   return <StateText big={`${name} is offline`} small="It will appear here when the source comes back" />;
 }
 

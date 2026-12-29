@@ -162,6 +162,7 @@ function sourceMoved(a: VideoSource, b: VideoSource): boolean {
   if (a.kind !== b.kind) return true;
   if ((a.kind === "pull" || a.kind === "external") && (b.kind === "pull" || b.kind === "external")) return a.url !== b.url;
   if (a.kind === "embed" && b.kind === "embed") return a.player !== b.player || a.ref !== b.ref;
+  if (a.kind === "resi" && b.kind === "resi") return a.device !== b.device || a.id !== b.id;
   return false;
 }
 
@@ -247,6 +248,7 @@ const SOURCE_LINE_KIND: Record<VideoSourceKind, string> = {
   push: "The device pushes",
   embed: "YouTube or Resi",
   external: "Other address",
+  resi: "Resi stream",
 };
 
 /** `current.feeds`, defensively — the same reasoning loadFeedsFile applies to a
@@ -557,7 +559,7 @@ class VideoService {
   protected feedStatus(feed: VideoFeed): FeedStatus {
     const kind = feed.source.kind;
     if (kind === "embed") return { state: "embed" };
-    if (kind === "external") return { state: null };
+    if (kind === "external" || kind === "resi") return { state: null };
     return this.relayFeedStatus(feed.id, kind);
   }
 
@@ -596,6 +598,7 @@ class VideoService {
     const s = feed.source;
     if (s.kind === "embed") return { via: "embed", src: embedSrc(s.player, s.ref) };
     if (s.kind === "external") return { via: "external", url: s.url, protocol: externalProtocol(s.url) };
+    if (s.kind === "resi") return { via: "resi", device: s.device, id: s.id };
     return { via: "relay", ...relayPlayback(feed.id) };
   }
 
@@ -615,6 +618,8 @@ class VideoService {
         return PUSH_PROTOCOL_LABEL[s.protocol];
       case "embed":
         return s.ref;
+      case "resi":
+        return s.device === "encoder" ? "Encoder" : "Decoder";
     }
   }
 

@@ -6,13 +6,14 @@ import { afterEach, beforeEach, describe, test, type TestContext } from "node:te
 import { fakeNetwork, reply, type FakeNetwork } from "./fixtures/fake-network.js";
 import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
-import type { ResiDevicesDTO, ResiEncoderDevice, ResiWatch } from "../types/resi.js";
+import type { ResiDevicesDTO, ResiFeedDevice, ResiFeedsDTO, ResiEncoderDevice, ResiWatch } from "../types/resi.js";
 
 tempDataDir("stage-utility-resi-devices-");
 
 const broadcaster = await import("./broadcaster.js");
 const { resiService } = await import("./resi-service.js");
 const { resiDevices } = await import("./resi-devices.js");
+const { resiFeeds } = await import("./resi-feeds.js");
 const { serviceWindow } = await import("./service-window.js");
 const { resiHistory } = await import("./resi-history-store.js");
 
@@ -54,7 +55,7 @@ function calm() {
       { uuid: "event-1", name: "Morning service", encoderId: "slate", encoderName: "slate", startTime: iso(20 * MIN), stopAfter: iso(-60 * MIN), cloudUrl: "//resi.media/bucket/wide/Manifest.mpd" },
       { uuid: "event-0", name: "Last week", encoderId: "basalt", encoderName: "Basalt Encoder", startTime: iso(7 * 24 * 60 * MIN), stopAfter: iso(7 * 23 * 60 * MIN), cloudUrl: "//resi.media/bucket/old/Manifest.mpd" },
     ],
-    telemetry: (): unknown => ({ currentEventId: "event-1", averageBandwidth: 19, videoInputSource: "SDI", encoderVersion: "6.14.2", nics: [{ up: true, mac: "02:00:00:00:00:01" }] }),
+    telemetry: (_id?: string): unknown => ({ currentEventId: "event-1", averageBandwidth: 19, videoInputSource: "SDI", encoderVersion: "6.14.2", nics: [{ up: true, mac: "02:00:00:00:00:01" }] }),
     inputs: (): unknown => ({ lastUpdate: iso(5_000), captureCardList: [{ formats: [{ available: true, description: "1920x1080 at 60000/1001 fps (progressive)" }] }] }),
     decoders: (): unknown => [
       { venue: { uuid: "juniper", userName: "Juniper" }, decoderStatus: { status: "playing", eventName: "Morning service", position: "00:10:00", buffer: "00:10:25", averageBandwidth: 7.9 } },
@@ -78,7 +79,7 @@ function fakeResi(t: TestContext, more: Record<string, unknown> = {}): FakeNetwo
       [STATUS]: () => resi.status(),
       [EVENTS]: () => resi.events(),
       [DECODERS]: () => resi.decoders(),
-      [TELEMETRY]: () => resi.telemetry(),
+      [TELEMETRY]: (req: { path: string }) => resi.telemetry(req.path.split("/").at(-1)),
       [INPUTS]: () => resi.inputs(),
       [MANIFEST]: () => resi.manifest(),
       ...more,
@@ -93,15 +94,18 @@ function offAir(): void {
 }
 
 let named = true;
+/** A screen is showing a video feed of a device. */
+let showing = false;
 let account = 0;
 
 beforeEach(() => {
   resi = calm();
   named = true;
+  showing = false;
   // Between services: the next window is known, and far off.
   serviceWindow.setWindows([{ open: Date.now() + 1_000 * MIN, close: Date.now() + 1_100 * MIN }]);
   broadcaster.setSubscriberCheck(() => false);
-  broadcaster.setNamedSubscriberCheck((channel) => named && channel === "resi:devices");
+  broadcaster.setNamedSubscriberCheck((channel) => (named && channel === "resi:devices") || (showing && channel === "resi:feeds"));
 });
 afterEach(() => resiService.stop());
 
@@ -705,4 +709,113 @@ test("switched off: not connected, and no devices", async (t) => {
   resiService.stop();
   const { connected, devices } = resiDevices.getLatest();
   assert.deepEqual({ connected, devices }, { connected: false, devices: null });
+});
+
+describe("video feeds of the devices", () => {
+  const CLIP = "https://resi.media/bucket/wide/Manifest.m3u8";
+  const playing = () => resiFeeds.playback("encoder", "slate")?.hls;
+  /** `calm()` with the HLS copy its events have in life, and nothing showing the devices themselves. */
+  function shown(t: TestContext): FakeNetwork {
+    named = false;
+    showing = true;
+    const events = resi.events() as { cloudUrl: string }[];
+    const reading = resi.telemetry() as object;
+    resi.telemetry = (id) => ({ ...reading, currentEventId: id === "slate" ? "event-1" : null });
+    resi.events = () => events.map((e) => ({ ...e, hlsUrl: e.cloudUrl.replace(".mpd", ".m3u8") }));
+    return fakeResi(t);
+  }
+  const refetchEvents = (): void => void ((resiService as unknown as { client: { eventsFetchedAt: number } }).client.eventsFetchedAt = 0);
+  const seen = async (then: Promise<unknown>): Promise<ResiFeedsDTO> => (await then, resiFeeds.getLatest());
+  const states = (list: ResiFeedDevice[] | null) => Object.fromEntries((list ?? []).map((d) => [d.id, d.state]));
+
+  test("every device on the account, watched or not, with no address on the channel", async (t) => {
+    const net = shown(t);
+    const dto = await seen(start());
+    assert.equal(dto.account, "connected");
+    assert.deepEqual(states(dto.encoders), { slate: "live", basalt: "off-air", unwatched: "no-stream" });
+    assert.deepEqual(states(dto.decoders), { juniper: "live", alder: "no-stream" });
+    const slate = dto.encoders!.find((d) => d.id === "slate")!;
+    assert.deepEqual([slate.site, slate.format?.video?.codec, slate.format?.audio?.channels], ["Larkspur Hall", "HEVC", 8]);
+    assert.deepEqual(dto.decoders!.map((d) => [d.site, d.event]), [["Juniper Room", "Morning service"], ["", "Something else"]]);
+    assert.ok(!JSON.stringify(dto).includes("resi.media"), "a stream's address went out to every screen");
+    assert.equal(playing(), CLIP);
+    assert.deepEqual([net.sent(TELEMETRY).length, net.sent(INPUTS).length, net.sent(DECODERS).length], [2, 0, 1], "only the encoders that are live are asked which broadcast they are on");
+  });
+
+  test("nothing showing one: nothing more is asked, and what was known is let go", async (t) => {
+    const net = shown(t);
+    await start();
+    showing = false;
+    net.requests.length = 0;
+    const dto = await seen(again());
+    assert.deepEqual([dto.account, dto.encoders, playing()], ["unread", null, undefined]);
+    assert.deepEqual(net.requests.map((r) => r.route), [STATUS, EVENTS].slice(0, net.requests.length));
+  });
+
+  test("asked for between polls, they are read at once; the wait while one is showing is the readout's own", async (t) => {
+    shown(t);
+    showing = false;
+    const waits: number[] = [];
+    const real = scheduler.scheduleIn.bind(resiService);
+    t.mock.method(scheduler, "scheduleIn", (ms: number, run?: unknown) => (waits.push(ms), real(ms, run)));
+    offAir();
+    await start();
+    showing = true;
+    resiService.subscriptionsChanged();
+    await again();
+    resiService.subscriptionsChanged();
+    assert.deepEqual(waits, [120_000, 0, 15_000], "a read every 15 s is the most there is");
+  });
+
+  test("a new event is another stream; the same one read again is no news", async (t) => {
+    shown(t);
+    const first = await seen(start());
+    const same = await seen(again());
+    assert.equal(same.rev, first.rev, "an unchanged read was sent to every screen");
+    resi.events = () => [{ uuid: "event-2", encoderId: "slate", startTime: iso(MIN), stopAfter: iso(-60 * MIN), hlsUrl: "//resi.media/bucket/next/Manifest.m3u8" }];
+    resi.telemetry = () => ({ currentEventId: "event-2" });
+    refetchEvents();
+    const next = await seen(again());
+    const stream = (dto: ResiFeedsDTO) => dto.encoders!.find((d) => d.id === "slate")!.stream;
+    assert.ok(stream(first) && stream(next) && stream(first) !== stream(next));
+    assert.equal(playing(), "https://resi.media/bucket/next/Manifest.m3u8");
+  });
+
+  test("a new broadcast Resi does not list yet is no stream, not the last one again", async (t) => {
+    shown(t);
+    resi.telemetry = () => ({ currentEventId: "event-new" });
+    assert.equal(states((await seen(start())).encoders).slate, "no-stream");
+    assert.equal(playing(), undefined);
+  });
+
+  test("only on Resi's own media host", async (t) => {
+    shown(t);
+    const [running] = resi.events() as object[];
+    resi.events = () => [{ ...running, hlsUrl: "//elsewhere.example/Manifest.m3u8" }];
+    assert.equal(states((await seen(start())).encoders).slate, "no-stream");
+  });
+
+  test("a decoder list that will not read keeps the decoders it had; Resi out of reach, and off, say so", async (t) => {
+    shown(t);
+    recordConsole(t);
+    const { decoders } = await seen(start());
+    resi.decoders = () => reply(500, {});
+    assert.deepEqual((await seen(again())).decoders, decoders);
+    assert.equal(resiFeeds.playback("decoder", "juniper")?.hls, CLIP);
+    resi.status = () => reply(503, {});
+    assert.equal((await seen(again())).account, "unreachable");
+    resiService.stop();
+    assert.equal(resiFeeds.getLatest().account, "off");
+  });
+
+  test("a stream's manifest is read once, however long it runs, and once for a page and a wall together", async (t) => {
+    const net = shown(t);
+    await start();
+    await again();
+    assert.equal(net.sent(MANIFEST).length, 1);
+    named = true;
+    net.requests.length = 0;
+    await again();
+    assert.deepEqual([net.sent(DECODERS).length, net.sent(TELEMETRY).filter((r) => r.path.endsWith("/slate")).length], [1, 1], "the page and the wall each asked Resi");
+  });
 });

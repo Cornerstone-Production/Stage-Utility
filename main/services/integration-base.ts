@@ -341,6 +341,11 @@ export abstract class ConnectionLifecycle<S = never> {
     return channelInDemand(this.channel);
   }
 
+  /** Whether a client is watching, which keeps an outage's retries close together. For a subclass with more than one channel to widen. */
+  protected get watched(): boolean {
+    return channelHasSubscribers(this.channel);
+  }
+
   /**
    * Queue the next attempt with exponential back-off, clamped by serviceWindow
    * (≤2 min inside a service window or while a client is watching; out to the
@@ -369,7 +374,7 @@ export abstract class ConnectionLifecycle<S = never> {
     const failures = this.reconnectAttempt + 1;
     const delay =
       ceiling === null
-        ? serviceWindow.capDelayMs(backoffMs(failures, this.reconnectBaseMs), channelHasSubscribers(this.channel))
+        ? serviceWindow.capDelayMs(backoffMs(failures, this.reconnectBaseMs), this.watched)
         : backoffMs(failures, this.reconnectBaseMs, ceiling);
     this.reconnectAttempt++;
     return delay;

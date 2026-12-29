@@ -84,6 +84,12 @@ function videoText(s: ResiStreamFormat | null): string {
   return `${codec}${height ? ` ${height}p${fps ? Number(fps.toFixed(2)) : ""}` : ""}`;
 }
 
+/** What a stream carries, short: "1080p59.94 HEVC, 8 ch". */
+export function formatText({ video, audio }: ResiStreamFormat): string {
+  const size = video?.height ? `${video.height}p${video.fps ? Number(video.fps.toFixed(2)) : ""}` : "";
+  return [[size, video?.codec].filter(Boolean).join(" "), audio?.channels ? `${audio.channels} ch` : ""].filter(Boolean).join(", ");
+}
+
 function videoRate(s: ResiStreamFormat | null): string {
   const kbps = s?.video?.kbps ?? null;
   return kbps === null ? DASH : `${Number((kbps / 1000).toFixed(1))} Mbps`;

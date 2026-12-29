@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "@main/services/errors";
 import { resolveAudioFields } from "@main/services/video/audio-input";
 import { substreamPathName } from "@main/services/video/feed-id";
+import type { ResiFeedsDTO } from "@main/types/resi";
 import {
   AUDIO_CONVERSIONS,
   EMBED_PLAYERS,
@@ -55,6 +56,7 @@ import { Mono } from "../../main/stageplots/mono";
 import { VideoObject } from "../../main/video/video-object";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { AGE_REFRESH_MS, agoText, checkedAgeMs, monotonic, pictureText, SRT_UNCHECKED_LINE } from "./feed-list";
+import { ResiStreamPicker, type ResiChoice } from "./resi-stream-picker";
 import { SIDE_PANE } from "./side-pane";
 import { plural } from "@main/services/plural";
 import { FORM_MASK } from "@main/services/mask";
@@ -65,6 +67,7 @@ const KIND_LABEL: Record<VideoSourceKind, string> = {
   push: "The device pushes to Stage Utility (SRT, RTMP, WHIP)",
   embed: "YouTube or Resi player",
   external: "Another WebRTC or HLS address",
+  resi: "Resi stream",
 };
 
 /** The description under "Paste this into the device" — OBS needs the
@@ -143,6 +146,9 @@ interface Draft {
   embedPlayer: EmbedPlayer;
   embedRef: string;
   externalUrl: string;
+  resi: ResiChoice | null;
+  /** The name choosing a Resi stream filled in, which choosing another replaces. */
+  resiName: string;
   audioConversion: AudioConversion;
   audioSourceUrl: string;
 }
@@ -186,6 +192,8 @@ function draftFrom(feed: VideoFeedView | null, kinds: readonly VideoSourceKind[]
     embedPlayer: feed?.source.kind === "embed" ? feed.source.player : "youtube-channel",
     embedRef: feed?.source.kind === "embed" ? feed.source.ref : "",
     externalUrl: feed?.source.kind === "external" ? feed.source.url : "",
+    resi: feed?.source.kind === "resi" ? { device: feed.source.device, id: feed.source.id } : null,
+    resiName: "",
     ...resolveAudioFields(feed ?? {}),
   };
 }
@@ -244,6 +252,8 @@ export interface FeedEditorProps {
   /** A new feed's typed name and address as they change, for the list's
    *  draft row. Only called while `isNew`. */
   onDraftChange?: (draft: DraftRow) => void;
+  /** What the account's devices are running, or null with Resi off or before it is known. */
+  resi: ResiFeedsDTO | null;
 }
 
 /** What the list's draft row shows of a feed that is not saved yet: the
@@ -267,12 +277,13 @@ function draftAddress(d: Draft): string {
     case "embed":
       return d.embedRef;
     case "push":
+    case "resi":
       return "";
   }
 }
 
 /** What Save sends for the draft's chosen kind. */
-function draftSource(d: Draft): VideoSource {
+function draftSource(d: Draft): VideoSource | null {
   switch (d.kind) {
     case "pull": {
       const substreamUrl = d.pullSubstreamUrl.trim();
@@ -284,10 +295,12 @@ function draftSource(d: Draft): VideoSource {
       return { kind: "embed", player: d.embedPlayer, ref: d.embedRef.trim() };
     case "external":
       return { kind: "external", url: d.externalUrl.trim() };
+    case "resi":
+      return d.resi && { kind: "resi", ...d.resi };
   }
 }
 
-export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onSaved, onDeleted, onCancelNew, relayRunning, probe, probeReceivedAt, onDraftChange }: FeedEditorProps) {
+export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onSaved, onDeleted, onCancelNew, relayRunning, probe, probeReceivedAt, onDraftChange, resi }: FeedEditorProps) {
   const [draft, setDraft] = useState<Draft>(() => draftFrom(feed, kinds));
   useEffect(() => {
     if (isNew) onDraftChange?.(draftRowOf(draft));
@@ -315,6 +328,10 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
       return;
     }
     const source = draftSource(draft);
+    if (!source) {
+      setError("Choose a Resi stream");
+      return;
+    }
     // The server answers an empty address with a bare "invalid" and accepts a
     // scheme-only one ("rtsp://") as a feed that can never play; the empty
     // field used to be pre-filled with that scheme, so both are caught here.
@@ -407,6 +424,7 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
     }
   }
 
+  const offered = kinds.filter((k) => k !== "resi" || resi?.account === "connected" || draft.kind === "resi");
   const picture = pictureFor(feed?.id ?? null);
   const warning = !isNew && feed ? delayWarning(feed) : null;
 
@@ -437,14 +455,23 @@ export function FeedEditor({ feed, isNew, kinds, appLogo, appLogoMonochrome, onS
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {kinds.map((k) => (
+            {offered.map((k) => (
               <SelectItem key={k} value={k}>
                 {KIND_LABEL[k]}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {resi?.account === "unreachable" && <span className="text-caption1 text-warn-11">Resi unreachable</span>}
       </StackedField>
+
+      {draft.kind === "resi" && (
+        <ResiStreamPicker
+          feeds={resi}
+          value={draft.resi}
+          onChange={(choice, name) => setDraft((d) => ({ ...d, resi: choice, resiName: name, name: d.name.trim() === "" || d.name === d.resiName ? name : d.name }))}
+        />
+      )}
 
       {draft.kind === "pull" && (
         <>

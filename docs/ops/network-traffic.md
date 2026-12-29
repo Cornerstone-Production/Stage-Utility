@@ -189,7 +189,7 @@ What reaches the internet, and when:
 | ESPN | Live scores for followed teams, only while any are followed |
 | YouTube, and Resi | Whether you are live, only while those integrations are on. From Resi also each watched device's readings and its stream's manifest from `resi.media`, only [while something reads them](../integrations/resi.md#device-readings), and once a minute while something is live or playing; inside a service window the decoder list, once a minute, while a decoder is watched |
 | Your public ServiceCue page, and Cloudflare | [ServiceCue on the web](servicecue-on-the-web.md), while the Public link is on or a venue is published, and when **Generate token** is pressed: the layouts, rundowns and live position ServiceCue shows, and published stage plots, to the page address you set. With a Cloudflare API token saved, Cloudflare's API too, to update that page |
-| `resi.media`, from a browser | The pictures and sound on the [Resi page](../integrations/resi.md#previews), 6 to 7 Mbps for each running device, only between **Start previews** and leaving the page |
+| `resi.media`, from a browser | The pictures and sound on the [Resi page](../integrations/resi.md#previews), 6 to 7 Mbps for each running device, only between **Start previews** and leaving the page; and the picture of a [Resi stream](../integrations/video-feeds.md#resi-stream) feed, as much again for each screen showing one |
 | Wherever an embed or external feed points | A YouTube or Resi player reaches its own platform, and an external feed reaches whatever address it names |
 
 Once, the first time video is switched on with a pull or push feed, the server

@@ -7,16 +7,14 @@
 
 import type { ResiDecoderDevice, ResiDevice, ResiDeviceKind, ResiDevicesDTO, ResiEncoderDevice, ResiPlaybackDTO, ResiStreamFormat, ResiWatch, ResiWatchEntry } from "../types/resi.js";
 import { broadcast } from "./broadcaster.js";
-import { errorMessage } from "./errors.js";
-import { OutageLog } from "./repeat-log.js";
-import { currentEventFor, encoderIsLive, encoderIsSilent, isRunning, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
+import { encoderEvent, encoderIsLive, encoderIsSilent, eventNamed, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
 import type { ResiClient } from "./resi-client.js";
 import { resiHistory } from "./resi-history-store.js";
-import { manifestUrl, parseManifest } from "./resi-manifest.js";
+import { manifestUrl } from "./resi-manifest.js";
 import { ResiProblems, type EncoderObservation } from "./resi-problems.js";
 import { readDecoder, readInputs, readTelemetry, type ResiDecoderReading, type ResiInputs, type ResiTelemetry } from "./resi-readings.js";
+import { forgetFailedReads, settledReads, type ResiReads } from "./resi-reads.js";
 import { entriesOf, watchedEncoders } from "./resi-watch.js";
-import { scrub } from "./scrub.js";
 
 /** An encoder that is off air changes slowly, and nobody is watching its picture. */
 const OFF_AIR_READ_MS = 60_000;
@@ -40,6 +38,7 @@ interface EncoderReadings {
 /** One poll's worth of what is already known, from the reads the live readout makes anyway. */
 export interface ResiPollResult {
   client: ResiClient;
+  reads: ResiReads;
   encoders: readonly ResiEncoder[];
   watch: ResiWatch;
   /** The start the live readout shows, for a stream whose broadcast gives none. */
@@ -47,8 +46,6 @@ export interface ResiPollResult {
   /** False once the poll has been replaced: another account's readings are not published. */
   current: () => boolean;
 }
-
-type Reads = "encoder readings" | "encoder inputs" | "decoder list" | "stream details";
 
 class ResiDevices {
   private last: ResiDevicesDTO = OFF;
@@ -62,7 +59,6 @@ class ResiDevices {
   /** The broadcast each device was sending or playing at the last read, by kind and id. */
   private running = new Map<string, ResiEvent | null>();
   private readonly problems = new ResiProblems();
-  private readonly outages = new OutageLog();
 
   /** A watched decoder is playing, as far as the last list that could be read says, and that is not long ago. */
   get decoderPlaying(): boolean {
@@ -92,26 +88,21 @@ class ResiDevices {
   }
 
   private async readAll(poll: ResiPollResult): Promise<void> {
-    const { client, watch } = poll;
+    const { client, reads, watch } = poll;
     const now = Date.now();
     const encoders = watchedEncoders(poll.encoders, watch).map((w) => ({ entry: w as ResiWatchEntry, row: w.row, live: w.row !== null && encoderIsLive(w.row, now) }));
     const decoderEntries = entriesOf(watch, "decoder");
 
     const [decoders] = await Promise.all([
-      decoderEntries.length ? this.read("decoder list", [client.decoders()]) : [[]],
-      this.readEncoders(client, encoders.filter((e) => e.row && (e.live || now - (this.readings.get(e.entry.id)?.at ?? 0) >= OFF_AIR_READ_MS)).map((e) => e.entry.id), now),
+      decoderEntries.length ? settledReads("decoder list", [reads.decoders()]) : [[]],
+      this.readEncoders(poll, encoders.filter((e) => e.row && (e.live || now - (this.readings.get(e.entry.id)?.at ?? 0) >= OFF_AIR_READ_MS)).map((e) => e.entry.id), now),
     ]);
 
     const venues = decoders?.[0]?.map(readDecoder).filter((d) => d !== null) ?? [];
-    const eventOf = (id: string): ResiEvent | null => {
-      const named = this.readings.get(id)?.telemetry.eventId;
-      // One not on the list yet is a new broadcast: the encoder's last one is not it.
-      return named ? (client.events.find((e) => e.uuid === named) ?? null) : currentEventFor(client.events, id, now);
-    };
-    const encoderEvents = encoders.map((e) => (e.live ? eventOf(e.entry.id) : null));
+    const encoderEvents = encoders.map((e) => (e.live ? encoderEvent(client.events, e.entry.id, this.readings.get(e.entry.id)?.telemetry.eventId ?? null, now) : null));
     const venueOf = decoderEntries.map((entry) => venues.find((v) => v.id === entry.id) ?? null);
     const decoderEvents = venueOf.map((v) => (v?.state === "playing" ? eventNamed(client.events, v.event, now) : null));
-    const streams = await this.readStreams(client, [...encoderEvents, ...decoderEvents]);
+    const streams = await this.readStreams(reads, [...encoderEvents, ...decoderEvents]);
     // Replaced, or Resi went out of reach or unread while these were out.
     if (this.reading !== poll || !poll.current()) return;
     if (decoders?.[0]) this.notePlaying(decoders[0], watch, now);
@@ -163,11 +154,11 @@ class ResiDevices {
   }
 
   /** The decoder list alone, once a minute: whether a decoder has started playing while no encoder is live. */
-  async lookForPlaying({ client, watch, current }: ResiPollResult): Promise<void> {
+  async lookForPlaying({ reads, watch, current }: ResiPollResult): Promise<void> {
     const now = Date.now();
     if (Math.abs(now - this.lookedAt) < OFF_AIR_READ_MS) return;
     this.lookedAt = now;
-    const [rows] = await this.read("decoder list", [client.decoders()]);
+    const [rows] = await settledReads("decoder list", [reads.decoders()]);
     if (rows && current()) this.notePlaying(rows, watch, now);
   }
 
@@ -205,7 +196,7 @@ class ResiDevices {
     resiHistory.setRecording(false);
     this.readings.clear();
     this.problems.clear();
-    this.outages.forget();
+    forgetFailedReads();
     if (this.last !== OFF) this.publish(OFF);
   }
 
@@ -216,10 +207,10 @@ class ResiDevices {
     broadcast("resi:devices", this.getLatest());
   }
 
-  private async readEncoders(client: ResiClient, ids: string[], at: number): Promise<void> {
+  private async readEncoders({ client, reads }: ResiPollResult, ids: string[], at: number): Promise<void> {
     const [telemetry, inputs] = await Promise.all([
-      this.read("encoder readings", ids.map((id) => client.telemetry(id))),
-      this.read("encoder inputs", ids.map((id) => client.inputs(id))),
+      settledReads("encoder readings", ids.map((id) => reads.telemetry(id))),
+      settledReads("encoder inputs", ids.map((id) => reads.inputs(id))),
     ]);
     ids.forEach((id, i) => {
       const reading = { at, telemetry: readTelemetry(telemetry[i]), inputs: readInputs(inputs[i]) };
@@ -229,39 +220,20 @@ class ResiDevices {
   }
 
   /** The format of each event's stream. An encoder and the decoders playing it share an event, so they share the read. */
-  private async readStreams(client: ResiClient, events: (ResiEvent | null)[]): Promise<Map<ResiEvent | null | undefined, ResiStreamFormat | null>> {
+  private async readStreams(reads: ResiReads, events: (ResiEvent | null)[]): Promise<Map<ResiEvent | null | undefined, ResiStreamFormat | null>> {
     const urls = new Map(events.map((e) => [e, manifestUrl(e?.cloudUrl)] as const).filter((pair): pair is [ResiEvent | null, string] => pair[1] !== null));
-    const formats = await this.read("stream details", [...urls.values()].map(async (url) => parseManifest(await client.manifest(url)) ?? Promise.reject(new Error("Resi's stream manifest could not be read"))));
+    const formats = await settledReads("stream details", [...urls.values()].map((url) => reads.format(url)));
     return new Map([...urls.keys()].map((event, i) => [event, formats[i] ?? null]));
-  }
-
-  /** Each answer, or undefined for one that failed. The kind of read is said to be failing once per outage, whichever devices it failed for. */
-  private async read<T>(what: Reads, reads: Promise<T>[]): Promise<(T | undefined)[]> {
-    const got = await Promise.allSettled(reads);
-    const failed = got.find((r) => r.status === "rejected");
-    if (failed) {
-      const why = scrub(errorMessage(failed.reason));
-      this.outages.fail(what, why, Date.now(), (note) => console.warn(`[resi] ${what} unavailable (${why})${note}`));
-    } else if (reads.length) {
-      this.outages.ok(what, Date.now(), (note) => console.log(`[resi] ${what} readable again${note}`));
-    }
-    return got.map((r) => (r.status === "fulfilled" ? r.value : undefined));
   }
 }
 
-function stateOf(row: ResiEncoder | null, now: number): ResiEncoderDevice["state"] {
+export function stateOf(row: ResiEncoder | null, now: number): ResiEncoderDevice["state"] {
   if (!row) return "unknown";
   return encoderIsLive(row, now) ? "live" : encoderIsSilent(row, now) ? "stopped-reporting" : "off-air";
 }
 
 function encoderName(entry: { id: string; name: string }, client: ResiClient, i: number): string {
   return entry.name || client.names.get(entry.id) || `Encoder ${i + 1}`;
-}
-
-/** The one running broadcast of this name. A decoder reports only a name, so two of them is no answer. */
-function eventNamed(events: readonly ResiEvent[], name: string | null, now: number): ResiEvent | null {
-  const running = events.filter((e) => name !== null && e.name?.trim() === name && isRunning(e, now));
-  return running.length === 1 ? running[0]! : null;
 }
 
 function noDecoder(id: string): ResiDecoderReading {
