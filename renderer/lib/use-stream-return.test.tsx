@@ -179,7 +179,56 @@ describe("when the stream returns", () => {
     assert.equal(shown("timeline"), "st:1=Live");
   });
 
-  test("a push heard before the drop does not undo what changed during it", async () => {
+  test("a second drop before the read goes out waits for the next return, and keeps what that one brings", async () => {
+    await mount();
+    await lose();
+    answers.timeline = () => [tl("st:1", "As last saved")];
+    await comeBack();
+    await tick(500);
+    await lose();
+    await tick(2000);
+    assert.deepEqual(again(), { integrations: 0, cues: 0, timeline: 0 }, "read while the stream was down");
+    await comeBack();
+    await push("service-timeline:history", tl("st:1", "Live"));
+    await push("service-timeline:history", tl("st:9", "Just started"));
+    await tick(2000);
+    assert.deepEqual(again(), { integrations: 1, cues: 1, timeline: 1 });
+    assert.equal(shown("timeline"), "st:9=Just started,st:1=Live");
+  });
+
+  test("a page opened between the return and the read keeps what it was pushed meanwhile", async () => {
+    await mount();
+    await lose();
+    await comeBack();
+    answers.timeline = () => new Promise<never>(() => {});
+    cleanup();
+    render(React.createElement(React.Fragment, null, React.createElement(Probe, { id: "a" }), React.createElement(Probe, { id: "b" })));
+    await settle();
+    await lose();
+    await comeBack();
+    render(React.createElement(Probe, { id: "late" }));
+    await settle();
+    await push("service-timeline:history", tl("st:1", "Live"));
+    answers.timeline = () => [tl("st:1", "As last saved")];
+    await tick(2000);
+    assert.equal(shown("timeline", "late"), "st:1=Live");
+  });
+
+  test("a page opened during the outage does not lay the frame kept from before it over the read", async () => {
+    await mount();
+    await push("service-timeline:history", tl("st:1", "Before"));
+    await lose();
+    cleanup();
+    render(React.createElement(Probe, { id: "a" }));
+    await settle();
+    answers.timeline = () => [tl("st:1", "Finished during")];
+    await comeBack();
+    await tick(2000);
+    assert.equal(shown("timeline"), "st:1=Finished during");
+  });
+
+  test("a push heard before the drop does not undo what changed during it", async (t) => {
+    t.mock.method(Math, "random", () => 0.999); // the shortest wait: the first reads are recent enough to be joined
     // The first reads are still out when the stream drops, so the pushes are kept for them.
     const never = () => new Promise<never>(() => {});
     answers = { integrations: never, cues: never, timeline: never };
@@ -188,9 +237,9 @@ describe("when the stream returns", () => {
     await push("service-timeline:history", tl("st:1", "Before"));
     await lose();
     answers = { integrations: () => obs("error"), cues: () => haze("off"), timeline: () => [tl("st:1", "During")] };
-    await tick(3000); // past the time a read on its way may be joined
     await comeBack();
     await tick(2000);
+    assert.equal(shown("obs"), "error", "joined a read sent before the drop");
     assert.equal(shown("haze"), "off");
     assert.equal(shown("timeline"), "st:1=During");
   });

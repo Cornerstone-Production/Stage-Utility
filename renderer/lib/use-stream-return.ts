@@ -38,6 +38,8 @@ function watchStream(): () => void {
     if (timer || !(returned || [...readers].some((r) => r.failed.current))) return;
     timer = setTimeout(() => {
       timer = null;
+      // Down again already: the next return arms this afresh, and is what the read must follow.
+      if (!getStreamStatus().up) return;
       const all = returned;
       returned = false;
       for (const r of [...readers]) if (all || r.failed.current) r.reread.current();

@@ -143,20 +143,20 @@ function useLiveList<T extends { serviceKey: string }>(
   // `channels` is a module constant (or null), so this subscribes once.
   useEffect(() => {
     if (!channels) return;
-    const take = (key: string, rec: Pushed<T>) => {
+    const take = (key: string, rec: Pushed<T>, replayed: boolean) => {
       pushed.current?.set(key, rec); // the last word per key: a record, or its removal
-      sinceDrop.current?.set(key, rec);
+      if (!replayed) sinceDrop.current?.set(key, rec); // a replay can be from before the drop
       set((prev) => (prev ? applyPush(prev, key, rec) : prev));
     };
-    const offUpsert = onNotification(channels.upsert, (p) => {
+    const offUpsert = onNotification(channels.upsert, (p, replayed) => {
       const rec = p as T | null;
-      if (rec) take(rec.serviceKey, rec);
+      if (rec) take(rec.serviceKey, rec, replayed);
     });
-    const offRemoved = onNotification(channels.removed, (p) => {
+    const offRemoved = onNotification(channels.removed, (p, replayed) => {
       // Checked, not trusted: a key that is not a string would drop nothing and
       // keep a tombstone no answer can match.
       const key = (p as HistoryRecordRemoved | null)?.serviceKey;
-      if (typeof key === "string") take(key, REMOVED);
+      if (typeof key === "string") take(key, REMOVED, replayed);
     });
     return () => {
       offUpsert();
@@ -177,7 +177,8 @@ function useLiveList<T extends { serviceKey: string }>(
     return true;
   }, []);
   const beginAfterReturn = useCallback(() => {
-    pushed.current = sinceDrop.current ?? new Map();
+    // Mounted since the return: what its own first read has kept was heard since then too.
+    pushed.current = sinceDrop.current ?? pushed.current ?? new Map();
     sinceDrop.current = null;
     reads.current += 1;
     return reads.current;
