@@ -11,7 +11,13 @@ import { FakeShaka, installFakeShaka } from "../../test-fixtures/fake-shaka.js";
 import { START_WITHIN_MS, startPreview, type PreviewPhase } from "./resi-player.js";
 
 const teardown = installDom(undefined, { matchMedia: true });
-after(teardown);
+const nodeAbortController = globalThis.AbortController;
+// jsdom's listeners refuse a signal from Node's.
+globalThis.AbortController = window.AbortController;
+after(() => {
+  globalThis.AbortController = nodeAbortController;
+  teardown();
+});
 
 const AT = { dash: "https://media.example/a.mpd", hls: "https://media.example/a.m3u8" };
 
@@ -33,12 +39,13 @@ function pointer(fine: boolean): void {
 }
 const said = () => net.logs.filter((l) => l.tag === "resi").map((l) => l.message);
 
-function start(at = AT) {
+function start(at = AT, play?: () => Promise<void>) {
   const video = document.createElement("video");
+  if (play) video.play = play;
   const phases: string[] = [];
   const said = (p: PreviewPhase) => (p.phase === "playing" ? `playing ${p.copy}, ${p.carried()} channels` : p.phase);
   const stop = startPreview(video, at, { name: "Slate", channels: 8, onPhase: (p) => phases.push(said(p)) });
-  return { stop, shown: () => phases, picture: () => video.dispatchEvent(new window.Event("playing")) };
+  return { stop, shown: () => phases, picture: () => video.dispatchEvent(new window.Event("playing")), broken: () => video.dispatchEvent(new window.Event("error")) };
 }
 
 test("a computer plays the DASH copy with every channel, and never makes the other player", async () => {
@@ -103,10 +110,46 @@ test("a DASH copy that never shows a picture gives way to HLS", async () => {
   mock.timers.tick(START_WITHIN_MS - 1);
   await turns();
   assert.equal(FakeHls.instances.length, 0);
+  let stoppedFirst: string | undefined;
+  FakeHls.onMade = () => (stoppedFirst = FakeShaka.players[0]!.calls.at(-1));
   mock.timers.tick(1);
   await turns();
   assert.equal(FakeHls.instances.length, 1);
+  assert.equal(stoppedFirst, "destroy", "HLS started on a picture Shaka still held, and would lose it when Shaka let go");
   assert.match(said()[0]!, /no picture after 20 s/);
+  p.picture();
+  mock.timers.tick(START_WITHIN_MS * 3);
+  await turns();
+  assert.deepEqual(p.shown(), ["starting", "starting", "playing hls, null channels"], "a deadline outlived the picture it waited for");
+  p.stop();
+});
+
+test("a picture that is playing has no deadline", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const p = start();
+  await turns();
+  p.picture();
+  mock.timers.tick(START_WITHIN_MS * 3);
+  await turns();
+  assert.deepEqual(p.shown(), ["starting", "playing dash, 8 channels"]);
+  p.stop();
+});
+
+test("a browser that will not start the picture, and one that stops it, both fall back", async () => {
+  const refused = start(AT, () => Promise.reject(new Error("NotSupportedError")));
+  await settle();
+  assert.deepEqual([FakeShaka.players.length, FakeHls.instances.length], [1, 1]);
+  await settle();
+  assert.deepEqual(refused.shown(), ["starting", "starting", "blocked"]);
+  refused.stop();
+
+  // Native HLS reports nothing but the element's own error.
+  const p = start({ ...AT, dash: null } as unknown as typeof AT);
+  await settle();
+  p.picture();
+  p.broken();
+  await settle();
+  assert.equal(p.shown().at(-1), "blocked");
   p.stop();
 });
 
@@ -124,9 +167,9 @@ test("stopped while a player is still starting, nothing is left playing and noth
   const p = start();
   await settle();
   p.stop();
+  assert.equal(FakeShaka.players[0]!.calls.at(-1), "destroy", "a slow manifest was still being asked for");
   loaded();
   await settle();
-  assert.equal(FakeShaka.players[0]!.calls.at(-1), "destroy");
   assert.equal(FakeHls.instances.length, 0);
 
   const q = start();

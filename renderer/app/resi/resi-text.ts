@@ -2,6 +2,7 @@
 // A reading Resi did not give is a dash.
 
 import { formatHms } from "@main/services/duration-format";
+import { formatAge } from "../../lib/age-label";
 import type { ResiDecoderDevice, ResiDevice, ResiEncoderDevice, ResiProblem, ResiStreamFormat } from "@main/types/resi";
 
 export const DASH = "\u2014";
@@ -45,18 +46,19 @@ export function stateOf(d: ResiDevice): { label: string; tone: Tone } {
   }
 }
 
-export function problemText(p: ResiProblem, now: number): string {
+export function problemText(p: ResiProblem): string {
   switch (p.kind) {
     case "no-input":
       return "No input signal";
     case "missing-audio":
       return `Audio channels missing: ${p.channels} of ${p.expected}`;
-    case "stopped-reporting": {
-      const minutes = Math.max(0, Math.floor((now - Date.parse(p.since)) / 60_000));
-      return `Stopped reporting ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`} ago`;
-    }
+    case "stopped-reporting":
+      return "Stopped reporting";
   }
 }
+
+/** The part of a problem's line that changes by the minute, or null when it has none. */
+export const problemAge = (p: ResiProblem, now: number): string | null => (p.kind === "stopped-reporting" ? formatAge((now - Date.parse(p.since)) / 1000, { ago: true }) : null);
 
 /** How many channels to draw a meter for: what the stream has, and the ones it has lost. */
 export function channelsOf(d: ResiDevice): { drawn: number; present: number } {

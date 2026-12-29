@@ -22,7 +22,7 @@ export function Num({ children }: { children: string }) {
 
 export function Pill({ tone, children, role }: { tone: Tone; children: ReactNode; role?: "status" }) {
   return (
-    <span role={role} className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-line bg-fill px-2 py-[3px] text-caption1 font-semibold", TONE_TEXT[tone])}>
+    <span role={role} className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-line bg-surface [.dark_&]:bg-fill px-2 py-[3px] text-caption1 font-semibold", TONE_TEXT[tone])}>
       <i aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-current" />
       {children}
     </span>

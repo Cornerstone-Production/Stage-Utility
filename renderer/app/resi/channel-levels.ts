@@ -20,8 +20,8 @@ export const FLOOR_DB = -60;
 export const EVERY_MS = 140;
 /** About a sixth of a second at 48 kHz, so no moment between two reads goes unread. */
 const WINDOW = 8192;
-/** No sample but zero for this long since it began to play: nothing is reaching the page. */
 const HAVE_FUTURE_DATA = 3;
+/** No sample but zero for this long since it began to play: nothing is reaching the page. */
 export const SILENT_READS = Math.round(5_000 / EVERY_MS);
 
 export interface ChannelLevels {
@@ -76,6 +76,7 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
   };
   const channels = reader(source, Math.min(32, Math.max(2, declared)));
 
+  const tones: AudioBufferSourceNode[] = [];
   const steady = (value: number, count: number): AudioBufferSourceNode => {
     const buffer = ctx.createBuffer(count, 128, ctx.sampleRate);
     if (value) buffer.getChannelData(0).fill(value);
@@ -83,6 +84,7 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
     node.buffer = buffer;
     node.loop = true;
     node.start();
+    tones.push(node);
     return node;
   };
   const TONE = 10;
@@ -127,6 +129,8 @@ export function attachChannels(ctx: AudioContext, video: HTMLVideoElement, decla
       clearInterval(timer);
       onLevels = null;
       source.disconnect();
+      // They play until they are told not to, whatever they are connected to.
+      for (const tone of tones) tone.stop();
     },
   };
 }

@@ -9,8 +9,9 @@ import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 
 import type { ResiDevice, ResiDevicesDTO } from "@main/types/resi";
-import { fakeNetwork } from "../../../main/services/fixtures/fake-network.js";
+import { fakeNetwork, reply } from "../../../main/services/fixtures/fake-network.js";
 import { installRenderDom, settle } from "../../test-dom.js";
+import { fakeAudioContext } from "../../test-fixtures/fake-audio-context.js";
 import { FakeEventSource } from "../../test-fixtures/fake-event-source.js";
 import { FakeHls, installFakeHls } from "../../test-fixtures/fake-hls.js";
 import { FakeShaka, installFakeShaka } from "../../test-fixtures/fake-shaka.js";
@@ -33,9 +34,16 @@ const { appProviders } = await import("../../test-fixtures/app-providers.js");
 const { render, screen, fireEvent, within, act } = await appProviders();
 const { useState } = await import("react");
 const { ResiPage } = await import("./resi-route.js");
+const { ASK_AGAIN_MS, ASK_TIMES, LOOK_MS } = await import("./preview-video.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } = await import("@tanstack/react-router");
-after(teardown);
+const nodeAbortController = globalThis.AbortController;
+// jsdom's listeners refuse a signal from Node's.
+globalThis.AbortController = window.AbortController;
+after(() => {
+  globalThis.AbortController = nodeAbortController;
+  teardown();
+});
 
 const NOW = Date.now();
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
@@ -46,12 +54,13 @@ const ALL: ResiDevice[] = [slate(), flint(), basalt(), decoder(), decoder({ id: 
 
 let account: Omit<ResiDevicesDTO, "rev">;
 let resi: { enabled: boolean; connection: string };
+let notListed = false;
 let samples: { at: string; mbps: number }[];
 const net = fakeNetwork({
   "GET /api/resi/devices": () => ({ rev: 1, ...account }),
   "GET /api/integrations": () => ({ descriptors: [{ id: "resi", label: "Resi" }], states: [{ id: "resi", message: null, config: {}, ...resi }] }),
   "GET /api/resi/history?minutes": () => ({ sampleSec: 60, unreadable: [], devices: [{ id: "enc-slate", samples }] }),
-  "GET /api/resi/playback?id&kind": (req) => ({ dash: `https://media.example/${req.query.get("id")}.mpd`, hls: `https://media.example/${req.query.get("id")}.m3u8` }),
+  "GET /api/resi/playback?id&kind": (req) => notListed ? reply(404, { error: "no running stream" }) : ({ dash: `https://media.example/${req.query.get("id")}.mpd`, hls: `https://media.example/${req.query.get("id")}.m3u8` }),
 });
 
 let undo: (() => void)[] = [];
@@ -63,6 +72,7 @@ beforeEach(() => {
   account = { connected: true, updatedAt: new Date().toISOString(), devices: ALL };
   resi = { enabled: true, connection: "connected" };
   samples = [];
+  notListed = false;
 });
 afterEach(() => {
   mock.timers.reset();
@@ -142,9 +152,10 @@ test("missing audio channels: the lost meters are drawn as lost", async () => {
 });
 
 test("stopped reporting: no picture, and no reading left standing", async () => {
-  account.devices = [slate(), flint({ state: "stopped-reporting", problems: [{ kind: "stopped-reporting", since: ago(11.5) }] })];
+  account.devices = [slate(), flint({ state: "stopped-reporting", problems: [{ kind: "stopped-reporting", since: ago(11) }] })];
   await open();
   assert.equal(words(screen.getByRole("status")), "Flint EncoderStopped reporting 11 min ago");
+  assert.equal(words(screen.getByRole("status").querySelector("[aria-hidden=true]:not(svg)")), "11 min ago", "it is read out again every minute");
   assert.equal(words(tile(/^Flint Encoder/)), "No picture while it is not reporting");
   const col = column("Flint Encoder");
   assert.deepEqual([...new Set([...col.querySelectorAll("dd")].map(words))], ["\u2014"]);
@@ -247,6 +258,7 @@ test("a preview neither copy will play says so, and is not tried again by itself
   await act(settle);
   await act(settle);
   assert.equal(words(tile(/^Slate Encoder/)), "Preview unavailableResi would not play the stream here");
+  assert.equal(tile(/^Slate Encoder/).getAttribute("aria-description"), "Preview unavailable. Resi would not play the stream here");
   assert.match(words(column("Slate Encoder")), /Needs a preview, and this one is blocked/);
   assert.deepEqual([asked().length, FakeShaka.players.length, FakeHls.instances.length], [1, 1, 1], "it went round again");
 
@@ -279,4 +291,78 @@ test("the page asks for the devices by name, which is what has the server read t
   await act(() => new Promise((r) => setTimeout(r, 400)));
   const channels = net.sent("POST /api/events/subscribe").at(-1)?.body as { channels: string[] } | undefined;
   assert.ok(channels?.channels.includes("resi:devices"), JSON.stringify(channels));
+});
+
+test("the meters follow the sound, and the page lets go of it all when it stops", async (t) => {
+  const made: ReturnType<typeof fakeAudioContext>[] = [];
+  const g = globalThis as { AudioContext?: unknown };
+  // Called with `new`, which gives back the object it returns.
+  g.AudioContext = function () {
+    made.push(fakeAudioContext());
+    return made.at(-1);
+  };
+  t.after(() => delete g.AudioContext);
+  // One manifest read failed on the server: how many channels there are is not known yet.
+  account.devices = [slate({ stream: null })];
+  await open();
+  await press("Start previews");
+  await arrive();
+  await act(async () => FakeEventSource.last!.push("resi:devices", { rev: 2, ...account, devices: [slate()] }));
+  await act(async () => mock.timers.tick(LOOK_MS));
+  assert.equal(made.length, 1);
+  assert.equal(asked().length, 1, "the picture was started again to find its channels");
+  assert.deepEqual(FakeShaka.players[0]!.calls[0], "channels 8", "the stereo copy could be chosen");
+  made[0]!.level = 0.1;
+  await act(async () => mock.timers.tick(LOOK_MS));
+  const bars = [...column("Slate Encoder").querySelectorAll<HTMLElement>("[style]")].map((b) => b.style.clipPath);
+  assert.deepEqual([bars.length, ...new Set(bars)], [8, "inset(33.3% 0px 0px)"]);
+
+  await press("Stop previews");
+  assert.deepEqual([made[0]!.running, made[0]!.sources, made[0]!.state], [0, 0, "closed"]);
+});
+
+test("silence from the start is said on the page and logged once", async (t) => {
+  const g = globalThis as { AudioContext?: unknown };
+  g.AudioContext = function () {
+    return fakeAudioContext();
+  };
+  t.after(() => delete g.AudioContext);
+  account.devices = [slate()];
+  await open();
+  await press("Start previews");
+  for (const v of document.querySelectorAll("video")) Object.defineProperties(v, { paused: { value: false }, readyState: { value: 4 } });
+  await arrive();
+  await act(async () => mock.timers.tick(LOOK_MS * 5));
+  assert.match(words(column("Slate Encoder")), /No sound measured\. Safari does not share it; try Chrome\./);
+  assert.deepEqual(net.logs.map((l) => l.message), ["preview of Slate Encoder: No sound measured. Safari does not share it; try Chrome."]);
+});
+
+test("a broadcast Resi has not listed yet is asked for again, and only so many times", async () => {
+  const turns = () => act(async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); });
+  const wait = async () => { await act(async () => mock.timers.tick(ASK_AGAIN_MS)); await turns(); };
+  notListed = true;
+  account.devices = [decoder()];
+  await open("decoders");
+  mock.timers.reset();
+  mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  fireEvent.click(screen.getByRole("button", { name: "Start previews" }));
+  await turns();
+  await wait();
+  assert.equal(asked().length, 2);
+  assert.equal(/Preview unavailable/.test(document.body.textContent!), false, "it gave up on a stream that is about to be listed");
+  notListed = false;
+  await wait();
+  assert.equal(running(), 1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Stop previews" }));
+  notListed = true;
+  net.requests.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Start previews" }));
+  await turns();
+  for (let i = 0; i < ASK_TIMES * 2; i++) await wait();
+  assert.equal(asked().length, ASK_TIMES);
+  assert.match(document.body.textContent!, /Preview unavailable/);
+  // The file's own clean-up waits on a real timer.
+  mock.timers.reset();
+  await press("Stop previews");
 });

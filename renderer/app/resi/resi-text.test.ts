@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 
 import type { ResiProblem } from "@main/types/resi";
 import { decoder, encoder } from "../../test-fixtures/resi-devices.js";
-import { channelsOf, clock, DASH, groupsOf, previewNote, problemText, soundNote, stateOf } from "./resi-text.js";
+import { channelsOf, clock, DASH, groupsOf, previewNote, problemAge, problemText, soundNote, stateOf } from "./resi-text.js";
 
 const rows = (d: Parameters<typeof groupsOf>[0]) => Object.fromEntries(groupsOf(d).flatMap((g) => g.rows.map((r) => [`${g.title}/${r.label}`, r.value])));
 const badRows = (d: Parameters<typeof groupsOf>[0]) => groupsOf(d).flatMap((g) => g.rows.filter((r) => r.bad).map((r) => r.label));
@@ -88,8 +88,8 @@ test("problems", () => {
   const now = Date.parse(since);
   const silent = (min: number): ResiProblem => ({ kind: "stopped-reporting", since: new Date(now - min * 60_000).toISOString() });
   assert.deepEqual(
-    [{ kind: "no-input", since } as const, { kind: "missing-audio", since, channels: 2, expected: 8 } as const, silent(11.9), silent(59), silent(125)].map((p) => problemText(p, now)),
-    ["No input signal", "Audio channels missing: 2 of 8", "Stopped reporting 11 min ago", "Stopped reporting 59 min ago", "Stopped reporting 2 h 5 min ago"],
+    [{ kind: "no-input", since } as const, { kind: "missing-audio", since, channels: 2, expected: 8 } as const, silent(11.2), silent(59), silent(125)].map((p) => [problemText(p), problemAge(p, now)].filter(Boolean).join(" ")),
+    ["No input signal", "Audio channels missing: 2 of 8", "Stopped reporting 11 min ago", "Stopped reporting 59 min ago", "Stopped reporting 2 h ago"],
   );
   assert.equal(clock(1122), "00:18:42");
 });
