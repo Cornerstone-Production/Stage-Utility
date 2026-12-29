@@ -28,6 +28,7 @@ const LINTED = [
   "scripts/kiosk/install-linux.sh",
   "scripts/kiosk/install-macos.sh",
   "scripts/lint-shell.sh",
+  "scripts/pack-web-build.sh",
   "scripts/release-level.sh",
   "scripts/release-manifest.sh",
   "scripts/release-pending.sh",
