@@ -75,7 +75,9 @@ export async function serviceCueRoutes(c: RouteCtx): Promise<void> {
       const format = url.searchParams.get("format") ?? "csv";
       const includeUnused = url.searchParams.get("includeUnused") === "1";
 
-      const file = await patchStore.load();
+      // Strict: the seed sheets an unreadable file leaves behind are not this install's patch, and
+      // an export of them is an empty sheet that reads as having none. Missing is still the seeds.
+      const file = await patchStore.loadStrict();
       const sheet = file.sheets.find((s) => s.id === sheetId);
       if (!sheet) {
         error(res, `No patch sheet with id "${sheetId}"`);

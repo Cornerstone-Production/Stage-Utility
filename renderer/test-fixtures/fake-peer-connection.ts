@@ -8,15 +8,17 @@
 // state with `setConnectionState`, which dispatches the real event.
 //
 // Import this module STATICALLY, at the top of the test file. `installDom()`
-// replaces `globalThis.Event` with jsdom's, which is a different class from
+// replaces `globalThis.Event` and `EventTarget` with jsdom's, different classes from
 // Node's; an Event built from jsdom's constructor cannot be dispatched into
 // Node's EventTarget ("parameter 1 is not of type 'Event'"). Static imports are
-// evaluated before the file body calls installDom, so the constructor captured
-// below is always Node's own.
+// evaluated before the file body calls installDom, so the constructors captured
+// below are always Node's own.
 
 /** Node's own Event constructor, for a test dispatching into any Node
  *  EventTarget (a fake <video> too) after installDom has replaced the global. */
 export const NodeEvent = globalThis.Event;
+/** Node's own EventTarget, which takes a NodeEvent: what such a fake extends. */
+export const NodeEventTarget = globalThis.EventTarget;
 
 /** What the fake's createOffer and every stubbed WHEP answer carry. */
 export const FAKE_SDP = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n";

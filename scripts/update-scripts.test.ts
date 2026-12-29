@@ -31,14 +31,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
 import { type Entry, lineFor, packedPages, pages, tar } from "./web-build-test-helpers.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
-const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "update-scripts-"));
-after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
+const SCRATCH = scratchDir();
 
 const KEY = testSigningKey();
 const OTHER_KEY = testSigningKey(3072, "other");
@@ -85,10 +86,10 @@ function stubBin(dir: string): string {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
   const fails = path.join(dir, "npm-fails");
-  fs.writeFileSync(
-    path.join(bin, "npm"),
-    `#!/bin/sh\necho "$@" >> "${path.join(dir, "npm-calls")}"\ncat "$STAGE_UPDATE_PROGRESS" >> "${path.join(dir, "steps")}"\necho "$(cat build/renderer/index.html)$(cat build/servicecue/deploy.json)" >> "${path.join(dir, "pages-at-npm")}"\n[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "the update's token reached npm" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi\n`,
-    { mode: 0o755 },
+  writeShim(
+    bin,
+    "npm",
+    `echo "$@" >> "${path.join(dir, "npm-calls")}"\ncat "$STAGE_UPDATE_PROGRESS" >> "${path.join(dir, "steps")}"\necho "$(cat build/renderer/index.html)$(cat build/servicecue/deploy.json)" >> "${path.join(dir, "pages-at-npm")}"\n[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "the update's token reached npm" >> "${path.join(dir, "npm-calls")}"\nif [ -f "${fails}" ] && [ "$*" = "$(cat "${fails}")" ]; then exit 1; fi`,
   );
   return bin;
 }
@@ -99,7 +100,7 @@ function refusingBin(): string {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
     for (const tool of ["launchctl", "brew", "systemctl", "sudo"]) {
-      fs.writeFileSync(path.join(dir, tool), `#!/bin/sh\necho "refusing fake ${tool}: an update script under test reached it" >&2\nexit 97\n`, { mode: 0o755 });
+      writeShim(dir, tool, `echo "refusing fake ${tool}: an update script under test reached it" >&2\nexit 97`);
     }
   }
   return dir;
@@ -209,7 +210,7 @@ globalThis.fetch = async (input, init) => {
 const standIns: OwnedProcess[] = [];
 function standInServer(): number {
   const pid = Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout.trim());
-  standIns.push(ownProcess(pid));
+  standIns.push(startedAs(pid, "sleep 60"));
   return pid;
 }
 
@@ -260,7 +261,7 @@ function busyServer(dir: string): number {
   const pid = Number(
     spawnSync("sh", ["-c", `"${process.execPath}" "${script}" >/dev/null 2>&1 & echo $!`], { cwd: dir, encoding: "utf8" }).stdout.trim(),
   );
-  standIns.push(ownProcess(pid));
+  standIns.push(startedAs(pid, process.execPath));
   return pid;
 }
 
@@ -273,6 +274,16 @@ function waitFor<T>(get: () => T | undefined, what: string): T {
     spawnSync("sleep", ["0.05"]);
   }
   throw new Error(`no ${what} after ten seconds`);
+}
+
+/** The process a shell put in the background, once it runs `command`. Until its exec it
+ *  shows the shell's own command line, and one remembered by that is never ended. */
+function startedAs(pid: number, command: string): OwnedProcess {
+  return waitFor(() => {
+    const now = ownProcess(pid);
+    // `ps -o lstart=,command=`: a 24-character start time, then the command line.
+    return now.identity?.slice(24).trim().startsWith(command) ? now : undefined;
+  }, `"${command}" as pid ${pid}`);
 }
 
 /** What the server at `url` says its version is, or undefined while nothing answers. */
@@ -291,13 +302,14 @@ function versionAt(url: string): string | undefined {
  * this file's server.mjs.
  */
 function supervisedServer(repo: string): { url: string; serverPid: number; started: () => number[]; end: () => void } {
-  const dir = fs.mkdtempSync(path.join(SCRATCH, "supervised-"));
+  const dir = scratchDir();
   const script = busyServerScript(dir);
   const ports = path.join(dir, "ports");
   const stop = path.join(dir, "stop");
   const loop = `i=0; while [ $i -lt 3 ] && [ ! -e "${stop}" ]; do "${process.execPath}" "${script}"; i=$((i+1)); done`;
-  const supervisor = ownProcess(
+  const supervisor = startedAs(
     Number(spawnSync("sh", ["-c", `sh -c '${loop}' >/dev/null 2>&1 & echo $!`], { cwd: repo, env: { ...process.env, STANDIN_PORT_FILE: ports }, encoding: "utf8" }).stdout.trim()),
+    "sh -c i=0",
   );
   const lines = () => (fs.existsSync(ports) ? fs.readFileSync(ports, "utf8").split("\n").filter((l) => /^\d+ \d+$/.test(l)) : []);
   const [pid, port] = waitFor(() => lines()[0], "first stand-in server").split(" ").map(Number);
@@ -319,17 +331,17 @@ function supervisedServer(repo: string): { url: string; serverPid: number; start
 }
 
 /** A stand-in for a server whose pid another program holds by the restart: once
- *  `trigger` exists it execs `sleep`, keeping its pid under a new command line.
+ *  `trigger` exists it execs `sleep`, keeping its pid under a new command line; it
+ *  gives up on a trigger that never comes after five minutes, so none outlives a run.
  *  The kernel will not hand a pid on to order; this is the same thing as the
  *  script sees it. Returns the pid and an end() for after the test, since the
  *  stranger it becomes is not the process standInServer() records. */
 function recycledServer(trigger: string): { pid: number; end: () => void } {
   const pid = Number(
-    spawnSync("sh", ["-c", `sh -c 'while [ ! -e "$0" ]; do sleep 0.05; done; exec sleep 61' "${trigger}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
+    spawnSync("sh", ["-c", `sh -c 'i=0; while [ ! -e "$0" ]; do [ $i -lt 6000 ] || exit; i=$((i+1)); sleep 0.05; done; exec sleep 61' "${trigger}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
   );
-  const before = ownProcess(pid);
+  const before = startedAs(pid, "sh -c i=0");
   standIns.push(before);
-  // `ps -o lstart=,command=`: a 24-character start time, then the command line.
   const startedAt = before.identity?.slice(0, 24);
   return {
     pid,
@@ -580,7 +592,7 @@ function runUpdate(
   given: Case,
 ): { calls: string[]; steps: string[]; built: Record<"renderer" | "servicecue", string>; besidePages: string[]; live: Record<string, string>; pagesAtNpm: string[]; keptByFailure: string[]; fetchCalls: string[]; ancestor: string | null; marker: string | null; builtRev: string | null; updateLog: string; liveLog: string; head: string; before: string; second: string; log: string; unchanged: boolean; untried: boolean; status: number | null; readme: string; serverPid: number; restartPending: boolean } {
   const c: Case = given.tip ? given : { tag: { name: NEXT, pushed: true }, ...given };
-  const dir = fs.mkdtempSync(path.join(SCRATCH, "case-"));
+  const dir = scratchDir();
   const origin = path.join(dir, "origin.git");
   const repo = path.join(dir, "repo");
   git(dir, "init", "-q", "--bare", "-b", "main", origin);
@@ -703,13 +715,18 @@ function runUpdate(
     if (rel.redirectTo) write(assets, ".redirect", rel.redirectTo);
   }
   const server = !c.restart ? undefined : "start" in c.restart ? c.restart.start(repo) : { url: c.restart.url, serverPid: c.restart.serverPid ?? standInServer() };
+  // The scripts the update runs are started by this path, through a link. node names a script by
+  // its real path, so each must still know it is the one run (is-main.ts). A Mac's temporary
+  // folder is behind a link and a Linux one is not, so the link is made here, not left to the machine.
+  const repoByLink = path.join(scratchDir(), "repo");
+  fs.symlinkSync(repo, repoByLink);
   const env = {
     ...process.env,
     // The stand-in npm first, then fakes that refuse anything a service manager or brew would
     // do, so no run can reach the machine's own.
     PATH: [bin, refusingBin(), process.env.PATH].join(path.delimiter),
     NODE_OPTIONS: `--import=${pathToFileURL(stubFetch(dir)).href}`,
-    STAGE_UPDATE_REPO: repo,
+    STAGE_UPDATE_REPO: repoByLink,
     STAGE_UPDATE_BRANCH: "main",
     STAGE_UPDATE_RESULT: path.join(dir, "result.json"),
     STAGE_UPDATE_PROGRESS: path.join(dir, "progress.json"),
@@ -1212,7 +1229,7 @@ for (const [script, available] of SCRIPT_LIST) {
     // A server that exited mid-update frees its pid, and the restart must not end
     // whatever holds the number by then.
     test("a server pid that names another process by the restart is not signalled", async () => {
-      const trigger = path.join(fs.mkdtempSync(path.join(SCRATCH, "recycle-")), "now");
+      const trigger = path.join(scratchDir(), "now");
       const stranger = recycledServer(trigger);
       const g = await gate({ mayRestart: true, reasons: [] }, trigger);
       try {
@@ -1555,7 +1572,7 @@ describe("the .mjs forwarders older update scripts call", () => {
 
   for (const name of ["manifest-changed", "build-inputs"]) {
     test(`${name}.mjs exits with its target's status`, () => {
-      const dir = fs.mkdtempSync(path.join(SCRATCH, "forwarder-"));
+      const dir = scratchDir();
       fs.copyFileSync(path.join(SCRIPTS, `${name}.mjs`), path.join(dir, `${name}.mjs`));
       write(dir, `${name}.ts`, "process.exit(3);\n");
       assert.equal(spawnSync(process.execPath, [path.join(dir, `${name}.mjs`)], { input: "", encoding: "utf8" }).status, 3);
@@ -1747,7 +1764,7 @@ describe("the scripts signal only the server they started beside", () => {
   ];
   for (const [name, run, available] of copies) {
     test(`${name} signals the server it started beside, and nothing else`, { skip: available === true ? false : String(available) }, async () => {
-      const dir = fs.mkdtempSync(path.join(SCRATCH, "stop-"));
+      const dir = scratchDir();
       const same = recycledServer(path.join(dir, "never"));
       const becomes = recycledServer(path.join(dir, "now"));
       const unknown = recycledServer(path.join(dir, "never"));
@@ -1776,7 +1793,7 @@ describe("the scripts signal only the server they started beside", () => {
     // Every other stand-in here is an idle sleep, whose every stat holds still; a
     // server is busy for the second between the two reads.
     test(`${name} says when the restart it leaves pending cannot be marked`, { skip: available === true ? false : String(available) }, async () => {
-      const dir = fs.mkdtempSync(path.join(SCRATCH, "nomark-"));
+      const dir = scratchDir();
       const pid = standInServer();
       const marker = path.join(dir, "missing", "pending");
       assert.equal(
@@ -1787,7 +1804,7 @@ describe("the scripts signal only the server they started beside", () => {
     });
 
     test(`${name} signals a busy server it started beside`, { skip: available === true ? false : String(available) }, async () => {
-      const dir = fs.mkdtempSync(path.join(SCRATCH, "busy-"));
+      const dir = scratchDir();
       const pid = busyServer(dir);
       assert.equal(await run(pid, "a second passes", path.join(dir, "never"), path.join(dir, "pending")), "signalled|");
       assert.equal(exited(pid), true, "the busy server is signalled");
@@ -1816,7 +1833,7 @@ describe("the installers' swap path asks before it restarts", () => {
   function fixture(dir: string): { archive: string; digest: string } {
     const pkg = path.join(dir, "pkg");
     fs.mkdirSync(pkg, { recursive: true });
-    for (const f of ["node", "node.exe"]) fs.writeFileSync(path.join(pkg, f), "#!/bin/sh\n", { mode: 0o755 });
+    for (const f of ["node", "node.exe"]) writeShim(pkg, f, "#!/bin/sh\n");
     const archive = path.join(dir, "fixture.tar.gz");
     const tar = spawnSync("tar", ["-czf", archive, "-C", pkg, "."], { encoding: "utf8" });
     assert.equal(tar.status, 0, tar.stderr);
@@ -1827,7 +1844,7 @@ describe("the installers' swap path asks before it restarts", () => {
   }
 
   function runInstall(script: "install.sh" | "install.ps1", url: string, server?: number, opts: { markerUnwritable?: boolean; taskFails?: boolean } = {}) {
-    const dir = fs.mkdtempSync(path.join(SCRATCH, "swap-"));
+    const dir = scratchDir();
     const { archive, digest } = fixture(dir);
     const prefix = path.join(dir, "prefix");
     fs.mkdirSync(prefix);
@@ -1866,18 +1883,16 @@ describe("the installers' swap path asks before it restarts", () => {
       const realCurl = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
       const bin = path.join(dir, "bin");
       fs.mkdirSync(bin);
-      fs.writeFileSync(
-        path.join(bin, "curl"),
-        `#!/bin/sh
-[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "curl $*" >> "${leaked}"
+      writeShim(
+        bin,
+        "curl",
+        `[ -z "$STAGE_UPDATE_EXIT_TOKEN" ] || echo "curl $*" >> "${leaked}"
 case "$*" in
   *127.0.0.1*) exec "${realCurl}" "$@" ;;
   *api.github.com*) cat "${release}" ;;
   *releases/download*) while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done; cp "${archive}" "$out" ;;
   *) echo "unexpected curl $*" >&2; exit 99 ;;
-esac
-`,
-        { mode: 0o755 },
+esac`,
       );
       // A launchctl the installer reached would be refused, never the real one.
       run = spawnSync("bash", [path.join(ROOT, "install.sh")], { env: { ...env, PATH: [bin, refusingBin(), process.env.PATH].join(path.delimiter) }, encoding: "utf8" });
@@ -1981,7 +1996,7 @@ exit $LASTEXITCODE
     }
 
     test(`${script}: a server pid that names another process by the restart is not signalled`, { skip }, async () => {
-      const trigger = path.join(fs.mkdtempSync(path.join(SCRATCH, "recycle-")), "now");
+      const trigger = path.join(scratchDir(), "now");
       const stranger = recycledServer(trigger);
       const g = await gate({ mayRestart: true, reasons: [] }, trigger);
       try {
@@ -2050,7 +2065,7 @@ http.createServer((q, r) => {
     );
     const run = mode === "pid reused" ? `sh -c '"$0" "$1"; exec sleep 61' "${process.execPath}" "${script}"` : `"${process.execPath}" "${script}"`;
     const pid = Number(spawnSync("sh", ["-c", `${run} >/dev/null 2>&1 & echo $!`], { encoding: "utf8", env: { ...process.env, STANDIN_TOKEN: token } }).stdout.trim());
-    const first = ownProcess(pid);
+    const first = startedAs(pid, mode === "pid reused" ? 'sh -c "$0"' : process.execPath);
     standIns.push(first);
     const port = waitFor(() => (fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8") !== "" ? fs.readFileSync(portFile, "utf8") : undefined), "stand-in port");
     return {
@@ -2119,7 +2134,7 @@ http.createServer((q, r) => {
 
   /** One stop against a stand-in answering as `mode` says, and every wait the script made. */
   async function ask(mode: Mode, run: ReturnType<typeof bashIn>) {
-    const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
+    const dir = scratchDir();
     const token = newToken();
     const server = askedServer(dir, mode, token);
     const notes = path.join(dir, "notes");
@@ -2232,10 +2247,10 @@ require("http").createServer((q, r) => { r.setHeader("content-type", "applicatio
         const pid = Number(
           spawnSync("sh", ["-c", `sh -c 'i=0; while [ ! -e "$2" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; sleep ${after}; exec "$0" "$1"' "${process.execPath}" "${script}" "${start}" >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim(),
         );
-        standIns.push(ownProcess(pid));
+        standIns.push(startedAs(pid, "sh -c i=0"));
       };
       const scenario = async (respawnAfter: number | null, taskFails = false) => {
-        const dir = fs.mkdtempSync(path.join(SCRATCH, "back-"));
+        const dir = scratchDir();
         const url = await nobody();
         const port = Number(url.split(":").pop());
         const start = path.join(dir, "waiting");

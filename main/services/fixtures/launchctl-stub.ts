@@ -23,6 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { killIfStillOurs, type OwnedProcess } from "./own-process.js";
+import { writeShim } from "./write-shim.js";
 
 /** One call: when, whether the waited-for process was still running, and the arguments. */
 export interface LaunchctlCall {
@@ -50,18 +51,15 @@ export function refusedCalls(): string[] {
 /** A launchctl that records its calls into `log`: the stand-in, or a canary a test puts behind it. */
 export function recordingLaunchctl(dir: string, log: string): string {
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "launchctl");
   // node for a millisecond clock: date has none on macOS.
-  fs.writeFileSync(
-    file,
-    `#!/bin/sh\n` +
-      `if kill -0 "\${STUB_WATCH_PID:-$STAGE_RELAUNCH_PID}" 2>/dev/null; then alive=1; else alive=0; fi\n` +
+  return writeShim(
+    dir,
+    "launchctl",
+    `if kill -0 "\${STUB_WATCH_PID:-$STAGE_RELAUNCH_PID}" 2>/dev/null; then alive=1; else alive=0; fi\n` +
       `printf '%s %s %s\\n' "$("${process.execPath}" -e 'process.stdout.write(String(Date.now()))')" "$alive" "$*" >> "${log}"\n` +
       `if [ "$1" = print ] && [ -n "$STUB_JOB_PID" ]; then printf '\\tpid = %s\\n' "$STUB_JOB_PID"; fi\n` +
-      `exit 0\n`,
-    { mode: 0o755 },
+      `exit 0`,
   );
-  return file;
 }
 
 export function readCalls(log: string): LaunchctlCall[] {

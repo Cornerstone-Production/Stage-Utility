@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import { EXIT_BOUND_MS, EXIT_WAIT_SEC } from "../exit-bound.js";
 import { scratchDir } from "../fixtures/scratch-dir.js";
+import { writeShim } from "../fixtures/write-shim.js";
 import { BREW_PATHS, FORMULA, HomebrewStrategy, bootout } from "./homebrew-strategy.js";
 
 const noBrew = () => false;
@@ -248,8 +249,8 @@ describe("HomebrewStrategy: the bootout waits out the server's way out", () => {
     const slept = path.join(dir, "slept");
     // "system": a root service, which the gui domain does not have.
     const print = stillLoaded === "system" ? `case "$2" in system/*) exit 0 ;; *) exit 113 ;; esac` : `exit ${stillLoaded ? 0 : 1}`;
-    fs.writeFileSync(path.join(dir, "launchctl"), `#!/bin/sh\nif [ "$1" = print ]; then ${print}; fi\nexit 0\n`, { mode: 0o755 });
-    fs.writeFileSync(path.join(dir, "sleep"), `#!/bin/sh\necho "$1" >> "${slept}"\n`, { mode: 0o755 });
+    writeShim(dir, "launchctl", `if [ "$1" = print ]; then ${print}; fi\nexit 0`);
+    writeShim(dir, "sleep", `echo "$1" >> "${slept}"`);
     const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
     // Never the real launchctl: it would boot out a service on this machine.
     assert.equal(spawnSync("sh", ["-c", "command -v launchctl"], { env, encoding: "utf8" }).stdout.trim(), path.join(dir, "launchctl"));
