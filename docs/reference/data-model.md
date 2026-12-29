@@ -426,6 +426,7 @@ class means for backups.
 | `host-names-seen.json` | runtime | Every host name the server has been reached by |
 | `host-names.json` | config | The host names Settings > Advanced > Host names accepts or has dismissed |
 | `kiosk-devices.json` | config | Which device drives which screen. Bindings are to this server's id: a restore writes a config's only when it takes the config's id, and one that keeps this server's id but brings the config's screens releases these (see [Restoring a config snapshot](../ops/reliability.md#restoring-a-config-snapshot)) |
+| `last-roster.json` | runtime | The names the slots last showed, for one plan: shown after a restart until [Planning Center](../integrations/planning-center.md) answers |
 | `layout-groups.json` | config | Reusable object groups for the layout editor |
 | `layout-templates.json` | config | Saved custom layouts |
 | `messages.json` | runtime | The day's [stage messages](#stage-messages) |

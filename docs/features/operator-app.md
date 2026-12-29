@@ -392,9 +392,10 @@ settings…** carries its **Display width**.
 
 Under the cards: **New view** (pick what the view shows: Mic Slots, Dashboard,
 Stage, Transcription, ServiceCue, SPL Rundown, Calendar or a Custom Layout, and for
-a custom layout whether it is a wall view or a control surface), **Import layout…**
-(see [Moving a view](../moving-a-view.md)) and **Refresh all**, which reloads every
-connected display.
+a custom layout whether it is a wall view or a control surface), **Import…** (one
+file or several, see [Moving a view](../moving-a-view.md)), **Export…** (tick any mix of screens and views
+and get them as one file, see [Moving screens](../moving-a-view.md#moving-screens)) and
+**Refresh all**, which reloads every connected display.
 
 ### Previews
 

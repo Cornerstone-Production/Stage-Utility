@@ -12,8 +12,13 @@ import { walkLayoutObjects } from "./layout-walk.js";
 import type { View, LayoutObject } from "../types/views.js";
 
 /** Rewrite embed references in place, on the CLONE. */
-function rewrite(objects: LayoutObject[], viewIdMap: Map<string, string>): void {
+function rewrite(objects: LayoutObject[], viewIdMap: Map<string, string>, outputIdMap: ReadonlyMap<string, string>): void {
   walkLayoutObjects(objects, (o) => {
+    // An embedded screen that came in the same file points at the copy made here. One that
+    // did not keeps its id: it may name a screen of this server.
+    if (o.config.type === "screen-embed") {
+      o.config = { ...o.config, outputId: outputIdMap.get(o.config.outputId ?? "") ?? o.config.outputId };
+    }
     const c = o.config as unknown as Record<string, unknown>;
     for (const key of ["viewId", "sourceViewId"] as const) {
       const cur = c[key];
@@ -27,6 +32,7 @@ function rewrite(objects: LayoutObject[], viewIdMap: Map<string, string>): void 
 export function remapBundle(
   views: readonly View[],
   newViewId: () => string,
+  outputIdMap: ReadonlyMap<string, string> = new Map(),
 ): { views: View[]; viewIdMap: Map<string, string>; objectIdMap: Map<string, string> } {
   const viewIdMap = new Map<string, string>();
   for (const v of views) viewIdMap.set(v.id, newViewId());
@@ -39,9 +45,22 @@ export function remapBundle(
     // input would leave the second attempt working on rewritten data.
     const { layout, idMap } = cloneLayoutWithMap(v.layout);
     for (const [from, to] of idMap) objectIdMap.set(from, to);
-    rewrite(layout.objects, viewIdMap);
+    rewrite(layout.objects, viewIdMap, outputIdMap);
     return { ...v, id: viewIdMap.get(v.id) as string, layout };
   });
 
   return { views: out, viewIdMap, objectIdMap };
+}
+
+/** `views` with each Video widget pointed at what `map` gives for its feed; a feed the map
+ *  does not name is left as it is. Copies, never the views handed in. */
+export function rewriteFeedIds(views: readonly View[], map: ReadonlyMap<string, string>): View[] {
+  return views.map((v) => {
+    if (!v.layout) return v;
+    const layout = structuredClone(v.layout);
+    walkLayoutObjects(layout.objects, (o) => {
+      if (o.config.type === "video") o.config = { ...o.config, feedId: map.get(o.config.feedId ?? "") ?? o.config.feedId };
+    });
+    return { ...v, layout };
+  });
 }

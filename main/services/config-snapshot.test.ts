@@ -153,6 +153,7 @@ const EXPECTED_RUNTIME = [
   "home-snoozes.json",
   "host-names-seen.json",
   // The day's stage messages: an observation, cleared nightly.
+  "last-roster.json",
   "messages.json",
   "service-timeline.json",
   "signals.json",
