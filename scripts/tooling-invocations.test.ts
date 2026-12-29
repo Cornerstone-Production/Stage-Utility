@@ -108,10 +108,10 @@ describe("how the scripts are started", () => {
   it("is exactly this list, one call to a line", () => {
     assert.deepEqual(collect(), [
       ".github/workflows/ci.yml: node --import tsx --test scripts/servicecue-bundle-wrangler.test.ts",
-      ".github/workflows/ci.yml: node --import tsx --test scripts/update-scripts.test.ts",
       ".github/workflows/ci.yml: node scripts/check-display-bundle.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
       ".github/workflows/ci.yml: node scripts/ci-scope.ts",
+      ".github/workflows/ci.yml: node scripts/run-tests.ts",
       ".github/workflows/ci.yml: node scripts/run-tests.ts",
       ".github/workflows/commit-lint.yml: node scripts/check-beta-only.ts",
       ".github/workflows/commit-lint.yml: node scripts/check-commit-subjects.ts",

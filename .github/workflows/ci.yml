@@ -245,7 +245,7 @@ jobs:
       # update.sh and update.ps1 run whole against a scratch git repository. ubuntu-latest
       # ships pwsh, so a missing one here is a failure and not a skip.
       - name: The update scripts rebuild when they should
-        run: node --import tsx --test scripts/update-scripts.test.ts
+        run: node scripts/run-tests.ts scripts/update-scripts.test.ts
         env:
           UPDATE_REQUIRE_PWSH: "1"
 
