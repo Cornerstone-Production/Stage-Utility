@@ -164,6 +164,29 @@ describe("the first refresh", () => {
     assert.equal(said(/after the first refresh failed/).length, 1);
   });
 
+  it("still chooses the plan after Auto is turned off and on between two tries", async (t) => {
+    roster = async () => [PERSON];
+    ctl.state = { ...ctl.state, planMode: "auto" };
+    pco.listUpcomingPlans = down;
+    await stageController.firstRefresh();
+    await stageController.setPlanMode("manual");
+    await stageController.setPlanMode("auto");
+    await settle();
+    pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [{ ...PLAN, id: "p-2" }] : []);
+    t.mock.timers.tick(MIN);
+    await settle();
+    assert.equal(ctl.state.planId, "p-2");
+  });
+
+  it("reads the roster once a try in auto mode, the plan chosen already", async (t) => {
+    ctl.state = { ...ctl.state, planMode: "auto" };
+    await stageController.firstRefresh();
+    assert.equal(reads, 1);
+    t.mock.timers.tick(MIN);
+    await settle();
+    assert.equal(reads, 2);
+  });
+
   it("reads a held plan's roster, which the scan does not, and is then done", async (t) => {
     // The followed plan's type fails for good and another answers: the plan is held.
     ctl.state = { ...ctl.state, planMode: "auto" };

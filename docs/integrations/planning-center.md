@@ -147,7 +147,8 @@ says so once per plan: `[stage-controller] auto rollover waits: plan <id> ended
 A read that fails does not move the plan:
 
 - When no type can be read, or the types that answered have no plans while one
-  failed, the plan stays and the refresh is logged as failed.
+  failed, the plan stays and the refresh is logged as failed. A plan already over
+  does not stay, below.
 - When the followed plan's own service type cannot be read and another type
   answers with a plan, the plan still stays. It moves only to a plan another type
   reports live now: in one of its items in Planning Center Live, with its service
@@ -165,6 +166,14 @@ A read that fails does not move the plan:
   recovers.
 - None of this keeps a plan whose service ended more than an hour ago: that one
   moves on as if every type had answered (`[plans] the followed plan … is over`).
+  With no other plan found, the screens follow none, and the refresh has still
+  failed: `no upcoming plans found` is logged only once every type has answered. A
+  scan that fails with no plan followed is tried again every minute, whatever the
+  refresh interval (`[stage-controller] no plan is followed, and Planning Center
+  could not be read to choose one; trying again every minute until it can be`, then
+  `Planning Center refreshed, <n> min after the first refresh failed`), until a plan
+  is found or every type answers. A plan picked by hand meanwhile stays, and
+  switching to **Manual** ends it.
   A rollover that cannot move anywhere is tried again after a minute, then after
   waits that double up to 15 minutes (`[stage-controller] auto rollover — still on
   plan …`), and on the next tick once Planning Center's live state answers again

@@ -773,8 +773,12 @@ export class StageController {
   private autoRefreshIntervalMs = 60 * 60 * 1000;
   /** Refreshes running now, whoever asked: a background one never starts beside another. */
   private refreshesRunning = 0;
-  /** When the start's refresh failed, until one succeeds. See retryFirstRefresh. */
+  /** When the start's refresh failed, or a scan that left no plan followed, until a
+   *  retry succeeds. See retryFirstRefresh. */
   private firstRefreshFailedAt: number | null = null;
+  /** The turn of the scan being retried: a retry is as old as what it retries, so an
+   *  operator's choice made since stays. */
+  private retryTurn = 0;
   /** The start's refresh is running: a config restore waits for it (config-snapshot.ts). */
   firstRefreshRunning = false;
   /** Roster-only re-pull, and only while a service window is open. */
@@ -2636,9 +2640,12 @@ export class StageController {
       `[stage-controller] auto rollover — plan ${scrub(planId)} ended >1h ago, selecting next`,
     );
     this.autoAdvancedFromPlanId = planId;
-    await this.selectGlobalNextPlan({ turn }).catch((err) =>
-      console.error("[stage-controller] auto rollover error:", scrubError(err)),
-    );
+    await this.selectGlobalNextPlan({ turn }).catch((err) => {
+      // Not spent, even with the plan cleared: a scan that cannot read when it ended
+      // may follow it again.
+      this.autoAdvancedFromPlanId = null;
+      console.error("[stage-controller] auto rollover error:", scrubError(err));
+    });
     // Auto mode turned off while it scanned: nothing was applied, and the rollover
     // is not spent, so turning it back on rolls over from this plan.
     if (this.state.planMode !== "auto") {
@@ -2798,7 +2805,8 @@ export class StageController {
   /** `turn` is applying now: it supersedes every older scan, and a pick or a
    *  service type also every older pick. */
   private planTurnApplied(turn: number, by: PlanTurnKind): void {
-    if (turn > this.applied.scan) this.applied = { ...this.applied, scan: turn, scanBy: by };
+    // A new object for a retry's own turn too: refreshFailure sees that it applied.
+    if (turn >= this.applied.scan) this.applied = { ...this.applied, scan: turn, scanBy: by };
     // A mode change is not a choice of plan: a pick still being looked up survives it.
     if ((by === "pick" || by === "service type") && turn > this.applied.choice) this.applied = { ...this.applied, choice: turn, choiceBy: by };
   }
@@ -2815,10 +2823,30 @@ export class StageController {
    * it: the hourly timer or Refresh now (a turn taken here, as they call it),
    * or, passed in as `turn`, the press of Auto, a change of the allowed types,
    * or the rollover, each taken when it began, never after an await.
+   *
+   * One that fails throws, and with no plan followed is tried again each minute
+   * (retryFirstRefresh): there is no plan left to roll over from.
    */
   async selectGlobalNextPlan(opts: { surfaceHold?: boolean; turn?: number } = {}): Promise<StageState> {
-    const acct = pcoHttp.account();
     const turn = opts.turn ?? ++this.planTurns;
+    try {
+      return await this.scanForPlan(turn, opts.surfaceHold === true);
+    } catch (err) {
+      // Not one the operator has overtaken, by turning Auto off or choosing.
+      if (!this.state.planId && this.applied.scan <= turn) {
+        this.retryTurn = turn;
+        // The start says its own.
+        if (this.firstRefreshFailedAt === null && !this.firstRefreshRunning) {
+          this.firstRefreshFailedAt = Date.now();
+          console.warn("[stage-controller] no plan is followed, and Planning Center could not be read to choose one; trying again every minute until it can be");
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async scanForPlan(turn: number, surfaceHold: boolean): Promise<StageState> {
+    const acct = pcoHttp.account();
     const what = `plan scan from plan ${this.state.planId ?? "none"}`;
     const overtaken = (): boolean => {
       if (this.state.planMode !== "auto") {
@@ -2910,9 +2938,15 @@ export class StageController {
     // plan-following page (/patch, /stageplots, the slot boards) to its default
     // on one failed poll, and back on the next good one. The caller logs the throw.
     // Not for a plan already over: keeping it would hold last Sunday on screen
-    // until every type answered. That one clears, as an empty week does.
-    if (!best && failed > 0 && !(await this.followedPlanOverSaid(acct))) {
-      throw new Error(`could not read the upcoming plans of ${failed} of ${candidates.length} service types; keeping the current plan`);
+    // until every type answered. That one clears, and the scan has failed all the
+    // same: it is tried again.
+    if (!best && failed > 0) {
+      if (await this.followedPlanOverSaid(acct)) {
+        if (overtaken()) return this.state;
+        this.planTurnApplied(turn, "scan");
+        await this.applyFollowed(this.followedType(), null);
+      }
+      throw new Error(`could not read the upcoming plans of ${failed} of ${candidates.length} service types; ${this.state.planId ? "keeping the current plan" : "no plan is followed"}`);
     }
 
     // The followed plan's own type failed and another answered with a plan. That
@@ -2921,7 +2955,7 @@ export class StageController {
     const heldReason = this.state.planId && this.state.serviceTypeId ? failures.get(this.state.serviceTypeId) : undefined;
     if (best && heldReason !== undefined && !(await this.followedPlanOverSaid(acct))) {
       const live = await this.liveElsewhere(answered, acct);
-      if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, opts.surfaceHold === true);
+      if (!live.candidate) return overtaken() ? this.state : this.holdFollowedPlan(candidates, heldReason, live.why, surfaceHold);
       console.log(
         `[plans] following ${scrub(live.candidate.type.name)}'s plan ${scrub(live.candidate.plan.id)} (${scrub(live.candidate.plan.title)}), live in Planning Center, while the followed plan's service type cannot be read`,
       );
@@ -3041,7 +3075,7 @@ export class StageController {
    */
   private scheduleGlobalReselect(turn: number): void {
     // The sweep asked for last is as old as what asked for it.
-    this.reselectTurn = turn;
+    this.reselectTurn = this.retryTurn = turn;
     if (this.reselectInFlight) {
       this.reselectAgain = true;
       return;
@@ -6561,7 +6595,7 @@ export class StageController {
     }
   }
 
-  private async pullPlan(full: boolean): Promise<StageState> {
+  private async pullPlan(full: boolean, turn?: number): Promise<StageState> {
     if (this.firstRefreshFailedAt === null) console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
@@ -6582,7 +6616,7 @@ export class StageController {
     if (this.state.planMode === "auto") {
       // An operator's Refresh now is told about a hold; the unattended tick is not,
       // or it would log the hold on every interval.
-      await this.selectGlobalNextPlan({ surfaceHold: full });
+      await this.selectGlobalNextPlan({ surfaceHold: full, turn });
       return this.state;
     }
 
@@ -6603,6 +6637,7 @@ export class StageController {
    */
   async firstRefresh(): Promise<void> {
     this.firstRefreshRunning = true;
+    this.retryTurn = ++this.planTurns;
     const failed = await this.counted(() => this.refreshFailure(true)).finally(() => (this.firstRefreshRunning = false));
     if (!failed) return;
     this.firstRefreshFailedAt = Date.now();
@@ -6616,11 +6651,12 @@ export class StageController {
    * a board) is said, and is no reason to ask Planning Center again.
    */
   private async refreshFailure(full: boolean): Promise<{ err: unknown } | null> {
-    const scanned = this.applied.scan;
-    const chose = (): boolean => this.state.planMode !== "auto" || this.applied.scan !== scanned;
+    const before = this.applied;
+    // A scan that failed and cleared a finished plan has chosen none.
+    const chose = (): boolean => this.state.planMode !== "auto" || (this.applied !== before && this.state.planId !== null);
     let failed: { err: unknown } | null = null;
     try {
-      await this.pullPlan(full);
+      await this.pullPlan(full, this.retryTurn);
     } catch (err) {
       if (chose()) console.error("[stage-controller] Planning Center was read, but the refresh did not finish:", scrubError(err));
       else failed = { err };
@@ -6638,10 +6674,15 @@ export class StageController {
     return failed ?? (this.teamMembersKey === key && !this.rosterIsSaved ? null : { err: "the plan's team could not be read" });
   }
 
-  /** One retry, from the roster timer's minute. Its failures are not said again:
-   *  firstRefresh said the retrying began, and the reads say what they could not read. */
+  /** One retry, from the roster timer's minute. Its failures are not said again: that
+   *  the retrying began was, and the reads say what they could not read. */
   private async retryFirstRefresh(failedAt: number): Promise<void> {
     if (this.refreshesRunning > 0 || !this.state.pcoConfigured) return;
+    // Auto was turned off with no plan followed: there is nothing to read until one is picked.
+    if (this.state.planMode === "manual" && !this.state.planId) {
+      this.firstRefreshFailedAt = null;
+      return;
+    }
     if (await this.counted(() => this.refreshFailure(false))) return;
     this.firstRefreshFailedAt = null;
     console.log(`[stage-controller] Planning Center refreshed, ${scrub(Math.round((Date.now() - failedAt) / 60_000))} min after the first refresh failed`);
