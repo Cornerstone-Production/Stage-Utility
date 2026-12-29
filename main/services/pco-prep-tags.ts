@@ -126,6 +126,11 @@ export class PrepTagBook {
     return this.current;
   }
 
+  /** Show these, saved before a restart, until the tags are read. */
+  restore(map: ReadonlyMap<string, PrepTags>): void {
+    this.current = map;
+  }
+
   /**
    * Set while the last good read found prep tags but nobody on any of them. That
    * is what Planning Center returns to an account without Editor in Services: the

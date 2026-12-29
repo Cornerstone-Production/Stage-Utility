@@ -80,8 +80,21 @@ last-minute substitution reaches a stage display in about a minute rather than
 waiting up to two hours. Outside a window the roster makes no extra requests and
 moves on the configured interval, except after a start that could not read it, below.
 
-A server that starts while Planning Center does not answer has the plan it last
-followed but no names for its slots, which are not saved. It asks again every minute,
+The names the slots show are saved with the plan they are for (`last-roster.json`): the
+team's names, positions and photo addresses, their prep tags, and the people slots name
+by hand. A team member's note is not saved, only which of the slots' own note prefixes it
+starts with. After a restart the screens connect at once and show those names until
+Planning Center answers, which takes a few seconds; Companion gets the same names, the ones
+it had before the restart. An automation that reads the team finds nobody until then. A
+`[last-roster]` line says how many names are shown and when they were saved.
+
+The saved names are used only for the same plan, service type and Planning Center App ID,
+until the plan's day is over in the app's time zone. Without them (a first start, another
+plan's day, a file that cannot be read) the server reads Planning Center before it answers
+any screen. Changing or disconnecting the Planning Center account removes them.
+
+While Planning Center does not answer, a server that has started keeps the saved names, or
+shows none if it has none. It asks again every minute,
 whatever the interval, until the plan is chosen or held and its roster is read. Two
 `[stage-controller]` lines say so: `the first Planning Center refresh failed; trying
 again every minute until one succeeds: <why>`, then `Planning Center refreshed, <n>

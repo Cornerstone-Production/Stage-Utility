@@ -174,6 +174,7 @@ const NOT_YET_COVERED = [
   "home-snoozes.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "host-names-seen.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "kiosk-devices.json: config, its save runs through the kiosk claim routes, not driven here",
+  "last-roster.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "messages.json: runtime: the server's own record, cleared or rebuilt by it, not the operator's",
   "patch.json: config, its save runs through the patch sheet's routes (PatchStore), not driven here",
   "presets.json: config, its save runs through the stage controller, not driven here",
