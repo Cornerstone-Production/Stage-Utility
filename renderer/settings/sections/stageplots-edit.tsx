@@ -526,8 +526,8 @@ function EditorBody({
   const keeper = useDraftKeeper({ plotId: plot?.id ?? null, items: draft.items, dirty, baseVersion: base, onKept: drafts.kept, onDropped: drafts.dropped, onWriting: drafts.writing });
   /** The kept draft this plot opened with, while nothing has changed since: the banner says when it is from. */
   const [restored, setRestored] = useState<{ plotId: string; savedAt: string } | null>(null);
-  /** The plot the draft was loaded for: the render that picks another still holds the one before. */
-  const [loadedFor, setLoadedFor] = useState(plot?.id ?? null);
+  /** The plot the draft was loaded for: the render that picks another still holds the one before, and the first render none. */
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   // Another plot: its items, its version, nothing pending; or its kept draft over them. A draft
   // drawn on an older version than the plot's (its items changed since: a rename or a fade
@@ -553,7 +553,7 @@ function EditorBody({
     // Saved elsewhere over this draft's base: its base stays, so Save stays refused. A kept
     // draft opened that way holds the plot's newer items as "saved" ones, which are not its base.
     if (conflict && isDirty(draft)) return;
-    if (sameItems(plot.items, draft.savedItems)) setBase(plot.version);
+    if (!conflict && sameItems(plot.items, draft.savedItems)) setBase(plot.version);
     else if (!isDirty(draft)) {
       dispatch({ type: "load", items: plot.items, height });
       setBase(plot.version);
@@ -602,7 +602,8 @@ function EditorBody({
    * Save the draft; true when it landed. A 409 reads the plot again first: if
    * its items are still what this draft was based on (a rename, a fade or a
    * background landed before its broadcast did), the save is sent once more on
-   * the new version; otherwise the banner says it changed elsewhere.
+   * the new version; otherwise the banner says it changed elsewhere. Never once that banner is
+   * up: a kept draft opened that way holds the plot's newer items as "saved", so they would match.
    */
   const saveDraft = async (): Promise<boolean> => {
     if (!plot) return false;
@@ -629,7 +630,7 @@ function EditorBody({
         try {
           await send(base);
         } catch (err) {
-          if ((err as ApiError).status !== 409) throw err;
+          if ((err as ApiError).status !== 409 || conflict) throw err;
           const fresh = (await stageplotsApi.get()).plots.find((p) => p.id === plot.id);
           if (!fresh || !sameItems(fresh.items, based)) throw err;
           await send(fresh.version);

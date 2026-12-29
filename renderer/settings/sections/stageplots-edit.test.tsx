@@ -316,6 +316,7 @@ const { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterP
 const { CleanupPreview } = await import("./stageplots-cleanup-preview.js");
 const { clearClipboard } = await import("../../main/stageplots/clipboard.js");
 const { DUPLICATE_OFFSET } = await import("../../main/stageplots/editor-state.js");
+const { KEEP_DELAY_MS } = await import("../../main/stageplots/use-draft-keeper.js");
 const { StagePlotsManagePage, StagePlotsManageVenueRoute, StagePlotsPage, LAST_VENUE_KEY } = await import("../../main/stageplots-view.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 
@@ -2001,6 +2002,69 @@ describe("the kept draft", () => {
     assert.deepEqual(ids(), ["theirs"]);
     assert.ok(draftWrites().includes("DELETE /api/stageplots/plots/p-1/draft"), writes().join(", "));
     assert.deepEqual(DRAFTS, []);
+  });
+
+  test("a kept draft that opened as saved elsewhere is not kept again on the newer version, so it opens that way every time", async () => {
+    DOC.plots[0].items = [item({ id: "theirs" })];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => new Promise((r) => setTimeout(r, KEEP_DELAY_MS + 300)));
+    assert.equal(DRAFTS[0].baseVersion, 2, "the draft moved onto the version it was not drawn on");
+    cleanup();
+    client().clear();
+    await settle();
+    await mount();
+    assert.match(document.body.textContent!, /This plot was saved elsewhere/);
+  });
+
+  test("Save and switch on a kept draft that opened as saved elsewhere leaves the saved plot and its background alone", async () => {
+    DOC.plots[0].items = [item({ id: "theirs" })];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Background"), { target: { value: "" } });
+    });
+    await click(within(screen.getByTestId("background-switch")).getByRole("button", { name: "Save and switch" }));
+    await settle();
+    assert.equal(DOC.plots[0].items[0].id, "theirs", "the other save was overwritten");
+    assert.equal(DOC.plots[0].version, 3);
+    assert.equal(DOC.plots[0].backgroundId, "b-1");
+    assert.deepEqual(ids(), ["drafted"]);
+    assert.match(document.body.textContent!, /This plot was saved elsewhere/);
+  });
+
+  test("Discard and switch on a kept draft that opened as saved elsewhere takes the saved plot and clears the banner", async () => {
+    DOC.plots[0].items = [item({ id: "theirs" })];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Background"), { target: { value: "" } });
+    });
+    await click(within(screen.getByTestId("background-switch")).getByRole("button", { name: "Discard and switch" }));
+    await settle();
+    assert.deepEqual(ids(), ["theirs"]);
+    assert.doesNotMatch(document.body.textContent!, /This plot was saved elsewhere/, "the banner stayed with nothing unsaved");
+  });
+
+  test("editing a draft that opened as saved elsewhere until it matches the saved plot takes that plot, with no undo back to the old items", async () => {
+    DOC.plots[0].items = [];
+    DOC.plots[0].version = 3;
+    DRAFTS = [kept({ baseVersion: 2 })];
+    await mount();
+    await act(async () => {
+      fireEvent.pointerDown(canvas().querySelector('[data-id="drafted"] rect')!, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+      fireEvent.pointerUp(canvas(), { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    });
+    await act(async () => {
+      fireEvent.keyDown(canvas(), { key: "Delete" });
+    });
+    await settle();
+    assert.deepEqual(ids(), []);
+    assert.doesNotMatch(document.body.textContent!, /This plot was saved elsewhere/);
+    assert.equal((screen.getByTestId("undo") as HTMLButtonElement).disabled, true, "Undo brings back items drawn on the older version");
   });
 
   test("a draft the server cannot take turns the banner red, is tried again, and is kept once it can", async () => {
