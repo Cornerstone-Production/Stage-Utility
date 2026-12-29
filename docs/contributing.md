@@ -573,8 +573,10 @@ from whatever release it is on straight to the newest, so an older install runs 
 update script that calls the `.mjs` paths. Renaming any script either update script
 calls needs a permanent forwarder at the old path. The update script that calls one is the
 one installed before the move, and the script it calls is the new release's, so the
-arguments, exit statuses and output of `fetch-web-build.ts`, `build-tools.ts`,
-`manifest-changed.ts` and `build-inputs.ts` can be added to, never changed.
+arguments, exit statuses and output of `build-tools.ts`, `manifest-changed.ts` and
+`build-inputs.ts` can be added to, never changed. `fetch-web-build.ts take` and `place` are
+frozen as they are: a new need gets a new command, and `scripts/fetch-web-build.test.ts`
+goes red for a change to either.
 
 A script whose output a caller parses (`verified-tree.ts` writes `$GITHUB_OUTPUT`,
 `release-notes.ts` writes the notes) or whose stderr an update script shows runs with

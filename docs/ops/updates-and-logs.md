@@ -7,7 +7,7 @@ The server runs under a service manager (systemd `Restart=always` / launchd
 spawns a **detached** `scripts/update.sh` (`update.ps1` on Windows) that does:
 
 ```
-fetch  →  fast-forward to the target release  →  take the release's built pages  →  npm ci --omit=dev
+fetch  →  fast-forward to the target release  →  take the release's built pages  →  npm ci --omit=dev  →  swap the pages in
                                                  └ or build them here: npm ci --include=dev  →  npm run build
 ```
 
@@ -351,7 +351,7 @@ process by hand, as the account the service runs as or an administrator: `kill -
 -N` (its process group) on Linux and macOS, `taskkill /PID N /T /F` or Task Manager
 on Windows. The server notices it has gone, and updates start again.
 
-A script stopped while it takes the pages, installs or builds can leave the checkout on the new release
+A script stopped while it installs, swaps the pages in or builds can leave the checkout on the new release
 with `node_modules` or `build/` incomplete. The server keeps running the old code from
 memory, so nothing breaks until it restarts. Before restarting it, finish the update
 by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
@@ -374,12 +374,18 @@ is the one for this release and commit, then that the archive is the one the lin
 The key is that of the tree the box ran before the update, never the one that came with
 the release. The archive is read whole before anything is written: only plain files and
 folders under `renderer/` and `servicecue/`, no more than 128 MB unpacked, and with the
-two documents and the ServiceCue page's `deploy.json` in it. Then each folder is swapped
-in with a rename.
+two documents and the ServiceCue page's `deploy.json` in it. It is unpacked into
+`build/.web-build/`, which the server never serves, beside the pages in use.
+
+The install comes next, and the new pages go in last, each folder with a rename: both
+folders or neither. So an install that fails leaves the old pages under the server that is
+still running them, and the pages that were waiting are removed. A rename that fails is
+tried again for five seconds, since a scanner on Windows can hold a new file for a moment.
 
 ```
-[update] using the pages v1.33.0 was built with (59 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz
+[update] checked the pages v1.33.0 was built with (59 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz
 [update] npm ci --omit=dev --no-audit --no-fund
+[update] using the pages v1.33.0 was built with
 ```
 
 Nothing here fails an update. When the pages cannot be taken, one line says why, ending
@@ -396,9 +402,15 @@ own source, which was verified before the move:
 | A file is over its limit | `[update] web-build.tar.gz for v1.33.0 is larger than 33554432 bytes`, or `… unpacks to more than 128 MB` |
 | What came back is no such file, or an empty one | `[update] web-build.txt for v1.33.0 came back empty or unreadable (N bytes, starts '<first 40 bytes>')` |
 | The archive is damaged, holds something it may not (a link, a path outside the two folders, a name twice), or has a page missing | `[update] web-build.tar.gz for v1.33.0 is …`, `… holds '<name>', which …` or `… has no renderer/app.html` |
-| The pages could not be written or swapped in | `[update] could not put build/renderer in place (EACCES)`, or another step |
+| The pages could not be written | `[update] could not unpack the pages (ENOSPC)` |
+| The pages could not be swapped in | `[update] could not put build/renderer in place (EPERM)`; when an old folder could not be put back either, the line says it is kept in `build/.web-build/old` |
 | The tree the box ran before has no release signing key, or its commit is not known | `[update] the installed tree has no release signing key …`, or `the commit installed before the update is not known …` |
-| The check itself failed to run | `[update] the check of the built pages (scripts/fetch-web-build.ts) exited N without deciding` |
+| The check itself failed to run | `[update] the check of the built pages (scripts/fetch-web-build.ts take) exited N without deciding`, or `… place) …` |
+
+Pages that were checked and could not be swapped in are refused after the install, so the
+log shows two: one without the build tools, then one with them for the build. An old folder
+kept in `build/.web-build/old` is put back by the next update before anything else, and
+`build/.web-build` is removed once an update has succeeded, whichever way it got its pages.
 
 A release from before pages were carried says `[update] v1.31.0 is from before releases
 carried their built pages - building them here`. A branch tip has no release, so it always

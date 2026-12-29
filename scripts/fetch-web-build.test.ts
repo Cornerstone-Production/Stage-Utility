@@ -9,14 +9,14 @@ import nodeFs, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as zlib from "node:zlib";
 
 import { fakeNetwork } from "../main/services/fixtures/fake-network.ts";
 import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.ts";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
-import { fetchWebBuild, readWebBuild } from "./fetch-web-build.ts";
+import { ARCHIVE_CAP, placeWebBuild, readWebBuild, takeWebBuild } from "./fetch-web-build.ts";
 import { git } from "./release-tag-test-helpers.ts";
 import { type Entry, lineFor, packedPages, pages, tar, tarEntry, writeTree } from "./web-build-test-helpers.ts";
 
@@ -120,10 +120,11 @@ describe("readWebBuild", () => {
     assert.match(refused({ name: "renderer/x/", type: "5", body: "hidden" }), /a folder with contents of its own$/);
   });
 
-  it("refuses an archive without a page every build has", (t) => {
+  it("refuses an archive without a page every build has", () => {
     for (const name of ["renderer/app.html", "renderer/index.html", "servicecue/deploy.json"]) {
       const { [name]: _gone, ...rest } = pages("new");
-      assert.equal(refusal(() => readWebBuild(packedPages(scratchDir(t), rest), TAG)), `web-build.tar.gz for v1.2.3 has no ${name}`);
+      const archive = zlib.gzipSync(Buffer.concat([...Object.entries(rest).map(([n, body]) => tarEntry({ name: n, body })), Buffer.alloc(1024)]));
+      assert.equal(refusal(() => readWebBuild(archive, TAG)), `web-build.tar.gz for v1.2.3 has no ${name}`);
     }
   });
 });
@@ -159,34 +160,59 @@ function box(t: TestContext, answers: { archive?: Buffer; line?: string; signatu
     return { renderer: mark("renderer/index.html"), servicecue: mark("servicecue/deploy.json"), beside: fs.readdirSync(dir).filter((n) => n !== "renderer" && n !== "servicecue").sort() };
   };
   // git runs in the working directory, and the script runs in the checkout.
-  const take = async (opts: { downloadMs?: number; rev?: string } = {}) => {
+  const inRoot = async (run: () => Promise<string>) => {
     const cwd = process.cwd();
     process.chdir(root);
     try {
-      return await fetchWebBuild(TAG, SHA, opts.rev ?? installed, opts);
+      return await run();
     } finally {
       process.chdir(cwd);
     }
   };
-  return { root, take, built, asked: () => net.requests.map((r) => r.url.slice(at.length)) };
+  const take = (opts: { downloadMs?: number; rev?: string; renameMs?: number } = {}) => inRoot(() => takeWebBuild(TAG, SHA, opts.rev ?? installed, opts));
+  const place = (opts: { tag?: string; commit?: string; renameMs?: number } = {}) => inRoot(() => placeWebBuild(opts.tag ?? TAG, opts.commit ?? SHA, opts));
+  return { root, take, place, built, asked: () => net.requests.map((r) => r.url.slice(at.length)) };
 }
 const OLD = { renderer: "old", servicecue: "old", beside: ["servicecue.failed"] };
+/** The new pages unpacked beside the old ones, which are still in use. */
+const TAKEN = { ...OLD, beside: [".web-build", "servicecue.failed"] };
 const NEW = { renderer: "new", servicecue: "new", beside: [] };
 
-describe("fetchWebBuild", () => {
-  it("puts the release's pages in build/, and settles a build that had failed to make the page", async (t) => {
+describe("takeWebBuild and placeWebBuild", () => {
+  it("takes the release's pages without touching the ones in use, then places both and settles a build that had failed to make the page", async (t) => {
     const b = box(t);
     // What a run stopped part way left.
     writeTree(path.join(b.root, "build/.web-build"), { "new/renderer/index.html": "stale", "old/renderer/index.html": "stale" });
-    assert.equal(await b.take(), "using the pages v1.2.3 was built with (5 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz");
-    assert.deepEqual(b.built(), NEW);
+    assert.equal(await b.take(), "checked the pages v1.2.3 was built with (5 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz");
+    assert.deepEqual(b.built(), TAKEN);
+    assert.equal(fs.readFileSync(path.join(b.root, "build/.web-build/stamp"), "utf8"), `v1.2.3 ${SHA}\n`);
     assert.deepEqual(b.asked(), ["web-build.txt", "web-build.txt.sig", "web-build.tar.gz"]);
+    assert.equal(await b.place(), "using the pages v1.2.3 was built with");
+    assert.deepEqual(b.built(), NEW);
   });
 
   it("puts them in a checkout that has no build", async (t) => {
     const b = box(t);
     fs.rmSync(path.join(b.root, "build"), { recursive: true });
     await b.take();
+    await b.place();
+    assert.deepEqual(b.built(), NEW);
+  });
+
+  it("places nothing but what is stamped for this tag and commit", async (t) => {
+    const b = box(t);
+    const refused = (tag: string, commit: string) => ({ message: `build/.web-build does not hold the pages of ${tag} at ${commit}` });
+    await assert.rejects(b.place(), refused(TAG, SHA), "nothing taken");
+    await b.take();
+    await assert.rejects(b.place({ tag: "v1.2.4" }), refused("v1.2.4", SHA));
+    await assert.rejects(b.place({ commit: "f".repeat(40) }), refused(TAG, "f".repeat(40)));
+    // Unpacked, but stopped before its end.
+    const stamp = path.join(b.root, "build/.web-build/stamp");
+    fs.renameSync(stamp, `${stamp}.away`);
+    await assert.rejects(b.place(), refused(TAG, SHA));
+    assert.deepEqual(b.built(), TAKEN);
+    fs.renameSync(`${stamp}.away`, stamp);
+    await b.place();
     assert.deepEqual(b.built(), NEW);
   });
 
@@ -239,13 +265,13 @@ describe("fetchWebBuild", () => {
     assert.deepEqual(b.built(), OLD);
   });
 
-  /** `fs.renameSync` failing from its `n`th call on, for `times` calls. */
-  const failRename = (t: TestContext, n: number, times = 1) => {
+  /** `fs.renameSync` failing each time `fails` says so of its call number and its source. Returns the calls. */
+  const failRename = (t: TestContext, fails: (n: number, from: string) => boolean) => {
     const real = fs.renameSync;
-    let calls = 0;
+    const calls: string[] = [];
     t.mock.method(nodeFs, "renameSync", (from: string, to: string) => {
-      calls++;
-      if (calls >= n && calls < n + times) throw Object.assign(new Error(`EPERM: rename '${from}'`), { code: "EPERM" });
+      calls.push(from.split(path.sep).join("/"));
+      if (fails(calls.length, calls.at(-1)!)) throw Object.assign(new Error(`EPERM: rename '${from}'`), { code: "EPERM" });
       real(from, to);
     });
     syncBuiltinESMExports();
@@ -253,22 +279,143 @@ describe("fetchWebBuild", () => {
       t.mock.restoreAll();
       syncBuiltinESMExports();
     });
+    return calls;
   };
 
   // The renames, in order: renderer away, renderer in, servicecue away, servicecue in.
-  for (const [n, left] of [
-    [1, { renderer: "old", servicecue: "old" }],
-    [2, { renderer: "old", servicecue: "old" }],
-    [3, { renderer: "new", servicecue: "old" }],
-    [4, { renderer: "new", servicecue: "old" }],
-  ] as const) {
-    it(`a swap that fails at rename ${n} is refused, naming no path, with a whole copy of each folder still in place`, async (t) => {
+  for (const [n, folder] of [[1, "renderer"], [2, "renderer"], [3, "servicecue"], [4, "servicecue"]] as const) {
+    it(`a swap that fails at rename ${n} is refused, naming no path, with both folders the old ones`, async (t) => {
       const b = box(t);
-      failRename(t, n);
-      await assert.rejects(b.take(), { message: `could not put build/${n < 3 ? "renderer" : "servicecue"} in place (EPERM)` });
-      assert.deepEqual(b.built(), { ...left, beside: ["servicecue.failed"] });
+      await b.take();
+      failRename(t, (call) => call === n);
+      await assert.rejects(b.place({ renameMs: 0 }), { message: `could not put build/${folder} in place (EPERM)` });
+      assert.deepEqual(b.built(), TAKEN);
     });
   }
+
+  it("tries a rename again that fails twice and then works", async (t) => {
+    const b = box(t);
+    await b.take();
+    const calls = failRename(t, (call) => call <= 2);
+    assert.equal(await b.place(), "using the pages v1.2.3 was built with");
+    assert.deepEqual(b.built(), NEW);
+    assert.equal(calls.length, 6, "four renames, and two that failed");
+  });
+
+  it("gives up a rename after five seconds in all, not five for each", async (t) => {
+    const b = box(t);
+    await b.take();
+    let clock = 0;
+    t.mock.method(performance, "now", () => clock);
+    // The first rename works at 3 s, so the second has 2 s left.
+    const calls = failRename(t, (_n, from) => {
+      if (from.startsWith("build/.web-build/old")) return false;
+      clock += 1_000;
+      return from === "build/.web-build/new/renderer" || clock < 3_000;
+    });
+    await assert.rejects(b.place(), { message: "could not put build/renderer in place (EPERM)" });
+    assert.deepEqual(calls, ["build/renderer", "build/renderer", "build/renderer", "build/.web-build/new/renderer", "build/.web-build/new/renderer", "build/.web-build/old/renderer"]);
+    assert.deepEqual(b.built(), TAKEN);
+  });
+
+  it("keeps the old pages it could not put back, and the next take puts them back before it clears anything", async (t) => {
+    const b = box(t);
+    await b.take();
+    let held = true;
+    failRename(t, (_n, from) => held && (from === "build/.web-build/new/servicecue" || from === "build/.web-build/old/servicecue"));
+    await assert.rejects(b.place({ renameMs: 0 }), { message: "could not put build/servicecue in place (EPERM); the earlier pages could not all be put back (EPERM) and are kept in build/.web-build/old" });
+    assert.deepEqual(b.built(), { ...TAKEN, servicecue: "gone" });
+    const kept = path.join(b.root, "build/.web-build/old/servicecue/deploy.json");
+    assert.equal(fs.readFileSync(kept, "utf8"), pages("old")["servicecue/deploy.json"]);
+    // Still held: refused, and the only copy is not cleared.
+    await assert.rejects(b.take({ renameMs: 0 }), { message: "could not put the earlier build/servicecue back (EPERM); it is kept in build/.web-build/old" });
+    assert.ok(fs.existsSync(kept));
+    held = false;
+    // A take that then refuses has put them back all the same.
+    await assert.rejects(b.take({ rev: "none" }));
+    assert.deepEqual(b.built(), OLD);
+  });
+});
+
+const run = (args: string[], cwd?: string) => spawnSync(process.execPath, ["--no-warnings", SCRIPT, ...args], { encoding: "utf8", ...(cwd ? { cwd } : {}) });
+
+// FROZEN. An update runs the update.sh or update.ps1 ALREADY INSTALLED, which calls the NEW
+// release's fetch-web-build.ts. So every script ever shipped with these two commands calls
+// every later copy of this file, and a change here makes those boxes build their own pages.
+// If this test is red, put the command back and add a new one beside it.
+describe("take and place, as every installed update script calls them", () => {
+  /** A checkout with an earlier build, and pages taken for TAG at SHA. */
+  const checkout = (t: TestContext) => {
+    const root = scratchDir(t);
+    writeTree(path.join(root, "build"), pages("old"));
+    writeTree(path.join(root, "build/.web-build"), { ...Object.fromEntries(Object.entries(pages("new")).map(([n, v]) => [`new/${n}`, v])), stamp: `v1.2.3 ${SHA}\n` });
+    return root;
+  };
+  const said = (r: ReturnType<typeof run>) => [r.status, r.stdout.trim().split("\n").length, r.stdout !== ""];
+
+  it("take <tag> <commit> <installed commit>: 0 taken and 1 refused, each with one line; 2 for any other arguments", (t) => {
+    const root = checkout(t);
+    const taken = spawnSync(process.execPath, ["--no-warnings", "--import", stub(t), SCRIPT, "take", TAG, SHA, installedIn(root)], { cwd: root, encoding: "utf8" });
+    assert.deepEqual(said(taken), [0, 1, true], taken.stderr);
+    assert.equal(fs.readFileSync(path.join(root, "build/.web-build/stamp"), "utf8"), `v1.2.3 ${SHA}\n`);
+    assert.deepEqual(said(run(["take", TAG, SHA, "none"], root)), [1, 1, true]);
+    for (const args of [["take"], ["take", TAG, SHA], ["take", TAG, SHA, SHA, "more"], [TAG, SHA, SHA]]) assert.equal(run(args, root).status, 2, args.join(" "));
+  });
+
+  it("place <tag> <commit>: 0 placed and 1 refused, each with one line; 2 for any other arguments", (t) => {
+    const root = checkout(t);
+    for (const args of [["place"], ["place", TAG], ["place", TAG, SHA, SHA]]) assert.equal(run(args, root).status, 2, args.join(" "));
+    assert.deepEqual(said(run(["place", "v1.2.4", SHA], root)), [1, 1, true]);
+    assert.match(fs.readFileSync(path.join(root, "build/renderer/index.html"), "utf8"), /old/);
+    assert.deepEqual(said(run(["place", TAG, SHA], root)), [0, 1, true]);
+    assert.match(fs.readFileSync(path.join(root, "build/renderer/index.html"), "utf8"), /new/);
+    assert.deepEqual(said(run(["place", TAG, SHA], root)), [1, 1, true], "they are placed once");
+  });
+
+  /** `root` made a git checkout holding the installed release's key. Returns its commit. */
+  const installedIn = (root: string): string => {
+    writeTree(root, { "scripts/kiosk/release-signing.pub.pem": KEY.publicPem });
+    git(root, ["init", "-q"]);
+    git(root, ["add", "scripts"]);
+    git(root, ["commit", "-q", "-m", "installed"]);
+    return git(root, ["rev-parse", "HEAD"]);
+  };
+  /** A module that answers each download of the release from here and refuses any other address. */
+  const stub = (t: TestContext): string => {
+    const dir = scratchDir(t);
+    const archive = packedPages(dir, pages("new"));
+    const line = lineFor(TAG, SHA, archive);
+    const answers = { "web-build.txt": Buffer.from(line), "web-build.txt.sig": KEY.sign(line), "web-build.tar.gz": archive };
+    const file = path.join(dir, "stub.mjs");
+    fs.writeFileSync(file, `const at = ${JSON.stringify(`${GITHUB_RELEASE_DOWNLOAD}/${TAG}/`)};
+const answers = ${JSON.stringify(Object.fromEntries(Object.entries(answers).map(([n, b]) => [n, b.toString("base64")])))};
+globalThis.fetch = async (url) => {
+  const body = String(url).startsWith(at) ? answers[String(url).slice(at.length)] : undefined;
+  if (body === undefined) throw new Error("not a download of this release");
+  return new Response(Buffer.from(body, "base64"));
+};
+`);
+    return pathToFileURL(file).href;
+  };
+});
+
+describe("fetch-web-build read, as the release runs it on the archive it has made", () => {
+  const read = (t: TestContext, bytes: Buffer) => {
+    const file = path.join(scratchDir(t), "web-build.tar.gz");
+    fs.writeFileSync(file, bytes);
+    const r = run(["read", file]);
+    return [r.status, r.stdout];
+  };
+
+  it("takes a build, and refuses one over either size cap or with an entry an update refuses", (t) => {
+    assert.deepEqual(read(t, tar()), [0, "an update takes this web-build.tar.gz (5 files)\n"]);
+    // Whole, and one byte too big to be downloaded: the padding is after the end of the gzip.
+    const big = Buffer.concat([tar(), Buffer.alloc(ARCHIVE_CAP + 1 - tar().length)]);
+    assert.deepEqual(read(t, big), [1, "web-build.tar.gz is larger than 33554432 bytes\n"]);
+    assert.equal(read(t, big.subarray(0, ARCHIVE_CAP))[0], 0, "one at the cap is taken");
+    assert.deepEqual(read(t, zlib.gzipSync(Buffer.alloc(129 * 1024 * 1024))), [1, "web-build.tar.gz unpacks to more than 128 MB\n"]);
+    assert.deepEqual(read(t, tar({ name: "renderer/x", type: "2", link: "y" })), [1, "web-build.tar.gz holds 'renderer/x', which is not a plain file or folder\n"]);
+  });
 });
 
 describe("fetch-web-build check, as the dry run runs it", () => {
@@ -280,14 +427,13 @@ describe("fetch-web-build check, as the dry run runs it", () => {
       fs.writeFileSync(path.join(dir, name), bytes);
       return path.join(dir, name);
     };
-    const run = (bytes: Buffer) =>
-      spawnSync(process.execPath, ["--no-warnings", SCRIPT, "check", file("l", line), file("s", KEY.sign(line)), KEY.publicFile(), TAG, SHA, file("a", bytes)], { encoding: "utf8" });
-    const good = run(archive);
+    const check = (bytes: Buffer) => run(["check", file("l", line), file("s", KEY.sign(line)), KEY.publicFile(), TAG, SHA, file("a", bytes)]);
+    const good = check(archive);
     assert.equal(good.status, 0, good.stderr);
     assert.equal(good.stdout, "web-build.txt is signed by the given key and names v1.2.3 at 0123456789ab and this web-build.tar.gz (5 files)\n");
-    const bad = run(tar());
+    const bad = check(tar());
     assert.equal(bad.status, 1, bad.stderr);
     assert.match(bad.stdout, /^web-build\.tar\.gz for v1\.2\.3 is not the archive its signed web-build\.txt names \(SHA-256 [0-9a-f]{12}, not [0-9a-f]{12}\)\n$/);
-    assert.equal(spawnSync(process.execPath, ["--no-warnings", SCRIPT, TAG], { encoding: "utf8" }).status, 2);
+    assert.equal(run(["check", TAG]).status, 2);
   });
 });
