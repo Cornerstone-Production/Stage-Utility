@@ -4,10 +4,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 
 const SCRIPT = fileURLToPath(new URL("./build-inputs.ts", import.meta.url));
 const answer = (input: string) => spawnSync(process.execPath, ["--no-warnings", SCRIPT], { input, encoding: "utf8" }).stdout;
@@ -25,8 +26,7 @@ describe("build-inputs.ts on stdin", () => {
 });
 
 describe("build-inputs.ts --newer-than, which build-artifacts.sh runs before it archives a build", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "build-inputs-cli-"));
-  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = scratchDir();
   const put = (file: string, secondsAgo: number) => {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), "x");

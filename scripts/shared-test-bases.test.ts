@@ -6,9 +6,10 @@
 // wrong or missing route could not turn them red. Eighty-two wrote out a History record's
 // identity, many of them cast past the type that would have named a missing field. About
 // four hundred took the console over at the levels each had thought of, and a line at any
-// other was seen by nobody. BASES below is one entry per base: what doing its job by hand
-// looks like, the module to use instead, and the files that still do. A file not on the
-// list fails, and so does a line no longer needed.
+// other was seen by nobody. Thirty moved Date.now by hand, and some never put it back.
+// BASES below is one entry per base: what doing its job by hand looks like, the module to
+// use instead, and the files that still do. A file not on the list fails, and so does a
+// line no longer needed.
 //
 // It reads the syntax tree, so a comment or a string naming the shape neither trips it
 // nor satisfies it. It follows a name declared as the global (`const g = globalThis as
@@ -190,6 +191,29 @@ function setsDataDir(file: string, text: string): boolean {
   );
 }
 
+/** Does the file replace the clock: `Date`, `Date.now` or another member of it, for good or
+ *  through `mock.method`, which moves Date.now and leaves `new Date()` at the real time? */
+function replacesClock(file: string, text: string): boolean {
+  return replacesGlobal("Date", file, text, true) || replacesGlobal("Date", file, text);
+}
+
+/** Does the file write a program: a writeFile whose `mode` lets it be run? It does not see
+ *  one made runnable by a chmod of its own, which looks the same as one of a folder. */
+function writesProgram(file: string, text: string): boolean {
+  return (
+    scanSource(
+      file,
+      (node) => {
+        if (!ts.isCallExpression(node) || !/^writeFile(Sync)?$/.test(lastName(node.expression))) return false;
+        const options = node.arguments[2];
+        if (options === undefined || !ts.isObjectLiteralExpression(options)) return false;
+        return options.properties.some((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "mode" && ts.isNumericLiteral(p.initializer) && (Number(p.initializer.text) & 0o111) !== 0);
+      },
+      text,
+    ).length > 0
+  );
+}
+
 const BASES: Base[] = [
   {
     name: "a history record",
@@ -251,51 +275,8 @@ const BASES: Base[] = [
     word: /mkdtemp|STAGE_UTILITY_DATA/,
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
-      "main/services/archive/archive-unreadable.test.ts",
-      "main/services/boot-stored-shapes.test.ts",
-      "main/services/fixtures/console-record.test.ts",
-      "main/services/fixtures/deploy-bundle.ts",
-      "main/services/fixtures/fake-network.test.ts",
-      "main/services/fixtures/kick-canary-child.ts",
-      "main/services/fixtures/self-signed-page.ts",
-      "main/services/fixtures/test-signing-key.ts",
-      "main/services/integration-start-failure.test.ts",
-      "main/services/patch-xlsx.test.ts",
-      "main/services/restore-after-key-fix.test.ts",
-      "main/services/update/homebrew-strategy.test.ts",
-      "main/services/update/result-contract.test.ts",
-      "main/services/update/spawn-cwd.test.ts",
-      "main/services/update/tarball-strategy.test.ts",
-      "scripts/affected-tests.test.ts",
-      "scripts/beta-release-wait-workflow.test.ts",
-      "scripts/build-inputs-cli.test.ts",
-      "scripts/build-inputs.test.ts",
-      "scripts/bundle-server.test.ts",
-      "scripts/changed-files-test-helpers.ts",
-      "scripts/check-beta-only.test.ts",
-      "scripts/check-commit-subjects.test.ts",
-      "scripts/check-display-bundle.test.ts",
-      "scripts/check-public-hygiene.test.ts",
-      "scripts/ci-scope.test.ts",
-      "scripts/codeql-workflow.test.ts",
-      "scripts/commit-types.test.ts",
-      "scripts/docs-screenshots/preload.test.ts",
-      "scripts/docs-screenshots/run-guards.test.ts",
-      "scripts/helper-macos-workflow.test.ts",
-      "scripts/install-sh-service.test.ts",
-      "scripts/installer-ffmpeg.test.ts",
-      "scripts/installer-untried.test.ts",
       "scripts/is-main.test.ts",
-      "scripts/kiosk-agent-binding.test.ts",
-      "scripts/kiosk-image-workflow.test.ts",
-      "scripts/kiosk-install-linux.test.ts",
-      "scripts/kiosk-install-macos.test.ts",
-      "scripts/kiosk-macos-launcher.test.ts",
-      "scripts/kiosk-probe-cadence.test.ts",
-      "scripts/kiosk-windows-update.test.ts",
-      "scripts/lint-powershell.test.ts",
       "scripts/lint-shell.test.ts",
-      "scripts/listen-measure.test.ts",
       "scripts/release-assets.test.ts",
       "scripts/release-latest.test.ts",
       "scripts/release-notes.test.ts",
@@ -303,22 +284,8 @@ const BASES: Base[] = [
       "scripts/release-tag-commit-workflow.test.ts",
       "scripts/release-tag-test-helpers.ts",
       "scripts/release-workflow-helper.test.ts",
-      "scripts/runner-check-workflow.test.ts",
-      "scripts/servicecue-bundle-deploy.test.ts",
-      "scripts/servicecue-bundle-soft.test.ts",
-      "scripts/servicecue-bundle-wrangler.test.ts",
-      "scripts/servicecue-bundle.test.ts",
-      "scripts/servicecue-deploy-script.test.ts",
-      "scripts/servicecue-public-build.test.ts",
-      "scripts/stage-native-modules.test.ts",
-      "scripts/stage-upgrade.test.ts",
-      "scripts/survival/lib.test.ts",
-      "scripts/test-reads-dial.test.ts",
-      "scripts/test-windows-acl.test.ts",
-      "scripts/uninstall.test.ts",
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
-      "scripts/verify-node-checksums.test.ts",
       "scripts/verify-release.test.ts",
     ],
     exceptions: {
@@ -329,6 +296,67 @@ const BASES: Base[] = [
       "scripts/bundle-server.ts": "the release build, not a test's",
       "scripts/docs-screenshots/run.ts": "the docs screenshots' run, not a test's",
     },
+  },
+  {
+    name: "the clock",
+    use: "t.mock.timers.enable({ apis: [\"Date\"], now }), which moves `new Date()` too and is put back when the test ends",
+    word: "Date",
+    byHandIn: replacesClock,
+    byHand: [
+      "main/services/archive/rebuild-baptism-roundtrip.test.ts",
+      "main/services/calendar-broadcaster.test.ts",
+      "main/services/fixtures/sensource-stub.ts",
+      "main/services/messages-service.test.ts",
+      "main/services/obs-anchor-outage.test.ts",
+      "main/services/pco-api-error.test.ts",
+      "main/services/pco-calendar-service.test.ts",
+      "main/services/pco-read-cache-behaviour.test.ts",
+      "main/services/pco-window-ttl.test.ts",
+      "main/services/routes/plans-upcoming-routes.test.ts",
+      "main/services/routes/servicecue-note-categories-failure.test.ts",
+      "main/services/scores-midnight.test.ts",
+      "main/services/scores-partial-failure.test.ts",
+      "main/services/servicecue-deployer.test.ts",
+      "main/services/stage-controller.plan-outage.test.ts",
+      "main/services/stage-controller.upcoming-cache.test.ts",
+      "main/services/store-keep-aside.test.ts",
+      "main/services/video/video-service-listen.test.ts",
+      "renderer/components/history-calendar-clock.test.tsx",
+      "renderer/lib/public-live.test.ts",
+      "renderer/lib/server-clock-line.test.ts",
+      "renderer/lib/shared-reads-worker.test.ts",
+      "renderer/lib/shared-reads.test.ts",
+      "renderer/lib/sse-shared-worker.test.ts",
+      "renderer/main/calendar-clock.test.tsx",
+      "renderer/main/display-clock.test.tsx",
+      "renderer/main/stage-view-presence.test.tsx",
+      "renderer/main/wall-clock-hour-cycle.test.tsx",
+      "renderer/settings/sections/cue-button-status-clock.test.tsx",
+      "renderer/settings/sections/overview-data.test.ts",
+    ],
+    exceptions: {},
+  },
+  {
+    name: "a program a script runs",
+    use: "writeShim in main/services/fixtures/write-shim.ts",
+    word: "mode",
+    byHandIn: writesProgram,
+    byHand: [
+      "main/services/fixtures/launchctl-stub.ts",
+      "main/services/update/homebrew-strategy.test.ts",
+      "main/services/update/tarball-strategy.test.ts",
+      "main/services/updater-fail-closed.test.ts",
+      "main/services/updater-tarball-git.test.ts",
+      "main/services/video/audio-listen-integration.test.ts",
+      "scripts/beta-release-wait-workflow.test.ts",
+      "scripts/changed-files-test-helpers.ts",
+      "scripts/lint-shell.test.ts",
+      "scripts/release-tag-commit-workflow.test.ts",
+      "scripts/release-tag-test-helpers.ts",
+      "scripts/update-homebrew-formula.test.ts",
+      "scripts/update-scripts.test.ts",
+    ],
+    exceptions: {},
   },
 ];
 
@@ -506,6 +534,53 @@ describe("making a temporary folder by hand", () => {
     "const dir = scratchDir(t); tempDataDir('x-');",
   ]) {
     it(`is not: ${text}`, () => assert.ok(!makes(text)));
+  }
+});
+
+describe("replacing the clock by hand", () => {
+  const replaces = (text: string) => replacesClock("x.test.ts", text);
+
+  for (const text of [
+    "Date.now = () => now;",
+    "globalThis.Date.now = () => now;",
+    "globalThis.Date = TickingDate as unknown as DateConstructor;",
+    't.mock.method(Date, "now", () => now);',
+    'mock.method(globalThis.Date, "now", () => now);',
+    'Object.defineProperty(Date, "now", { value: () => now });',
+  ]) {
+    it(`is: ${text}`, () => assert.ok(replaces(text)));
+  }
+
+  for (const text of [
+    "// Date.now = () => now;",
+    'const child = "Date.now = () => 0;";',
+    "const realNow = Date.now; const at = Date.now();",
+    't.mock.timers.enable({ apis: ["Date"], now: AT }); t.mock.timers.setTime(AT + 1);',
+    "class Fixed extends Date {} deps.now = () => 0;",
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!replaces(text)));
+  }
+});
+
+describe("writing a program by hand", () => {
+  const writes = (text: string) => writesProgram("x.test.ts", text);
+
+  for (const text of [
+    'fs.writeFileSync(path.join(bin, "gh"), body, { mode: 0o755 });',
+    'writeFileSync(file, body, { encoding: "utf8", mode: 0o700 });',
+    "await fs.promises.writeFile(file, body, { mode: 0o777 });",
+  ]) {
+    it(`is: ${text}`, () => assert.ok(writes(text)));
+  }
+
+  for (const text of [
+    "// writeFileSync(file, body, { mode: 0o755 });",
+    "writeFileSync(file, secret, { mode: 0o600 });",
+    'writeFileSync(file, body); writeFileSync(file, body, "utf8");',
+    "mkdirSync(dir, { mode: 0o755 }); chmodSync(dir, 0o755);",
+    'writeShim(bin, "gh", "exit 0");',
+  ]) {
+    it(`is not: ${text}`, () => assert.ok(!writes(text)));
   }
 });
 

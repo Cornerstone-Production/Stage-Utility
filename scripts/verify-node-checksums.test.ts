@@ -7,16 +7,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 
 const SCRIPT = fileURLToPath(new URL("./verify-node-checksums.sh", import.meta.url));
 const FIXTURE = fs.readFileSync(fileURLToPath(new URL("./fixtures/node-v24.18.1-SHASUMS256.txt.asc", import.meta.url)), "utf8");
 const HAS_GPG = spawnSync("gpg", ["--version"]).status === 0;
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "verify-node-"));
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+const scratch = scratchDir();
 
 function verify(name: string, signed: string) {
   const input = path.join(scratch, `${name}.asc`);

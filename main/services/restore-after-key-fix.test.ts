@@ -4,14 +4,13 @@
 
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { bootServer } from "./fixtures/boot-server.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 
-const DIR = mkdtempSync(path.join(tmpdir(), "stage-restore-after-key-fix-"));
-after(() => rmSync(DIR, { recursive: true, force: true }));
+const DIR = scratchDir();
 
 const RIGHT = crypto.randomBytes(32);
 function encryptWith(key: Buffer, text: string): Buffer {

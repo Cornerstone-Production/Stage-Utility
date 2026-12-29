@@ -10,11 +10,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CHANGED_FILES_ACTION = path.join(HERE, "..", ".github", "actions", "changed-files", "action.yml");
@@ -94,61 +95,57 @@ export const BEFORE = "1".repeat(40);
 /** The listing for `c`, and the outputs the step wrote. */
 export function listChanged(c: Event): Listed {
   assert.ok(listStep?.run, "no step lists the changed files");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-changed-files-"));
-  try {
-    const out = path.join(tmp, "output");
-    const calls = path.join(tmp, "calls");
-    const fixture = path.join(tmp, "files.json");
-    const before = c.before ?? (c.event === "push" || c.action === "synchronize" ? BEFORE : "");
-    const endpoint =
-      c.via === "pr" ? `repos/${REPO}/pulls/1/files` : c.via === "compare" ? `repos/${REPO}/compare/${before}...${AFTER}` : "none";
-    fs.writeFileSync(
-      fixture,
-      JSON.stringify(Array.isArray(c.files) ? c.files.map((f) => (typeof f === "string" ? { filename: f } : f)) : []),
-    );
-    fs.writeFileSync(path.join(tmp, "gh"), GH, { mode: 0o755 });
-    fs.writeFileSync(out, "");
-    fs.writeFileSync(calls, "");
-    // Actions runs a composite step with `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`.
-    const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", listStep.run], {
-      encoding: "utf8",
-      env: {
-        PATH: `${tmp}:${process.env["PATH"] ?? ""}`,
-        GITHUB_OUTPUT: out,
-        RUNNER_TEMP: tmp,
-        GH_FIXTURE: fixture,
-        GH_CALLS: calls,
-        GH_FAIL: c.files === "error" ? "1" : "",
-        GH_EXPECT: endpoint,
-        EVENT: c.event,
-        EVENT_ACTION: c.action ?? "",
-        HEAD_REF: c.headRef ?? "",
-        HEAD_REPO: c.headRepo ?? "",
-        REPO,
-        PR_NUMBER: "1",
-        BEFORE: before,
-        AFTER,
-      },
-    });
-    assert.equal(r.status, 0, r.stderr);
-    const outputs = Object.fromEntries(
-      fs
-        .readFileSync(out, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
-    );
-    assert.deepEqual(Object.keys(outputs).sort(), ["all", "file"]);
-    assert.ok(outputs["all"] === "true" || outputs["all"] === "false", `all is ${String(outputs["all"])}`);
-    return {
-      all: outputs["all"] === "true",
-      files: fs.readFileSync(outputs["file"], "utf8").split("\n").filter(Boolean),
-      calls: fs.readFileSync(calls, "utf8").split("\n").filter(Boolean),
-      log: r.stdout,
-    };
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  const tmp = scratchDir();
+  const out = path.join(tmp, "output");
+  const calls = path.join(tmp, "calls");
+  const fixture = path.join(tmp, "files.json");
+  const before = c.before ?? (c.event === "push" || c.action === "synchronize" ? BEFORE : "");
+  const endpoint =
+    c.via === "pr" ? `repos/${REPO}/pulls/1/files` : c.via === "compare" ? `repos/${REPO}/compare/${before}...${AFTER}` : "none";
+  fs.writeFileSync(
+    fixture,
+    JSON.stringify(Array.isArray(c.files) ? c.files.map((f) => (typeof f === "string" ? { filename: f } : f)) : []),
+  );
+  fs.writeFileSync(path.join(tmp, "gh"), GH, { mode: 0o755 });
+  fs.writeFileSync(out, "");
+  fs.writeFileSync(calls, "");
+  // Actions runs a composite step with `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`.
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", listStep.run], {
+    encoding: "utf8",
+    env: {
+      PATH: `${tmp}:${process.env["PATH"] ?? ""}`,
+      GITHUB_OUTPUT: out,
+      RUNNER_TEMP: tmp,
+      GH_FIXTURE: fixture,
+      GH_CALLS: calls,
+      GH_FAIL: c.files === "error" ? "1" : "",
+      GH_EXPECT: endpoint,
+      EVENT: c.event,
+      EVENT_ACTION: c.action ?? "",
+      HEAD_REF: c.headRef ?? "",
+      HEAD_REPO: c.headRepo ?? "",
+      REPO,
+      PR_NUMBER: "1",
+      BEFORE: before,
+      AFTER,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const outputs = Object.fromEntries(
+    fs
+      .readFileSync(out, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+  );
+  assert.deepEqual(Object.keys(outputs).sort(), ["all", "file"]);
+  assert.ok(outputs["all"] === "true" || outputs["all"] === "false", `all is ${String(outputs["all"])}`);
+  return {
+    all: outputs["all"] === "true",
+    files: fs.readFileSync(outputs["file"], "utf8").split("\n").filter(Boolean),
+    calls: fs.readFileSync(calls, "utf8").split("\n").filter(Boolean),
+    log: r.stdout,
+  };
 }
 
 /** A pull request from this repository's beta branch into main that was just pushed to: the release pull request. */

@@ -854,6 +854,8 @@ for one here and in the table above before writing setup.
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
 | A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
+| A program a script under test runs | `writeShim` (`main/services/fixtures/write-shim.ts`) |
+| The clock | `t.mock.timers`, from `node:test`; `pinPageClock` (`renderer/test-dom.ts`) for a page with dated fixtures |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
@@ -921,6 +923,16 @@ git reports on a Mac, and it is short enough to hold a unix socket. A folder tha
 a name of its own is made inside. One that cannot be removed, because a mode was not put
 back or a process is still writing in it, is named on stderr and fails the file.
 `tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA` points into.
+
+`writeShim(dir, name, body)` writes a stand-in program, a `/bin/sh` script, and returns its
+path. Put `dir` first on the script's PATH. A stand-in that cannot be found or run is passed
+over in silence and the machine's real program runs instead, so it refuses a relative folder,
+replaces what is there rather than writing through a link, and can be run whatever the umask.
+
+The clock is `t.mock.timers.enable({ apis: ["Date"], now })`, moved with `setTime` or `tick`. It
+moves `Date.now()` and `new Date()` together and is put back when the test ends. An assigned
+`Date.now` leaves `new Date()` at the real time, and stays for the next test unless something
+puts it back.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it

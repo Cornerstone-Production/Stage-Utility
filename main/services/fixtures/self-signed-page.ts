@@ -12,8 +12,9 @@ import * as fs from "node:fs";
 import type * as http from "node:http";
 import * as https from "node:https";
 import type { AddressInfo } from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
+
+import { scratchDir } from "./scratch-dir.js";
 
 /** A private key and a certificate for it, as PEM. */
 export interface CertificatePair {
@@ -30,24 +31,20 @@ export interface CertificatePair {
  * that every OpenSSL on a runner has.
  */
 export function makeCertificate(opts: { key?: string; expired?: boolean } = {}): CertificatePair {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-self-signed-"));
+  const dir = scratchDir();
   const at = (name: string) => path.join(dir, name);
   const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore", cwd: dir });
-  try {
-    if (opts.key) fs.writeFileSync(at("key.pem"), opts.key);
-    else openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", at("key.pem"));
-    if (opts.expired) {
-      fs.writeFileSync(at("index.txt"), "");
-      fs.writeFileSync(at("ca.cnf"), "[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nnew_certs_dir=.\npolicy=p\ndefault_md=sha256\nrand_serial=yes\n[p]\ncommonName=supplied\n");
-      openssl("req", "-new", "-key", at("key.pem"), "-subj", "/CN=localhost", "-out", at("req.csr"));
-      openssl("ca", "-batch", "-notext", "-config", at("ca.cnf"), "-selfsign", "-keyfile", at("key.pem"), "-in", at("req.csr"), "-startdate", "20200101000000Z", "-enddate", "20210101000000Z", "-out", at("cert.pem"));
-    } else {
-      openssl("req", "-x509", "-key", at("key.pem"), "-subj", "/CN=localhost", "-days", "1", "-out", at("cert.pem"));
-    }
-    return { key: fs.readFileSync(at("key.pem"), "utf8"), cert: fs.readFileSync(at("cert.pem"), "utf8") };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+  if (opts.key) fs.writeFileSync(at("key.pem"), opts.key);
+  else openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", at("key.pem"));
+  if (opts.expired) {
+    fs.writeFileSync(at("index.txt"), "");
+    fs.writeFileSync(at("ca.cnf"), "[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nnew_certs_dir=.\npolicy=p\ndefault_md=sha256\nrand_serial=yes\n[p]\ncommonName=supplied\n");
+    openssl("req", "-new", "-key", at("key.pem"), "-subj", "/CN=localhost", "-out", at("req.csr"));
+    openssl("ca", "-batch", "-notext", "-config", at("ca.cnf"), "-selfsign", "-keyfile", at("key.pem"), "-in", at("req.csr"), "-startdate", "20200101000000Z", "-enddate", "20210101000000Z", "-out", at("cert.pem"));
+  } else {
+    openssl("req", "-x509", "-key", at("key.pem"), "-subj", "/CN=localhost", "-days", "1", "-out", at("cert.pem"));
   }
+  return { key: fs.readFileSync(at("key.pem"), "utf8"), cert: fs.readFileSync(at("cert.pem"), "utf8") };
 }
 
 /** A request that got past the handshake, as the server saw it. */

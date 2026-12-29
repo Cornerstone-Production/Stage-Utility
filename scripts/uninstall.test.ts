@@ -21,8 +21,11 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
+import { writeShim } from "../main/services/fixtures/write-shim.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "uninstall.sh");
@@ -55,14 +58,10 @@ exit 0
 
 let scratch: string;
 let shimDir: string;
-beforeEach(() => {
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), "su-uninstall-"));
-  shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "su-uninstall-shims-"));
-  for (const [name, body] of Object.entries(SHIMS)) fs.writeFileSync(path.join(shimDir, name), body, { mode: 0o755 });
-});
-afterEach(() => {
-  fs.rmSync(scratch, { recursive: true, force: true });
-  fs.rmSync(shimDir, { recursive: true, force: true });
+beforeEach((t) => {
+  scratch = scratchDir(t);
+  shimDir = scratchDir(t);
+  for (const [name, body] of Object.entries(SHIMS)) writeShim(shimDir, name, body);
 });
 
 interface Run {
@@ -380,7 +379,7 @@ describe("uninstall.sh removes a server's files only once the server has stopped
       id: `#!/bin/sh\ncase "$*" in "-u") echo 0 ;; "-un") echo root ;; *) exit 1 ;; esac\n`,
       ...shims,
     };
-    for (const [name, body] of Object.entries(all)) fs.writeFileSync(path.join(shimDir, name), body, { mode: 0o755 });
+    for (const [name, body] of Object.entries(all)) writeShim(shimDir, name, body);
     const log = path.join(shimDir, "calls.log");
     fs.writeFileSync(log, "");
     const r = spawnSync("bash", [SCRIPT], {
@@ -462,7 +461,7 @@ describe("uninstall.sh removes the other agents' files only once they have stopp
       brew,
       id: `#!/bin/sh\ncase "$*" in "-u") echo ${root ? 0 : 501} ;; "-un") echo ${root ? "root" : "op"} ;; "-u op") echo 501 ;; *) exit 1 ;; esac\n`,
     };
-    for (const [name, body] of Object.entries(all)) fs.writeFileSync(path.join(shimDir, name), body, { mode: 0o755 });
+    for (const [name, body] of Object.entries(all)) writeShim(shimDir, name, body);
     const log = path.join(shimDir, "calls.log");
     fs.writeFileSync(log, "");
     const r = spawnSync("bash", [SCRIPT, ...args], {

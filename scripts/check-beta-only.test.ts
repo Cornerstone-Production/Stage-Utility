@@ -5,19 +5,16 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { findBetaOnlyCandidates } from "./check-beta-only.ts";
 
-const repos: string[] = [];
-
 function makeRepo() {
-  const dir = mkdtempSync(join(tmpdir(), "beta-only-test-"));
-  repos.push(dir);
+  const dir = scratchDir();
   run(dir, ["init", "-q", "-b", "main"]);
   run(dir, ["config", "user.email", "test@example.com"]);
   run(dir, ["config", "user.name", "Test"]);
@@ -46,10 +43,6 @@ function commitWithBody(dir: string, path: string, contents: string, subject: st
   run(dir, ["commit", "-q", "-m", subject, "-m", body]);
   return run(dir, ["rev-parse", "HEAD"]).trim();
 }
-
-after(() => {
-  for (const dir of repos) rmSync(dir, { recursive: true, force: true });
-});
 
 function inRepo<T>(dir: string, fn: () => T): T {
   const cwd = process.cwd();
@@ -209,8 +202,7 @@ describe("git reads", () => {
     commit(dir, "thing.txt", "new", "feat(thing): add the thing");
     for (let i = 0; i < n; i++) commit(dir, "thing.txt", `fix ${i}`, `fix(thing): a bug in the new thing ${i}`);
     // A `git` first on PATH that counts each run, then runs the real one.
-    const shim = mkdtempSync(join(tmpdir(), "beta-only-shim-"));
-    repos.push(shim);
+    const shim = scratchDir();
     const counter = join(shim, "calls");
     writeFileSync(counter, "");
     const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();

@@ -11,9 +11,10 @@
 // as a user that file permissions apply to.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { scratchDir } from "../fixtures/scratch-dir.js";
 import { tempDataDir } from "../fixtures/temp-data-dir.js";
 
 const TMP = tempDataDir("stage-arcunread-", { home: true });
@@ -25,8 +26,10 @@ const { StoreReadError } = await import("../data-store.js");
 
 const DATE = "2026-10-18";
 
-async function dirWith(files: Record<string, string | null>): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(TMP, "svc-"));
+async function dirWith(t: TestContext, files: Record<string, string | null>): Promise<string> {
+  // Named svc-…: the first test matches the folder's name in the error message.
+  const dir = path.join(scratchDir(t), "svc-1");
+  await fs.mkdir(dir);
   for (const [name, body] of Object.entries(files)) {
     if (body === null) await fs.mkdir(path.join(dir, name));
     else await fs.writeFile(path.join(dir, name), body);
@@ -35,8 +38,8 @@ async function dirWith(files: Record<string, string | null>): Promise<string> {
 }
 
 describe("readArchiveRows", () => {
-  it("throws for an unreadable rolled file rather than ending the walk at it", async () => {
-    const dir = await dirWith({
+  it("throws for an unreadable rolled file rather than ending the walk at it", async (t) => {
+    const dir = await dirWith(t, {
       "spl.csv": "at,a\n2026-10-18T14:00:00Z,1\n",
       "spl.2.csv": null,
       "spl.3.csv": "at,a,b,c\n2026-10-18T14:20:00Z,3,3,3\n",
@@ -49,16 +52,16 @@ describe("readArchiveRows", () => {
     });
   });
 
-  it("throws for an unreadable first file rather than skipping to the roll", async () => {
-    const dir = await dirWith({ "spl.csv": null, "spl.2.csv": "at,a\n2026-10-18T14:10:00Z,2\n" });
+  it("throws for an unreadable first file rather than skipping to the roll", async (t) => {
+    const dir = await dirWith(t, { "spl.csv": null, "spl.2.csv": "at,a\n2026-10-18T14:10:00Z,2\n" });
     await assert.rejects(readArchiveRows(dir, "spl"), StoreReadError);
   });
 
-  it("reads every rolled file there, past a gap in the numbers", async () => {
+  it("reads every rolled file there, past a gap in the numbers", async (t) => {
     // A file the appender passed over, or one never written, leaves a gap. The
     // rows after it were invisible to every reader, and a merge then removed
     // them with the source directory.
-    const dir = await dirWith({
+    const dir = await dirWith(t, {
       "spl.csv": "at,a\n2026-10-18T14:00:00Z,1\n",
       "spl.3.csv": "at,a,b\n2026-10-18T14:20:00Z,3,3\n",
     });
@@ -69,8 +72,8 @@ describe("readArchiveRows", () => {
     ]);
   });
 
-  it("still answers null for a source that was never recorded, and reads past a missing first file", async () => {
-    const dir = await dirWith({ "spl.2.csv": "at,a\n2026-10-18T14:10:00Z,2\n" });
+  it("still answers null for a source that was never recorded, and reads past a missing first file", async (t) => {
+    const dir = await dirWith(t, { "spl.2.csv": "at,a\n2026-10-18T14:10:00Z,2\n" });
     assert.equal(await readArchiveRows(dir, "baptism"), null);
     assert.deepEqual((await readArchiveRows(dir, "spl"))?.map((r) => ({ ...r })), [{ at: "2026-10-18T14:10:00Z", a: "2" }]);
   });

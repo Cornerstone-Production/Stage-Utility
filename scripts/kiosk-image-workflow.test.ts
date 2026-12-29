@@ -6,13 +6,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { git, gitRewrite } from "./release-tag-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -22,15 +22,13 @@ const fetchStep = steps.find((s) => s.name === "Fetch pi-gen");
 const PI_GEN = "https://github.com/RPi-Distro/pi-gen.git";
 
 describe("the Pi image's pi-gen", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-image-"));
-  after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
   it("is pinned to a full commit SHA", () => {
     assert.match(fetchStep?.env?.["PI_GEN_SHA"] ?? "", /^[0-9a-f]{40}$/);
   });
 
-  it("is fetched at the pinned commit, not the branch's tip", () => {
+  it("is fetched at the pinned commit, not the branch's tip", (t) => {
     assert.ok(fetchStep?.run, "no Fetch pi-gen step");
+    const dir = scratchDir(t);
     const upstream = path.join(dir, "upstream");
     fs.mkdirSync(path.join(upstream, "stage4"), { recursive: true });
     fs.mkdirSync(path.join(upstream, "stage5"));
