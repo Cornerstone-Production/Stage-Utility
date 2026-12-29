@@ -2815,9 +2815,9 @@ export class StageController {
       }
       return this.planTurnSuperseded(turn, "scan", what);
     };
-    // While plan lists cannot be read a scan runs every minute, and says nothing new.
+    // While Planning Center cannot be read a scan runs every minute, and says nothing new.
     const scans = (line: string): void => {
-      if (!this.reads.outages.failing("scan")) console.log(`[stage-controller] selectGlobalNextPlan — ${line}`);
+      if (this.firstRefreshFailedAt === null && !this.reads.outages.failing("scan")) console.log(`[stage-controller] selectGlobalNextPlan — ${scrub(line, Infinity)}`);
     };
     scans("scanning allowed service types");
 
@@ -2828,7 +2828,7 @@ export class StageController {
         ? allTypes
         : allTypes.filter((t) => allowed.includes(t.id));
 
-    scans(`${scrub(candidates.length)} candidate types: ${scrub(candidates.map((c) => c.id).join(", "))}`);
+    scans(`${candidates.length} candidate types: ${candidates.map((c) => c.id).join(", ")}`);
 
     // For each candidate, fetch its nearest upcoming plan.
     let best: Candidate | null = null;
@@ -6501,7 +6501,7 @@ export class StageController {
   }
 
   private async pullPlan(full: boolean): Promise<StageState> {
-    console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
+    if (this.firstRefreshFailedAt === null) console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
     // metadata (service types, note categories, team positions, other plans'
@@ -7336,6 +7336,7 @@ export class StageController {
     if ("fetched" in read) {
       this.teamMembers = read.fetched;
       this.teamMembersKey = key;
+      this.reads.outages.ok("roster", Date.now());
       console.log(`[stage-controller] fetched ${scrub(this.teamMembers.length)} team members`);
       return;
     }
@@ -7354,7 +7355,7 @@ export class StageController {
       );
       return;
     }
-    console.error("[stage-controller] fetchTeamMembers error:", scrubError(err));
+    this.reads.outages.fail("roster", `${key} ${errorMessage(err)}`, Date.now(), (note) => console.error("[stage-controller] fetchTeamMembers error:", scrubError(err), scrub(note)));
     this.teamMembers = [];
     // A plan that is not there is an answer: nobody is on it, and asking again changes nothing.
     this.teamMembersKey = err instanceof PcoNotFoundError ? key : null;

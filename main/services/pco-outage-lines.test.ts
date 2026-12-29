@@ -91,6 +91,51 @@ describe("an outage of every plan list", () => {
     assert.equal((await scans(t, 5)).filter((l) => /^\[pco\] \S+\/105\/plans\S* reads again/.test(l)).length, 1);
   });
 
+  it("ends when the plan its line named is followed no more, so the next one is news", async (t) => {
+    const live = (plan: string): Promise<unknown> => pcoHttp.get(`https://api.planningcenteronline.com/services/v2/service_types/101/plans/${plan}/live`, pcoHttp.account(), "2018-11-01").catch(() => null);
+    let refusing = true;
+    t.mock.method(pcoHttp as unknown as { pcoFetch(url: string): Promise<Response> }, "pcoFetch", async () => (refusing ? new Response("busy", { status: 503 }) : Response.json(jsonApi([]))));
+    const tick = async (plan: string, minutes: number): Promise<void> => {
+      for (let i = 0; i < minutes; i++) {
+        t.mock.timers.setTime(Date.now() + MINUTE);
+        await live(plan);
+      }
+    };
+    const said = (): string[] => heard.text("log", "warn").filter((l) => l.startsWith("[pco] "));
+    heard.lines.length = 0;
+    await tick("900", 5);
+    refusing = false;
+    await tick("901", 89);
+    assert.equal(said().length, 1, said().join("\n"));
+    await tick("901", 5);
+    assert.deepEqual(said().slice(1), ["[pco] reads like /services/v2/service_types/101/plans/900/live have not failed for 90 min"]);
+
+    refusing = true;
+    await tick("901", 1);
+    assert.match(said()[2]!, /^\[pco\] 503 from \S+\/901\/live: busy; said once/);
+
+    // Nothing asked for a week: a new outage, not one of 10,000 minutes.
+    t.mock.timers.setTime(Date.now() + 7 * 24 * 60 * MINUTE);
+    await tick("902", 1);
+    assert.match(said()[3]!, /^\[pco\] 503 from \S+\/902\/live: busy; said once/);
+
+    // Nor does another account's outage hide behind this one's.
+    pcoHttp.configure("other", "secret");
+    await tick("902", 1);
+    assert.equal(said().filter((l) => /503 from \S+\/902\/live/.test(l)).length, 2, said().join("\n"));
+  });
+
+  it("with everything down, the retries of a failed start say nothing new", async (t) => {
+    t.mock.method(pcoHttp as unknown as { pcoFetch(url: string): Promise<Response> }, "pcoFetch", async () => new Response("busy", { status: 503 }));
+    await stageController.firstRefresh();
+    heard.lines.length = 0;
+    for (let i = 0; i < 10; i++) {
+      t.mock.timers.setTime(Date.now() + MINUTE);
+      await (stageController as unknown as { retryFirstRefresh(at: number): Promise<void> }).retryFirstRefresh(Date.now());
+    }
+    assert.deepEqual(heard.text("log", "warn", "error"), []);
+  });
+
   it("a second kind of failure is news", async (t) => {
     down = ["105"];
     await scans(t, 2);

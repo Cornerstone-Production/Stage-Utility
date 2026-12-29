@@ -126,9 +126,12 @@ function readAfterNotFound(url: PcoUrl): void {
   console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
 }
 
-/** Endpoints answering 429 or 5xx, a path with its ids left out, each with the path its line named. */
+/** Endpoints answering 429 or 5xx, a path with its ids left out, each with the path its line
+ *  named and when one last failed. */
 const overloaded = new OutageLog();
-const overloadedPaths = new Map<string, string>();
+const overloadedAt = new Map<string, { path: string; failedAt: number }>();
+/** Longer than the hourly scan, so a type that fails in each one is one outage. */
+const OVERLOAD_GONE_MS = 90 * 60_000;
 const endpointOf = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, "/:id");
 
 /** A read answered 429 or 5xx, on any attempt: one line per endpoint and status per outage. A
@@ -136,19 +139,27 @@ const endpointOf = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, "/:i
 function logOverloaded(url: PcoUrl, response: Response, body: string): void {
   const path = new URL(url).pathname;
   const endpoint = endpointOf(path);
-  if (!overloaded.failing(endpoint)) overloadedPaths.set(endpoint, path);
-  const d = overloaded.fail(endpoint, String(response.status), Date.now());
+  const now = Date.now();
+  const last = overloadedAt.get(endpoint);
+  if (last && now - last.failedAt >= OVERLOAD_GONE_MS) overloaded.forget(endpoint);
+  overloadedAt.set(endpoint, { path: last && overloaded.failing(endpoint) ? last.path : path, failedAt: now });
+  const d = overloaded.fail(endpoint, String(response.status), now);
   if (d.log) console.warn(`[pco] ${scrub(response.status)} from ${scrub(url)}: ${scrub(loggedBody(response, body))}${scrub(d.note)}; said once until it reads again`);
 }
 
-/** Ends an endpoint's outage when the path its line named reads again: another id's answer
- *  says nothing about that one. */
+/** Ends an endpoint's outage when the path its line named reads again. Another id's answer
+ *  says nothing about that one, which may never be asked again (last week's plan): it ends
+ *  the outage only once nothing has failed for longer than a scan. */
 function readAfterOverload(url: PcoUrl): void {
   const path = new URL(url).pathname;
   const endpoint = endpointOf(path);
-  if (overloadedPaths.get(endpoint) !== path) return;
+  const last = overloadedAt.get(endpoint);
+  if (!last || (last.path !== path && Date.now() - last.failedAt < OVERLOAD_GONE_MS)) return;
   const d = overloaded.ok(endpoint, Date.now());
-  if (d.log) console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
+  if (!d.log) return;
+  overloadedAt.delete(endpoint);
+  if (last.path === path) console.log(`[pco] ${scrub(url)} reads again${scrub(d.note)}`);
+  else console.log(`[pco] reads like ${scrub(last.path)} have not failed for 90 min`);
 }
 
 const loggedBody = (response: Response, body: string): string => (body || response.statusText).slice(0, MAX_LOGGED_BODY);
@@ -584,6 +595,10 @@ export class PcoHttp {
     const changed = appId !== this.appId || !secretsMatch(secret ?? "", this.secret ?? "");
     this.appId = appId;
     this.secret = secret;
+    if (changed) {
+      overloaded.forget();
+      overloadedAt.clear();
+    }
     for (const listener of this.configureListeners) listener(changed);
   }
 
