@@ -275,8 +275,6 @@ const BASES: Base[] = [
     byHandIn: (file, text) => makesFolder(file, text) || setsDataDir(file, text),
     byHand: [
       "scripts/is-main.test.ts",
-      "scripts/kiosk-install-macos.test.ts",
-      "scripts/kiosk-windows-update.test.ts",
       "scripts/lint-shell.test.ts",
       "scripts/release-assets.test.ts",
       "scripts/release-latest.test.ts",
@@ -285,10 +283,8 @@ const BASES: Base[] = [
       "scripts/release-tag-commit-workflow.test.ts",
       "scripts/release-tag-test-helpers.ts",
       "scripts/release-workflow-helper.test.ts",
-      "scripts/uninstall.test.ts",
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
-      "scripts/verify-node-checksums.test.ts",
       "scripts/verify-release.test.ts",
     ],
     exceptions: {
@@ -357,7 +353,6 @@ const BASES: Base[] = [
       "scripts/lint-shell.test.ts",
       "scripts/release-tag-commit-workflow.test.ts",
       "scripts/release-tag-test-helpers.ts",
-      "scripts/uninstall.test.ts",
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
     ],
