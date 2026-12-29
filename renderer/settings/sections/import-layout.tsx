@@ -32,6 +32,7 @@ import { collectRefsFrom } from "@main/services/view-refs";
 import type { ViewBundle, ImportReport, UnresolvableRef } from "@main/types/view-bundle";
 import { Group, ImportResult, RebindList, Row, reportSeconds } from "./import-result";
 import type { ServiceTypeDTO } from "@main/types/pco";
+import { ExportScreens } from "./export-screens";
 import { plural } from "@main/services/plural";
 import { readBundleFile } from "../../lib/read-bundle-file";
 
@@ -88,18 +89,24 @@ function review(bundle: ViewBundle): Review {
   };
 }
 
-export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }: {
+export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null, exports, children }: {
   /** This machine's service types, for the plan file's type picker. Empty when
    *  Planning Center is not configured, which is also when no plan file can be
    *  landed usefully. */
   serviceTypes?: ServiceTypeDTO[];
   currentServiceTypeId?: string | null;
-} = {}) {
+  /** What Export… offers. */
+  exports: Omit<React.ComponentProps<typeof ExportScreens>, "onClose">;
+  /** The buttons after these: a panel opens under the whole row. */
+  children?: React.ReactNode;
+}) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<Review | null>(null);
   // The last import's report, and whether it is showing. Kept after it closes when it had
   // work left, so "Last import" can bring it back.
   const [last, setLast] = useState<{ report: ImportReport; open: boolean } | null>(null);
+  // The export picker opens where the review and the report do: one of the three at a time.
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -119,6 +126,7 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   async function take(file: File): Promise<void> {
     setError(null);
     setLast(null);
+    setExporting(false);
     try {
       const parsed = await readBundleFile<ViewBundle>(file, "stage-utility-view", "a view export");
       if (!Array.isArray(parsed.views) || parsed.views.length === 0) {
@@ -195,11 +203,28 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
           variant="transparent"
           size="small"
           className="text-accent"
-          onClick={() => setLast({ report: last.report, open: true })}
+          onClick={() => { setExporting(false); setLast({ report: last.report, open: true }); }}
         >
           Last import
         </Button>
       )}
+      <Button
+        variant="transparent"
+        size="small"
+        aria-expanded={exporting}
+        disabled={busy}
+        onClick={() => {
+          setError(null);
+          setPending(null);
+          setLast((l) => l && { ...l, open: false });
+          setExporting(!exporting);
+        }}
+      >
+        Export…
+      </Button>
+      {children}
+
+      {exporting && <ExportScreens {...exports} onClose={() => setExporting(false)} />}
 
       {error && <ErrorNote className="mt-2 basis-full">{error}</ErrorNote>}
 

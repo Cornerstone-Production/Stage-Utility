@@ -1050,18 +1050,23 @@ export function OutputsSection({
         </Button>
         {/* Beside New view because an imported view IS a new view — it arrives
             where you would look for one. */}
-        <ImportLayout serviceTypes={serviceTypes} currentServiceTypeId={stageState.serviceTypeId ?? null} />
-        {outputs.length > 0 && (
-          <Button
-            variant="transparent"
-            size="small"
-            onClick={() => handlers.handleRefreshDisplay(null)}
-            tooltip="Reload every connected display remotely"
-          >
-            <RefreshCwIcon className="size-3.5 text-gray-9" />
-            Refresh all
-          </Button>
-        )}
+        <ImportLayout
+          serviceTypes={serviceTypes}
+          currentServiceTypeId={stageState.serviceTypeId ?? null}
+          exports={{ outputs, views, allViews: stageState.views ?? [], feeds: video?.feeds ?? null }}
+        >
+          {outputs.length > 0 && (
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={() => handlers.handleRefreshDisplay(null)}
+              tooltip="Reload every connected display remotely"
+            >
+              <RefreshCwIcon className="size-3.5 text-gray-9" />
+              Refresh all
+            </Button>
+          )}
+        </ImportLayout>
       </div>
     </div>
   );
