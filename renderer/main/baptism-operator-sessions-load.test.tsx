@@ -17,9 +17,9 @@
 // all, or hard-coding it, would leave the button disabled either way).
 
 import { strict as assert } from "node:assert";
-import { after, type TestContext, test } from "node:test";
+import { after, afterEach, type TestContext, test } from "node:test";
 
-import { eventually, installRenderDom, settle, mountInAct } from "../test-dom.js";
+import { eventually, installRenderDom, resetClientCaches, settle, mountInAct } from "../test-dom.js";
 import { appProviders } from "../test-fixtures/app-providers.js";
 import { baptismState } from "../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../test-fixtures/fake-event-source.js";
@@ -35,6 +35,8 @@ const { BaptismOperator } = await import("./baptism-operator.js");
 const { rebuildButtonsIn, tooltipTextOf } = await import("../settings/sections/baptisms/rebuild-button-test-helpers.js");
 
 after(teardown);
+// A state one test pushed is not replayed to the next one's page.
+afterEach(resetClientCaches);
 
 const IDLE_NO_KEY: BaptismState = baptismState({ serviceKey: null });
 
@@ -238,4 +240,31 @@ test("a Finish pushed from elsewhere (Companion, a second tab, the display) relo
       `a finish pushed from elsewhere never refetched sessions (calls stayed at ${sessionCalls()}); Past sessions and Trends stay stale`,
     ),
   );
+});
+
+// The stream's opening burst would bring the timer too, but not while the server is down.
+test("a failed read of the timer says so, and Retry reads it again", async (t) => {
+  let up = false;
+  const net = fakeNetwork(
+    { ...ALSO_READ, "GET /api/baptism": () => (up ? IDLE_NO_KEY : reply(500, { error: "boom" })), "GET /api/baptism/sessions": [] },
+    t,
+  );
+  const view = render(<BaptismOperator />);
+  const text = () => view.container.textContent ?? "";
+  await eventually(() => assert.match(text(), /Couldn’t load the baptism timer\.boom/));
+  assert.doesNotMatch(text(), /Loading/);
+  up = true;
+  const before = net.sent("GET /api/baptism").length;
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await eventually(() => assert.equal(rebuildButtonsIn(view.container).length > 0, true, "the page was not drawn after Retry"));
+  assert.equal(net.sent("GET /api/baptism").length, before + 1);
+});
+
+test("a failed read of the timer gives way to the state the stream sends", async (t) => {
+  fakeNetwork({ ...ALSO_READ, "GET /api/baptism": () => reply(500, { error: "boom" }), "GET /api/baptism/sessions": [] }, t);
+  const view = render(<BaptismOperator />);
+  await eventually(() => assert.match(view.container.textContent ?? "", /Couldn’t load/));
+  act(() => { FakeEventSource.last!.push("baptism:state", IDLE_NO_KEY); });
+  await eventually(() => assert.doesNotMatch(view.container.textContent ?? "", /Couldn’t load/));
+  assert.ok(rebuildButtonsIn(view.container).length > 0);
 });

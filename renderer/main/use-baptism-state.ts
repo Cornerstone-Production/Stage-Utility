@@ -4,7 +4,7 @@ import { invoke } from "../lib/api";
 import { reduceBaptismPeople } from "../lib/baptism-people";
 import { formatClock, formatDate } from "../lib/clock-format";
 import { formatHms } from "@main/services/duration-format";
-import { useStatusChannel, type StatusChannelResult } from "./use-status-channel";
+import { useStatusChannel, type StatusChannelRead } from "./use-status-channel";
 
 /**
  * Live baptism-timer state, pushed on the "baptism:state" channel, plus whether
@@ -19,15 +19,9 @@ import { useStatusChannel, type StatusChannelResult } from "./use-status-channel
  * @param enabled false where nothing on screen draws it — a layout with no
  *   baptism timer. Off, it neither reads nor subscribes.
  */
-export function useBaptismStatus(enabled = true): StatusChannelResult<BaptismState> {
+export function useBaptismStatus(enabled = true): StatusChannelRead<BaptismState> {
   const read = useCallback(() => invoke<BaptismState>("baptism:get"), []);
   return useStatusChannel<BaptismState>(read, "baptism:state", enabled);
-}
-
-/** The value alone, for the operator panel, which draws its own loading state
- *  rather than reading a `null` as idle. */
-export function useBaptismState(enabled = true): BaptismState | null {
-  return useBaptismStatus(enabled).value;
 }
 
 /**

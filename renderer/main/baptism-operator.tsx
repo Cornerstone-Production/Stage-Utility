@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "@main/services/errors";
 import { invoke } from "../lib/api";
 import { logToServer } from "../lib/client-log";
+import { listLoadState } from "../components/integration-row-list";
 import { toast } from "../components/ui";
-import { useBaptismState } from "./use-baptism-state";
+import { useBaptismStatus } from "./use-baptism-state";
 import { BaptismHeader } from "../settings/sections/baptisms/header";
 import { SessionChart } from "../settings/sections/baptisms/session-chart";
 import { TimerCard } from "../settings/sections/baptisms/timer-card";
@@ -40,7 +41,7 @@ import type { StatFigure } from "../settings/sections/history-chart";
  * failed.
  */
 export function BaptismOperator() {
-  const state = useBaptismState();
+  const { value: state, failed, error, retry } = useBaptismStatus();
   const [sessions, setSessions] = useState<BaptismSession[]>([]);
   const [sessionsError, setSessionsError] = useState(false);
   const [hoverFigures, setHoverFigures] = useState<StatFigure[] | null>(null);
@@ -94,6 +95,7 @@ export function BaptismOperator() {
   }
 
   if (!state) {
+    if (failed) return listLoadState({ loading: false, error, hasRows: false, onRetry: retry, noun: "the baptism timer" });
     return <p className="text-caption1 text-fg-muted py-6">Loading…</p>;
   }
 
