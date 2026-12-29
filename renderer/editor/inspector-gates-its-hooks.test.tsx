@@ -61,6 +61,7 @@ type Source = keyof typeof SOURCES;
 const ROWS: { type: string; config?: object; uses: Source[] }[] = [
   { type: "text", uses: [] },
   { type: "clock", uses: [] },
+  { type: "date", uses: [] },
   { type: "charger-battery", uses: ["chargerBays"] },
   { type: "spl-meter", uses: ["spl"] },
   { type: "wireless-channel", uses: ["wirelessChannels"] },
