@@ -781,6 +781,9 @@ export class StageController {
   private retryTurn = 0;
   /** The start's refresh is running: a config restore waits for it (config-snapshot.ts). */
   firstRefreshRunning = false;
+  /** A config restore is landing: a scan already reading then applies nothing
+   *  (scanForPlan), rather than the restore waiting on Planning Center. */
+  private backgroundPaused = false;
   /** Roster-only re-pull, and only while a service window is open. */
   private rosterRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** A roster tick is in flight — a slow one must not overlap the next. */
@@ -2849,6 +2852,8 @@ export class StageController {
     const acct = pcoHttp.account();
     const what = `plan scan from plan ${this.state.planId ?? "none"}`;
     const overtaken = (): boolean => {
+      // Thrown, not dropped: a restore that fails leaves this scan still to be made.
+      if (this.backgroundPaused) throw new Error("a config restore is landing, so no plan was chosen");
       if (this.state.planMode !== "auto") {
         console.log(`[stage-controller] ${scrub(what)} dropped: auto mode was turned off while Planning Center was read`);
         return true;
@@ -6791,6 +6796,9 @@ export class StageController {
    * displays frozen, recorders never ticking again, and no way back but a
    * restart. On success nothing calls the undo, because the process exits.
    *
+   * A scan already reading Planning Center is not waited for, as a read can hang:
+   * it applies nothing while paused.
+   *
    * Restores exactly what was running: the interval is whatever
    * integration-manager last chose, not the default, and neither timer is
    * started if it was not going in the first place.
@@ -6799,12 +6807,14 @@ export class StageController {
     const refreshMs = this.autoRefreshTimer ? this.autoRefreshIntervalMs : null;
     const hadUpdateChecks = this.updateCheckTimer !== null;
     const hadSlotsPruning = this.slotsPruneTimer !== null;
+    this.backgroundPaused = true;
     this.stopAutoRefresh();
     this.stopUpdateChecks();
     // A prune mid-restore would delete overrides out of the very file being
     // restored, and it fires on a timer nobody is watching.
     this.stopSlotsPruning();
     return () => {
+      this.backgroundPaused = false;
       if (refreshMs != null) this.startAutoRefresh(refreshMs);
       if (hadUpdateChecks) this.startUpdateChecks();
       if (hadSlotsPruning) this.startSlotsPruning();
