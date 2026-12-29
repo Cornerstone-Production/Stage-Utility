@@ -844,8 +844,9 @@ drops too many frames, unless the screen's **Video quality** says otherwise.
 
 A YouTube or Resi feed plays in the platform's own player. A feed pointed at
 another WebRTC or HLS address plays over HLS when the address ends in `.m3u8`,
-or over WebRTC otherwise. Stage Utility cannot see whether either kind's
-source is live, so a failed attempt retries the same method rather than
+or over WebRTC otherwise, and a [Resi
+stream](../integrations/video-feeds.md#resi-stream) over HLS. Stage Utility cannot see whether
+the picture of any of these is arriving, so a failed attempt retries the same method rather than
 switching to the other, after a delay that starts at 1 second and doubles to
 30, each wait shortened at random by up to half so that screens which dropped
 together do not retry together; playback that holds for 10 seconds starts the
@@ -891,6 +892,7 @@ Listen button.
 | Live | The picture |
 | Live, over HLS | The picture, with a badge counting how many seconds behind live it is |
 | Offline | Your **When the feed is offline** setting |
+| Off air, or no stream | Your **When the feed is offline** setting, whose message says why: a [Resi stream](../integrations/video-feeds.md#resi-stream) feed whose device is running nothing that can be played |
 | Can't play here | "This screen can't play video" and "\<feed name\> plays on the other screens" |
 
 A picture that stops moving is not left frozen on its last frame. Once a

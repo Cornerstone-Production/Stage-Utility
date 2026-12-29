@@ -123,6 +123,7 @@ describe("what an import does with each of a file's feeds", () => {
     assert.equal(feedAddress({ kind: "pull", url: A, username: "" }), A);
     assert.equal(feedAddress({ kind: "external", url: "https://video.example/live.m3u8" }), "https://video.example/live.m3u8");
     assert.equal(feedAddress({ kind: "embed", player: "youtube-video", ref: "abcdefghijk" }), "youtube-video:abcdefghijk");
+    assert.equal(feedAddress({ kind: "resi", device: "encoder", id: "enc-slate" }), "resi-encoder:enc-slate");
     assert.equal(feedAddress({ kind: "push", protocol: "srt" }), null);
   });
 });

@@ -10,5 +10,7 @@ export function briefSource(s: VideoSource): string {
       return `push · ${PUSH_PROTOCOL_LABEL[s.protocol]}`;
     case "embed":
       return `embed · ${s.player === "resi" ? "Resi" : "YouTube"}`;
+    case "resi":
+      return `Resi · ${s.device}`;
   }
 }

@@ -38,6 +38,12 @@ export class ResiClient {
   /** Why the join is unavailable, or null. */
   eventsError: string | null = null;
 
+  /**
+   * The event each encoder last named as its own, null for none. One that cannot be read
+   * just now is still on it: taking it for one that named none would match it by the clock.
+   */
+  readonly namedEvents = new Map<string, string | null>();
+
   /** Encoder id -> name. Merged, not replaced: an aged-off broadcast keeps its learned name. */
   readonly names = new Map<string, string>();
 

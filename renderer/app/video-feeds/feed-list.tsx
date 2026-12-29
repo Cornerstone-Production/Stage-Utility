@@ -4,6 +4,7 @@
 
 import { PlusIcon } from "lucide-react";
 
+import type { ResiFeedDevice, ResiFeedsDTO } from "@main/types/resi";
 import { feedStatus, isStreaming, type FeedState, type FeedStream, type ScreenVideoHealth, type VideoFeedView, type VideoProbeEntry, type VideoProbeState } from "@main/types/video";
 
 import { Button } from "../../components/ui";
@@ -13,6 +14,7 @@ import { useNow } from "../../lib/use-now";
 import { bFramesSentence, isObsWhipFeed } from "./b-frames-copy";
 import { plural } from "@main/services/plural";
 import { formatAge } from "../../lib/age-label";
+import { resiListOf } from "../../main/video/use-resi-feed";
 
 /**
  * The row's pill: its text, its tint and its dot, or null for a feed this
@@ -27,8 +29,9 @@ import { formatAge } from "../../lib/age-label";
  * danger-9 at 11%, and the neutral fill. Only the live dot takes the brighter
  * live-9; every other dot is the text colour.
  */
-function pillFor(feed: VideoFeedView): { label: string; tint: string; dot: string } | null {
+function pillFor(feed: VideoFeedView, resi: ResiFeedDevice["state"] | undefined): Pill | null {
   const live = { tint: "bg-live-9/12 text-live-11", dot: "bg-live-9" };
+  if (resi) return resi === "live" ? { label: "Live", ...live } : resi === "off-air" ? { label: "Off air", tint: "bg-fill text-fg-muted", dot: "bg-current" } : { label: "Unavailable", tint: "bg-warn-9/14 text-warn-11", dot: "bg-current" };
   const state: FeedState | null = feedStatus(feed).state;
   switch (state) {
     case null:
@@ -175,6 +178,8 @@ export function feedMeta(feed: VideoFeedView, screens: readonly ScreenVideoHealt
     meta.push(s.player === "resi" ? "Plays in Resi's own player" : "Plays in YouTube's own player · 5 to 15 s behind");
   } else if (feed.play.via === "external") {
     meta.push(`${feed.play.protocol === "hls" ? "HLS" : "WebRTC"}, played as given`, "Stage Utility cannot see whether its source is live");
+  } else if (feed.play.via === "resi") {
+    meta.push("HLS, direct from Resi");
   } else if (feed.play.via === "relay") {
     const status = feedStatus(feed);
     if (isStreaming(status)) {
@@ -220,6 +225,7 @@ export function FeedList({
   selectedId,
   onSelect,
   onAddFeed,
+  resi,
 }: {
   /** The unsaved feed being created, shown as the last row; null otherwise. */
   draft?: { name: string; source: string } | null;
@@ -232,6 +238,8 @@ export function FeedList({
   selectedId: string | null;
   onSelect: (id: string) => void;
   onAddFeed: () => void;
+  /** What the Resi account's devices are running, or null while that is not known. */
+  resi: ResiFeedsDTO | null;
 }) {
   const now = useNow(AGE_REFRESH_MS, monotonic);
   return (
@@ -240,7 +248,9 @@ export function FeedList({
       {feeds.map((feed) => {
         const entry = probe?.feeds[feed.id];
         const checked = probeView(feed, entry, probe && entry ? checkedAgeMs(probe, entry, probeReceivedAt, now) : 0);
-        const meta = feedMeta(feed, screens);
+        const { source } = feed;
+        const device = source.kind === "resi" ? resiListOf(resi, source.device)?.find((d) => d.id === source.id) : undefined;
+        const meta = [...(device?.site ? [device.site] : []), ...feedMeta(feed, screens)];
         const hint = bFramesHint(feed);
         return (
           <button
@@ -254,7 +264,7 @@ export function FeedList({
             )}
           >
             <span className="col-start-1 row-start-1 min-w-0 text-[14px] leading-[18px] font-semibold text-fg">{feed.name}</span>
-            <FeedPill pill={checked ? checked.pill : pillFor(feed)} />
+            <FeedPill pill={checked ? checked.pill : pillFor(feed, device?.state)} />
             <span className="col-start-1 font-mono text-caption1 text-fg-muted [overflow-wrap:anywhere]">{feed.sourceLine}</span>
             {(checked?.line || meta.length > 0) && (
               <span className="col-span-2 flex flex-wrap gap-x-3.5 gap-y-1 text-caption1 text-fg-subtle">

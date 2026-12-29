@@ -13,8 +13,8 @@ rather than a settings form: the switch, every feed and the relay's ports all
 live here and in Advanced instead.
 
 The switch runs the relay only while it is on AND at least one pull or push
-feed exists — an embed or external feed plays either way, since neither one
-needs it. The status line at the top of this page reflects exactly that:
+feed exists — an embed, an external feed or a Resi stream plays either way, since
+none of them needs it. The status line at the top of this page reflects exactly that:
 
 | Switch | Relay feed | Binary on disk | Status line |
 |---|---|---|---|
@@ -237,7 +237,7 @@ it needs (`-protocol_whitelist`).
 
 Both settings are saved with the feed in `video-feeds.json`, carried by the feeds
 export and import (the import review lists a difference in either), and ignored
-on an embed or external feed.
+on an embed, an external feed or a Resi stream.
 
 **How the conversion runs.** MediaMTX defines the `-listen` path with
 `runOnDemand`: it starts one ffmpeg when the first reader asks for the path and
@@ -389,8 +389,9 @@ install; if Advanced says ffmpeg is not found, save its path there.
 | Another WebRTC or HLS address | Something already serving WHEP or HLS, played as given |
 | Pull from a device (RTSP, SRT, HLS) | Stage Utility's relay fetches it |
 | The device pushes to Stage Utility (SRT, RTMP, WHIP) | The device connects to Stage Utility's relay |
+| Resi stream | What an encoder or decoder on your [Resi](resi.md) account is sending or playing |
 
-The last two kinds go through Stage Utility's own video relay (MediaMTX,
+The pull and push kinds go through Stage Utility's own video relay (MediaMTX,
 behind an adapter — see the relay status line at the top of the Video feeds
 page). A push feed always has a password; a pull feed's is optional, set
 only if the device asks for one. Either way it is never shown back to the
@@ -431,6 +432,36 @@ gives up; playback that holds for 10 seconds starts the delay over.
 
 The address may not carry a username or password (`https://user:pass@…`):
 browsers refuse to play one, so it is refused when the feed is saved.
+
+### Resi stream
+
+Offered while [Resi](resi.md) is connected. The list has every encoder and decoder on
+the account, watched or not, each with its site, what it is doing, and its picture and
+sound format while it runs. Choosing one fills in the name.
+
+The feed keeps the device and never an address. Each screen asks for the address of
+whatever the device is running when it starts to play, and again when that changes, so
+next week's event needs no edit. An encoder's feed is the stream it is sending; a
+decoder's is the event it is playing, from the live end of it and not from the
+decoder's own position.
+
+It plays over HLS straight from `resi.media`, so the Video relay and its switch are not
+involved and there is no sound to listen to. **Each screen downloads its own 6 to 7
+Mbps** from the internet, and each may count as a viewer in Resi: for one picture on
+many screens, use a source on your own network where there is one.
+
+When there is nothing to play the widget says why:
+
+| | |
+|---|---|
+| Off air | The encoder has stopped, or the decoder is not playing |
+| *name* is unavailable | With the reason: Resi lists no stream for its encoder yet, which can take a minute after it starts; its decoder is playing something no one running event matches; its encoder has stopped reporting; or it is not on the account |
+| Resi unreachable | A picture that is already playing goes on |
+| Resi is off | |
+| This screen cannot play HEVC video | The browser has no decoder for the stream. The screen downloads none of it |
+
+An export carries the device's Resi id, so a feed imported on a server signed in to
+another Resi account reads as not on the account.
 
 ### Pull from a device
 
@@ -567,7 +598,9 @@ for a pull feed with the Video feeds page open, what its camera answered to a
 An embed feed shows **Live on YouTube** or **Live on Resi** instead, naming the
 platform it plays through; Stage Utility cannot see whether that platform's
 own stream is actually live. An external feed shows no pill at all — Stage
-Utility cannot see whether its source is live.
+Utility cannot see whether its source is live. A Resi stream shows **Live**, **Off air**
+or **Unavailable**, from the account itself, and no pill while Resi is off or
+unreachable or when the device is not on the account.
 
 ## Checking pulled feeds
 
@@ -1059,6 +1092,8 @@ Each screen writes its own `[video]` lines from the browser:
 - A playing widget's own stats failing to read (for the health report
   above), or taking longer than 1.5 seconds, once per outage, and a line once
   they read again.
+- A Resi stream feed that could not get its address, once until the device is on another
+  stream: `"Hall feed" has no address to play yet (…); asking again`.
 - A Video widget crashing, with the error. The rest of the layout keeps
   drawing.
 

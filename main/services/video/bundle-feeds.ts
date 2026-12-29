@@ -16,7 +16,9 @@ import { addressWithoutLogin } from "./redact-url.js";
 /** What a feed plays, to tell whether two are the same one: null for a push feed, which
  *  has no address, and for a source this build does not know. */
 export function feedAddress(source: VideoSource): string | null {
-  return feedUrlOf(source) ?? (source?.kind === "embed" ? `${source.player}:${source.ref}` : null);
+  if (source?.kind === "embed") return `${source.player}:${source.ref}`;
+  if (source?.kind === "resi") return `resi-${source.device}:${source.id}`;
+  return feedUrlOf(source) ?? null;
 }
 
 /**

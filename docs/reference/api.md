@@ -456,8 +456,9 @@ untouched by GET, by init, and by any write that does not go through this route
 | GET | `/api/pvp/status` | ProVideoPlayer layer state — what is on each layer, and how far in |
 | GET | `/api/resi/status` \| `/api/youtube/status` | Whether that platform is live, and since when |
 | GET | `/api/resi/devices` | The watched Resi encoders and decoders with their latest readings: `{connected, updatedAt, devices, rev}`. `devices` is `null` while nothing is reading them and no history is being recorded, and this request does not start it. See [Device readings](../integrations/resi.md#device-readings) |
+| GET | `/api/resi/feeds` | What every encoder and decoder on the Resi account is running, for the [video feeds](../integrations/video-feeds.md#resi-stream) of them: `{account, encoders, decoders, rev}`, each device `{id, site, state, event, stream, format}`. `account` is `off`, `unread` (nothing has asked, and this request does not), `unreachable` or `connected`. `state` is `live`, `off-air`, `stopped-reporting` or `no-stream`. `stream` changes when the device is on another stream, and is not its address |
 | GET | `/api/resi/history?minutes=` | What the [Resi history](../integrations/resi.md#history) kept over the last `minutes`, 1 to 43200 (default 15): `{sampleSec, devices: [{id, samples: [{at, mbps, cpu, tempC, memUsed, memTotal, bufferSec, inputPresent, channels}]}], unreadable}`, oldest first. A minute with no reading has no sample. `unreadable` lists the UTC days whose file could not be read |
-| GET | `/api/resi/playback?kind=&id=` | Where a browser can play what a watched device is sending or playing: `{dash, hls}`, each an address on `resi.media` or `null`. `kind` is `encoder` or `decoder`. `404` when no running stream was found for it at the last read |
+| GET | `/api/resi/playback?kind=&id=` | Where a browser can play what a device is sending or playing: `{dash, hls}`, each an address on `resi.media` or `null`. `kind` is `encoder` or `decoder`. `404` when no running stream was found for it at the last read. An unwatched device has one only while something names `resi:feeds` |
 | GET | `/api/resi/inventory` | Every encoder and decoder on the Resi account, for the settings picker: `{encoders: [{id, name}], decoders: [{id, name}]}`. Asks Resi each time. `502` with the reason when it cannot be read |
 | GET | `/api/scores/status` | Followed teams' live scores + the last scoring change |
 | GET \| POST | `/api/scores/favourites` | Read / replace the followed teams: `{favourites: [{league, teamId, displayName, abbreviation, logo, color}]}`. `400` when it is not an array, holds more than 100 teams, or an entry has a league this build does not know, a `teamId` that is not 1 to 32 letters, digits, `-` or `_`, a one-line `displayName` over 100 characters or `abbreviation` over 20, a `logo` that is not an `http(s)` URL of at most 500 characters (or `null`), or a `color` that is not `#rrggbb` (or `null`). Other fields are not stored and a team named twice is kept once. A list already stored is read back as it is, and an entry identical to a stored one saves back without being checked again, so an old list the rules now refuse can still be added to; a list already over 100 teams can be saved back or shortened, not lengthened |
@@ -1010,7 +1011,7 @@ something to change:
 `propresenter:instances` · `spl:metrics` · `spl:history` · `attendance:history` ·
 `service-timeline:history` · `baptism:state` · `obs:status` · `reaper:status` ·
 `pvp:status` · `scores:status` · `resi:status` ·
-`resi:devices` · `youtube:status` ·
+`resi:devices` · `resi:feeds` · `youtube:status` ·
 `update:status` · `companion:signals` · `osc:feedback` · `people:count` ·
 `wireless:channels` · `wireless:chargers` · `calendar:grid` · `displays:presence` · `video:state` ·
 `video:probe` · `messages:state` · `home:snoozes` · `trends:prefs` · `boards:changed` (the last

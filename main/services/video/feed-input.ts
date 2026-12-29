@@ -9,13 +9,16 @@ import { hasUserinfo } from "../http-origin.js";
 
 /** The source kinds this build offers. One set, so the routes and a config
  *  restore cannot disagree about which kinds a feed may be. */
-export const OFFERED_KINDS: ReadonlySet<VideoSourceKind> = new Set<VideoSourceKind>(["pull", "push", "embed", "external"]);
+export const OFFERED_KINDS: ReadonlySet<VideoSourceKind> = new Set<VideoSourceKind>(["pull", "push", "embed", "external", "resi"]);
 
 /** Longest name a feed may have, after trimming. */
 export const MAX_NAME_LENGTH = 60;
 
 /** Longest address a pull or external feed may have; each rides every video:state push. */
 export const MAX_URL_LENGTH = 2048;
+
+/** Longest device id a Resi feed may have. Resi's own are 36 characters. */
+const MAX_DEVICE_ID_LENGTH = 100;
 
 /** Most feeds one server keeps; each rides every video:state push and the relay config. */
 export const MAX_FEEDS = 200;
@@ -277,6 +280,13 @@ export function parseFeedInput(
         ref: normalized.ref,
       },
     };
+  }
+
+  if (kind === "resi") {
+    if (source.device !== "encoder" && source.device !== "decoder") return { ok: false, error: "A Resi stream comes from an encoder or a decoder." };
+    const id = typeof source.id === "string" ? source.id.trim() : "";
+    if (id === "" || id.length > MAX_DEVICE_ID_LENGTH) return { ok: false, error: "Choose a Resi stream." };
+    return { ok: true, name, source: { kind: "resi", device: source.device, id } };
   }
 
   return { ok: false, error: "Unknown source kind." };

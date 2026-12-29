@@ -289,6 +289,14 @@ it. A Resi this app cannot reach reads unknown, for the same reason the trigger
 does not fire. See [State from Stage
 Utility](../automation.md#state-from-stage-utility).
 
+### Video feeds of the devices
+
+A [Resi stream](video-feeds.md#resi-stream) is a video feed of one encoder or decoder,
+for a layout or Home. While a screen is showing one, or the Video feeds page is open, Resi
+is read every 15 seconds: the live state, the decoder list, and which broadcast each live
+encoder is on. A stream's manifest is read once. Nothing is read for a feed no screen is
+showing.
+
 ## What the log says
 
 Under `[resi]` on `/log`:

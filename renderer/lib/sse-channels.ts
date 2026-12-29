@@ -45,6 +45,7 @@ export const HYDRATED_CHANNELS = [
   "scores:status",
   "resi:status",
   "resi:devices",
+  "resi:feeds",
   "youtube:status",
   "update:status",
   "osc:feedback",

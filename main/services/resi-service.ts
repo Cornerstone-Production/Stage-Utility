@@ -10,7 +10,9 @@ import { StatusIntegration } from "./integration-base.js";
 import { encoderIsLive, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
 import { ResiClient } from "./resi-client.js";
 import { resiDevices } from "./resi-devices.js";
+import { resiFeeds } from "./resi-feeds.js";
 import { RESI_SAMPLE_MS, resiHistory } from "./resi-history-store.js";
+import { ResiReads } from "./resi-reads.js";
 import { entriesOf, WATCH_ALL, watchedEncoders } from "./resi-watch.js";
 import { serviceWindow } from "./service-window.js";
 import { streamStartStore } from "./stream-start-store.js";
@@ -41,8 +43,8 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   private watch: ResiWatch = WATCH_ALL;
   /** Resi's encoders at the last good poll. */
   private listed: ResiEncoder[] = [];
-  /** The last poll was good and nothing was reading device details, so its timer may be cut short when something asks for them. */
-  private resting = false;
+  /** What nothing had asked for at the last poll, when the next is a long way off: it is brought forward when something does. */
+  private unread: { details: boolean; feeds: boolean } = { details: false, feeds: false };
 
   constructor() {
     super("resi", "resi:status", OFFLINE);
@@ -61,9 +63,25 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     return channelNamedByClient("resi:devices") || channelWantedInProcess("resi:devices");
   }
 
-  /** A page that shows the devices has opened: read now rather than up to two minutes from now. */
+  /** Is a screen showing a video feed of a device, or a page offering them? */
+  private get feedsWanted(): boolean {
+    return channelNamedByClient("resi:feeds");
+  }
+
+  /** Something that shows the devices has opened: read now rather than up to two minutes from now. */
   subscriptionsChanged(): void {
-    if (this.resting && this.detailsWanted) this.scheduleIn(0);
+    if ((this.unread.details && this.detailsWanted) || (this.unread.feeds && this.feedsWanted)) this.scheduleIn(0);
+  }
+
+  /** Between services an outage is tried half an hour apart. A screen opened in that wait is not left to sit through it; a short one is kept. */
+  protected override nextReconnectDelayMs(): number {
+    const ms = super.nextReconnectDelayMs();
+    if (ms > IDLE_POLL_MS) this.unread = { details: !this.detailsWanted, feeds: !this.feedsWanted };
+    return ms;
+  }
+
+  protected override get watched(): boolean {
+    return super.watched || this.feedsWanted;
   }
 
   /** The watched encoders by name, from what is already known: a rule editor opening asks Resi nothing. */
@@ -89,6 +107,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       this.client = user && password ? new ResiClient(user, password) : null;
       this.listed = [];
       resiDevices.stop();
+      resiFeeds.stop();
     }
     this.watch = watch;
     this.reconfigure();
@@ -123,7 +142,8 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   protected async connect(): Promise<void> {
     const { client } = this;
     if (!this.running || !client) return;
-    this.resting = false;
+    this.unread = { details: false, feeds: false };
+    resiFeeds.starting();
     const run = this.run;
     try {
       const all = await client.encoderStatus();
@@ -131,6 +151,8 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       if (!this.current(run)) return;
 
       this.listed = all;
+      // One that stopped is not on that event when it starts again.
+      for (const e of all) if (!encoderIsLive(e)) client.namedEvents.delete(e.uuid);
 
       // After the status call and not fatal: it supplies names and a start, and the readout survives without it.
       const eventsError = await client.refreshEvents();
@@ -168,12 +190,15 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       resiHistory.setRecording(recording);
       // A decoder can play with no encoder live. Looked for around a service, not all week.
       const looking = !recording && !details && entriesOf(this.watch, "decoder").length > 0 && !serviceWindow.isDormant();
-      this.resting = !details;
-      const poll = { client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) };
+      const feeds = this.feedsWanted;
+      this.unread = { details: !details, feeds: !feeds };
+      const poll = { client, reads: new ResiReads(client), encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) };
       // Before the details, which come from other hosts: one that hangs does not hold up the live state.
-      this.scheduleIn(details || this.inDemand ? POLL_MS : recording ? resiHistory.nextIn() : looking ? RESI_SAMPLE_MS : IDLE_POLL_MS, run);
-      if (details || resiHistory.due()) await resiDevices.refresh(poll);
-      else if (!recording) resiDevices.rest(poll);
+      this.scheduleIn(details || feeds || this.inDemand ? POLL_MS : recording ? resiHistory.nextIn() : looking ? RESI_SAMPLE_MS : IDLE_POLL_MS, run);
+      const readings = details || resiHistory.due();
+      if (!feeds) resiFeeds.rest();
+      if (!readings && !recording) resiDevices.rest(poll);
+      await Promise.all([feeds && resiFeeds.refresh(poll), readings && resiDevices.refresh(poll)]);
       if (looking) await resiDevices.lookForPlaying(poll);
     } catch (err) {
       // A replaced run's failure keeps the new run's state.
@@ -182,6 +207,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
         // What happened while it could not see is unknown: a stream that starts now was not watched starting.
         this.sawOffAir = false;
         resiDevices.unreachable();
+        resiFeeds.unreachable();
       }
       const msg = errorMessage(err);
       this.failAttempt(run, `status unavailable (${msg}) — backing off quietly`, `Can't reach Resi — ${msg}`);
@@ -235,8 +261,9 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     super.stop();
     this.client?.forgetToken();
     this.sawOffAir = false;
-    this.resting = false;
+    this.unread = { details: false, feeds: false };
     resiDevices.stop();
+    resiFeeds.stop();
   }
 }
 
