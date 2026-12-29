@@ -1684,23 +1684,28 @@ http.createServer((q, r) => {
     STAGE_UPDATE_EXIT_WAIT_SEC: String(WAIT),
     STAGE_UPDATE_RESTART_PENDING: path.join(dir, "pending"),
   });
-  const bashIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+  // Each wait the functions make is written to `<notes>.waits` as it is made, and then made:
+  // that nothing was waited for is read from there, never from how long the run took, which
+  // a loaded machine stretches past any limit.
+  const bashIn = (file: string, edit: (text: string) => string = (text) => text) => (env: NodeJS.ProcessEnv, notes: string) =>
     runAsync(
       "bash",
       [
         "-c",
-        `set -euo pipefail; ${bashFns(file)}\nstop_note() { echo "$*" >> "${notes}"; }\ntake_exit_token\nSERVER_ID="$(server_identity)"\n` +
+        `set -euo pipefail; ${edit(bashFns(file))}\nstop_note() { echo "$*" >> "${notes}"; }\nsleep() { echo "sleep $*" >> "${notes}.waits"; command sleep "$@"; }\ntake_exit_token\nSERVER_ID="$(server_identity)"\n` +
           `if out="$(stop_server)"; then echo "stopped|$out"; else echo "kept|$out"; fi`,
       ],
       env,
     );
-  const psIn = (file: string) => (env: NodeJS.ProcessEnv, notes: string) =>
+  const psIn = (file: string, edit: (text: string) => string = (text) => text) => (env: NodeJS.ProcessEnv, notes: string) =>
     runAsync(
       "pwsh",
       [
         "-NoProfile",
         "-Command",
-        `${psFns(file)}\nfunction Write-StopNote($m) { Add-Content -Path '${notes}' -Value $m }\nRead-ExitToken\n$script:ServerId = Get-ServerIdentity\n` +
+        `${edit(psFns(file))}\nfunction Write-StopNote($m) { Add-Content -Path '${notes}' -Value $m }\n` +
+          ["Wait-Process", "Start-Sleep"].map((c) => `function ${c} { Add-Content -Path '${notes}.waits' -Value "${c} $args"; Microsoft.PowerShell.${c === "Wait-Process" ? "Management" : "Utility"}\\${c} @args }\n`).join("") +
+          `Read-ExitToken\n$script:ServerId = Get-ServerIdentity\n` +
           `$s = Stop-Server; "$(if ($s[0]) { 'stopped' } else { 'kept' })|$($s[1])"`,
       ],
       env,
@@ -1720,30 +1725,51 @@ http.createServer((q, r) => {
     assert.equal(psFns(path.join(ROOT, "install.ps1")), psFns(path.join(SCRIPTS, "update.ps1")));
   });
 
+  /** One stop against a stand-in answering as `mode` says, and every wait the script made. */
+  async function ask(mode: Mode, run: ReturnType<typeof bashIn>) {
+    const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
+    const token = newToken();
+    const server = askedServer(dir, mode, token);
+    const notes = path.join(dir, "notes");
+    const out = await run(envFor(server, dir, token), notes);
+    // From the ask to the script's end: a floor for a wait that must be long enough, never
+    // a ceiling for one that must not happen.
+    const ms = Date.now() - server.askedAt();
+    const alivePid = alive(server.pid);
+    server.end();
+    const read = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "");
+    return { mode, server, out, ms, alivePid, notes: read(notes), waits: read(`${notes}.waits`), pending: fs.existsSync(path.join(dir, "pending")) };
+  }
+  const NOT_ASKED = ["too old", "no update", "no marker"] as const;
+
+  /** The same function with a wait put before it stops a server that could not be asked. */
+  const waitsFirst = (text: string): string => {
+    const [stop, wait] = text.includes("stop_server() {")
+      ? ['        if kill "$pid" 2>/dev/null; then', "        sleep 0.2\n"]
+      : ["      Stop-Process -Id ([int]$serverPid) -Force -ErrorAction SilentlyContinue\n      return @($true, \"$($asked[1]); forced it", "      Wait-Process -Id ([int]$serverPid) -Timeout 1 -ErrorAction SilentlyContinue\n"];
+    assert.equal(text.split(stop).length, 2, "where the script stops a server it could not ask has moved; update this test");
+    return text.replace(stop, () => wait + stop);
+  };
+
   for (const [name, run, available, notAsked] of copies) {
     const skip = available === true ? false : String(available);
+    // The check below that nothing was waited for, on a copy of the function that does wait.
+    test(`${name}: a copy that waits for a server it could not ask is seen to wait`, { skip }, async () => {
+      const file = name.startsWith("scripts/") ? path.join(SCRIPTS, path.basename(name)) : path.join(ROOT, name);
+      const copy = (name.endsWith(".sh") ? bashIn : psIn)(file, waitsFirst);
+      for (const c of await Promise.all(NOT_ASKED.map((mode) => ask(mode, copy)))) assert.match(c.waits, /^(sleep 0\.2|Wait-Process .*)$/, `${c.mode}: ${c.out}`);
+    });
+
     test(`${name}: asked and exits, asked and ignores, too old to ask, holding, no update, no marker, pid reused`, { skip }, async () => {
       const modes: Mode[] = ["exits", "ignores", "too old", "holds", "no update", "no marker", "pid reused"];
-      const cases = await Promise.all(
-        modes.map(async (mode) => {
-          const dir = fs.mkdtempSync(path.join(SCRATCH, "ask-"));
-          const token = newToken();
-          const server = askedServer(dir, mode, token);
-          const notes = path.join(dir, "notes");
-          const out = await run(envFor(server, dir, token), notes);
-          // From the ask to the script's end.
-          const ms = Date.now() - server.askedAt();
-          const alivePid = alive(server.pid);
-          server.end();
-          return { mode, server, out, ms, alivePid, notes: fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim() : "", pending: fs.existsSync(path.join(dir, "pending")) };
-        }),
-      );
+      const cases = await Promise.all(modes.map((mode) => ask(mode, run)));
       const by = (m: Mode) => cases.find((c) => c.mode === m)!;
       const waiting = (pid: number) => `asked the server (pid ${pid}) to stop for the restart; waiting up to ${WAIT} s for it to exit`;
 
       const exits = by("exits");
       assert.match(exits.out, new RegExp(`^stopped\\|the server \\(pid ${exits.server.pid}\\) exited within \\d+ s of being asked to stop$`), exits.out);
       assert.equal(exits.notes, waiting(exits.server.pid), "it says it is waiting before it waits");
+      assert.notEqual(exits.waits, "", "the wait for a server that was asked is not recorded, so none would be");
       assert.equal(exits.server.heard(), "token", "the token reached the server in its header, and on no command line");
       assert.equal(exited(exits.server.pid), true);
 
@@ -1760,7 +1786,7 @@ http.createServer((q, r) => {
         const c = by(m);
         assert.match(c.out, says, `${m}: ${c.out}`);
         assert.match(c.out, notAsked, `${m}: stopped as it was before the server could be asked`);
-        assert.ok(c.ms < WAIT * 1000, `${m}: waited for (${c.ms} ms), as if it had been asked`);
+        assert.equal(c.waits, "", `${m}: waited for, as if it had been asked`);
         assert.equal(c.notes, "", `${m}: nothing is waited for`);
         assert.equal(exited(c.server.pid), true, m);
         assert.equal(c.pending, false, `${m}: no restart is left pending`);
