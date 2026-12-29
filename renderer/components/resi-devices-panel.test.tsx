@@ -87,6 +87,13 @@ describe("what Save stores", () => {
     assert.deepEqual(await saved(), { config: { devices: { encoderMode: "selected", devices: [entry("encoder", "basalt")] } } });
   });
 
+  test("a selection looked at as all of them comes back as it was", async () => {
+    await mount({ encoderIds: "basalt" });
+    choose("all");
+    choose("selected");
+    assert.deepEqual(boxes().slice(0, 2), [["Slate Encoder", "false", false], ["Encoder 2", "true", false]]);
+  });
+
   test("Discard puts back what was saved", async () => {
     await mount({ devices: { encoderMode: "selected", devices: [entry("encoder", "slate", "Main")] } });
     type("Slate Encoder friendly name", "Other");

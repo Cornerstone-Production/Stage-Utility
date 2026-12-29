@@ -183,6 +183,18 @@ describe("opening the page", () => {
     assert.equal(net.sent(STATUS).length, 2, "a second page opening read again");
   });
 
+  test("a rule that uses the readings, once it is turned on, does the same", async (t) => {
+    const { automationEngine } = await import("./automation-engine.js");
+    const net = fakeResi(t);
+    named = false;
+    await start();
+    const rule = await automationEngine.addRule({ name: "Input lost", enabled: true, trigger: { id: "resi.input-lost", params: {} }, conditions: [], action: { id: "log.message", params: { message: "x" } }, cooldownSec: 0, oncePerService: false });
+    await new Promise((r) => setTimeout(r, 5));
+    await settle();
+    assert.equal(net.sent(TELEMETRY).length, 2);
+    await automationEngine.removeRule(rule.id);
+  });
+
   test("a poll backing off from an outage keeps its interval", async (t) => {
     const net = fakeResi(t);
     recordConsole(t);
@@ -287,6 +299,43 @@ describe("when a read fails", () => {
     assert.equal(encoder(dto).startedAt, null);
   });
 
+  test("a detail read that hangs does not hold up the live state, or start a second one", async (t) => {
+    const net = fakeResi(t);
+    resi.telemetry = () => new Promise(() => {});
+    await start();
+    resi.status = () => [{ uuid: "slate", status: "stopped", operationalState: "stop", lastUpdate: iso(0) }];
+    inner.clearReconnect();
+    void inner.connect();
+    await settle();
+    assert.equal(resiService.getLatest().live, false);
+    assert.equal(net.sent(TELEMETRY).length, 2);
+  });
+
+  test("a hung read that answers after Resi went out of reach shows nothing", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    let release!: () => void;
+    resi.telemetry = () => new Promise((r) => (release = () => r({})));
+    await start({ encoderMode: "selected", devices: [{ kind: "encoder", id: "slate", name: "", site: "" }] });
+    resi.status = () => reply(503, {});
+    inner.clearReconnect();
+    await inner.connect();
+    release();
+    await settle();
+    assert.equal(resiDevices.getLatest().connected, false);
+  });
+
+  test("a sign-in Resi refuses later is dropped, and the next read signs in again", async (t) => {
+    const net = fakeResi(t);
+    recordConsole(t);
+    await start();
+    resi.status = () => reply(401, {});
+    await again();
+    resi.status = calm().status;
+    assert.equal((await again()).connected, true);
+    assert.equal(net.sent(`POST ${V3}/auth/token`).length, 2);
+  });
+
   test("an account replaced while its read is out shows nothing of the old one", async (t) => {
     fakeResi(t);
     let release!: () => void;
@@ -302,6 +351,41 @@ describe("when a read fails", () => {
   });
 });
 
+describe("a problem", () => {
+  test("outlives a save of the same account: an encoder renamed while its alert is up keeps it", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    await start();
+    resi.manifest = () => new Response(manifest(2));
+    await again();
+    const [problem] = encoder(await again()).problems;
+    assert.equal(problem?.kind, "missing-audio");
+    const seen: unknown[] = [];
+    broadcaster.addBroadcastListener((channel, payload) => void (channel === "resi:devices" && seen.push((payload as ResiDevicesDTO).devices)));
+    const devices = WATCH.devices.map((d) => ({ ...d, name: "Renamed" }));
+    resiService.configure(`user${account}@example.invalid`, "pw", { ...WATCH, devices });
+    await settle();
+    const slate = encoder(resiDevices.getLatest());
+    assert.deepEqual([slate.name, slate.problems], ["Renamed", [problem]]);
+    assert.ok(seen.length > 0 && !seen.includes(null), "a rule comparing two reads saw none between them");
+  });
+
+  test("does not outlive the account, or Resi being switched off", async (t) => {
+    fakeResi(t);
+    recordConsole(t);
+    resi.inputs = () => ({ lastUpdate: iso(0), captureCardList: [{ formats: [{ available: false }] }] });
+    assert.equal(encoder(await start()).problems.length, 1);
+    resi.inputs = () => ({});
+    assert.deepEqual(encoder(await start()).problems, []);
+  });
+});
+
+test("a broadcast that is not on the list yet is not taken for the encoder's last one", async (t) => {
+  fakeResi(t);
+  resi.telemetry = () => ({ currentEventId: "event-new" });
+  assert.equal(encoder(await start()).stream, null);
+});
+
 describe("the account's devices, for Settings", () => {
   const ENCODERS = "GET https://central.resi.io/api_v2.svc/encoders";
 
@@ -312,6 +396,7 @@ describe("the account's devices, for Settings", () => {
       decoders: [{ id: "juniper", name: "Juniper" }, { id: "alder", name: "Alder Room" }],
     });
     assert.equal(net.sent(STATUS).length, 0);
+    assert.equal(net.sent(`POST ${V3}/auth/token`).length, 1, "two reads made together signed in twice");
   });
 
   test("while it runs, the sign-in it already has is used", async (t) => {

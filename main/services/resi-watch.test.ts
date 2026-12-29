@@ -16,7 +16,7 @@ describe("an install from before Devices to watch", () => {
   });
 
   test("ids separated by commas or spaces are that selection, one Resi does not list included", () => {
-    assert.deepEqual(ids({ encoderIds: "c, a\ngone" }), ["c", "a", "gone"]);
+    assert.deepEqual(ids({ encoderIds: "c, a\ngone, c" }), ["c", "a", "gone"]);
   });
 });
 

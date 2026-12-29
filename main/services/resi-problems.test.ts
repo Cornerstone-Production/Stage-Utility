@@ -69,6 +69,13 @@ test("an encoder that stopped reporting is dated from its last report", (t) => {
   assert.deepEqual(new ResiProblems().observe("a", "Slate", SILENT, NOW), [{ kind: "stopped-reporting", since: "2026-01-04T14:49:00Z" }]);
 });
 
+test("one that reported between two silences is dated from the later", (t) => {
+  recordConsole(t);
+  const p = new ResiProblems();
+  p.observe("a", "Slate", SILENT, NOW);
+  assert.equal(p.observe("a", "Slate", { ...SILENT, lastReport: "2026-01-04T14:55:00Z" }, NOW)[0]?.since, "2026-01-04T14:55:00Z");
+});
+
 test("each start and end is one line", (t) => {
   const said = recordConsole(t);
   const lost = { ...audio(8), inputPresent: false };
@@ -100,6 +107,7 @@ describe("the triggers", () => {
     ["one that began during an outage", shot([device("a")], false), shot([device("a", lost(T2))]), true],
     ["a second occurrence", shot([device("a", lost(T1))]), shot([device("a", lost(T2))]), true],
     ["one already there at the first read", shot(null), shot([device("a", lost(T1))]), false],
+    ["one an encoder already had when it was first watched", shot([device("b")]), shot([device("a", lost(T1)), device("b")]), false],
     ["one that ended", shot([device("a", lost(T1))]), shot([device("a")]), false],
     ["the devices going unread", shot([device("a")]), shot(null), false],
     ["another problem", shot([device("a")]), shot([device("a", { kind: "stopped-reporting", since: T1 })]), false],

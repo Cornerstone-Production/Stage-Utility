@@ -28,6 +28,8 @@ const EVENTS_CACHE_MS = 60_000;
 export class ResiClient {
   private token: string | null = null;
   private tokenExpiresAt = 0;
+  /** A sign-in under way: requests made together wait for the one. */
+  private signingIn: Promise<string> | null = null;
   private customerId: string | null = null;
 
   /** The cached /events join, and when it was last asked for. */
@@ -45,7 +47,7 @@ export class ResiClient {
   ) {}
 
   /** Is this the client for these credentials? */
-  isFor(username: string | null, password: string | null): boolean {
+  isFor(username: string, password: string): boolean {
     return username === this.username && password === this.password;
   }
 
@@ -54,9 +56,14 @@ export class ResiClient {
     this.tokenExpiresAt = 0;
   }
 
-  /** One signed-in GET. */
+  /** One signed-in GET. A refused token is dropped, so the next request signs in again. */
   async get(url: string): Promise<unknown> {
-    return this.json(url, { headers: { Authorization: `X-Bearer ${await this.ensureToken()}` } });
+    try {
+      return await this.json(url, { headers: { Authorization: `X-Bearer ${await this.ensureToken()}` } });
+    } catch (err) {
+      if (err instanceof CredentialsRejectedError) this.forgetToken();
+      throw err;
+    }
   }
 
   /** One of the customer's lists. A 200 that is not a list (an error object, a changed shape) is a failed read, not an empty one. */
@@ -135,10 +142,14 @@ export class ResiClient {
     return parseJsonResponse(res, "Resi's answer");
   }
 
-  /** The one place credentials are sent, so test and poll cannot drift. */
   private async ensureToken(): Promise<string> {
     // 60s of headroom: a token expiring mid-request would read as an auth error.
     if (this.token && Date.now() < this.tokenExpiresAt - 60_000) return this.token;
+    return (this.signingIn ??= this.signIn().finally(() => (this.signingIn = null)));
+  }
+
+  /** The one place credentials are sent, so test and poll cannot drift. */
+  private async signIn(): Promise<string> {
     const body = (await this.json(`${API}/auth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

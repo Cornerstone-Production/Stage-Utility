@@ -6,6 +6,7 @@
 // MACs and serial number, which must not reach a page, a file or a log.
 
 import { fitOneLine, isRecord } from "../types/is-record.js";
+import { timecodeToMs } from "./timecode.js";
 import type { ResiDecoderDevice, ResiEncoderDevice } from "../types/resi.js";
 
 const TEXT_MAX = 120;
@@ -132,8 +133,8 @@ export function readDecoder(raw: unknown): ResiDecoderReading | null {
   };
 }
 
-/** "01:25:17" in seconds. */
+/** "01:25:17" in whole seconds. */
 function clock(v: unknown): number | null {
-  const m = typeof v === "string" ? /^(\d{1,3}):([0-5]\d):([0-5]\d)(?:\.\d{1,9})?$/.exec(v) : null;
-  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
+  const ms = timecodeToMs(v);
+  return ms === null ? null : Math.floor(ms / 1000);
 }

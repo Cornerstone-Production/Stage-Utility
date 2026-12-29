@@ -40,6 +40,13 @@ describe("what a manifest says about its stream", () => {
     assert.equal(got?.audio?.channels, 6);
   });
 
+  test("a stream whose format changed goes on in a new period, and that is the one described", () => {
+    const two = WIDE.replace("</MPD>", `<Period id="1"><AdaptationSet mimeType="audio/mp4" codecs="mp4a.40.2">${channels("2")}<Representation bandwidth="256000"/></AdaptationSet></Period><Period id="2"/></MPD>`);
+    const got = parseManifest(two);
+    assert.equal(got?.audio?.channels, 2);
+    assert.equal(got?.video, null);
+  });
+
   test("a layout number that is not a count: 7 is 7.1, eight channels", () => {
     assert.equal(parseManifest(WIDE.replace(channels("8"), channels("7")))?.audio?.channels, 8);
     assert.equal(parseManifest(WIDE.replace(channels("8"), channels("7", "urn:other")))?.audio?.channels, 7);

@@ -162,7 +162,7 @@ status beside it. The surface decides, not which of the two objects you picked.
 ## Automation
 
 - **Triggers:** Resi goes live · Resi stops streaming · Resi loses its input · Resi
-  loses audio channels. The last two take one encoder, or any when left blank
+  loses audio channels. The last two take one watched encoder, or any of them when left blank
 - **Condition:** Resi is streaming
 - **Command pair state:** `app:resi.live`
 

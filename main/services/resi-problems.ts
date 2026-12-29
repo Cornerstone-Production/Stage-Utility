@@ -34,9 +34,9 @@ interface Held {
 export class ResiProblems {
   private readonly held = new Map<string, Held>();
 
-  /** The problems an encoder was last known to have. */
-  of(id: string): ResiProblem[] {
-    return this.held.get(id)?.problems ?? [];
+  /** Forget every encoder but these: one watched again later starts clean. */
+  keepOnly(ids: readonly string[]): void {
+    for (const id of this.held.keys()) if (!ids.includes(id)) this.held.delete(id);
   }
 
   clear(): void {
@@ -66,7 +66,7 @@ export class ResiProblems {
     }
 
     const silent = find("stopped-reporting");
-    if (seen.state === "stopped-reporting") problems.push(silent ?? { kind: "stopped-reporting", since: seen.lastReport ?? since });
+    if (seen.state === "stopped-reporting") problems.push({ kind: "stopped-reporting", since: seen.lastReport ?? since });
     else if (seen.state === "unknown" && silent) problems.push(silent);
 
     this.held.set(id, { problems, audio });

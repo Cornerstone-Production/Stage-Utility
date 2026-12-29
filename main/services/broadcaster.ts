@@ -82,7 +82,7 @@ export function channelSubscriberCount(channel: string): number {
 }
 
 /**
- * Somebody subscribed, unsubscribed or disconnected.
+ * Somebody subscribed, unsubscribed or disconnected, or the automation rules changed.
  *
  * A producer that must run NO TIMER with nobody listening cannot poll the
  * subscriber check to find out — polling to discover that nothing should be

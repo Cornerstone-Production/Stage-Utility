@@ -1,5 +1,6 @@
 // OBS events drive an anchored record clock. Re-read the anchor on a keepalive to correct drift without polling at 1 Hz.
 
+import { timecodeToMs } from "./timecode.js";
 import { errorMessage } from "./errors.js";
 import { OutageLog } from "./repeat-log.js";
 import type { ObsStatusDTO } from "../types/stage.js";
@@ -30,14 +31,6 @@ const OFFLINE: ObsStatusDTO = {
   recordSampledAt: null,
 };
 
-/** OBS's "HH:MM:SS.mmm" timecode as milliseconds, or null. Fallback for a `GetRecordStatus` without a usable `outputDuration`. */
-export function timecodeToMs(v: unknown): number | null {
-  if (typeof v !== "string") return null;
-  const m = /^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(v.trim());
-  if (!m) return null;
-  return ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + Number((m[4] ?? "0").padEnd(3, "0"));
-}
-
 /**
  * The record anchor from a `GetRecordStatus` response, stamped at `at`.
  * `recording` is passed in because the caller already folded the event that
@@ -51,7 +44,7 @@ export function recordAnchorFrom(
   if (!recording) return { recordAnchorMs: null, recordSampledAt: null };
   const raw = rec.outputDuration;
   const ms =
-    typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : timecodeToMs(rec.outputTimecode);
+    typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : timecodeToMs(rec.outputTimecode); // the fallback for an answer without a usable outputDuration
   return ms == null
     ? { recordAnchorMs: null, recordSampledAt: null }
     : { recordAnchorMs: ms, recordSampledAt: new Date(at).toISOString() };

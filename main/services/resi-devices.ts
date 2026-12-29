@@ -48,6 +48,8 @@ type Reads = "encoder readings" | "encoder inputs" | "decoder list" | "stream de
 class ResiDevices {
   private last: ResiDevicesDTO = OFF;
   private rev = 0;
+  /** The poll whose details are being read. */
+  private reading: ResiPollResult | null = null;
   private readonly readings = new Map<string, EncoderReadings>();
   private readonly problems = new ResiProblems();
   private readonly outages = new OutageLog();
@@ -56,7 +58,18 @@ class ResiDevices {
     return { ...this.last, rev: this.rev };
   }
 
+  /** Skipped while the poll before it is still being read. */
   async refresh(poll: ResiPollResult): Promise<void> {
+    if (this.reading?.current()) return;
+    this.reading = poll;
+    try {
+      await this.readAll(poll);
+    } finally {
+      if (this.reading === poll) this.reading = null;
+    }
+  }
+
+  private async readAll(poll: ResiPollResult): Promise<void> {
     const { client, watch } = poll;
     const now = Date.now();
     const encoders = watchedEncoders(poll.encoders, watch).map((w) => ({ entry: w as ResiWatchEntry, row: w.row, live: w.row !== null && encoderIsLive(w.row, now) }));
@@ -70,13 +83,16 @@ class ResiDevices {
     const venues = decoders?.[0]?.map(readDecoder).filter((d) => d !== null) ?? [];
     const eventOf = (id: string): ResiEvent | null => {
       const named = this.readings.get(id)?.telemetry.eventId;
-      return client.events.find((e) => named && e.uuid === named) ?? currentEventFor(client.events, id, now);
+      // One not on the list yet is a new broadcast: the encoder's last one is not it.
+      return named ? (client.events.find((e) => e.uuid === named) ?? null) : currentEventFor(client.events, id, now);
     };
     const encoderEvents = encoders.map((e) => (e.live ? eventOf(e.entry.id) : null));
     const venueOf = decoderEntries.map((entry) => venues.find((v) => v.id === entry.id) ?? null);
     const decoderEvents = venueOf.map((v) => (v?.state === "playing" ? eventNamed(client.events, v.event, now) : null));
     const streams = await this.readStreams(client, [...encoderEvents, ...decoderEvents]);
-    if (!poll.current()) return;
+    // Replaced, or Resi went out of reach or unread while these were out.
+    if (this.reading !== poll || !poll.current()) return;
+    this.problems.keepOnly(encoders.map((e) => e.entry.id));
 
     const liveCount = encoders.filter((e) => e.live).length;
     const devices: ResiDevice[] = encoders.map(({ entry, row, live }, i): ResiEncoderDevice => {
@@ -123,17 +139,20 @@ class ResiDevices {
 
   /** Resi is out of reach. The devices stay by name; what they last read is not shown as if it were now. */
   unreachable(): void {
+    this.reading = null;
     if (!this.last.connected) return;
     this.publish({ connected: false, updatedAt: this.last.updatedAt, devices: this.last.devices?.map(withoutReadings) ?? null });
   }
 
   /** Nothing is reading them: what is held would be stale by the time something is. Problems are kept, so one that lasts is not said twice. */
   rest(): void {
+    this.reading = null;
     if (this.last.devices || !this.last.connected) this.publish({ connected: true, updatedAt: null, devices: null });
   }
 
   /** Switched off, or pointed somewhere else. */
   stop(): void {
+    this.reading = null;
     this.readings.clear();
     this.problems.clear();
     this.outages.forget();

@@ -76,11 +76,11 @@ function DevicePicker({ state, onStateChange }: PanelProps) {
         ? d.rows.map((r) => (r.kind === kind && r.id === id ? { ...r, ...change } : r))
         : [...d.rows, { kind, id, name: "", site: "", on: true, ...change }],
     }));
-  /** Choosing starts from what was watched, which was all of them. */
+  /** Choosing starts from what was watched, which was all of them. Going back to all keeps which were not, for choosing again. */
   const setMode = (encoderMode: Draft["encoderMode"]) =>
     setDraft((d) => ({
       encoderMode,
-      rows: [...d.rows, ...(inventory?.encoders ?? []).filter((e) => !d.rows.some((r) => r.kind === "encoder" && r.id === e.id)).map(({ id }): Row => ({ kind: "encoder", id, name: "", site: "", on: true }))],
+      rows: [...d.rows, ...(inventory?.encoders ?? []).filter((e) => !d.rows.some((r) => r.kind === "encoder" && r.id === e.id)).map(({ id }): Row => ({ kind: "encoder", id, name: "", site: "", on: encoderMode === "selected" }))],
     }));
 
   const groups = KINDS.map(({ kind, title, word }) => {
@@ -99,7 +99,7 @@ function DevicePicker({ state, onStateChange }: PanelProps) {
     <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-col gap-1">
         <span className={HEADING}>Devices to watch</span>
-        <span className="text-caption2 text-gray-9">Choose which encoders count as Resi streaming, and which devices rules can use.</span>
+        <span className="text-caption2 text-gray-9">Choose the encoders and decoders to watch. Resi reads Live while a watched encoder is streaming.</span>
       </div>
       {error && (
         <div className="flex flex-wrap items-center gap-2">

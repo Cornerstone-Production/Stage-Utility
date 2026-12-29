@@ -622,8 +622,8 @@ const DISPLAY_NAME: ParamDef = {
 /**
  * An encoder's problem started. `since` names the occurrence, so one that outlasts
  * an outage does not fire again, and one that began during it does. A snapshot with
- * no devices is the first since a restart, or since anything read them: a problem
- * already there then was not seen to start.
+ * no devices is the first since a restart, or since anything read them, and an encoder
+ * may have been unwatched until now: a problem already there then was not seen to start.
  */
 function resiProblemTrigger(id: string, label: string, problem: ResiProblem["kind"], help: string): TriggerDef {
   return def({
@@ -635,11 +635,12 @@ function resiProblemTrigger(id: string, label: string, problem: ResiProblem["kin
     didFire: (prev, next, p) => {
       const before = (prev as ResiDevicesDTO).devices;
       if (!before) return false;
-      const sinceIn = (devices: ResiDevice[], deviceId: string) => devices.find((d) => d.kind === "encoder" && d.id === deviceId)?.problems.find((x) => x.kind === problem)?.since;
+      const sinceIn = (d: ResiDevice) => d.problems.find((x) => x.kind === problem)?.since;
       return ((next as ResiDevicesDTO).devices ?? []).some((d) => {
         if (d.kind !== "encoder" || (p.encoder && p.encoder !== d.id)) return false;
-        const since = sinceIn([d], d.id);
-        return since !== undefined && since !== sinceIn(before, d.id);
+        const old = before.find((x) => x.kind === "encoder" && x.id === d.id);
+        const since = sinceIn(d);
+        return old !== undefined && since !== undefined && since !== sinceIn(old);
       });
     },
   });

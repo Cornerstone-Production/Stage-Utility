@@ -10,16 +10,17 @@ export const WATCH_ALL: ResiWatch = { encoderMode: "all", devices: [] };
 
 const label = (v: unknown): string => (typeof v === "string" ? fitOneLine(v, RESI_LABEL_MAX) : "");
 
+function fromIds(ids: unknown): Record<string, unknown> {
+  const devices = String(ids ?? "").split(/[\s,]+/).filter(Boolean).map((id) => ({ kind: "encoder", id }));
+  return { encoderMode: devices.length ? "selected" : "all", devices };
+}
+
 /**
  * The saved list. An install that has not saved one is read from the text field it
  * had before: encoder ids separated by commas or spaces, blank meaning all of them.
  */
 export function parseWatch(config: Record<string, unknown>): ResiWatch {
-  const saved = config.devices;
-  if (!isRecord(saved)) {
-    const ids = String(config.encoderIds ?? "").split(/[\s,]+/).filter(Boolean);
-    return ids.length ? { encoderMode: "selected", devices: ids.map((id) => ({ kind: "encoder", id, name: "", site: "" })) } : WATCH_ALL;
-  }
+  const saved = isRecord(config.devices) ? config.devices : fromIds(config.encoderIds);
   const devices = new Map<string, ResiWatchEntry>();
   for (const d of Array.isArray(saved.devices) ? saved.devices : []) {
     if (!isRecord(d) || (d.kind !== "encoder" && d.kind !== "decoder") || typeof d.id !== "string" || !d.id) continue;

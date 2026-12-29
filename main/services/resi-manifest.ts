@@ -36,9 +36,14 @@ function attribute(tag: string, name: string): string | null {
   return end < 0 ? null : tag.slice(start, end);
 }
 
-/** The best rendition of each kind, or null when the text is not a manifest with a stream in it. */
+/**
+ * The best rendition of each kind in the stream as it is now. A stream whose format
+ * changed goes on in a new period, with the old one still listed for rewinding.
+ * Null when the text is not a manifest with a stream in it.
+ */
 export function parseManifest(xml: string): ResiStreamFormat | null {
-  const found: Rendition[] = [];
+  let found: Rendition[] = [];
+  let period: Rendition[] = [];
   let set: string | null = null;
   let setChannels: number | null = null;
   let open: Rendition | null = null;
@@ -48,6 +53,7 @@ export function parseManifest(xml: string): ResiStreamFormat | null {
     const tag = piece.slice(0, piece.indexOf(">") + 1);
     const name = /^\/?[A-Za-z]{1,40}/.exec(tag)?.[0];
     if (name === "MPD") isManifest = true;
+    else if (name === "Period") period = [];
     else if (name === "AdaptationSet") {
       set = tag;
       setChannels = null;
@@ -56,7 +62,10 @@ export function parseManifest(xml: string): ResiStreamFormat | null {
       const type = attribute(set, "contentType") ?? attribute(set, "mimeType") ?? attribute(tag, "mimeType") ?? "";
       const kind = type.startsWith("video") ? "video" : type.startsWith("audio") ? "audio" : null;
       open = kind && { kind, tags: [tag, set], channels: setChannels };
-      if (open) found.push(open);
+      if (open) {
+        period.push(open);
+        found = period;
+      }
       if (tag.endsWith("/>")) open = null;
     } else if (name === "/Representation") open = null;
     else if (name === "AudioChannelConfiguration" && set !== null) {

@@ -1,7 +1,7 @@
 // Polls Resi's encoder status and publishes whether anything is streaming.
 // The /events join may fail without taking down the encoder status.
 
-import { CredentialsRejectedError, errorMessage } from "./errors.js";
+import { errorMessage } from "./errors.js";
 import { scrub } from "./scrub.js";
 import type { ResiInventoryDTO, ResiWatch } from "../types/resi.js";
 import type { StreamStatusDTO } from "../types/stage.js";
@@ -86,6 +86,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
     if (!this.client?.isFor(user, password)) {
       this.client = user && password ? new ResiClient(user, password) : null;
       this.listed = [];
+      resiDevices.stop();
     }
     this.watch = watch;
     this.reconfigure();
@@ -161,18 +162,15 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       });
 
       const details = this.detailsWanted;
-      if (details) {
-        await resiDevices.refresh({ client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) });
-        if (!this.current(run)) return;
-      } else resiDevices.rest();
       this.resting = !details;
-
+      // Before the details, which come from other hosts: one that hangs does not hold up the live state.
       this.scheduleIn(details || this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
+      if (details) await resiDevices.refresh({ client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) });
+      else resiDevices.rest();
     } catch (err) {
       // A replaced run's failure keeps the new run's state.
       if (this.current(run)) {
         // Only a refused token is dropped: a timeout or a 5xx keeps it, so a retry does not send the password again.
-        if (err instanceof CredentialsRejectedError) client.forgetToken();
         // What happened while it could not see is unknown: a stream that starts now was not watched starting.
         this.sawOffAir = false;
         resiDevices.unreachable();
@@ -217,6 +215,12 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
 
     // First sighting of this stream. Only trust a clock we started ourselves.
     return this.sawOffAir ? streamStartStore.observe("resi") : null;
+  }
+
+  /** A saved setting starts the poll again. It is not Resi being switched off, so the devices' problems are kept: renaming an encoder does not end its alert. */
+  protected override restart(): void {
+    super.stop();
+    if (this.configured) this.start();
   }
 
   override stop(): void {
