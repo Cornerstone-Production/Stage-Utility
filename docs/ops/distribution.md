@@ -572,7 +572,11 @@ The private key exists only as the secret `RELEASE_SIGNING_KEY` of the `release`
 environment, read only by the jobs that name `environment: release` (the release, sign
 and artifacts jobs). The
 public half is `scripts/kiosk/release-signing.pub.pem`, the one copy in the tree; the
-server serves it to the installers and never has the private half.
+server serves it to the installers and never has the private half. A git install also
+accepts a release signed by a second key when its tree has one, in
+`scripts/kiosk/release-signing-also.pub.pem` ([A release must be
+signed](updates-and-logs.md#a-release-must-be-signed)). That file is optional, and is
+not served to a kiosk or used for the built pages.
 
 The release job checks the secret (`scripts/sign-release-assets.sh --check`) before it
 tags, in a step that nothing from npm has run before, so a missing or wrong key stops a
@@ -612,9 +616,10 @@ runs the first release with the new key, run the installer on every Mac with
 and on every Windows kiosk with `$env:STAGE_REPLACE_SIGNING_KEY = '1'` set first. Until
 then they stay on the version they have.
 
-**Every git install is stranded by a rotation.** A git checkout checks each release
-against the key in the tree it runs. The first release signed with the new key is the
-one that carries the new public key, and the checkout still holds the old one, so it
+**Every git install is stranded by a rotation**, unless the tree it runs already has the
+new key as its second one. A git checkout checks each release
+against the keys in the tree it runs. The first release signed with the new key is the
+one that carries the new public key, and the checkout still holds only the old one, so it
 refuses that release and every one after it (`[update] release-commit.txt.sig does not
 verify against the installed release signing key`). The release workflow stops too,
 until `FIRST_SIGNED` names a release signed with the new key ([The first signed

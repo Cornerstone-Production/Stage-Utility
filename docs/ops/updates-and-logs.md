@@ -54,19 +54,36 @@ with nothing changed (`[update] origin/beta does not name a commit after the fet
 refusing`).
 
 ```
-[update] release-commit.txt is signed by the installed release signing key and names v1.32.0 at 0123456789ab
+[update] release-commit.txt is signed by the installed release signing key (main, SHA-256 3f9a0c11d2e4) and names v1.32.0 at 0123456789ab
 ```
+
+`main` is the key in `release-signing.pub.pem`, and the 12 characters after `SHA-256`
+start the fingerprint `openssl pkey -pubin -in scripts/kiosk/release-signing.pub.pem
+-outform DER | shasum -a 256` prints.
+
+A tree may trust a second key, in `scripts/kiosk/release-signing-also.pub.pem`, read from
+`HEAD:` like the first. A signature by either passes, and the line says `also` when the
+second one made it. When `release-commit.txt.sig` arrived whole and is by neither, the
+script downloads `release-commit.txt.next.sig`, a second signature of the same line that
+a release may publish, and tries it the same way. A release without one is refused for
+the first signature.
+
+A second key file git cannot read, or that is not exactly one RSA public key (a private
+key, or two keys, is not), is not used. It stops nothing the main key signed, and the
+line, passed or refused, says so before its ending: `; the second release signing key
+(scripts/kiosk/release-signing-also.pub.pem) is not one RSA public key, so it was not
+used` (or `could not be read`).
 
 Anything else refuses the update with nothing changed, the checkout left where it
 was, and one line saying why, ending `- refusing v1.32.0; nothing was changed`:
 
 | Why | The line begins |
 |---|---|
-| The signature is not the installed key's, or the manifest changed after signing. After a rotation of the release signing key, every release fails this way until the box takes the new key by hand ([Rotating it](distribution.md#the-release-signing-key)) | `[update] release-commit.txt.sig does not verify against the installed release signing key` |
+| The signature is by no key the installed tree trusts, or the manifest changed after signing. After a rotation of the release signing key, every release fails this way until the box takes the new key by hand ([Rotating it](distribution.md#the-release-signing-key)) | `[update] release-commit.txt.sig does not verify against the installed release signing key`, or `release-commit.txt.next.sig does not …` when the release has that file and it does not fit either |
 | The manifest names another tag or commit, or is signed but not exactly its one line | `[update] the signed manifest names '<line>', not v1.32.0 at <commit>` |
 | What came back is not a manifest and its signature does not verify (an empty body, a proxy's error page), or the signature is empty: the network in the way, checked again on the next update | `[update] release-commit.txt for v1.32.0 came back empty or unreadable (N bytes, starts '<first 40 bytes>')` (just `(0 bytes)` when the body is empty, and `...` after the 40 bytes of a longer one), or `release-commit.txt.sig for v1.32.0 came back empty or unreadable (0 bytes)` |
 | The release has no manifest or no signature (one published before signing began, or by hand) | `[update] could not download release-commit.txt for v1.32.0 (HTTP 404)` |
-| GitHub cannot be reached, or does not answer in 30 seconds | `[update] could not download release-commit.txt for v1.32.0 (ENOTFOUND)`, or `(no answer within 30 s)` |
+| GitHub cannot be reached, or does not answer in 30 seconds | `[update] could not download release-commit.txt for v1.32.0 (ENOTFOUND)`, or `(no answer within 30 s)`. The same for either signature file |
 | GitHub's redirect points anywhere but its release asset host | `[update] GitHub sent the download of … to <url>, which is not its release asset host` |
 | A file over 4096 bytes | `[update] release-commit.txt.sig for v1.32.0 is larger than 4096 bytes` |
 | The installed tree has no release signing key to check with | `[update] the installed tree has no release signing key (scripts/kiosk/release-signing.pub.pem) to check v1.32.0 against` |

@@ -215,7 +215,8 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   A server installed as a git checkout checks its own updates the same way. Each
   release also publishes `release-commit.txt`, one line naming its tag and commit, signed
   with the same key. Before the checkout moves, the update script verifies that
-  signature against the public key in the tree it already runs, never one that came
+  signature against the public key in the tree it already runs (or the second one that
+  tree may hold), never one that came
   with the fetch, and requires the line to name the tag at the commit it fetched. A
   missing, invalid or mismatched manifest, or one that cannot be downloaded, refuses the
   update with nothing changed. A checkout also refuses a version older than the one it
