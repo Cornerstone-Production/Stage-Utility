@@ -469,17 +469,19 @@ describe("verifyRelease with a second key and a second signature", () => {
   });
 
   it("reads the second key from HEAD, never from the working tree, the index or what was fetched", async (t) => {
-    const dir = installed(t);
-    git(dir, ["checkout", "-q", "-b", "fetched"]);
-    writeTree(dir, { [ALSO_FILE]: OTHER_KEY.publicPem });
-    git(dir, ["add", "-A"]);
-    git(dir, ["commit", "-q", "-m", "a release that brings its own second key"]);
-    git(dir, ["tag", TAG]);
-    git(dir, ["checkout", "-q", "main"]);
-    git(dir, ["fetch", "-q", ".", "fetched"]);
-    writeTree(dir, { [ALSO_FILE]: OTHER_KEY.publicPem });
-    git(dir, ["add", "-A"]);
-    assert.deepEqual((await verify(dir, { [SIG]: OTHER_KEY.sign(line), [NEXT]: 404 })).said, ["ManifestRefused", NOT_OURS]);
+    // With no second key at HEAD, and with another one there.
+    for (const dir of [installed(t), installed(t, THIRD_KEY.publicPem)]) {
+      git(dir, ["checkout", "-q", "-b", "fetched"]);
+      writeTree(dir, { [ALSO_FILE]: OTHER_KEY.publicPem });
+      git(dir, ["add", "-A"]);
+      git(dir, ["commit", "-q", "-m", "a release that brings its own second key"]);
+      git(dir, ["tag", TAG]);
+      git(dir, ["checkout", "-q", "main"]);
+      git(dir, ["fetch", "-q", ".", "fetched"]);
+      writeTree(dir, { [ALSO_FILE]: OTHER_KEY.publicPem });
+      git(dir, ["add", "-A"]);
+      assert.deepEqual((await verify(dir, { [SIG]: OTHER_KEY.sign(line), [NEXT]: 404 })).said, ["ManifestRefused", NOT_OURS]);
+    }
   });
 });
 
