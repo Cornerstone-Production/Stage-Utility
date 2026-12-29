@@ -613,7 +613,8 @@ Any other change, a trailing space or a removed final newline included, is left 
 operator, and the update is refused on the dirty tree as before. A local edit
 still breaks it: the server checks its own launcher against the release's signature the
 first time it serves that signature, and says on a `[helper-update]` line when they do
-not match, since every PC would then refuse the launcher as `signature invalid`.
+not match, since every PC would then refuse the launcher as `signature invalid`. Once the
+file is put right, restart the server: it serves the launcher it started with.
 
 **What the first install trusts.** The installer itself, and the key it installs, come
 from the server it is run from, over plain HTTP. So the first install trusts that

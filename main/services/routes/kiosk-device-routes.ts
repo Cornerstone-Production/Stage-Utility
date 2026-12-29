@@ -95,7 +95,7 @@ async function checkLauncherSignature(sigFile: string): Promise<LauncherCheck> {
     const outcome: LauncherCheck = crypto.verify("sha256", launcher, (await readSigningKey()).pem, sig) ? "verified" : "mismatch";
     launcherChecks.set(id, outcome);
     if (outcome === "mismatch") {
-      console.warn("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed (changed in this checkout, or its line ends converted), so every Windows kiosk will refuse it as signature invalid; check it out as the release has it");
+      console.warn("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed (changed in this checkout, or its line ends converted), so every Windows kiosk will refuse it as signature invalid; check it out as the release has it and restart the server");
     }
     return outcome;
   } catch (err) {
