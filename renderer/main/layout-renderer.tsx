@@ -22,7 +22,9 @@ import { logReadFailure, logToServer } from "../lib/client-log";
 import { errorMessage } from "@main/services/errors";
 import { scrubCause } from "@main/services/scrub";
 import { BrandLogo } from "../components/brand-logo";
-import { Readout } from "./readout";
+import { Readout, streamTally } from "./readout";
+import { drawsResiDevices } from "./resi-object-config";
+import { ResiObject } from "./resi-object";
 import { IDIOM_TYPES } from "@main/types/readout-types";
 import { SlotsColumns } from "../components/slots-columns";
 import { useDashboardState, useProPresenterStatus, usePropInstances } from "./use-dashboard-state";
@@ -455,14 +457,6 @@ function statusWord(s: { active: boolean; known: boolean; connected: boolean; ac
   if (s.active) return s.activeText;
   if (!s.known) return "—";
   return s.connected ? s.idleText : s.offlineText;
-}
-
-/** A streaming widget's colours: green while live, amber when late, none
- *  otherwise. Filled it paints the box; unfilled it colours the value. */
-function streamTally(live: boolean, late: boolean, filled: boolean): { fill: string | null; valueColor: string | null } {
-  if (live) return filled ? { fill: "var(--green-9)", valueColor: null } : { fill: null, valueColor: "var(--green-10)" };
-  if (late) return filled ? { fill: "var(--color-warn-9)", valueColor: null } : { fill: null, valueColor: "var(--color-warn-11)" };
-  return { fill: null, valueColor: null };
 }
 
 /** What an empty service-order says. The server answers an unconfigured Planning
@@ -968,6 +962,12 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       ...streamTally(live, late, filled),
     });
   };
+
+  // One Resi device, or Compact metrics. Before Home's cards, because it is one of
+  // them there and one of the switch's below everywhere else.
+  if (drawsResiDevices(c)) {
+    return <ResiObject config={c} now={ctx.now} home={!!ctx.home} align={o.style?.textAlign} fillByDefault={FILL_WHEN_ACTIVE} />;
+  }
 
   // Home's cards, BEFORE the switch. They render the SAME components Home's
   // fixed panel does, so the editable Home and the built-in one cannot drift

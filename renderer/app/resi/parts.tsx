@@ -9,7 +9,7 @@ import type { Tone } from "./resi-text";
 export const CARD = "min-w-0 rounded-[.875rem] border border-line bg-surface p-4 shadow-(--su-shadow-1)";
 
 export const TONE_TEXT: Record<Tone, string> = {
-  live: "text-green-11 [.dark_&]:text-live-11",
+  live: "text-ok-11 [.dark_&]:text-live-11",
   quiet: "text-fg-muted",
   warn: "text-warn-11",
   fault: "text-danger-11",

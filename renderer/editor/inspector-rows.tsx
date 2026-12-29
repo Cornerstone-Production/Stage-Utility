@@ -18,7 +18,9 @@ import {
   Select,
   SelectTrigger,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectValue,
 } from "../components/ui";
 import { ChevronRightIcon } from "lucide-react";
@@ -219,14 +221,14 @@ export function AlignPad({
  * wide control to protect, so the label takes the room and wraps rather than
  * truncating.
  */
-export function RowSwitch({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function RowSwitch({ label, hint, checked, disabled, onChange }: { label: string; hint?: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="flex min-h-7 items-center justify-between gap-2">
       <span className="text-caption2 text-fg-muted flex items-center gap-1 min-w-0">
         <span>{label}</span>
         {hint && <InfoHint className="shrink-0">{hint}</InfoHint>}
       </span>
-      <Switch aria-label={label} checked={checked} onCheckedChange={onChange} />
+      <Switch aria-label={label} checked={checked} disabled={disabled} onCheckedChange={onChange} />
     </div>
   );
 }
@@ -415,16 +417,29 @@ export function Segmented<T extends string>({
   );
 }
 
-/** A labeled dropdown row, for a long list of choices. */
-export function RowSelect({ label, hint, description, value, options, onChange }: { label: string; hint?: string; description?: React.ReactNode; value: string; options: { value: string; label: string }[]; onChange: (v: string) => void }) {
+/** A labeled dropdown row, for a long list of choices. Neighbours with the same `group` are listed under it. */
+export function RowSelect({ label, hint, description, value, options, onChange }: { label: string; hint?: string; description?: React.ReactNode; value: string; options: { value: string; label: string; group?: string }[]; onChange: (v: string) => void }) {
+  const item = (o: { value: string; label: string }) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>;
+  const runs: { group?: string; options: typeof options }[] = [];
+  for (const o of options) {
+    if (runs.at(-1)?.group !== o.group || !runs.length) runs.push({ group: o.group, options: [] });
+    runs.at(-1)!.options.push(o);
+  }
   return (
     <Row label={label} hint={hint} description={description}>
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger aria-label={label} className="w-full"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-          ))}
+          {runs.map((run) =>
+            run.group ? (
+              <SelectGroup key={run.group}>
+                <SelectLabel>{run.group}</SelectLabel>
+                {run.options.map(item)}
+              </SelectGroup>
+            ) : (
+              run.options.map(item)
+            ),
+          )}
         </SelectContent>
       </Select>
     </Row>

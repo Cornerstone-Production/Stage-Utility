@@ -11,7 +11,7 @@ import { useParams, useRouter } from "@tanstack/react-router";
 import { CircleAlertIcon, ExternalLinkIcon, PlayIcon, SlidersHorizontalIcon, SquareIcon } from "lucide-react";
 
 import { plural } from "@main/services/plural";
-import type { ResiDevice, ResiDeviceKind, ResiDevicesDTO, ResiHistoryDTO } from "@main/types/resi";
+import type { ResiDevice, ResiDeviceKind, ResiHistoryDTO } from "@main/types/resi";
 import { PageTabBar, type TabMark } from "../../components/page-tabs";
 import { Button, EmptyState } from "../../components/ui";
 import { invoke } from "../../lib/api";
@@ -19,15 +19,14 @@ import { formatAge } from "../../lib/age-label";
 import { cn } from "../../lib/cn";
 import { logToServer } from "../../lib/client-log";
 import { useServerNow } from "../../lib/server-clock";
-import { useIntegrations } from "../../main/use-integration-states";
-import { useStatusChannel } from "../../main/use-status-channel";
+import { useResiAccount } from "../../main/use-resi-devices";
 import { useMeterContext } from "../../main/video/listen-meter";
 import { AppLink } from "../app-link";
 import { DeviceColumn, HISTORY_MINUTES } from "./device-column";
 import { DeviceTile } from "./device-tile";
 import { AlertLine, CARD, Num, Pill } from "./parts";
 import type { Preview } from "./preview-video";
-import { isRunning, problemAge, problemText } from "./resi-text";
+import { isRunning, problemAge, problemText, problemTone } from "./resi-text";
 
 const TABS = [
   { id: "encoders", name: "Encoders" },
@@ -38,8 +37,6 @@ const KIND: Record<Tab, ResiDeviceKind> = { encoders: "encoder", decoders: "deco
 
 const MANAGE = "/settings/integrations?integration=resi";
 const METERS = { meter: "the Resi page's meters", otherwise: "the pictures play without them", log: (_: string, message: string) => logToServer("resi", message) };
-
-const readDevices = () => invoke<ResiDevicesDTO>("resi:getDevices");
 
 /** Bare `/resi`, which is the Encoders tab, at that tab's own address. */
 export function ResiRoute() {
@@ -56,15 +53,11 @@ export function ResiTabRoute() {
 }
 
 export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
-  const { value, known } = useStatusChannel<ResiDevicesDTO>(readDevices, "resi:devices");
-  const { states, known: integrationsKnown } = useIntegrations();
+  const { value, unreachable, off } = useResiAccount();
   const now = useServerNow(1000);
-  const resi = states.find((s) => s.id === "resi");
 
   const devices = value?.devices ?? [];
   const connected = value?.connected ?? false;
-  const wanted = resi?.enabled === true;
-  const unreachable = wanted && known && !connected && (devices.length > 0 || resi.connection === "error");
   const alerts = devices.flatMap((device) => device.problems.map((problem) => ({ device, problem })));
 
   const markFor = (id: Tab): TabMark => {
@@ -124,7 +117,7 @@ export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }
             <AlertLine tone="fault">Resi cannot be reached. The last readings are hidden until it answers.</AlertLine>
           ) : (
             alerts.map(({ device, problem }) => (
-              <AlertLine key={`${device.kind}:${device.id}:${problem.kind}`} tone={problem.kind === "stopped-reporting" ? "warn" : "fault"}>
+              <AlertLine key={`${device.kind}:${device.id}:${problem.kind}`} tone={problemTone(problem)}>
                 <strong className="mr-1.5 font-semibold">{device.name}</strong>
                 <Num>{problemText(problem)}</Num>
                 {/* Not read out: this is a live region, and it would be again every minute. */}
@@ -138,7 +131,7 @@ export function ResiPage({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }
         </div>
       )}
       <div id="resi-panel" role="tabpanel" tabIndex={0} aria-labelledby={`resi-tab-${tab}`} className="grid grid-cols-[minmax(0,1fr)] gap-3.5 focus-visible:outline-2 focus-visible:outline-offset-6 focus-visible:outline-focus">
-        {integrationsKnown && !wanted ? (
+        {off ? (
           <EmptyState title="Resi is not set up" hint="Turn it on and sign in under Manage devices." />
         ) : value?.devices ? (
           // Keyed: its previews stop with the tab.

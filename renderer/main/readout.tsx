@@ -555,3 +555,11 @@ export function Readout({
     </div>
   );
 }
+
+/** A streaming widget's colours: green while live, amber when late, none
+ *  otherwise. Filled it paints the box; unfilled it colours the value. */
+export function streamTally(live: boolean, late: boolean, filled: boolean): { fill: string | null; valueColor: string | null } {
+  if (live) return filled ? { fill: "var(--green-9)", valueColor: null } : { fill: null, valueColor: "var(--green-10)" };
+  if (late) return filled ? { fill: "var(--color-warn-9)", valueColor: null } : { fill: null, valueColor: "var(--color-warn-11)" };
+  return { fill: null, valueColor: null };
+}

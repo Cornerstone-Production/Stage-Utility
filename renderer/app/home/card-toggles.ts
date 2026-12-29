@@ -23,6 +23,7 @@ import type { LayoutObject, LayoutObjectConfig, PvpNowLayout, TimerSource } from
 
 import { LOUDEST_METER, RECORDER_FOR, STREAMER_FOR } from "../recording-status";
 import { DEFAULT_PVP_NOW_LABEL, PVP_NOW_LABEL_OPTIONS, type PvpNowConfig } from "../../main/pvp-now";
+import { ANY_DEVICE, RESI_APPEARANCES, isResiObject, resiSwitches } from "../../main/resi-object-config";
 import { DATE_DEFAULTS, DATE_LINES, DATE_MONTHS, DATE_WEEKDAYS } from "../../main/date-text";
 import { TIMER_SOURCE_INFO, readTimerObject, timerSource } from "../../main/timer-config";
 import { PVP_NOW_LAYOUT_OPTIONS, pvpNowLayout, pvpNowRowStates, withPvpNowLayout } from "../../main/pvp-now-config";
@@ -161,6 +162,10 @@ const PICKS = {
   // one prop changed. `stream-status` carries the key too and the record is
   // exhaustive, so it is named here; the wall object's own picker is unchanged.
   platform: { "home-streaming": true, "stream-status": true },
+  // Which Resi device a streaming object shows, and how. The menu offers both for
+  // platform Resi only, as the inspector does.
+  deviceId: { "home-streaming": true, "stream-status": true },
+  appearance: { "home-streaming": true, "stream-status": true },
   // Which metric that line plots. A choice from a list this file cannot know —
   // Smaart names the metrics and the card offers the ones history actually has.
   splMetric: { "home-recent-services": true },
@@ -176,6 +181,8 @@ type PickKey =
   | "metricKey"
   | "recorder"
   | "platform"
+  | "deviceId"
+  | "appearance"
   | "splMetric"
   | "nowLabel"
   | "layout"
@@ -198,6 +205,8 @@ const PICK_FALLBACK: Record<PickKey, string> = {
   metricKey: "",
   recorder: "any",
   platform: "any",
+  deviceId: ANY_DEVICE,
+  appearance: "status",
   // The empty string is "follow the preferred default" — the menu ticks the
   // metric that default resolved to, so the row that is checked is the one being
   // drawn rather than a placeholder nobody chose.
@@ -212,11 +221,12 @@ const PICK_FALLBACK: Record<PickKey, string> = {
 };
 
 /** The choices each pick offers, for the picks whose list is FIXED. `game`,
- *  `meterId`, `metricKey` and `splMetric` are absent because their options come
+ *  `deviceId`, `meterId`, `metricKey` and `splMetric` are absent because their options come
  *  from live data the menu fetches; these are the app's own vocabulary and cannot change at runtime. */
 export const PICK_OPTIONS: Partial<Record<PickKey, Readonly<Record<string, string | null>>>> = {
   recorder: RECORDER_FOR,
   platform: STREAMER_FOR,
+  appearance: RESI_APPEARANCES,
   nowLabel: Object.fromEntries(PVP_NOW_LABEL_OPTIONS.map((o) => [o.value, o.label])),
   layout: Object.fromEntries(PVP_NOW_LAYOUT_OPTIONS.map((o) => [o.value, o.label])),
   lines: Object.fromEntries(DATE_LINES.map((o) => [o.value, o.label])),
@@ -392,6 +402,7 @@ export function togglesFor(card: LayoutObject): CardToggle[] {
   const formatSpec = SPECS.find((s) => s.key === "format");
   const is24h = supports("format") && formatSpec != null && valueOf(formatSpec) === "24h";
 
+  const resi = isResiObject(card.config) ? resiSwitches(card.config) : null;
   const out: CardToggle[] = [];
   for (const spec of SPECS) {
     if (!supports(spec.key)) continue;
@@ -404,6 +415,7 @@ export function togglesFor(card: LayoutObject): CardToggle[] {
     // switch for it would tick and change nothing — the inspector greys the same
     // row for the same reason (pvpNowRowStates).
     if (spec.key === "showNextCue" && pvpNowRowStates(pvpNowLayout(config as PvpNowConfig)).nextCue) continue;
+    if (resi && ((spec.key === "fillWhenLive" && !resi.fill) || (spec.key === "showElapsed" && !resi.elapsed))) continue;
     if (spec.choice) {
       const checked = valueOf(spec) === spec.choice.on;
       out.push({

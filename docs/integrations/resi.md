@@ -157,7 +157,8 @@ cannot supply today's clock.
 
 ### Device readings
 
-While a rule uses one of the two [device triggers](#automation), or a client has
+While the [Resi page](#the-resi-page) is open, an object with a
+[**Device** or **Compact metrics**](#one-device-or-its-readings) is on a screen or being set up, a rule uses one of the two [device triggers](#automation), or another client has
 [named the `resi:devices` channel](../reference/api.md#channels), each watched device is
 read as well:
 
@@ -243,6 +244,29 @@ state as a word, and a line saying whether Resi is connected — the shape SPL a
 the recording cards use, so a row of them reads as a row. Anywhere else — a
 console, a display — it is the wall widget above, matching OBS status and REAPER
 status beside it. The surface decides, not which of the two objects you picked.
+
+### One device, or its readings
+
+With **Source** on **Resi**, **Streaming status** and Home's **Streaming** have two more
+settings, in the layout editor and in a Home card's right-click menu:
+
+- **Device**: **Any**, or one [watched](#devices-to-watch) encoder or decoder. The object
+  then carries the device's name and answers for it alone.
+- **Appearance**: **Status** is the widget above. **Compact metrics** is a tile with the
+  device's site, name, state and elapsed time, two readings (input format and bandwidth for
+  an encoder, buffer and bandwidth for a decoder) and any problem. With **Any** it counts what
+  is live, what is playing and the devices with a problem.
+
+A tile too short for all of it leaves out the site first, then the readings. A decoder has no
+elapsed time, and nor does a count of devices. **Fill green when live** applies to **Status** only. **Hide when idle** keeps
+**Compact metrics** on screen while there is a problem or Resi cannot be reached, and hides
+nothing on Home.
+
+Before Resi has answered it shows a dash, and with Resi switched off **Compact metrics** says
+**Resi is not set up**. A device that is no longer watched stays chosen and reads **Device no longer watched**.
+Either setting has the devices read from Resi
+([Device readings](#device-readings)); a plain **Streaming status** reads the live
+state only.
 
 ## Automation
 
