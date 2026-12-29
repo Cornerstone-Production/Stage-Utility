@@ -52,7 +52,7 @@ const { mergeReports } = await import("../../lib/import-batch.js");
 
 /** This server's own screens and feeds, and what a row that opens a screen asked for. */
 const opened: string[] = [];
-const PAGE: Omit<ComponentProps<typeof ImportLayout>, "serviceTypes" | "currentServiceTypeId"> = {
+const PAGE: Omit<ComponentProps<typeof ImportLayout>, "serviceTypes" | "serviceTypesRead" | "currentServiceTypeId"> = {
   outputs: [{ id: "display-1", name: "Lobby TV", slug: "lobby", viewId: null }],
   views: [],
   allViews: [],
@@ -115,7 +115,7 @@ function mount(file: unknown, over: Partial<typeof PAGE> = {}) {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" {...PAGE} {...over} />,
+      <ImportLayout serviceTypes={TYPES} serviceTypesRead={undefined} currentServiceTypeId="st-other" {...PAGE} {...over} />,
     ),
   );
   return {
@@ -421,7 +421,7 @@ function mountKept() {
     React.createElement(
       RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
       { router: testRouter },
-      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" {...PAGE} /></React.Activity>,
+      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} serviceTypesRead={undefined} currentServiceTypeId="st-other" {...PAGE} /></React.Activity>,
     );
   const r = render(tree("visible"));
   return {

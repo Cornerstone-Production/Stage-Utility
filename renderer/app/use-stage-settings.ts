@@ -184,11 +184,11 @@ export function useStageSettings(pinnedViewId?: string) {
   const serviceTypes = serviceTypesQuery.data ?? [];
   const plansQuery = usePlans(stageState);
   const plans = plansQuery.data ?? [];
-  // How each read is going. The types query keeps its last error once Planning Center
-  // is switched off, where "none" is the truth, so it is reported only while it is on.
-  // The plans are keyed by service type, so with none chosen it is a fresh query.
-  const serviceTypesRead = stageState?.pcoConfigured ? queryReadState(serviceTypesQuery) : undefined;
-  const plansRead = queryReadState(plansQuery);
+  // How each read is going, only while Planning Center is on: a query keeps its last
+  // error once it is switched off, where "none" is the truth.
+  const pcoOn = !!stageState?.pcoConfigured;
+  const serviceTypesRead = pcoOn ? queryReadState(serviceTypesQuery) : undefined;
+  const plansRead = pcoOn ? queryReadState(plansQuery) : undefined;
   const { data: wirelessChannels = [] } = useWirelessChannels();
   const { data: layoutTemplates = [] } = useLayoutTemplates();
   const { data: slotPresets = [] } = useSlotPresets();

@@ -175,6 +175,16 @@ describe("a channel list that is not there", () => {
     assert.equal(reads(), before + 2, "Retry did not read again");
     assert.deepEqual(net.logs.map((l) => l.message).filter((m) => m.includes("prodcom:channels")), ["could not read the prodcom:channels channel: ProdCom unreachable"], "one failure, one line");
   });
+
+  test("a failed read leaves the channels known from a saved color", async () => {
+    state.captionChannelColors = { "Old TB": "#123456" };
+    const lines = net.logs.length;
+    await openUnread("fail");
+    await eventually(() => assert.ok(net.logs.length > lines, "the failure never landed"));
+    await settle();
+    assert.match(text(), /Old TB/);
+    assert.doesNotMatch(text(), /Couldn.t load|No channels yet/);
+  });
 });
 
 describe("the follow-ProdCom switch", () => {

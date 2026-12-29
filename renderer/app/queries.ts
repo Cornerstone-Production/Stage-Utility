@@ -68,7 +68,7 @@ export function usePlans(stageState: StageState | undefined) {
       serviceTypeId
         ? loggedRead("the plans", () => ipc<PlanDTO[]>("stage:listPlans", { serviceTypeId }))
         : Promise.resolve([]),
-    enabled: !!serviceTypeId,
+    enabled: !!stageState?.pcoConfigured && !!serviceTypeId,
   });
 }
 

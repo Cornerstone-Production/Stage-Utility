@@ -26,8 +26,9 @@ const sendOne = (request: ImportRequest) => invoke<ImportReport>("views:import",
 export function ImportLayout({ serviceTypes = [], serviceTypesRead, currentServiceTypeId = null, outputs, views, allViews, feeds, feedsFailed = false, onOpenScreen, children }: {
   /** This machine's service types, for a plan file's type picker. */
   serviceTypes?: ServiceTypeDTO[];
-  /** How reading them is going, for the picker to say so. Absent while Planning Center is off. */
-  serviceTypesRead?: ListRead;
+  /** How reading them is going, for the picker to say so; undefined while Planning Center
+   *  is off. Never left out, so a caller that forgets it does not compile. */
+  serviceTypesRead: ListRead | undefined;
   currentServiceTypeId?: string | null;
   /** The video feeds here, or null until they have been read. */
   feeds: readonly VideoFeed[] | null;

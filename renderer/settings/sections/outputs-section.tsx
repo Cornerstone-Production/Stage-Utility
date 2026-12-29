@@ -842,7 +842,7 @@ export function OutputsSection({
   /** For a plan import's service type picker. Defaulted so the one other
    *  caller — none today — is not forced to thread it. */
   serviceTypes?: SectionProps["serviceTypes"];
-  serviceTypesRead?: SectionProps["serviceTypesRead"];
+  serviceTypesRead: SectionProps["serviceTypesRead"];
   /** Open the layout editor for a view. Absent when there is nowhere to open. */
   onEditLayout?: (viewId: string) => void;
 }) {

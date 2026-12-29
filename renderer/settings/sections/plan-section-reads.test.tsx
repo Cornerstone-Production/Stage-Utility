@@ -15,7 +15,7 @@ import { strict as assert } from "node:assert";
 import { after, beforeEach, describe, test } from "node:test";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
-import { eventually, installRenderDom, mountInAct } from "../../test-dom.js";
+import { eventually, installRenderDom, mountInAct, settle } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
 import { settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
@@ -135,6 +135,9 @@ describe("the service type picker", () => {
       await client().refetchQueries({ queryKey: ["stage:listServiceTypes"] });
     });
     assert.equal(reads("GET /api/service-types"), 2);
+    // The failure is drawn a moment after the read settles: wait for it to have landed.
+    await eventually(() => assert.equal(client().getQueryState(["stage:listServiceTypes"])?.status, "error"));
+    await act(settle);
     assert.doesNotMatch(text(), /Couldn.t load the service types|No types found/);
   });
 
@@ -183,6 +186,28 @@ describe("the plan picker", () => {
     await eventually(() => assert.doesNotMatch(text(), /Couldn.t load the plans/));
     assert.equal(reads("GET /api/plans?serviceTypeId"), before + 1, "Retry did not read again");
     assert.doesNotMatch(text(), /No plans found/);
+  });
+
+  test("Planning Center switched off, with a service type still chosen, reads nothing and says none", async () => {
+    plans = "fail";
+    await mountPlan();
+    await eventually(() => assert.match(text(), /Couldn.t load the plans/));
+    const before = reads("GET /api/plans?serviceTypeId");
+    await act(async () => {
+      state = stateOf({ pcoConfigured: false });
+      client().setQueryData(["stage:getState"], state);
+    });
+    await eventually(() => assert.match(text(), /No plans found/));
+    assert.doesNotMatch(text(), /Couldn.t load/, "a cached failure was shown for a switched-off integration");
+    assert.equal(reads("GET /api/plans?serviceTypeId"), before);
+  });
+
+  test("Planning Center not set up, with a service type still chosen, reads nothing and says none", async () => {
+    plans = "fail";
+    await mountPlan({ pcoConfigured: false });
+    await act(settle);
+    assert.match(text(), /No plans found/);
+    assert.equal(reads("GET /api/plans?serviceTypeId"), 0);
   });
 
   test("no service type chosen reads no plans and says none", async () => {

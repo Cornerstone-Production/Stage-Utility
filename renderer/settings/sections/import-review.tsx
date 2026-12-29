@@ -230,7 +230,7 @@ export function PlanReview({ bundle, serviceTypes, serviceTypesRead, currentServ
    *  configured, which is also when no plan file can be landed usefully. */
   serviceTypes: ServiceTypeDTO[];
   /** How reading them is going; a list that is unread or failed is not an empty one. */
-  serviceTypesRead?: ListRead;
+  serviceTypesRead: ListRead | undefined;
   currentServiceTypeId: string | null;
   busy: boolean;
   error: string | null;

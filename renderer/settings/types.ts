@@ -113,10 +113,10 @@ export interface SectionProps {
   serviceTypes: ServiceTypeDTO[];
   /** How reading the service types is going; absent while that read is switched off
    *  (Planning Center not set up), when an empty list is the whole truth. */
-  serviceTypesRead?: ListRead;
+  serviceTypesRead: ListRead | undefined;
   plans: PlanDTO[];
   /** The same for the plans of the chosen service type. */
-  plansRead?: ListRead;
+  plansRead: ListRead | undefined;
   wirelessChannels: WirelessChannel[];
   layoutTemplates: LayoutTemplate[];
   isRefreshing: boolean;
