@@ -150,7 +150,7 @@ const PRIMARY_DISPLAY_ID = "display-1";
 interface ScanOptions {
   surfaceHold?: boolean;
   turn?: number;
-  /** For a scan nobody asked for (the rollover, the start's refresh, a retry): the
+  /** For the rollover, the start's refresh and its retries, never the hourly one: the
    *  operator's last choice when it was first due. A plan chosen since stays, even by
    *  a pick that began first and landed after. */
   keepSince?: number;
@@ -750,8 +750,9 @@ export class StageController {
   // APPLIES. A scan is dropped only when something that started after it has
   // applied (or auto mode is off); a pick only when a later operator choice has.
   // So the newest wins whichever answers last, and one that fails or does
-  // nothing cancels nothing. See planTurnSuperseded. One exception: a scan nobody
-  // asked for leaves any plan chosen since it was due (ScanOptions.keepSince).
+  // nothing cancels nothing. See planTurnSuperseded. One exception: the
+  // rollover's scan, the start's and its retries leave any plan chosen since they were
+  // due (ScanOptions.keepSince).
   private planTurns = 0;
   private applied: { scan: number; scanBy: PlanTurnKind; choice: number; choiceBy: PlanTurnKind } = { scan: 0, scanBy: "scan", choice: 0, choiceBy: "pick" };
 
@@ -6628,7 +6629,7 @@ export class StageController {
     }
   }
 
-  private async pullPlan(full: boolean, retry = false): Promise<ScanEnd> {
+  private async pullPlan(full: boolean, keepSince?: number): Promise<ScanEnd> {
     if (this.firstRefreshFailedAt === null) console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
@@ -6649,7 +6650,7 @@ export class StageController {
     if (this.state.planMode === "auto") {
       // An operator's Refresh now is told about a hold; the unattended tick is not,
       // or it would log the hold on every interval.
-      return this.scan({ surfaceHold: full, keepSince: retry ? this.retryChoice : undefined });
+      return this.scan({ surfaceHold: full, keepSince });
     }
 
     if (this.state.serviceTypeId && this.state.planId) {
@@ -6684,7 +6685,7 @@ export class StageController {
    */
   private async refreshFailure(full: boolean): Promise<{ err: unknown } | null> {
     // Only Manual throws here, having read: its plan is the operator's.
-    const scan = await this.pullPlan(full, true).catch((err: unknown): ScanEnd => ({ end: "chosen", failed: { err } }));
+    const scan = await this.pullPlan(full, this.retryChoice).catch((err: unknown): ScanEnd => ({ end: "chosen", failed: { err } }));
     const read = scan.end === "chosen" || scan.end === "empty";
     if (read && scan.failed) console.error("[stage-controller] Planning Center was read, but the refresh did not finish:", scrubError(scan.failed.err));
     const failed = read ? null : (scan.failed ?? (this.planOwed(scan) ? { err: "no plan was chosen" } : null));
