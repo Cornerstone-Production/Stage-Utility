@@ -81,6 +81,18 @@ function isIpv6Char(c: string): boolean {
   return (code >= 48 && code <= 58) || (code >= 97 && code <= 102) || (code >= 65 && code <= 70) || c === "." || c === "%" || isHostChar(c);
 }
 
+/** One slash and two, plain or as JSON may escape them (`\/`). */
+const ONE_SLASH = /\\*\//y;
+const TWO_SLASHES = /\\*\/\\*\//y;
+/** The end of a scheme that takes a user and password, straight before its `:`. */
+const NETWORK_SCHEME = /(?:^|[^a-z0-9])(?:https?|wss?|ssh|git|s?ftp|rtsps?|rtmps?|srt)$/i;
+
+/** Where the sticky `pattern` ends when it matches at `at`, or -1. */
+function endOf(pattern: RegExp, text: string, at: number): number {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? pattern.lastIndex : -1;
+}
+
 /** Where a host (a name, an IPv4 address, or an IPv6 literal in brackets) and an optional
  *  `:port` that start at `i` end; -1 when none starts there. Reads only host characters,
  *  so never past an `@`. */
@@ -105,7 +117,7 @@ function hostAt(text: string, i: number): number {
 /** Whether an `@` at `at` is followed by a host and then what may follow one. */
 function hostFollows(text: string, at: number): boolean {
   const j = hostAt(text, at + 1);
-  return j !== -1 && (j === text.length || AFTER_HOST.has(text[j]!));
+  return j !== -1 && (j === text.length || AFTER_HOST.has(text[j]!) || endOf(ONE_SLASH, text, j) !== -1);
 }
 
 function isSchemeChar(c: string): boolean {
@@ -150,8 +162,10 @@ function opensUrlAt(text: string, at: number): boolean {
  *
  * A `//` opens a URL after a scheme (`[a-zA-Z][a-zA-Z0-9+.-]*://`), at a word's start, or
  * anywhere an `@` comes later in its word: a tail cut right after the scheme
- * (`://u:secret@host`) is one. The authority section runs to the first `/`, `?`, `#` or
- * space.
+ * (`://u:secret@host`) is one. So does its JSON escape `\/\/`, and one slash alone after a
+ * NETWORK_SCHEME (`https:/u:secret@host`, which a URL parser takes for the same address);
+ * after any other word it is a path. The authority section runs to the first `/`, `?`, `#`
+ * or space.
  *
  * Outside a URL, a word in scp form that carries a secret (`user:secret@host:path`) loses
  * everything up to its `@`; `git@host:path`, `mailto:a@b` and an address in prose stay.
@@ -166,11 +180,10 @@ function opensUrlAt(text: string, at: number): boolean {
  * a bounded number of times. No lookbehind: this module reaches the stage display's
  * bundle, which old panel browsers must parse.
  */
-function withoutUserinfo(text: string, open: boolean): string {
+function userinfoCuts(text: string, open: boolean): Cut[] {
   const n = text.length;
   const lastLine = text.lastIndexOf("\n");
-  let out = "";
-  let kept = 0;
+  const cuts: Cut[] = [];
   // The shared cursor: the first `@` at or after `qScan` that a host follows, with the
   // last line break seen before it.
   let qScan = 0;
@@ -220,13 +233,19 @@ function withoutUserinfo(text: string, open: boolean): string {
       i++;
       continue;
     }
-    // A `//` opens a URL after a scheme, at a word's start, or wherever an `@` comes later
-    // in its word: a tail cut right after the scheme (`://u:secret@host`) is one too.
-    if (c === "/" && text[i + 1] === "/" && (opensUrlAt(text, i) || lastAtInWord(i + 2) !== -1)) {
+    // Where the authority of a URL opened here (as above) starts, or -1.
+    let s = -1;
+    if (c === "/" || c === "\\") {
+      s = endOf(TWO_SLASHES, text, i);
+      if (s !== -1 && !opensUrlAt(text, i) && lastAtInWord(s) === -1) s = -1;
+      else if (s === -1 && text[i - 1] === ":" && NETWORK_SCHEME.test(text.slice(Math.max(0, i - 8), i - 1))) s = endOf(ONE_SLASH, text, i);
+    }
+    if (s !== -1) {
       wordIsUrl = true;
-      const s = i + 2;
       let bEnd = s;
       while (bEnd < n && !SPACE.has(text[bEnd]!) && !AUTHORITY_END.has(text[bEnd]!)) bEnd++;
+      // The backslash of an escaped slash is the slash's, not the host's.
+      if (text[bEnd] === "/") while (bEnd > s && text[bEnd - 1] === "\\") bEnd--;
       let cut = -1;
       let next = bEnd;
       const tokenAt = lastAtInWord(s);
@@ -253,23 +272,110 @@ function withoutUserinfo(text: string, open: boolean): string {
         }
       }
       if (cut > s) {
-        out += text.slice(kept, s);
-        kept = cut;
+        cuts.push({ from: s, to: cut, mark: "" });
         next = Math.max(next, cut);
       }
       i = Math.max(next, s);
       continue;
     }
+    // A run of backslashes is read once, not once from each of them.
+    if (c === "\\") while (text[i + 1] === "\\") i++;
     if (c === ":" && wordColon === -1) wordColon = i;
     else if (c === "@" && !wordIsUrl && wordColon !== -1 && wordColon > wordStart) {
       // scp form with a secret: `user:secret@host:path`.
       const j = hostAt(text, i + 1);
-      if (j !== -1 && text[j] === ":") {
-        out += text.slice(kept, wordStart);
-        kept = i + 1;
-      }
+      if (j !== -1 && text[j] === ":") cuts.push({ from: wordStart, to: i + 1, mark: "" });
     }
     i++;
+  }
+  return cuts;
+}
+
+/** A stretch of a text to take out, and what to write there instead. */
+type Cut = { from: number; to: number; mark: string };
+
+/**
+ * The names whose value is a credential, in lower case without `_` and `-` (`accessToken`,
+ * `access_token`), matched whole (`page_token` is not one): what this app's integrations are
+ * configured with (SECRET_KEYS in integration-manager.ts), what they send and are sent, and
+ * a video feed's address, an `/enroll` link and a signed download link. Each says how far a
+ * bare `name: value` runs: "none" (prose reads so: `could not read the token: ENOENT`), a
+ * header's "word", or the "line" (a cookie or a Digest login is several words).
+ */
+const SECRET_NAMES = new Map<string, "none" | "word" | "line">([
+  ..."accesstoken apikey apipassword apitoken authtoken clientsecret devicecode idtoken jwt pass passphrase passwd password pwd refreshtoken safespaceid secret sig signature token".split(" ").map((n) => [n, "none"] as const),
+  ..."xaccesstoken xapikey xdevicetoken xgoogapikey xstageupdatetoken".split(" ").map((n) => [n, "word"] as const),
+  ..."authorization cookie proxyauthorization setcookie".split(" ").map((n) => [n, "line"] as const),
+]);
+const plainName = (name: string): string => name.toLowerCase().replace(/[_-]/g, "");
+
+/** What stands before a value: `:` after the name's closing quote (1), or `=` (2); an opening
+ *  quote (4) and its backslashes (3); a login scheme (5), kept, the one word after it is not. */
+const VALUE_START = /(?:(\\*["'`])?[ \t]*:[ \t]*|(=))(?:(\\*)(["'`]))?((?:(?:x-)?bearer|basic)[ \t]+)?/iy;
+const LINE = /[^\r\n]*/y;
+/** To a space, `&`, or a quote that closes the text the word is in; any other quote is the value's. */
+const WORD = /(?:[^ \t\r\n\f\v&"'`]+|["'`](?![ \t\r\n\f\v,;:.)\]}>"'`\\]|$))*/y;
+/** A JSON value with no quotes: a list whole; `null`, `true`, `false` and an object stay. */
+const BARE_JSON = /\[[^\]\r\n]*|(?!null\b|true\b|false\b|\{)[^\s,}\]]+|/y;
+
+/** Where the quote opened behind `depth` backslashes closes: the next one written the same
+ *  way and not itself escaped, or the end of the line. */
+function closingQuote(text: string, from: number, quote: string, depth: number): number {
+  let run = 0;
+  let i = from;
+  for (; i < text.length && text[i] !== "\n" && text[i] !== "\r"; i++) {
+    if (text[i] === quote && run % (2 * depth + 2) === depth) return i - depth;
+    run = text[i] === "\\" ? run + 1 : 0;
+  }
+  return i;
+}
+
+/** Where a value with no quotes ends: its WORD, less the punctuation that closes it. A git
+ *  login (`x-access-token:secret@host`) ends at its last `@`. */
+function wordEnd(text: string, from: number, gitLogin: boolean): number {
+  let to = endOf(WORD, text, from);
+  const at = text.slice(from, to).lastIndexOf("@");
+  if (gitLogin && at !== -1) return from + at;
+  while (to > from && ",;:.)]}\\".includes(text[to - 1]!)) to--;
+  return to;
+}
+
+/** The value of every SECRET_NAMES name, in a query, a form, JSON or a header. One forward
+ *  pass: a value found is stepped over, and each pattern is tried at one place. */
+function namedCuts(text: string): Cut[] {
+  const cuts: Cut[] = [];
+  const names = /[A-Za-z0-9_-]+/g;
+  for (let m = names.exec(text); m; m = names.exec(text)) {
+    if (m[0].length > 24) continue; // longer than any name here
+    let name = plainName(m[0]);
+    // In a JSON string a name can follow an escape: `\r\nAuthorization`, `\u0026token`.
+    if (!SECRET_NAMES.has(name) && text[m.index - 1] === "\\") name = plainName(m[0].replace(/^(?:u[0-9a-f]{4}|[nrt])/i, ""));
+    const bare = SECRET_NAMES.get(name);
+    VALUE_START.lastIndex = names.lastIndex;
+    const found = bare && VALUE_START.exec(text);
+    if (!found) continue;
+    const [, nameQuote, equals, slashes = "", quote, scheme] = found;
+    const from = VALUE_START.lastIndex;
+    let to = from;
+    if (quote) to = closingQuote(text, from, quote, slashes.length);
+    else if (nameQuote) to = endOf(BARE_JSON, text, from);
+    else if (!equals && bare === "line" && !scheme) to = endOf(LINE, text, from);
+    else if (equals || bare !== "none") to = wordEnd(text, from, name === "xaccesstoken");
+    if (to === from) continue;
+    cuts.push({ from, to, mark: "<redacted>" });
+    names.lastIndex = to;
+  }
+  return cuts;
+}
+
+/** `text` less every cut: each rule reads the whole text, so neither can undo the other's. */
+function cutOut(text: string, cuts: Cut[]): string {
+  let out = "";
+  let kept = 0;
+  for (const { from, to, mark } of cuts.sort((a, b) => a.from - b.from)) {
+    if (to <= kept) continue;
+    out += text.slice(kept, Math.max(kept, from)) + mark;
+    kept = to;
   }
   return kept === 0 ? text : out + text.slice(kept);
 }
@@ -277,14 +383,25 @@ function withoutUserinfo(text: string, open: boolean): string {
 /**
  * THE credential scrub, the one every path calls whatever its text: scrub() (the
  * console), the /log buffer (log-buffer.ts) and every reply and result-log tail
- * (replyText). At most `keep` characters of `text`, never run on unbounded input and
- * never cut first, which could sever a credential from the `@` that marks it; a text that
- * was bounded is parsed as open (withoutUserinfo, rule 4). No fast path: a bounded text
- * whose `@` was cut off, or an authority that does not parse, has no `@` to look for.
+ * (replyText): a URL's user and password (userinfoCuts) and the value of a name that says
+ * credential (namedCuts) go. At most `keep` characters of `text`, never run on unbounded
+ * input and never cut first, which could sever a credential from the `@` that marks it; a
+ * bounded text is parsed as open (userinfoCuts, rule 4). No fast path: a bounded text whose
+ * `@` was cut off, or an authority that does not parse, has no `@` to look for.
  */
 export function withoutCredentials(text: string, keep = Number.POSITIVE_INFINITY): string {
   const bounded = text.length > keep;
-  return withoutUserinfo(bounded ? text.slice(0, keep) : text, bounded);
+  const read = bounded ? text.slice(0, keep) : text;
+  return cutOut(read, [...userinfoCuts(read, bounded), ...namedCuts(read)]);
+}
+
+function startsInValue(line: string): boolean {
+  const word = /^\S*/.exec(line)![0];
+  if (word.length >= 8 && /[0-9]/.test(word) && /[A-Za-z]/.test(word) && !/^\d{4}-\d\d-\d\dT/.test(word)) return true;
+  const name = /^([A-Za-z_-]*)(?:\\*["'`])?[ \t]*[:=]/.exec(line);
+  if (name && [...SECRET_NAMES.keys()].some((n) => n.endsWith(plainName(name[1]!)))) return true;
+  const scheme = /^([A-Za-z-]+)[ \t]/.exec(line)?.[1]?.toLowerCase();
+  return scheme !== undefined && ["x-bearer", "basic"].some((s) => s.endsWith(scheme));
 }
 
 /**
@@ -294,6 +411,10 @@ export function withoutCredentials(text: string, keep = Number.POSITIVE_INFINITY
  * goes. A `//` before the `@` (a cut anywhere up to and through the scheme, `://u:pw@host`
  * included) is a URL withoutCredentials opens, since an `@` comes later in its word. What
  * an operator loses: at most that one partial first line of a log tail.
+ *
+ * It goes too when it may start in a named value (a first word of eight or more, letters and
+ * digits mixed) or in a name or login scheme (`en=…`, `arer …`). A shorter end of a value, or
+ * one all letters or all digits, reads as a word and stays.
  */
 export function withoutSeveredFirstLine(text: string, cut: boolean): string {
   if (!cut) return text;
@@ -301,7 +422,7 @@ export function withoutSeveredFirstLine(text: string, cut: boolean): string {
   const first = nl === -1 ? text : text.slice(0, nl);
   const at = first.indexOf("@");
   const slashes = first.indexOf("//");
-  if (at === -1 || (slashes !== -1 && slashes < at)) return text;
+  if (!startsInValue(first) && (at === -1 || (slashes !== -1 && slashes < at))) return text;
   return nl === -1 ? "" : text.slice(nl + 1);
 }
 
@@ -311,7 +432,7 @@ export const SCRUB_MARGIN = 4096;
 
 /**
  * A single-line, length-bounded rendering of `value`, safe to interpolate into
- * a log message, with no credential in a URL (withoutUserinfo).
+ * a log message, with no credential in it (withoutCredentials).
  *
  * Non-strings are stringified here, so this cannot be bypassed by passing an
  * object whose own `toString` carries a newline.
