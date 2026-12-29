@@ -1984,6 +1984,9 @@ const POLL_TRANSPORT = (() => {
 })();
 if (POLL_TRANSPORT) console.log("[api] transport: poll every 2s (?transport=poll)");
 
+/** How long a pushed frame can wait before this page collects it. */
+export const pushDelayMs = (): number => (POLL_TRANSPORT ? POLL_INTERVAL_MS : 0);
+
 /**
  * Channels the server pushes a snapshot of the moment a stream connects.
  *

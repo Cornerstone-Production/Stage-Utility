@@ -32,7 +32,8 @@ import { useObsStatus } from "./use-obs-state";
 import { useResiStatus, useYouTubeStatus } from "./use-stream-state";
 import { obsRecordTimecode } from "@main/services/obs-record-clock";
 import { streamers, streamIndicator, STREAMER_FOR, type StreamerName } from "../app/recording-status";
-import { usePvpState } from "./use-pvp-state";
+import type { PvpView } from "./pvp-clip-clock";
+import { usePvpView } from "./use-pvp-view";
 import { useMessagesStatus } from "./use-messages-state";
 import { MessagesObject } from "./messages-object";
 import type { OwnScreen } from "./stage-screen";
@@ -118,7 +119,7 @@ export interface LayoutRenderCtx {
   obsKnown: boolean;
   reaperKnown: boolean;
   /** Live ProVideoPlayer layer state — for the pvp-layers object. null until loaded. */
-  pvp: PvpStatusDTO | null;
+  pvp: PvpView | null;
   scores: ScoresStatusDTO | null;
   scoresKnown: boolean;
   /** The day's stage messages, the groups and the quick lists — for the Messages
@@ -1497,7 +1498,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       });
     }
     case "pvp-layers":
-      return <PvpObject config={c} status={ctx.pvp} now={ctx.now} H={ctx.H} />;
+      return <PvpObject config={c} view={ctx.pvp} now={ctx.now} H={ctx.H} />;
 
     // `home-pvp-now` is NOT here: isHomeCard catches it above and draws it
     // through PvpNowCard, which renders this same component inside Home's card.
@@ -1508,7 +1509,7 @@ function ObjectBody({ o, ctx }: { o: LayoutObject; ctx: LayoutRenderCtx }) {
       return (
         <PvpNowObject
           config={c}
-          status={ctx.pvp}
+          view={ctx.pvp}
           now={ctx.now}
           align={o.style?.textAlign}
           uniform={ctx.home}
@@ -3302,7 +3303,7 @@ export function useLayoutData(layout?: LayoutDTO, viewId?: string | null) {
   // PvpCard and PvpNowCard, so naming them here would open a second subscription
   // on the channel whose demand sets the server's poll rate — the exact thing
   // the note above is about.
-  const pvp = usePvpState(want(["pvp-layers", "pvp-now"]));
+  const pvp = usePvpView(want(["pvp-layers", "pvp-now"]));
   // Gated like every other integration hook: a clock-only wall screen must not
   // hold a poll open against ESPN.
   const scoresStatus = useScoresStatus(want(["scores", "home-scores"]));

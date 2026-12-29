@@ -9,7 +9,8 @@
 // So: send one, and while it is out only note that something changed. When it
 // settles, send a single trailing report built from the channels as they are THEN.
 // A failed report still releases the trailing one, so a transient error cannot
-// freeze the filter.
+// freeze the filter. With none waiting it is sent again: the server sends a client
+// it has no report from every channel but the ones a page must name to be given.
 
 /**
  * How long a report may take before it is abandoned. One in flight at a time
@@ -18,6 +19,9 @@
  * has its own, the same 15 s.
  */
 export const SUBSCRIBE_REPORT_TIMEOUT_MS = 15_000;
+
+/** How long after a failed report it is sent again. */
+export const SUBSCRIBE_RETRY_MS = 10_000;
 
 export interface SubscribeReporter {
   /** Ask for the current channel set to be reported. Cheap to call repeatedly. */
@@ -31,9 +35,11 @@ export function createSubscribeReporter(
 ): SubscribeReporter {
   let inFlight = false;
   let pending = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
 
   function sendNow(): void {
     inFlight = true;
+    clearTimeout(retry);
     let request: Promise<unknown>;
     try {
       request = send(channels());
@@ -41,7 +47,12 @@ export function createSubscribeReporter(
       request = Promise.reject(err);
     }
     request
-      .catch(onFailure)
+      .catch((err: unknown) => {
+        onFailure(err);
+        retry = setTimeout(report, SUBSCRIBE_RETRY_MS);
+        // Under Node, a retry that keeps failing must not hold a finished test's process open.
+        if (typeof retry === "object") retry.unref();
+      })
       .finally(() => {
         inFlight = false;
         if (pending) {
@@ -51,13 +62,10 @@ export function createSubscribeReporter(
       });
   }
 
-  return {
-    report() {
-      if (inFlight) {
-        pending = true;
-        return;
-      }
-      sendNow();
-    },
-  };
+  function report(): void {
+    if (inFlight) pending = true;
+    else sendNow();
+  }
+
+  return { report };
 }

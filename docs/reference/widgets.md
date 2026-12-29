@@ -345,6 +345,24 @@ Countdown only), **Label** while the layout is Compact, and the **Progress bar**
 **Next command**, **Warn near the end** and **Count down stills** switches. Next command
 is offered only while the layout is Full, the one layout that draws it.
 
+### Stale
+
+A countdown shows the time ProVideoPlayer last reported. When reports stop, the
+number holds where it was, dimmed and out of any warning color, the state word
+reads **stale**, and a dashed amber ring is drawn round the widget (the layer
+lists have the word and the dimmed time, and no ring). Full names the cause under
+the number:
+
+- **No answer from PVP**: ProVideoPlayer stopped answering. The clip is held until
+  it would have ended, and then the widget reads as offline. Turning the integration
+  off while a clip plays reads the same way.
+- **No server updates**: nothing has reached this display for 6 seconds, or 8 on the
+  [polling transport](../display-urls.md#polling-transport). It clears with the next
+  update.
+
+Only a clip that was playing is held. A still, a paused clip and an empty layer go
+to the offline state at once.
+
 ### The layer list
 
 One row per layer: the layer's name on the left, then the file it is holding and
@@ -353,8 +371,8 @@ how much of it is left. A layer with nothing on it reads **empty**.
 The word after the time says what is unusual — **still** for a graphic, which has
 no duration to count and so shows no time at all; **paused** for a clip that has
 stopped where it was; **ended** for a clip that ran out and is holding its last
-frame; **hidden** or **muted** for live content nobody can see or hear; and a
-percentage for a layer that has been faded. A still also reads **on screen
+frame; **stale** for a time that is held ([above](#stale)); **hidden** or **muted** for live
+content nobody can see or hear; and a percentage for a layer that has been faded. A still also reads **on screen
 m:ss**, counting UP from when its current file first appeared — there is no
 per-layer hold to count DOWN against here; that lives on **ProVideoPlayer now**,
 below.
@@ -383,7 +401,7 @@ while a clip is rolling, the countdown IS the value, with the file it belongs to
 and the file's total length underneath. A layer with nothing left to count —
 still, ended, or nothing on it at all — falls back to the current command's name (or
 the file name, without its extension, when there is no command to read), with a state
-word — **playing**, **paused**, **still**, **ended**, **empty**, **not
+word — **playing**, **stale**, **paused**, **still**, **ended**, **empty**, **not
 found** or **duplicate** — beside the caption.
 
 **Layer** picks which layer it reads, from the same dropdown of live layers the

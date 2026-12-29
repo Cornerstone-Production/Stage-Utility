@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 
 import { computePvpProgress, computeStillProgress, stillOnScreenSec } from "./pvp-progress.js";
+import type { PvpClip } from "./pvp-clip-clock.js";
 import type { PvpLayerDTO } from "@main/types/pvp";
 
 const layer = (over: Partial<PvpLayerDTO> = {}): PvpLayerDTO => ({
@@ -16,78 +17,23 @@ const layer = (over: Partial<PvpLayerDTO> = {}): PvpLayerDTO => ({
 const T = "2026-08-30T12:00:00.000Z";
 const AT = Date.parse(T);
 
+const left = (remainingSec: number): PvpClip => ({ remainingSec, stale: null });
+
 describe("computePvpProgress", () => {
-  test("at the moment of the sample it is the anchor exactly", () => {
-    const p = computePvpProgress(layer(), T, AT);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 10);
-    assert.equal(p.remainingSec, 10);
-    assert.equal(p.fraction, 0.5);
+  test("the time left is the clip's own, and the rest follows from the length", () => {
+    assert.deepEqual(computePvpProgress(layer(), left(5)), { elapsedSec: 15, remainingSec: 5, durationSec: 20, fraction: 0.75 });
   });
 
-  test("it advances locally between frames, which is the whole point", () => {
-    // No frame was sent for these three seconds. If this returned 10 the bar
-    // would freeze between cue changes and the efficiency decision would have
-    // cost the feature.
-    const p = computePvpProgress(layer(), T, AT + 3000);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 13);
-    assert.equal(p.remainingSec, 7);
+  test("a time outside the clip is held to its ends", () => {
+    assert.equal(computePvpProgress(layer(), left(25))?.fraction, 0);
+    assert.equal(computePvpProgress(layer(), left(-1))?.remainingSec, 0);
   });
 
-  test("it never runs past the end, however stale the anchor", () => {
-    // A display that slept through a keepalive must not draw a bar at 400%.
-    const p = computePvpProgress(layer(), T, AT + 600_000);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 20);
-    assert.equal(p.remainingSec, 0);
-    assert.equal(p.fraction, 1);
-  });
-
-  test("it never runs before the start", () => {
-    const p = computePvpProgress(layer({ anchorElapsedSec: -5 }), T, AT + 1000);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 0);
-    assert.equal(p.fraction, 0);
-  });
-
-  test("A FRAME NEVER ADDS TIME: one drawn with a tick's `now` from before its stamp holds at the anchor", () => {
-    // A frame is drawn with useServerNow's last tick, up to a second before the
-    // frame's sampledAt. A clip held 0.04 s from its end, re-anchored every
-    // poll, read 0:01 on each frame and 0:00 on each tick: 0.04 + 0.65.
-    const p = computePvpProgress(layer({ anchorElapsedSec: 179.96, durationSec: 180 }), T, AT - 650);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 179.96);
-    assert.equal(p.remainingSec, 180 - 179.96);
-  });
-
-  test("a paused clip does not advance", () => {
-    // rate 0 with a duration: the clip is loaded and stopped. The bar holds.
-    const p = computePvpProgress(layer({ playbackRate: 0 }), T, AT + 5000);
-    assert.ok(p);
-    assert.equal(p.elapsedSec, 10);
-  });
-
-  test("a still has no progress at all", () => {
-    assert.equal(computePvpProgress(layer({ state: "still", durationSec: null }), T, AT), null);
-  });
-
-  test("an empty layer has no progress at all", () => {
-    assert.equal(
-      computePvpProgress(layer({ state: "empty", anchorElapsedSec: null, durationSec: null }), T, AT),
-      null,
-    );
-  });
-
-  test("a null or unparseable sampledAt yields no progress, never NaN", () => {
-    for (const at of [null, "", "not a date"]) {
-      assert.equal(computePvpProgress(layer(), at, AT), null, `sampledAt ${String(at)} produced a reading`);
-    }
-  });
-
-  test("a zero or negative duration yields no progress, never a divide by zero", () => {
-    assert.equal(computePvpProgress(layer({ durationSec: 0 }), T, AT), null);
-    assert.equal(computePvpProgress(layer({ durationSec: -5 }), T, AT), null);
+  test("nothing to time yields no progress: no length, a length of zero, or no time yet", () => {
+    assert.equal(computePvpProgress(layer({ state: "still", durationSec: null }), left(0)), null);
+    assert.equal(computePvpProgress(layer({ durationSec: 0 }), left(0)), null);
+    assert.equal(computePvpProgress(layer({ durationSec: -5 }), left(0)), null);
+    assert.equal(computePvpProgress(layer(), undefined), null);
   });
 });
 

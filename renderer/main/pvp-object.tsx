@@ -10,6 +10,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { PvpLayerRow } from "./pvp-layer-row";
+import { stillKnown, type PvpView } from "./pvp-clip-clock";
 import { noSuchLayer, pvpUnavailableReason } from "./pvp-progress";
 import type { LayoutObjectConfig } from "@main/types/stage";
 import { findPvpLayer, hasContent, type PvpLayerDTO, type PvpStatusDTO } from "@main/types/pvp";
@@ -113,14 +114,14 @@ function useClippedRows(container: React.RefObject<HTMLDivElement | null>, rowSh
   return clipped;
 }
 
-export function PvpObject({ config, status, now, H }: {
+export function PvpObject({ config, view, now, H }: {
   config: Config;
-  status: PvpStatusDTO | null;
+  view: PvpView | null;
   now: number;
   /** The canvas height in layout pixels, for the row gap. */
   H: number;
 }) {
-  const rows = visibleLayers(status?.layers ?? [], config);
+  const rows = view ? visibleLayers(view.layers, config).filter((l) => stillKnown(view, l)) : [];
   const showProgress = config.showProgress ?? false;
   const ref = useRef<HTMLDivElement | null>(null);
   // Everything that changes a row's HEIGHT, not just how many rows there are.
@@ -139,7 +140,7 @@ export function PvpObject({ config, status, now, H }: {
 
   if (rows.length === 0) {
     if (config.hideWhenEmpty ?? false) return null;
-    return <span className="text-fg-subtle opacity-60">{emptyReason(status, config)}</span>;
+    return <span className="text-fg-subtle opacity-60">{emptyReason(view?.status ?? null, config)}</span>;
   }
 
   return (
@@ -156,7 +157,7 @@ export function PvpObject({ config, status, now, H }: {
         <PvpLayerRow
           key={l.uuid}
           layer={l}
-          sampledAt={status?.sampledAt ?? null}
+          clip={view?.clips.get(l.uuid)}
           now={now}
           showProgress={showProgress}
         />

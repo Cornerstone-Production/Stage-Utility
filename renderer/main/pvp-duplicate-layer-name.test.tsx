@@ -22,6 +22,7 @@ import { emptyReason, visibleLayers } from "./pvp-object.js";
 import { pvpLayerOptions } from "../editor/inspector.js";
 import type { LayoutObjectConfig } from "@main/types/stage";
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const T = "2026-08-30T12:00:00.000Z";
 
@@ -51,7 +52,7 @@ describe("a duplicated layer name shows neither layer, whatever PVP's order", ()
       assert.equal(chooseNowLayer(layers, "Lyrics"), null);
       assert.equal(nowEmptyReason(status(layers), "Lyrics"), "More than one layer has this name");
       const config = { type: "pvp-now", layerName: "Lyrics" } as PvpNowConfig;
-      const html = renderToStaticMarkup(<PvpNowObject config={config} status={status(layers)} now={Date.parse(T)} />);
+      const html = renderToStaticMarkup(<PvpNowObject config={config} view={pvpView(status(layers))} now={Date.parse(T)} />);
       assert.ok(!html.includes("verse_one") && !html.includes("chorus"), html);
       assert.ok(html.includes("duplicate"), html);
     });
