@@ -9,13 +9,15 @@
 // tag colours and the list's scroll. jsdom loads no stylesheet and reports every
 // offsetHeight as 0, so none of them is observable.
 //
-// Assertions are on strings and booleans, never a DOM node, because node:assert
-// inspecting a live jsdom element does not terminate in useful time.
+// The picker's own text is read from its popover and not from the whole document, so a
+// toast saying the same thing does not satisfy it. The list of option rows is read from
+// the document: it is an exact list, and an option drawn anywhere else is one too many.
 
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test } from "node:test";
 
 import { installRenderDom, settleChain as settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
@@ -61,9 +63,8 @@ const net = fakeNetwork({
 /** Every positions URL the picker asked for. */
 const urls = (): string[] => net.requests.filter((r) => r.path === "/api/team-positions").map((r) => r.url);
 
-const { render, cleanup, act, fireEvent, screen } = await import("@testing-library/react");
+const { render, act, fireEvent, screen, within } = await appProviders();
 const React = (await import("react")).default;
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PositionRangeEditor } = await import("./position-picker.js");
 const { __setEditingTargetForTests } = await import("./editing-target.js");
 const { __resetForTests } = await import("../../main/use-stage-state.js");
@@ -80,12 +81,10 @@ function Harness({ initial }: { initial: SlotPositionMatch[] }): React.ReactElem
   );
 }
 
-let client: InstanceType<typeof QueryClient> | null = null;
-
 async function mount(initial: SlotPositionMatch[]) {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(React.createElement(QueryClientProvider, { client }, React.createElement(Harness, { initial })));
+  const page = render(React.createElement(Harness, { initial }));
   await settle();
+  return page;
 }
 
 async function openPicker() {
@@ -115,8 +114,14 @@ const click = async (el: Element) => {
   });
   await settle();
 };
+/** The open picker: what it says is looked for in here. */
+const popover = () => {
+  const open = document.querySelector("[role='dialog']");
+  assert.ok(open, "the picker is not open");
+  return open;
+};
 const flipSwitch = async () => {
-  await click(screen.getByRole("switch"));
+  await click(within(popover() as HTMLElement).getByRole("switch"));
 };
 const type = async (text: string) => {
   await act(async () => {
@@ -127,21 +132,13 @@ const type = async (text: string) => {
 const value = () => screen.getByTestId("value").textContent ?? "";
 
 beforeEach(() => {
-  cleanup();
   __resetForTests();
   __resetReplayCacheForTests();
   __setEditingTargetForTests({ serviceTypeId: EDITED, planId: null });
   net.requests.length = 0;
 });
-afterEach(async () => {
-  cleanup();
-  await settle();
-  client?.clear();
-  client = null;
-});
-after(async () => {
+after(() => {
   __setEditingTargetForTests(null);
-  await settle();
   teardown();
 });
 
@@ -181,14 +178,14 @@ describe("PositionRangeEditor", () => {
     assert.deepEqual(r.slice(0, 2), ["Lead Vocal · Vocals", "Drums · Band"], JSON.stringify(r));
     assert.equal(r[2], "Any position");
     assert.deepEqual(r.slice(3), ["Bass"], "ticked positions leave the team list");
-    assert.match(document.body.textContent ?? "", /Selected\s*2 · tick to remove/);
+    assert.match(popover().textContent ?? "", /Selected\s*2 · tick to remove/);
     assert.equal(value(), JSON.stringify([{ name: "Lead Vocal" }, { name: "Drums" }]));
   });
 
   test("the switch is off by default, loads other types on, and tags each row with its type", async () => {
     await mount([]);
     await openPicker();
-    assert.equal(screen.getByRole("switch").getAttribute("aria-checked"), "false");
+    assert.equal(within(popover() as HTMLElement).getByRole("switch").getAttribute("aria-checked"), "false");
     assert.ok(!urls().some((u) => u.includes("all=1")), "other types must not be read until asked for");
     await flipSwitch();
     assert.ok(urls().some((u) => u.includes("all=1")));
@@ -196,7 +193,7 @@ describe("PositionRangeEditor", () => {
     assert.ok(r.includes("Live Only Position · Live Team [Live]"), JSON.stringify(r));
     assert.ok(r.includes("Click · Tech [Kickoff]"), JSON.stringify(r));
     assert.ok(!r.some((x) => x.startsWith("Drums") && x.endsWith("[Edited]")), "a position this type has is not repeated under its own type");
-    assert.match(document.body.textContent ?? "", /Kickoff\s*other service type/);
+    assert.match(popover().textContent ?? "", /Kickoff\s*other service type/);
   });
 
   test("a ticked position knows its type once other types are read: 'Kickoff only'", async () => {
@@ -249,7 +246,7 @@ describe("PositionRangeEditor", () => {
       await mount([]);
       await openPicker();
       await flipSwitch();
-      assert.match(document.body.textContent ?? "", /Couldn't load: Wednesday\./);
+      assert.match(popover().textContent ?? "", /Couldn't load: Wednesday\./);
       assert.ok(rows().includes("Click · Tech [Kickoff]"));
     } finally {
       ALL.failed = [];
@@ -257,8 +254,8 @@ describe("PositionRangeEditor", () => {
   });
 
   test("the trigger lists every ticked name", async () => {
-    await mount([{ name: "Vocals (BGVs)" }, {}, { name: "Drums" }]);
-    const trigger = document.querySelector("button[aria-haspopup='dialog']") as HTMLElement;
+    const page = await mount([{ name: "Vocals (BGVs)" }, {}, { name: "Drums" }]);
+    const trigger = page.container.querySelector("button[aria-haspopup='dialog']") as HTMLElement;
     assert.equal(trigger.textContent, "Vocals (BGVs) · Any position · Drums");
   });
 });

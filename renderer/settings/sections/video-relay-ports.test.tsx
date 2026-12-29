@@ -5,23 +5,22 @@
 import { strict as assert } from "node:assert";
 import { after, afterEach, beforeEach, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 import { DEFAULT_VIDEO_PORTS } from "@main/types/video";
 
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 
 const teardown = installRenderDom();
 
-const { render, cleanup, fireEvent, screen } = await import("@testing-library/react");
+const { render, cleanup, fireEvent, screen, within } = await appProviders();
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 const { VideoRelayPortsPanel } = await import("./video-relay-ports.js");
-const { ConfirmHost } = await import("../../components/ui/confirm-dialog.js");
 
 type VideoPorts = import("@main/types/video").VideoPorts;
 
-after(() => unmountAndTeardown(cleanup, teardown));
+after(teardown);
 afterEach(() => {
-  cleanup();
   __resetReplayCacheForTests();
 });
 
@@ -60,35 +59,34 @@ beforeEach(() => {
   net.requests.length = 0;
 });
 
+/** The panel last drawn: what it shows is looked for inside it, as a toast can say the same. */
+let panel: ReturnType<typeof render>;
+const here = () => within(panel.container);
+
 async function renderPanel(opts: RelayOptions = {}) {
   options = opts;
-  render(
-    <>
-      <VideoRelayPortsPanel />
-      <ConfirmHost />
-    </>,
-  );
+  panel = render(<VideoRelayPortsPanel />);
   await settle();
   // The ports are a read behind the first paint; every test starts from them.
   await eventually(() =>
-    assert.equal(screen.getByRole("textbox", { name: "RTMP" }).getAttribute("value"), String(PORTS.rtmp), "the ports never loaded"),
+    assert.equal(here().getByRole("textbox", { name: "RTMP" }).getAttribute("value"), String(PORTS.rtmp), "the ports never loaded"),
   );
 }
 
 test("prefills all six ports from the server", async () => {
   await renderPanel();
-  assert.equal(screen.getByRole("textbox", { name: "RTMP" }).getAttribute("value"), "1935");
-  assert.equal(screen.getByRole("textbox", { name: "SRT" }).getAttribute("value"), "8890");
-  assert.equal(screen.getByRole("textbox", { name: "Video to screens (UDP)" }).getAttribute("value"), "8189");
-  assert.equal(screen.getByRole("textbox", { name: "WebRTC signalling" }).getAttribute("value"), "8889");
-  assert.equal(screen.getByRole("textbox", { name: "HLS" }).getAttribute("value"), "8888");
-  assert.equal(screen.getByRole("textbox", { name: "Relay API" }).getAttribute("value"), "9997");
+  assert.equal(here().getByRole("textbox", { name: "RTMP" }).getAttribute("value"), "1935");
+  assert.equal(here().getByRole("textbox", { name: "SRT" }).getAttribute("value"), "8890");
+  assert.equal(here().getByRole("textbox", { name: "Video to screens (UDP)" }).getAttribute("value"), "8189");
+  assert.equal(here().getByRole("textbox", { name: "WebRTC signalling" }).getAttribute("value"), "8889");
+  assert.equal(here().getByRole("textbox", { name: "HLS" }).getAttribute("value"), "8888");
+  assert.equal(here().getByRole("textbox", { name: "Relay API" }).getAttribute("value"), "9997");
 });
 
 test("Save PATCHes every field, including the one just edited", async () => {
   await renderPanel();
-  fireEvent.change(screen.getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.change(here().getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
   await settle();
 
   const saved = await eventually(() => {
@@ -97,14 +95,15 @@ test("Save PATCHes every field, including the one just edited", async () => {
     return found;
   });
   assert.deepEqual(saved.body, { ...PORTS, rtmp: 21935 });
-  await eventually(() => assert.ok(screen.getByText("Saved.")));
+  await eventually(() => assert.ok(here().getByText("Saved.")));
 });
 
 test("a refused save shows the rule inline, rather than swallowing it", async () => {
   await renderPanel({ patchError: "Every port must be different." });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
   await settle();
-  await eventually(() => assert.match(screen.getByRole("alert").textContent ?? "", /must be different/));
+  await eventually(() => assert.match(here().getByRole("alert").textContent ?? "", /must be different/));
+  assert.equal(screen.getAllByRole("alert").length, 1, "the rule is said once, by one alert");
 });
 
 test("the Loading placeholder does not carry the setting id: only the real form does", async () => {
@@ -118,23 +117,23 @@ test("the Loading placeholder does not carry the setting id: only the real form 
 
 test("Save on a running relay carrying feeds asks first, names the count, and sends nothing until accepted", async () => {
   await renderPanel({ running: { feeds: ["live", "delayed", "waiting"] } });
-  fireEvent.change(screen.getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.change(here().getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
   const dialog = await eventually(() => screen.getByRole("alertdialog"));
   assert.match(dialog.textContent ?? "", /2 feeds/, "the dialog does not say how many feeds drop");
   assert.match(dialog.textContent ?? "", /reconnect/);
   assert.equal(net.sent("PATCH /api/video/ports").length, 0, "the ports were sent before the operator answered");
-  fireEvent.click(screen.getByRole("button", { name: "Restart relay" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Restart relay" }));
   await eventually(() => assert.equal(net.sent("PATCH /api/video/ports").length, 1));
   assert.deepEqual(net.sent("PATCH /api/video/ports")[0].body, { ...PORTS, rtmp: 21935 });
 });
 
 test("declining the restart sends nothing", async () => {
   await renderPanel({ running: { feeds: ["live"] } });
-  fireEvent.change(screen.getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await eventually(() => screen.getByRole("alertdialog"));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.change(here().getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
+  const dialog = await eventually(() => screen.getByRole("alertdialog"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
   assert.equal(net.sent("PATCH /api/video/ports").length, 0);
   assert.equal(screen.queryByText("Saved."), null);
@@ -142,15 +141,15 @@ test("declining the restart sends nothing", async () => {
 
 test("no confirm when no feed is live, or when no port changed", async () => {
   await renderPanel({ running: { feeds: ["waiting"] } });
-  fireEvent.change(screen.getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.change(here().getByRole("textbox", { name: "RTMP" }), { target: { value: "21935" } });
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(net.sent("PATCH /api/video/ports").length, 1));
   assert.equal(screen.queryByRole("alertdialog"), null);
   cleanup();
   __resetReplayCacheForTests();
   net.requests.length = 0;
   await renderPanel({ running: { feeds: ["live"] } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(here().getByRole("button", { name: "Save" }));
   await eventually(() => assert.equal(net.sent("PATCH /api/video/ports").length, 1));
   assert.equal(screen.queryByRole("alertdialog"), null, "re-saving the same ports restarts nothing, so it must not ask");
 });

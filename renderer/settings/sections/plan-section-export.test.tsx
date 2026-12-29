@@ -7,26 +7,19 @@
 // fix, and this is the guard: the page renders on one type, the machine moves
 // to another, the button is pressed, and the dialog must ask the server about
 // the CURRENT type.
-//
-// Nothing below passes a DOM node to assert.
-
 import assert from "node:assert/strict";
-import { test, after, afterEach } from "node:test";
+import { test, after } from "node:test";
 import { installDom } from "../../test-dom.js";
+import { appProviders } from "../../test-fixtures/app-providers.js";
 
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 
 const teardown = installDom();
 
-const { render, screen, cleanup, fireEvent, act } = await import("@testing-library/react");
+const { render, within, fireEvent, act } = await appProviders();
 const React = await import("react");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
-afterEach(cleanup);
-after(() => {
-  cleanup();
-  teardown();
-});
+after(teardown);
 
 const net = fakeNetwork({
   "GET /api/pco/checklist-sources": { categories: [], teams: [] },
@@ -54,28 +47,23 @@ test("the export dialog opens on the type the machine is on now, not the one the
     planSwitcherMode: "upcoming",
     checklistSources: [],
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const page = (serviceTypeId: string | null, types: { id: string; name: string }[]) =>
-    React.createElement(
-      QueryClientProvider,
-      { client },
-      React.createElement(PlanSection, {
-        stageState: state(serviceTypeId) as never,
-        serviceTypes: types as never,
-        plans: [],
-        isRefreshing: false,
-        handlers: handlers as never,
-      }),
-    );
+    React.createElement(PlanSection, {
+      stageState: state(serviceTypeId) as never,
+      serviceTypes: types as never,
+      plans: [],
+      isRefreshing: false,
+      handlers: handlers as never,
+    });
 
   try {
     const types = [{ id: "st-1", name: "Sunday" }, { id: "st-2", name: "Youth" }];
     // The page renders while the machine follows Sunday.
-    const { rerender, unmount } = render(page("st-1", types));
+    const { rerender, container } = render(page("st-1", types));
     // Auto plan mode moves it to Youth. The page stays open.
     rerender(page("st-2", types));
 
-    await act(async () => { fireEvent.click(screen.getByText("Export plan…")); });
+    await act(async () => { fireEvent.click(within(container).getByText("Export plan…")); });
     // Other panels on the page fetch too (checklist sources); only the export
     // preview says which type the dialog opened on.
     const preview = () => net.sent("GET /api/plans/export/preview?serviceTypeId&slots").map((r) => r.url);
@@ -85,11 +73,7 @@ test("the export dialog opens on the type the machine is on now, not the one the
 
     assert.ok(preview().length > 0, "the dialog never asked the server about any type — it opened on nothing");
     assert.match(preview()[0]!, /serviceTypeId=st-2(&|$)/, `it asked about ${preview()[0]}, not the current type`);
-    unmount();
-    // Let the queries that the unmount cancelled settle before the DOM goes.
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   } finally {
-    client.clear();
     AbortSignal.timeout = beforeTimeout;
   }
 });
