@@ -26,9 +26,10 @@
 // backstop against the REAL recorders rather than a stub).
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { after, beforeEach, mock, test } from "node:test";
 
-import { eventually, installRenderDom, settle, unmountAndTeardown } from "../../../test-dom.js";
+import { eventually, installRenderDom, settle } from "../../../test-dom.js";
+import { appProviders } from "../../../test-fixtures/app-providers.js";
 import { baptismState } from "../../../test-fixtures/baptism-state.js";
 import { FakeEventSource } from "../../../test-fixtures/fake-event-source.js";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
@@ -40,15 +41,12 @@ const teardown = installRenderDom();
 // below use to prove it.
 (globalThis as unknown as { EventSource: unknown }).EventSource = FakeEventSource;
 
-const { render, cleanup, fireEvent, act } = await import("@testing-library/react");
-const React = await import("react");
-const { TooltipProvider, ConfirmHost, Toaster } = await import("../../../components/ui/index.js");
+const { render, fireEvent, act } = await appProviders();
 const { BaptismHeader } = await import("./header.js");
 const { describeBaptismRebuild, baptismRebuildDisabledReason } = await import("./rebuild.js");
 const { rebuildButtonsIn, tooltipTextOf } = await import("./rebuild-button-test-helpers.js");
 
-after(() => unmountAndTeardown(cleanup, teardown));
-afterEach(() => cleanup());
+after(teardown);
 
 const IDLE: BaptismState = baptismState({ serviceKey: null });
 
@@ -135,20 +133,14 @@ async function mount(
   answers = opts;
   let rebuiltCount = 0;
   const view = render(
-    React.createElement(
-      TooltipProvider,
-      null,
-      React.createElement(BaptismHeader, {
-        state,
-        sessions,
-        sessionsLoadFailed: opts.sessionsLoadFailed ?? false,
-        onRebuilt: () => {
-          rebuiltCount += 1;
-        },
-      }),
-      React.createElement(ConfirmHost),
-      React.createElement(Toaster),
-    ),
+    <BaptismHeader
+      state={state}
+      sessions={sessions}
+      sessionsLoadFailed={opts.sessionsLoadFailed ?? false}
+      onRebuilt={() => {
+        rebuiltCount += 1;
+      }}
+    />,
   );
   await settle();
   await settle(); // one more turn for the live-check's own fetch to resolve and re-render
@@ -175,6 +167,11 @@ async function clickRebuild(root: ParentNode): Promise<void> {
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 const findButton = (root: ParentNode, label: string) =>
   [...root.querySelectorAll("button")].find((b) => text(b) === label) as HTMLElement | undefined;
+/** A button of the open confirm dialog: a toast can carry a button of the same name. */
+const confirmButton = (label: string) => {
+  const dialog = document.querySelector('[role="alertdialog"]');
+  return dialog ? findButton(dialog, label) : undefined;
+};
 
 /** The NEWEST toast only — matches history-rebuild-from-raw.test.tsx's own
  *  helper exactly: toasts linger across tests in one jsdom document, so
@@ -215,7 +212,7 @@ test("targets the current session's serviceKey when the page is showing one", as
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -234,7 +231,7 @@ test("falls back to the most recent past session's serviceKey when state.service
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -264,7 +261,7 @@ test("cancelling the confirm reaches neither the server nor onRebuilt", async ()
   const { view, rebuiltCount } = await mount(state, [], { live: false });
   await clickRebuild(view.container);
   await settle();
-  fireEvent.click(findButton(document.body, "Cancel")!);
+  fireEvent.click(confirmButton("Cancel")!);
   await settle();
   assert.equal(rebuildPosts().length > 0, false);
   assert.equal(rebuiltCount(), 0);
@@ -282,7 +279,7 @@ test("confirming a rebuild that restored something calls onRebuilt from its own 
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -299,7 +296,7 @@ test("confirming a NO-OP rebuild (nothing restored) calls onRebuilt directly —
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -412,21 +409,7 @@ test("a target change reads as 'checking', never the previous key's own answer, 
   // open — if the previous key's "not live" survived the switch, the
   // button would read enabled here, which is exactly the race a click
   // could turn into a 409.
-  const { rerender } = view;
-  const React2 = React;
-  rerender(
-    React2.createElement(
-      TooltipProvider,
-      null,
-      React2.createElement(BaptismHeader, {
-        state: { ...IDLE, serviceKey: "svc-b" },
-        sessions: [],
-        onRebuilt: () => {},
-      }),
-      React2.createElement(ConfirmHost),
-      React2.createElement(Toaster),
-    ),
-  );
+  view.rerender(<BaptismHeader state={{ ...IDLE, serviceKey: "svc-b" }} sessions={[]} onRebuilt={() => {}} />);
   await settle();
 
   assert.equal(rebuildButton(view.container).disabled, true, "a target change must not read as enabled before its OWN answer arrives");
@@ -454,11 +437,7 @@ test("A's late backstop answer landing after the target has moved to B does not 
     },
   };
   try {
-    const view = render(
-      React.createElement(TooltipProvider, null,
-        React.createElement(BaptismHeader, { state: { ...IDLE, serviceKey: "svc-a" }, sessions: [], onRebuilt: () => {} }),
-        React.createElement(ConfirmHost)),
-    );
+    const view = render(<BaptismHeader state={{ ...IDLE, serviceKey: "svc-a" }} sessions={[]} onRebuilt={() => {}} />);
     await flush();
     assert.equal(rebuildButton(view.container).disabled, true, "precondition: A is live");
 
@@ -467,11 +446,7 @@ test("A's late backstop answer landing after the target has moved to B does not 
     await flush();
 
     // The target moves to B before A's backstop answer lands.
-    view.rerender(
-      React.createElement(TooltipProvider, null,
-        React.createElement(BaptismHeader, { state: { ...IDLE, serviceKey: "svc-b" }, sessions: [], onRebuilt: () => {} }),
-        React.createElement(ConfirmHost)),
-    );
+    view.rerender(<BaptismHeader state={{ ...IDLE, serviceKey: "svc-b" }} sessions={[]} onRebuilt={() => {}} />);
     await flush();
     await eventually(() => assert.equal(rebuildButton(view.container).disabled, false, "precondition: B's own answer (not live) must already have landed"));
 
@@ -494,11 +469,7 @@ test("A's late backstop answer landing after the target has moved to B does not 
 test("a failed live check disables the button with its OWN reason, not a silent 'still recording'", async () => {
   answers = { liveRefused: true };
   const state: BaptismState = { ...IDLE, finishedAt: "2026-09-13T15:17:23.000Z", serviceKey: "svc-last-week" };
-  const view = render(
-    React.createElement(TooltipProvider, null,
-      React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
-      React.createElement(ConfirmHost)),
-  );
+  const view = render(<BaptismHeader state={state} sessions={[]} onRebuilt={() => {}} />);
   await settle();
   await settle();
   await settle();
@@ -520,11 +491,7 @@ test("re-asks on a slow interval while live, and stops once the answer is not li
   answers = { live: () => live };
   try {
     const state: BaptismState = { ...IDLE, serviceKey: "svc-live" };
-    render(
-      React.createElement(TooltipProvider, null,
-        React.createElement(BaptismHeader, { state, sessions: [], onRebuilt: () => {} }),
-        React.createElement(ConfirmHost)),
-    );
+    render(<BaptismHeader state={state} sessions={[]} onRebuilt={() => {}} />);
     await flush();
     const asksAt = () => liveReads().length;
     const afterMount = asksAt();
@@ -561,10 +528,10 @@ test("the confirm names the target service's title and date", async () => {
   const { view } = await mount(state, [], { live: false });
   await clickRebuild(view.container);
   await settle();
-  const dialog = text(document.body);
+  const dialog = text(document.querySelector('[role="alertdialog"]'));
   assert.match(dialog, /Sunday Gathering/, `the confirm did not name the service: ${dialog}`);
   assert.match(dialog, /Sep 20/, `the confirm named the service but not its date: ${dialog}`);
-  fireEvent.click(findButton(document.body, "Cancel")!);
+  fireEvent.click(confirmButton("Cancel")!);
 });
 
 test("baptismRebuildDisabledReason tells all six states apart, never one bleeding into another's text", () => {
@@ -598,7 +565,7 @@ test("a successful rebuild toasts what changed", async () => {
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -625,7 +592,7 @@ test("a refused rebuild toasts the failure, not a silent no-op", async () => {
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -647,7 +614,7 @@ test("a confirm left open across the target starting to record again does not po
   // The operator reads the confirm; meanwhile the target starts recording.
   raceToLive = true;
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -671,7 +638,7 @@ test("a 409 the recheck did not catch still refuses cleanly and marks the target
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -705,7 +672,7 @@ test("a no-raw-rows 409 shows the server's own sentence and leaves the button en
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -739,7 +706,7 @@ test("a recording-open 409 shows the server's sentence as a refusal: no 'Rebuild
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
@@ -764,7 +731,7 @@ test("a recording-open code on a 400 is a failure: 'Rebuild failed', one client 
   await clickRebuild(view.container);
   await settle();
   fireEvent.click(await eventually(() => {
-    const found = findButton(document.body, "Rebuild");
+    const found = confirmButton("Rebuild");
     assert.ok(found, "the confirm dialog offered no Rebuild button");
     return found;
   }));
