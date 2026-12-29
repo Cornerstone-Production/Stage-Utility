@@ -565,7 +565,10 @@ does, for every file that project includes and every file they import.
 files, and stay. An update script is loaded before the pull, and an install updates
 from whatever release it is on straight to the newest, so an older install runs an
 update script that calls the `.mjs` paths. Renaming any script either update script
-calls needs a permanent forwarder at the old path.
+calls needs a permanent forwarder at the old path. The update script that calls one is the
+one installed before the move, and the script it calls is the new release's, so the
+arguments, exit statuses and output of `fetch-web-build.ts`, `build-tools.ts`,
+`manifest-changed.ts` and `build-inputs.ts` can be added to, never changed.
 
 A script whose output a caller parses (`verified-tree.ts` writes `$GITHUB_OUTPUT`,
 `release-notes.ts` writes the notes) or whose stderr an update script shows runs with

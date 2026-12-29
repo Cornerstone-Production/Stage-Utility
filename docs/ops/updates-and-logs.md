@@ -7,8 +7,11 @@ The server runs under a service manager (systemd `Restart=always` / launchd
 spawns a **detached** `scripts/update.sh` (`update.ps1` on Windows) that does:
 
 ```
-fetch  →  fast-forward to the target release  →  npm ci --include=dev  →  npm run build
+fetch  →  fast-forward to the target release  →  take the release's built pages  →  npm ci --omit=dev
+                                                 └ or build them here: npm ci --include=dev  →  npm run build
 ```
+
+Each step runs only [when it is needed](#when-the-reinstall-and-rebuild-are-skipped).
 
 The target is a **release tag**, not the tip of the branch — see
 [distribution.md](distribution.md). The merge is `--ff-only`, so a checkout that has
@@ -348,11 +351,67 @@ process by hand, as the account the service runs as or an administrator: `kill -
 -N` (its process group) on Linux and macOS, `taskkill /PID N /T /F` or Task Manager
 on Windows. The server notices it has gone, and updates start again.
 
-A script stopped during `install` or `build` can leave the checkout on the new release
+A script stopped while it takes the pages, installs or builds can leave the checkout on the new release
 with `node_modules` or `build/` incomplete. The server keeps running the old code from
 memory, so nothing breaks until it restarts. Before restarting it, finish the update
 by hand in the checkout, as the account the service runs as: `npm ci --include=dev &&
 npm run build`, then restart from Settings → Advanced → Updates.
+
+### The pages come built
+
+Every release carries the pages it was built with: `web-build.tar.gz` (`build/renderer/`
+and `build/servicecue/`), `web-build.txt`, one line naming the release, its commit and
+that archive's SHA-256, and the line's signature
+([Releases and distribution](distribution.md#what-a-release-contains)). When an update to
+a release needs new pages, the script takes those instead of building them, and installs
+only what the server runs (`npm ci --omit=dev`). Building is most of an update's time on a
+small machine.
+
+`scripts/fetch-web-build.ts` downloads the three files, at most 60 seconds in all and
+32 MB for the archive, from the same two GitHub hosts and by the same rules as the
+[signed manifest](#a-release-must-be-signed). It checks the signature, then that the line
+is the one for this release and commit, then that the archive is the one the line names.
+The key is that of the tree the box ran before the update, never the one that came with
+the release. The archive is read whole before anything is written: only plain files and
+folders under `renderer/` and `servicecue/`, no more than 128 MB unpacked, and with the
+two documents and the ServiceCue page's `deploy.json` in it. Then each folder is swapped
+in with a rename.
+
+```
+[update] using the pages v1.33.0 was built with (59 files): web-build.txt is signed by the installed release signing key and names web-build.tar.gz
+[update] npm ci --omit=dev --no-audit --no-fund
+```
+
+Nothing here fails an update. When the pages cannot be taken, one line says why, ending
+`- building the pages here`, and the box installs the build tools and builds the release's
+own source, which was verified before the move:
+
+| Why | The line begins |
+|---|---|
+| The signature is not by the key of the tree the box ran before | `[update] web-build.txt.sig does not verify against the installed release signing key` |
+| The signed line is for another release or commit | `[update] the signed web-build.txt names '<line>', not v1.33.0 at <commit>` |
+| The archive is not the one the line names | `[update] web-build.tar.gz for v1.33.0 is not the archive its signed web-build.txt names (SHA-256 …, not …)` |
+| One of the three is not on the release, or GitHub cannot be reached | `[update] could not download web-build.txt for v1.33.0 (HTTP 404)`, or another file or error |
+| The downloads took longer than 60 seconds | `[update] could not download web-build.tar.gz for v1.33.0 in time (the built pages have 60 s in all)` |
+| A file is over its limit | `[update] web-build.tar.gz for v1.33.0 is larger than 33554432 bytes`, or `… unpacks to more than 128 MB` |
+| What came back is no such file, or an empty one | `[update] web-build.txt for v1.33.0 came back empty or unreadable (N bytes, starts '<first 40 bytes>')` |
+| The archive is damaged, holds something it may not (a link, a path outside the two folders, a name twice), or has a page missing | `[update] web-build.tar.gz for v1.33.0 is …`, `… holds '<name>', which …` or `… has no renderer/app.html` |
+| The pages could not be written or swapped in | `[update] could not put build/renderer in place (EACCES)`, or another step |
+| The tree the box ran before has no release signing key, or its commit is not known | `[update] the installed tree has no release signing key …`, or `the commit installed before the update is not known …` |
+| The check itself failed to run | `[update] the check of the built pages (scripts/fetch-web-build.ts) exited N without deciding` |
+
+A release from before pages were carried says `[update] v1.31.0 is from before releases
+carried their built pages - building them here`. A branch tip has no release, so it always
+builds, and so does a first install.
+
+An install that takes its pages keeps no build tools, or old ones. Before a build whose
+dependencies did not change, `scripts/build-tools.ts` compares `node_modules` with
+`package-lock.json` and has them installed first when they are not there: `[update]
+node_modules does not have vite@8.0.0 and 210 more, which a build needs - installing the
+build tools first`.
+
+An update is run by the script already on the box, so the first update to take built pages
+is the one after the update to the first release that carries them.
 
 ### After an update fails
 
@@ -366,8 +425,8 @@ the run's output. The notice stays until an update succeeds or the operator dism
 it, and survives a restart: the release is recorded in `update-notices.json` in the
 data dir as the update starts, and the verdict is in `update-result.json`. A server
 restarted onto the half-installed release runs that release's code from source while
-the pages are still the last finished build's (`build/.built-rev`, which the update
-script writes only once the install and build both succeed, does not name the commit
+the pages may still be the last finished build's (`build/.built-rev`, which the update
+script writes only once the install and the pages have both succeeded, does not name the commit
 it runs). The panel then says `v1.32.0 did not finish installing` and `The server
 restarted on v1.32.0 but its build did not finish, so these pages are still
 v1.31.0's. Try again to finish the update.`, which Dismiss does not hide, and offers
@@ -648,12 +707,16 @@ keeps its plain label: it cannot reach the override, so it does not offer one.
 
 ### When the reinstall and rebuild are skipped
 
-`npm ci` and the build only run when they are actually needed; a backend-only update
-just restarts, because the backend runs via tsx.
+The pages, `npm ci` and the build are only fetched or run when they are actually needed; a
+backend-only update just restarts, because the backend runs via tsx. When the
+[pages came built](#the-pages-come-built), a lockfile change that touches build tools alone
+installs nothing either: `[update] only build tools changed, and the pages came built —
+skipping npm ci`.
 
 What is needed is judged against the commit the last install and build finished on,
 recorded in `build/.built-rev`. An update that installs or builds removes the record
-first and writes it again only once both have succeeded, so a failed `npm ci` or build
+first and writes it again only once the install has succeeded and the pages are in place,
+taken or built, so a failed `npm ci` or build
 leaves none, and the next attempt reinstalls and rebuilds whatever commit it lands on,
 rather than finding nothing changed and restarting onto a tree that never built. A checkout
 with no record (one last updated by an older release, or whose `build/` was removed)
@@ -688,7 +751,7 @@ update whatever changed, unless `build/servicecue.failed` says the last build fa
 make it on the commit that build finished on: then only a change to a build input rebuilds
 ([the marker](servicecue-on-the-web.md#the-copy-every-build-prepares)).
 
-Both helpers are TypeScript that the update scripts run with the `node` on `PATH`, which
+These helpers are TypeScript that the update scripts run with the `node` on `PATH`, which
 must be Node 24 or later to strip the types. A helper that cannot run counts as an
 unreadable answer, and the run log says so: `[update] manifest-changed.ts exited N -
 reinstalling and rebuilding`, or `[update] build-inputs.ts exited N - rebuilding`.
@@ -1046,8 +1109,10 @@ a crash or an update is still there afterwards. The file is capped at 4 MB: once
 ## What an update reports
 
 The update narrates itself into `/log` as it runs: the commit range, the subject of
-every commit arriving, how many files changed, and whether the reinstall and
-rebuild are needed or being skipped.
+every commit arriving, how many files changed, whether the release's built pages were
+taken or [why not](#the-pages-come-built), and whether the reinstall and rebuild are needed
+or being skipped. While the pages download, Settings → Advanced → Updates reads
+`Downloading the built app…`; `Building the app` is for a build on this machine.
 
 ```
 57dd812 -> 8904fed (35 commits)

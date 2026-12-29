@@ -2,7 +2,9 @@
 #
 # update.sh — Applies an in-app update, then triggers a restart.
 #
-#   fast-forward to a release tag → npm ci → npm run build
+#   fast-forward to a release tag → take the pages the release was built with →
+#   npm ci (without the build tools) ; or, when they cannot be taken, npm ci with
+#   them → npm run build. Each only when it is needed.
 #   on success: write the result file + kill the running server (the service
 #               manager — systemd Restart=always / launchd KeepAlive / NSSM —
 #               relaunches it with the new build).
@@ -387,6 +389,8 @@ write_result() {
   fi
   NEED_INSTALL=1
   NEED_BUILD=1
+  # Whether a package the server runs changed, or only the build tools did.
+  RUNTIME_CHANGED=1
   # What is installed and built is judged from the commit the last clean install and build
   # finished on (build/.built-rev, removed before any install or build and written again
   # only once both have succeeded), not from HEAD before
@@ -424,10 +428,11 @@ write_result() {
     # A helper that exits non-zero keeps the safe default, and the log says which one.
     if MANIFEST="$(node --no-warnings "$REPO/scripts/manifest-changed.ts" "$BASE" "$NEW_REV" 2>/dev/null)"; then :; else
       echo "[update] manifest-changed.ts exited $? - reinstalling and rebuilding"
-      MANIFEST='{"deps":true,"manifest":true}'
+      MANIFEST='{"deps":true,"manifest":true,"runtime":true}'
     fi
     case "$MANIFEST" in *'"deps":true'*) NEED_INSTALL=1; NEED_BUILD=1 ;; esac
     case "$MANIFEST" in *'"manifest":true'*) NEED_BUILD=1 ;; esac
+    case "$MANIFEST" in *'"runtime":false'*) RUNTIME_CHANGED=0 ;; esac
     # Any build input change (scripts/build-inputs.ts lists them: the interface, and the
     # public ServiceCue page's Worker and contract) -> rebuild. Unreadable means rebuild.
     if INPUTS="$(node --no-warnings "$REPO/scripts/build-inputs.ts" 2>/dev/null <<<"$CHANGED")"; then :; else
@@ -451,27 +456,75 @@ write_result() {
     rm -f build/.built-rev || { echo "[update] could not remove build/.built-rev before the install and build"; write_result false; exit 1; }
   fi
 
+  # The pages this release was built with, in place of building them here: the most of an
+  # update's time on a small machine. Only a release has them, never a branch tip.
+  # scripts/fetch-web-build.ts, which came with the release, checks them with the release
+  # signing key of the tree installed before the move ($OLD_REV), as the release itself was
+  # checked, and only its own exit 0 takes them. Anything else, a refused signature
+  # included, builds here and never fails the update: what is built is the release's own
+  # source, which was verified before the move.
+  PAGES_TAKEN=0
+  if [ "$NEED_BUILD" = "1" ] && [ -n "$TAG" ]; then
+    if [ ! -f scripts/fetch-web-build.ts ]; then
+      echo "[update] $TAG is from before releases carried their built pages - building them here"
+    else
+      write_progress pages
+      if WHY="$(node --no-warnings "$REPO/scripts/fetch-web-build.ts" "$TAG" "$NEW_REV" "$OLD_REV" 2>/dev/null)"; then PAGES_RC=0; else PAGES_RC=$?; fi
+      if [ "$PAGES_RC" = 0 ] && [ -n "$WHY" ]; then
+        PAGES_TAKEN=1
+        echo "[update] ${WHY%%$'\n'*}"
+      else
+        if [ "$PAGES_RC" != 1 ] || [ -z "$WHY" ]; then
+          WHY="the check of the built pages (scripts/fetch-web-build.ts) exited $PAGES_RC without deciding"
+        fi
+        echo "[update] ${WHY%%$'\n'*} - building the pages here"
+      fi
+    fi
+  fi
+  UNCHANGED="dependencies unchanged"
+  if [ "$PAGES_TAKEN" = "1" ]; then
+    # The server runs without the build tools, so none are installed for it.
+    NPM_CI=(ci --omit=dev --no-audit --no-fund)
+    NEED_BUILD=0
+    if [ "$NEED_INSTALL" = "1" ] && [ "$RUNTIME_CHANGED" = "0" ]; then
+      UNCHANGED="only build tools changed, and the pages came built"
+      NEED_INSTALL=0
+    fi
+  else
+    NPM_CI=(ci --include=dev --no-audit --no-fund)
+    # An install that takes built pages has no build tools, or old ones, whatever the
+    # lockfile did this time: judged by what is in node_modules (scripts/build-tools.ts).
+    if [ "$NEED_BUILD" = "1" ] && [ "$NEED_INSTALL" = "0" ]; then
+      if MISSING="$(node --no-warnings "$REPO/scripts/build-tools.ts" 2>/dev/null)"; then :; else
+        echo "[update] ${MISSING:-build-tools.ts ended without deciding} - installing the build tools first"
+        NEED_INSTALL=1
+      fi
+    fi
+  fi
+
   if [ "$NEED_INSTALL" = "1" ]; then
     write_progress install
-    echo "[update] npm ci --include=dev"
-    # --include=dev is REQUIRED: the service runs with NODE_ENV=production (set in
+    echo "[update] npm ${NPM_CI[*]}"
+    # --include=dev is REQUIRED to build: the service runs with NODE_ENV=production (set in
     # the systemd unit), which this detached updater inherits. Under that env npm
     # omits devDependencies by default — but the build tooling (vite, etc.) lives
     # in devDependencies, so a plain `npm ci` installs prod-only deps and the next
     # step fails with "vite: not found". Forcing dev deps keeps the build working.
-    npm ci --include=dev || { echo "[update] npm ci failed"; write_result false; exit 1; }
+    npm "${NPM_CI[@]}" || { echo "[update] npm ci failed"; write_result false; exit 1; }
   else
-    echo "[update] dependencies unchanged — skipping npm ci"
+    echo "[update] $UNCHANGED — skipping npm ci"
   fi
 
   if [ "$NEED_BUILD" = "1" ]; then
     write_progress build
+    # What a run that was stopped while it took the pages left.
+    rm -rf build/.web-build
     echo "[update] npm run build"
     npm run build || { echo "[update] npm run build failed"; write_result false; exit 1; }
-  else
+  elif [ "$PAGES_TAKEN" = "0" ]; then
     echo "[update] no renderer changes — skipping npm run build (backend runs via tsx)"
   fi
-  # Installed and built on this commit: the next update judges what it needs from here.
+  # Installed, and its pages in place, on this commit: the next update judges what it needs from here.
   # A record that cannot be written costs the next update a full install and build.
   if ! { mkdir -p build && printf '%s\n' "$NEW_REV" > build/.built-rev.tmp && mv build/.built-rev.tmp build/.built-rev; }; then
     echo "[update] could not record $NEW_REV as installed and built (build/.built-rev); the next update reinstalls and rebuilds"

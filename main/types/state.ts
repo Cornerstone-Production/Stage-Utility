@@ -385,6 +385,10 @@ export interface UpdateStatus {
   phase: "idle" | "checking" | "updating";
   /** Sub-phase while `phase==="updating"`, for the progress bar. Null otherwise. */
   step: "pull" | "install" | "build" | "restarting" | null;
+  /** Taking the pages the release was built with, in place of a build. Beside step "pull",
+   *  never a step of its own: a page from an earlier version, still open in a browser,
+   *  draws the steps it knows and fails on any other. */
+  pages?: true;
   /** A build has been installed but the process is still running the old code —
    *  set by an auto-install update that deferred its restart. */
   restartPending: boolean;

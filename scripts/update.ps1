@@ -1,6 +1,8 @@
 # update.ps1 — Windows in-app updater. Mirrors scripts/update.sh.
 #
-#   fast-forward to a release tag -> npm ci -> npm run build
+#   fast-forward to a release tag -> take the pages the release was built with ->
+#   npm ci (without the build tools) ; or, when they cannot be taken, npm ci with
+#   them -> npm run build. Each only when it is needed.
 #   on success: write the result file + stop the running server (NSSM /
 #               Task Scheduler relaunches it with the new build).
 #   on failure: write the result file and leave the running server untouched.
@@ -375,6 +377,8 @@ try {
   $newRev = (git rev-parse HEAD 2>$null); if (-not $newRev) { $newRev = "none" }
   $needInstall = $true
   $needBuild = $true
+  # Whether a package the server runs changed, or only the build tools did.
+  $runtimeChanged = $true
   # What is installed and built is judged from the commit the last clean install and build
   # finished on (build/.built-rev, removed before any install or build and written again
   # only once both have succeeded), not from HEAD before
@@ -415,7 +419,7 @@ try {
     # version bump that rewrites package.json and package-lock.json without
     # changing a single dependency — matching on the path made this skip fire on
     # every update, so it never once saved the work it exists to save.
-    $manifest = '{"deps":true,"manifest":true}'
+    $manifest = '{"deps":true,"manifest":true,"runtime":true}'
     # A failing native command does not throw, so its exit code decides: anything but 0 keeps the safe default.
     try {
       $out = (node --no-warnings (Join-Path $repo "scripts/manifest-changed.ts") $base $newRev)
@@ -423,6 +427,7 @@ try {
     } catch {}
     if ($manifest -match '"deps":true') { $needInstall = $true; $needBuild = $true }
     if ($manifest -match '"manifest":true') { $needBuild = $true }
+    if ($manifest -match '"runtime":false') { $runtimeChanged = $false }
     # scripts/build-inputs.ts lists the build inputs; unreadable means rebuild.
     $inputs = "true"
     try {
@@ -452,24 +457,71 @@ try {
     }
   }
 
-  if ($needInstall) {
-    Write-Progress-Step "install"
+  # The pages this release was built with, in place of building them here, as in
+  # update.sh: only for a release, checked with the key of the tree installed before the
+  # move ($oldRev), and taken only on the script's own exit 0. Anything else builds here
+  # and never fails the update.
+  $pagesTaken = $false
+  if ($needBuild -and $tag) {
+    if (-not (Test-Path "scripts/fetch-web-build.ts")) {
+      "[update] $tag is from before releases carried their built pages - building them here" | Out-File -Append $log
+    } else {
+      Write-Progress-Step "pages"
+      $said = @(node --no-warnings (Join-Path $repo "scripts/fetch-web-build.ts") $tag $newRev $oldRev 2>$null)
+      $pagesRc = $LASTEXITCODE
+      $why = if ($said.Count -gt 0) { "$($said[0])" } else { "" }
+      if ($pagesRc -eq 0 -and $why) {
+        $pagesTaken = $true
+        "[update] $why" | Out-File -Append $log
+      } else {
+        if ($pagesRc -ne 1 -or -not $why) { $why = "the check of the built pages (scripts/fetch-web-build.ts) exited $pagesRc without deciding" }
+        "[update] $why - building the pages here" | Out-File -Append $log
+      }
+    }
+  }
+  $unchanged = "dependencies unchanged"
+  if ($pagesTaken) {
+    # The server runs without the build tools, so none are installed for it.
+    $npmCi = @("ci", "--omit=dev", "--no-audit", "--no-fund")
+    $needBuild = $false
+    if ($needInstall -and -not $runtimeChanged) {
+      $unchanged = "only build tools changed, and the pages came built"
+      $needInstall = $false
+    }
+  } else {
     # --include=dev: the service runs with NODE_ENV=production, under which npm omits
     # devDependencies — but the build tooling (vite, etc.) lives there. Force them in.
-    "[update] npm ci --include=dev" | Out-File -Append $log
-    npm ci --include=dev *>> $log;        if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+    $npmCi = @("ci", "--include=dev", "--no-audit", "--no-fund")
+    # An install that takes built pages has no build tools, or old ones, whatever the
+    # lockfile did this time: judged by what is in node_modules (scripts/build-tools.ts).
+    if ($needBuild -and -not $needInstall) {
+      $said = @(node --no-warnings (Join-Path $repo "scripts/build-tools.ts") 2>$null)
+      if ($LASTEXITCODE -ne 0) {
+        $why = if ($said.Count -gt 0) { "$($said[0])" } else { "build-tools.ts ended without deciding" }
+        "[update] $why - installing the build tools first" | Out-File -Append $log
+        $needInstall = $true
+      }
+    }
+  }
+
+  if ($needInstall) {
+    Write-Progress-Step "install"
+    "[update] npm $npmCi" | Out-File -Append $log
+    npm @npmCi *>> $log;                  if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
   } else {
-    "[update] dependencies unchanged — skipping npm ci" | Out-File -Append $log
+    "[update] $unchanged — skipping npm ci" | Out-File -Append $log
   }
 
   if ($needBuild) {
     Write-Progress-Step "build"
+    # What a run that was stopped while it took the pages left.
+    Remove-Item -Recurse -Force "build/.web-build" -ErrorAction SilentlyContinue
     "[update] npm run build" | Out-File -Append $log
     npm run build *>> $log; if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
-  } else {
+  } elseif (-not $pagesTaken) {
     "[update] no renderer changes — skipping npm run build (backend runs via tsx)" | Out-File -Append $log
   }
-  # Installed and built on this commit: the next update judges what it needs from here.
+  # Installed, and its pages in place, on this commit: the next update judges what it needs from here.
   # A record that cannot be written costs the next update a full install and build.
   try {
     New-Item -ItemType Directory -Force "build" | Out-Null
