@@ -12,6 +12,7 @@ import { AlertTriangleIcon } from "lucide-react";
 
 import type { CertificateChange } from "@main/types/devices";
 import { Button, CONFIRM_CONTENT, CONFIRM_OVERLAY } from "./ui";
+import { useReturnFocus } from "./ui/return-focus";
 import { formatDate } from "../lib/clock-format";
 import { cn } from "../lib/cn";
 
@@ -120,11 +121,13 @@ export function TrustCertificateDialog({
   onCancel: () => void;
   onTrust: (change: CertificateChange) => void;
 }) {
+  const focus = useReturnFocus();
   return (
     <AlertDialogPrimitive.Root open={open && change !== null} onOpenChange={(o) => !o && onCancel()}>
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className={CONFIRM_OVERLAY} />
-        <AlertDialogPrimitive.Content className={cn(CONFIRM_CONTENT, "max-w-[440px]")}>
+        <AlertDialogPrimitive.Content className={cn(CONFIRM_CONTENT, "max-w-[440px]")} onCloseAutoFocus={focus.onCloseAutoFocus}>
+          {focus.marker}
           {change && (
             <>
               <AlertDialogPrimitive.Title className="mb-1 text-subheadline font-semibold text-fg">Trust the new certificate?</AlertDialogPrimitive.Title>
