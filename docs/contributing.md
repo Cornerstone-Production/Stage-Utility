@@ -847,6 +847,7 @@ for one here and in the table above before writing setup.
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 
 - **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
   every request in full and in order, the page's own log lines and channel reports
