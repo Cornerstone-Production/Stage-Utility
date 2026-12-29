@@ -28,7 +28,7 @@ Built for a room full of always-on screens.
 - **Disk caches are pruned.** Photos and plan attachments go by age and size, the
   photo cache's size and file count also as each photo is written, and
   the Mac output helper's downloads (`cache/output-helper/`) are cut back to the
-  running version. Images are served immutable so a screen fetches each one once.
+  running version. The Resi history goes by age alone, 30 days. Images are served immutable so a screen fetches each one once.
 - **Updates skip what they can** — no reinstall unless dependencies changed, no
   rebuild unless the interface did.
 
@@ -201,6 +201,7 @@ machine's history rather than how you set it up:
 | `spl-history/`, `attendance-history/`, `service-timeline/` | recorded services, one file each |
 | `archive/` | the raw samples behind them — see [data archive](../data-archive.md) |
 | `archive-exit-rows.jsonl` | raw samples a stop, restart or crash could not confirm written, there until the next start writes them into `archive/`; rows it could not write go to `archive-exit-rows.unreadable-<time>.jsonl` or `archive-exit-rows.no-folder-<time>.jsonl`, which the app never deletes and no backup or archive export carries ([What it keeps](../data-archive.md#what-it-keeps)) |
+| `resi-history/` | the last 30 days of [Resi device readings](../integrations/resi.md#history), a file a day |
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |
