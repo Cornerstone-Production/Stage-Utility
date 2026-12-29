@@ -4,17 +4,20 @@
 
 import { useRef, useState } from "react";
 import { LayoutEditor } from "./layout-editor";
+import type { ListRead } from "../components/integration-row-list";
 import type { SectionHandlers } from "../settings/types";
 
 export function ViewLayoutEditor({
   view,
   templates,
+  templatesRead,
   handlers,
   startEditing,
   onExit,
 }: {
   view: View;
   templates: LayoutTemplate[];
+  templatesRead?: ListRead;
   handlers: Pick<
     SectionHandlers,
     "handleSetViewLayout" | "handleSaveLayoutTemplate" | "handleUpdateLayoutTemplate" | "handleDeleteLayoutTemplate"
@@ -41,6 +44,7 @@ export function ViewLayoutEditor({
       startEditing={startEditing}
       onExit={onExit}
       templates={templates}
+      templatesRead={templatesRead}
       onSave={async (layout) => {
         const r = await handlers.handleSetViewLayout(view.id, layout, sessionRev.current);
         sessionRev.current = r.rev;

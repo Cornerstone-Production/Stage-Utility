@@ -29,6 +29,7 @@ import {
   UnlockIcon,
   FilePlusIcon,
   EllipsisIcon,
+  XCircleIcon,
 } from "lucide-react";
 import { DropdownMenu, Popover, Dialog as DialogPrimitive } from "radix-ui";
 import {
@@ -72,6 +73,7 @@ import {
   snapTo,
   type Handle,
 } from "../settings/sections/layout-geometry.js";
+import { listFailed, listLoadState, type ListRead } from "../components/integration-row-list";
 import { useConfiguredIntegrations } from "../main/use-integration-states";
 import {
   LAYOUT_OBJECTS,
@@ -1253,6 +1255,7 @@ export function EditorCanvas({
 export function LayoutEditor({
   view,
   templates,
+  templatesRead,
   onSave,
   onSaveTemplate,
   onUpdateTemplate,
@@ -1263,6 +1266,8 @@ export function LayoutEditor({
 }: {
   view: View;
   templates: LayoutTemplate[];
+  /** How reading `templates` is going: an empty list whose read failed is said, not hidden. */
+  templatesRead?: ListRead;
   /** Tells the operator, and logs, when it fails, then rejects: the Save pill reports nothing itself. */
   onSave: (layout: LayoutDTO) => Promise<void>;
   /** Resolves false when the save failed (already told): the dialog stays open on the name. */
@@ -1286,6 +1291,7 @@ export function LayoutEditor({
   onServerBound?: (layoutRev: number) => void;
 }) {
   const data = useLayoutData();
+  const templatesFailed = templatesRead && listFailed(templatesRead) ? templatesRead : null;
   // background: null → inherits the shared kiosk surface (matches every other view).
   const initial = view.layout ?? { version: 1 as const, canvas: { width: 1920, height: 1080, background: null }, objects: [] };
   const [canvas, setCanvas] = useState<LayoutCanvas>(initial.canvas);
@@ -2313,6 +2319,22 @@ export function LayoutEditor({
                   ))}
                 </>
               )}
+              {templatesFailed && (
+                <>
+                  <DropdownMenu.Separator className="my-1 h-px bg-line" />
+                  <DropdownMenu.Label className="px-2 pb-1 pt-0.5 text-caption2 font-semibold uppercase tracking-wider text-fg-subtle">Saved layouts</DropdownMenu.Label>
+                  <DropdownMenu.Item
+                    // The menu stays open, so the layouts appear where they were looked for.
+                    onSelect={(e) => {
+                      e.preventDefault();
+                      templatesFailed.onRetry();
+                    }}
+                    className={MENU_ITEM}
+                  >
+                    <XCircleIcon className="size-3.5 text-red-10" /> Couldn’t load the saved layouts. Retry
+                  </DropdownMenu.Item>
+                </>
+              )}
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
@@ -2638,6 +2660,16 @@ export function LayoutEditor({
                 onSaveGroup={() => { setGroupName(""); setGroupDlgOpen(true); }}
                 onSnapToGrid={() => snapObjectToGrid(selected.id)}
               />
+            </>
+          )}
+
+          {templatesFailed && (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-1">
+                <span className="text-caption2 font-semibold uppercase tracking-wider text-fg-muted">Saved layouts</span>
+                {listLoadState({ ...templatesFailed, noun: "the saved layouts" })}
+              </div>
             </>
           )}
 

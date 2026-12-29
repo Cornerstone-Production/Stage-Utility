@@ -47,6 +47,7 @@ import { useSplState } from "../main/use-spl-state";
 // unreachable right now reports no telemetry, and binding a widget to it is
 // exactly what somebody is doing while the gear is still in a case.
 import { useWirelessChannels } from "../app/queries";
+import { listLoadState, queryReadState } from "../components/integration-row-list";
 import { usePeopleCountState } from "../main/use-people-count-state";
 import { useObsStatus } from "../main/use-obs-state";
 import { findPvpLayer, hasContent, uniquePvpLayerNames, type PvpLayerDTO, type PvpStatusDTO } from "@main/types/pvp";
@@ -897,7 +898,8 @@ export function Inspector({
   // integration list. Hooks cannot be conditional, so the flag is the argument.
   const chargerBays = useChargerBays(undefined, c.type === "charger-battery").bays;
   const spl = useSplState(c.type === "spl-meter");
-  const { data: wirelessChannels = [] } = useWirelessChannels(c.type === "wireless-channel");
+  const wirelessQuery = useWirelessChannels(c.type === "wireless-channel");
+  const wirelessChannels = wirelessQuery.data ?? [];
   const pvp = usePvpState(c.type === "pvp-layers" || c.type === "pvp-now" || c.type === "home-pvp-now");
   const peopleCount = usePeopleCountState(c.type === "people-counter");
   const oscTargets = useOscTargets(c.type === "osc-button");
@@ -1249,16 +1251,22 @@ export function Inspector({
         // binding this widget to one draws a dash for ever — and the picker was
         // offering twenty-four of them against twelve real channels. Charger
         // battery is the widget for bays.
+        const channelsUnread = listLoadState({ ...queryReadState(wirelessQuery), noun: "the wireless channels" });
         const rfChannels = wirelessChannels.filter((d) => d.deviceType !== "charger");
         return (
         <>
-          <RowSelect
-            label="Channel"
-            hint="Which wireless channel this tile shows. Auto uses the first one detected. Charger bays are not listed — use the Charger battery widget for those."
-            value={c.channelId ?? ""}
-            options={[{ value: "", label: "Auto (first)" }, ...rfChannels.map((d) => ({ value: d.id, label: d.label }))]}
-            onChange={(v) => onConfig({ ...c, channelId: v || null })}
-          />
+          {channelsUnread ? (
+            // In the picker's place: with no list it would call the chosen channel "not found".
+            <Row label="Channel">{channelsUnread}</Row>
+          ) : (
+            <RowSelect
+              label="Channel"
+              hint="Which wireless channel this tile shows. Auto uses the first one detected. Charger bays are not listed — use the Charger battery widget for those."
+              value={c.channelId ?? ""}
+              options={[{ value: "", label: "Auto (first)" }, ...rfChannels.map((d) => ({ value: d.id, label: d.label }))]}
+              onChange={(v) => onConfig({ ...c, channelId: v || null })}
+            />
+          )}
           <RowSwitch label="RF signal" checked={c.show?.rf ?? true} onChange={(v) => onConfig({ ...c, show: { ...c.show, rf: v } })} />
           <RowSwitch label="Battery %" checked={c.show?.battery ?? true} onChange={(v) => onConfig({ ...c, show: { ...c.show, battery: v } })} />
           <RowSwitch label="Time remaining" hint="Runtime left on the pack, the way Wireless Workbench shows it. Turn Battery % off to make it the headline figure. Shure AD and ULX-D report it; a dash means this receiver does not." checked={c.show?.runtime ?? false} onChange={(v) => onConfig({ ...c, show: { ...c.show, runtime: v } })} />
