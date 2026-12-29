@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { getStreamStatus, onNotification, onStreamStatusChange, streamDropCount } from "../lib/api";
+import { getStreamStatus, onNotification, onStreamStatusChange } from "../lib/api";
 import { logReadFailure } from "../lib/client-log";
 import { withJitter } from "../lib/retry-delay";
 import { useLatestRef } from "../lib/use-latest-ref";
@@ -119,7 +119,7 @@ function revOf(frame: unknown): number | null {
 
 /** How long after the stream returns a window reads again, at most; a wall of displays that
  *  lost it together reads over the half of this before. */
-export const RECONNECT_REREAD_MS = 2000;
+const RECONNECT_REREAD_MS = 2000;
 
 export interface StatusChannelResult<T> {
   value: T | null;
@@ -186,13 +186,14 @@ export function useStatusChannel<T extends object>(
   // timer is not a poll. What is on screen stays, as for any window.
   useEffect(() => {
     if (!enabled || !rereadOnReconnect) return;
-    let drops = streamDropCount();
+    // Whether the stream has been up before: its first connect is not a return.
+    let wasUp = getStreamStatus().up || getStreamStatus().downSince !== null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onStreamStatusChange(() => {
       if (!getStreamStatus().up) return;
-      const dropped = streamDropCount() !== drops;
-      drops = streamDropCount();
-      if (timer || !(dropped || failedNow.current)) return;
+      const returned = wasUp;
+      wasUp = true;
+      if (timer || !(returned || failedNow.current)) return;
       timer = setTimeout(() => {
         timer = null;
         setReconnects((n) => n + 1);

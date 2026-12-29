@@ -163,7 +163,8 @@ selected, the plot itself, its legend, and the venue's notes.
 - **Print** beside the venue's name prints the plot (see [Printing](#printing)). On
   `/stageplots/manage` **Edit** sits beside it and opens the editor on this venue
   and the plot on screen.
-- A saved edit anywhere shows without a reload.
+- A saved edit anywhere shows without a reload; one saved while the page's live
+  connection was down shows within about two seconds of its return.
 
 On `/stageplots/manage`, **Edit** in the bar opens the editor. **Stage plots** above
 the editor's heading comes back to `/stageplots/manage` without reloading the page.

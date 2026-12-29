@@ -765,7 +765,7 @@ describe("at desk width", () => {
       await settle();
     };
     afterEach(() => {
-      FakeEventSource.last?.drop(); // leave the module's stream status down for the next case
+      FakeEventSource.last?.drop(); // stops the stream's silence clock, a mocked timer the next case would clear by its number
       mock.timers.reset();
     });
 
@@ -780,6 +780,18 @@ describe("at desk width", () => {
       assert.equal(reads(), 1, "read before the jitter was up");
       await tick(1);
       assert.equal(reads(), 2, "the patch was not read again when the stream returned");
+      assert.ok(hasPiano(), "the patch saved during the outage is not on screen");
+    });
+
+    test("so is one saved while it was down, on a page opened during the outage", async () => {
+      mock.timers.enable({ apis: ["setTimeout"] });
+      await mount();
+      await lose();
+      cleanup();
+      await mount();
+      patchRoute = piano;
+      await comeBack();
+      await tick(2000);
       assert.ok(hasPiano(), "the patch saved during the outage is not on screen");
     });
 
