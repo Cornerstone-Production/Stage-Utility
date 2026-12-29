@@ -276,8 +276,9 @@ function draftAddress(d: Draft): string {
       return d.externalUrl;
     case "embed":
       return d.embedRef;
-    case "push":
     case "resi":
+      return d.resi ? `Resi stream · ${d.resi.device === "encoder" ? "Encoder" : "Decoder"}` : "";
+    case "push":
       return "";
   }
 }

@@ -2138,12 +2138,15 @@ test("a Resi stream is added by choosing any device on the account, which fills 
     ["Juniper Room", "Juniper Room · Decoder · Current event: Morning service", "Live"],
   ]);
 
+  fireEvent.change(nameField(), { target: { value: "Hall" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await settle();
-  assert.equal(sent, undefined, "saved with no name and no stream");
+  assert.deepEqual([sent, screen.queryByText("Choose a Resi stream") !== null], [undefined, true], "saved with no stream");
+  fireEvent.change(nameField(), { target: { value: "" } });
   const pick = async (i: number) => (fireEvent.click(screen.getAllByRole("radio")[i]!), settle());
   await pick(0);
   assert.equal(nameField().value, "Slate Encoder");
+  assert.match(screen.getByTestId("draft-feed-row").textContent ?? "", /Resi stream · Encoder/);
   await pick(1);
   assert.equal(nameField().value, "Encoder 2");
   fireEvent.change(nameField(), { target: { value: "Hall feed" } });
