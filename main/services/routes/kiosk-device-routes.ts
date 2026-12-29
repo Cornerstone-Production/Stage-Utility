@@ -19,7 +19,7 @@ import type { CreateScreenInput } from "../../types/views.js";
 import { answerScreenWriteFailure, CREATE_SCREEN_FIELDS, readCreateScreenBody, refuseMode } from "./screen-write.js";
 import { errorMessage } from "../errors.js";
 import { StoreReadError } from "../data-store.js";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -57,10 +57,17 @@ function announceSoon(): void {
 /** Where every kiosk script this route serves lives. */
 const kioskScript = (name: string): string => path.join(APP_ROOT, "scripts", "kiosk", name);
 
+/** The Windows launcher this server came with, read whole as it starts. An update moves the
+ *  files minutes before the restart (hours, when a service holds it), and the signature
+ *  served is the running version's: the new launcher offered with it is one every Windows
+ *  kiosk refuses, and does not try again until someone presses Try again. */
+const windowsLauncher = (async () => readFileSync(kioskScript("kiosk-windows.ps1")))();
+windowsLauncher.catch(() => undefined); // each request for it answers its own failure
+
 /** The SHA-256 of the Windows launcher as served, byte for byte: what a Windows
  *  kiosk compares its own copy against. */
 async function windowsLauncherDigest(): Promise<string> {
-  return crypto.createHash("sha256").update(await readFile(kioskScript("kiosk-windows.ps1"))).digest("hex");
+  return crypto.createHash("sha256").update(await windowsLauncher).digest("hex");
 }
 
 type LauncherCheck = "verified" | "mismatch" | "unchecked";
@@ -81,14 +88,14 @@ const launcherChecks = new Map<string, LauncherCheck>();
 async function checkLauncherSignature(sigFile: string): Promise<LauncherCheck> {
   let id = "";
   try {
-    const [sig, launcher] = await Promise.all([readFile(sigFile), readFile(kioskScript("kiosk-windows.ps1"))]);
+    const [sig, launcher] = await Promise.all([readFile(sigFile), windowsLauncher]);
     id = `${crypto.createHash("sha256").update(sig).digest("hex")}:${crypto.createHash("sha256").update(launcher).digest("hex")}`;
     const known = launcherChecks.get(id);
     if (known) return known;
     const outcome: LauncherCheck = crypto.verify("sha256", launcher, (await readSigningKey()).pem, sig) ? "verified" : "mismatch";
     launcherChecks.set(id, outcome);
     if (outcome === "mismatch") {
-      console.warn("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed (changed in this checkout, or its line ends converted), so every Windows kiosk will refuse it as signature invalid; check it out as the release has it");
+      console.warn("[helper-update] this server's scripts/kiosk/kiosk-windows.ps1 is not the launcher the release signed (changed in this checkout, or its line ends converted), so every Windows kiosk will refuse it as signature invalid; check it out as the release has it and restart the server");
     }
     return outcome;
   } catch (err) {
@@ -202,7 +209,7 @@ export async function kioskDeviceRoutes(c: RouteCtx): Promise<void> {
     }
     let body: string;
     try {
-      body = await readFile(kioskScript(name), "utf8");
+      body = name === "kiosk-windows.ps1" ? (await windowsLauncher).toString("utf8") : await readFile(kioskScript(name), "utf8");
     } catch {
       error(res, "installer not found in this build", 404);
       return;

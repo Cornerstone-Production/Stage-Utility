@@ -14,7 +14,7 @@
 // once a second is a cost with no reading behind it.
 
 import { strict as assert } from "node:assert";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { installDom, settle } from "../../test-dom.js";
 
@@ -31,20 +31,16 @@ const React = (await import("react")).default;
 const { CueButtonStatus } = await import("./companion-cues.js");
 const { serverClock } = await import("../../lib/server-clock.js");
 
-const realNow = Date.now;
-
-beforeEach(() => {
+beforeEach((t) => {
   cleanup();
   serverClock.reset();
-  Date.now = () => DRIFTED;
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: DRIFTED });
 });
 afterEach(async () => {
-  Date.now = realNow;
   cleanup();
   await settle();
 });
 after(async () => {
-  Date.now = realNow;
   await settle();
   teardown();
 });

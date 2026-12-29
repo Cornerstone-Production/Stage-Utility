@@ -15,7 +15,7 @@
 // again in that case, and only that case.
 
 import { strict as assert } from "node:assert";
-import { after, beforeEach, describe, test } from "node:test";
+import { after, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { fakeNetwork } from "../../main/services/fixtures/fake-network.js";
 import { installDom } from "../test-dom.js";
@@ -78,16 +78,14 @@ beforeEach(() => {
  * A joined read of /api/baptism, with a worker replay landing between the
  * first mount's read and the second's. Returns how many reads went out.
  */
-async function joinAcrossReplay(replay: { replay: true; at?: number }): Promise<number> {
-  const realNow = Date.now;
-  let now = 1_000_000;
-  Date.now = () => now;
+async function joinAcrossReplay(t: TestContext, replay: { replay: true; at?: number }): Promise<number> {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const off = onNotification("baptism:state", () => {});
   try {
     const first = invoke("baptism:get"); // sent at 1_000_000
-    now += 100;
+    t.mock.timers.tick(100);
     FakeSharedWorker.last!.port.deliver({ channel: "baptism:state", data: { lane: "baptizing" }, ...replay });
-    now += 100;
+    t.mock.timers.tick(100);
     const second = invoke("baptism:get"); // joins the first
     answerAll(baptismState({ phase: "testimony" }));
     await first;
@@ -97,21 +95,20 @@ async function joinAcrossReplay(replay: { replay: true; at?: number }): Promise<
     return net.sent("GET /api/baptism").length;
   } finally {
     off();
-    Date.now = realNow;
   }
 }
 
 describe("a worker replay's cache time and a joined read", () => {
-  test("a replay the worker cached BEFORE the joined read was sent leaves the join alone", async () => {
-    assert.equal(await joinAcrossReplay({ replay: true, at: 1_000_000 - 500 }), 1);
+  test("a replay the worker cached BEFORE the joined read was sent leaves the join alone", async (t) => {
+    assert.equal(await joinAcrossReplay(t, { replay: true, at: 1_000_000 - 500 }), 1);
   });
 
-  test("a replay the worker cached AFTER the joined read was sent makes the caller read again", async () => {
-    assert.equal(await joinAcrossReplay({ replay: true, at: 1_000_000 + 50 }), 2);
+  test("a replay the worker cached AFTER the joined read was sent makes the caller read again", async (t) => {
+    assert.equal(await joinAcrossReplay(t, { replay: true, at: 1_000_000 + 50 }), 2);
   });
 
-  test("a replay with no cache time (a worker from an older build) counts as now", async () => {
+  test("a replay with no cache time (a worker from an older build) counts as now", async (t) => {
     // The safe direction: more reads, never an older answer kept.
-    assert.equal(await joinAcrossReplay({ replay: true }), 2);
+    assert.equal(await joinAcrossReplay(t, { replay: true }), 2);
   });
 });

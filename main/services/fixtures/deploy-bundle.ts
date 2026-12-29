@@ -4,10 +4,10 @@
 // small and fixed so a test can say exactly what it expects to arrive.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import type { DeployManifest } from "../../types/servicecue-deploy.js";
+import { scratchDir } from "./scratch-dir.js";
 
 export const BUILD_A = "aaaaaaaaaaaa";
 export const BUILD_B = "bbbbbbbbbbbb";
@@ -47,7 +47,7 @@ export interface WrittenBundle {
 
 /** A folder of the real shape. `manifest` overrides fields of deploy.json; `files` is the page; `worker` the module. */
 export function writeBundle(opts: { manifest?: Partial<DeployManifest>; files?: Record<string, string>; worker?: string; dir?: string } = {}): WrittenBundle {
-  const dir = opts.dir ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-fixture-")), "servicecue");
+  const dir = opts.dir ?? path.join(scratchDir(), "servicecue");
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, "public"), { recursive: true });
   fs.writeFileSync(path.join(dir, "worker.js"), opts.worker ?? "export default { fetch() { return new Response('ok'); } };\nexport class PublishHub {}\n");

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { summarizeChangelog } from "../main/services/changelog.js";
 import { NOTES_CAP } from "../main/services/update/release-check.js";
@@ -37,9 +37,8 @@ const SHIPPED_OVERRIDE_DIR = path.join(SHIPPED_NOTES_DIR, "overrides");
  * `STAGE_UTILITY_RELEASE_NOTES_DIR` (see release-notes.ts) points the generator
  * here, so nothing outside this process can see a fixture or be surprised by one.
  */
-const FIXTURE_NOTES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-docs-"));
+const FIXTURE_NOTES_DIR = scratchDir();
 const FIXTURE_OVERRIDE_DIR = path.join(FIXTURE_NOTES_DIR, "overrides");
-after(() => fs.rmSync(FIXTURE_NOTES_DIR, { recursive: true, force: true }));
 
 /** The generator's environment, pointed at this process's fixture tree. */
 const notesEnv = { ...process.env, STAGE_UTILITY_RELEASE_NOTES_DIR: FIXTURE_NOTES_DIR };
@@ -85,7 +84,7 @@ function sectionText(out: string, title: string): string {
  * `git` and `commit` come back so a test can carry the history on past v1.1.0.
  */
 function buildRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-"));
+  const dir = scratchDir();
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: dir,
@@ -151,65 +150,57 @@ function buildRepo() {
 }
 
 describe("a scope that names a renamed feature", () => {
-  it("is shown under the feature's current name", () => {
+  it("is shown under the feature's current name", (t) => {
     // Commits on beta are never rewritten, so `feat(scriptview): ...` stays in the
     // log for good. The generated notes are where ServiceCue has to say ServiceCue.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-rename-"));
-    try {
-      const git = (...args: string[]) =>
-        execFileSync("git", args, {
-          cwd: dir,
-          encoding: "utf8",
-          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
-        });
-      git("init", "-q", "-b", "main");
-      fs.writeFileSync(path.join(dir, "f"), "1");
-      git("add", "-A");
-      git("commit", "-q", "-m", "feat(patch): the patch sheet");
-      git("tag", "v1.0.0");
-      fs.appendFileSync(path.join(dir, "f"), "2");
-      git("add", "-A");
-      git("commit", "-q", "-m", "feat(scriptview): text size on the page");
-      git("tag", "v1.1.0");
-      const out = notesFor("1.1.0", "v1.0.0", dir);
-      assert.match(out, /- \*\*ServiceCue\*\* — text size on the page/);
-      assert.doesNotMatch(out, /\*\*scriptview\*\*/);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = scratchDir(t);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+      });
+    git("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(dir, "f"), "1");
+    git("add", "-A");
+    git("commit", "-q", "-m", "feat(patch): the patch sheet");
+    git("tag", "v1.0.0");
+    fs.appendFileSync(path.join(dir, "f"), "2");
+    git("add", "-A");
+    git("commit", "-q", "-m", "feat(scriptview): text size on the page");
+    git("tag", "v1.1.0");
+    const out = notesFor("1.1.0", "v1.0.0", dir);
+    assert.match(out, /- \*\*ServiceCue\*\* — text size on the page/);
+    assert.doesNotMatch(out, /\*\*scriptview\*\*/);
   });
 });
 
 describe("a scope that is a prototype member", () => {
-  it("is shown as written in the published notes, not as the member's source", () => {
+  it("is shown as written in the published notes, not as the member's source", (t) => {
     // `constructor` is a scope anyone can type. A bare lookup on a plain object
     // answered with Object itself and the notes printed "function Object() { [native code] }".
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-proto-"));
-    try {
-      const git = (...args: string[]) =>
-        execFileSync("git", args, {
-          cwd: dir,
-          encoding: "utf8",
-          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
-        });
-      git("init", "-q", "-b", "main");
-      fs.writeFileSync(path.join(dir, "f"), "1");
+    const dir = scratchDir(t);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+      });
+    git("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(dir, "f"), "1");
+    git("add", "-A");
+    git("commit", "-q", "-m", "feat(patch): the patch sheet");
+    git("tag", "v1.0.0");
+    for (const scope of ["constructor", "toString", "__proto__"]) {
+      fs.appendFileSync(path.join(dir, "f"), "2");
       git("add", "-A");
-      git("commit", "-q", "-m", "feat(patch): the patch sheet");
-      git("tag", "v1.0.0");
-      for (const scope of ["constructor", "toString", "__proto__"]) {
-        fs.appendFileSync(path.join(dir, "f"), "2");
-        git("add", "-A");
-        git("commit", "-q", "-m", `feat(${scope}): a thing for ${scope}`);
-      }
-      git("tag", "v1.1.0");
-      const out = notesFor("1.1.0", "v1.0.0", dir);
-      assert.doesNotMatch(out, /native code/);
-      for (const scope of ["constructor", "toString", "__proto__"]) {
-        assert.match(out, new RegExp(`- \\*\\*${scope}\\*\\* — a thing for ${scope}`), `${scope} was not shown as written:\n${out}`);
-      }
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      git("commit", "-q", "-m", `feat(${scope}): a thing for ${scope}`);
+    }
+    git("tag", "v1.1.0");
+    const out = notesFor("1.1.0", "v1.0.0", dir);
+    assert.doesNotMatch(out, /native code/);
+    for (const scope of ["constructor", "toString", "__proto__"]) {
+      assert.match(out, new RegExp(`- \\*\\*${scope}\\*\\* — a thing for ${scope}`), `${scope} was not shown as written:\n${out}`);
     }
   });
 });
@@ -220,7 +211,6 @@ describe("release notes", () => {
   const repo = buildRepo();
   repo.git("tag", "v9.9.9-notice-test");
   repo.git("tag", "v9.9.8-no-notice");
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   it("prepends the notice for a version that has one, above everything generated", () => {
     const version = "9.9.9-notice-test";
@@ -260,33 +250,29 @@ describe("release notes", () => {
     }
   });
 
-  it("reads every scope before the anchor, past a megabyte of history", () => {
+  it("reads every scope before the anchor, past a megabyte of history", (t) => {
     // More subject text before the anchor than execFileSync's default 1 MiB
     // buffer. A reader cut off there saw no old scopes at all, and held a fix
     // to a long-standing surface back as build-out of the new feature.
-    const big = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-big-"));
-    try {
-      const git = (...args: string[]) =>
-        execFileSync("git", args, {
-          cwd: big,
-          encoding: "utf8",
-          env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
-        });
-      git("init", "-q", "-b", "main");
-      git("commit", "-q", "--allow-empty", "-m", "feat(patch): the patch sheet");
-      const message = path.join(big, ".message");
-      fs.writeFileSync(message, `${"x".repeat(1.2 * 1024 * 1024)}\n`);
-      git("commit", "-q", "--allow-empty", "-F", message);
-      git("tag", "v1.0.0");
-      git("commit", "-q", "--allow-empty", "-m", "feat(patch): a printable diagram");
-      git("commit", "-q", "--allow-empty", "-m", "fix(patch): a column that would not save");
-      git("tag", "v1.1.0");
-      const out = notesFor("1.1.0", "v1.0.0", big);
-      assert.match(sectionText(out, "Fixed"), /a column that would not save/, out);
-      assert.doesNotMatch(out, /further fix/, out);
-    } finally {
-      fs.rmSync(big, { recursive: true, force: true });
-    }
+    const big = scratchDir(t);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: big,
+        encoding: "utf8",
+        env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+      });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "feat(patch): the patch sheet");
+    const message = path.join(big, ".message");
+    fs.writeFileSync(message, `${"x".repeat(1.2 * 1024 * 1024)}\n`);
+    git("commit", "-q", "--allow-empty", "-F", message);
+    git("tag", "v1.0.0");
+    git("commit", "-q", "--allow-empty", "-m", "feat(patch): a printable diagram");
+    git("commit", "-q", "--allow-empty", "-m", "fix(patch): a column that would not save");
+    git("tag", "v1.1.0");
+    const out = notesFor("1.1.0", "v1.0.0", big);
+    assert.match(sectionText(out, "Fixed"), /a column that would not save/, out);
+    assert.doesNotMatch(out, /further fix/, out);
   });
 
   it("says nothing extra for an ordinary release", () => {
@@ -342,7 +328,6 @@ describe("release notes", () => {
 // the second condition is what keeps it in the list.
 describe("fixes made while building a brand-new feature", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   it("a stable release drops them", () => {
     const fixed = sectionText(notesFor("1.1.0", "v1.0.0", repo.dir), "Fixed");
@@ -421,7 +406,6 @@ describe("fixes made while building a brand-new feature", () => {
 // had; a wrong one deletes a real fix from the list.
 describe("an override for a Beta-only decision that can no longer be made in the commit", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   const VERSION = "9.9.7";
   const file = path.join(FIXTURE_OVERRIDE_DIR, `${VERSION}.json`);
@@ -896,7 +880,7 @@ describe("a change to the release tooling itself is not user-visible", () => {
     }).trim();
 
   function toolingRepo(): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-tooling-"));
+    const dir = scratchDir();
     const git = (...args: string[]) =>
       execFileSync("git", args, {
         cwd: dir,
@@ -930,7 +914,6 @@ describe("a change to the release tooling itself is not user-visible", () => {
     return dir;
   }
   const dir = toolingRepo();
-  after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("leaves no line and no count behind in the notes", () => {
     const out = notesFor("1.0.1", "v1.0.0", dir);
@@ -973,7 +956,6 @@ describe("a change to the release tooling itself is not user-visible", () => {
 
 describe("add is a small capability: New in the notes, patch in the level", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
   // Past v1.1.0, on the old `patch` scope. The trailer is there to prove it is
   // ignored: a capability is never "beta-only", whatever its level.
   repo.commit("tokenAdd", "add(patch): generate the publishing token from setup", "Beta-only: true");
@@ -991,7 +973,6 @@ describe("add is a small capability: New in the notes, patch in the level", () =
 
 describe("perf is an improvement, not a bug fix", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   it("a perf commit lands under Improved", () => {
     const out = notesFor("1.1.0", "v1.0.0", repo.dir);
@@ -1038,8 +1019,7 @@ describe("perf is an improvement, not a bug fix", () => {
 // the line, so a 49-feature release reached the operator as twelve bullets with
 // nothing to suggest anything was missing.
 describe("a release too big for one page", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-notes-big-"));
-  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = scratchDir();
 
   const FEATURES = 49;
   const FIXES = 32;
@@ -1117,7 +1097,6 @@ describe("a release too big for one page", () => {
 // must not have. `git rev-parse` resolves a branch name without complaint.
 describe("an override names a commit, not a name for one", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
   const file = path.join(FIXTURE_OVERRIDE_DIR, "9.9.7.json");
 
   it("a branch name stops the release, even one sitting on a fix in range", () => {
@@ -1152,7 +1131,6 @@ describe("an override names a commit, not a name for one", () => {
 // carrying its own copy of the list goes red.
 describe("every commit type the shared list names is routed by its level", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   // Under `patch`, a scope the anchor already has, so nothing here is held back.
   for (const t of [...COMMIT_TYPE_FILE.minor, ...COMMIT_TYPE_FILE.patch]) {
@@ -1193,7 +1171,6 @@ describe("every commit type the shared list names is routed by its level", () =>
 // improvement, and is held back as beta-only exactly as a fix is.
 describe("a polish commit is held back as beta-only, like a fix", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
 
   it("a Beta-only polish is held back and counted with the improvements", () => {
     // Nobody upgrading from stable saw the unpolished diagram, so a stable
@@ -1238,7 +1215,6 @@ describe("a polish commit is held back as beta-only, like a fix", () => {
 // them above New and the other below it.
 describe("a hand-written notice and the generated sections share one heading", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
   const version = "9.9.7";
   const noticeFile = path.join(FIXTURE_NOTES_DIR, `${version}.md`);
 
@@ -1378,7 +1354,6 @@ describe("a hand-written notice and the generated sections share one heading", (
 // notes and missing from the dialog, which is how a breaking release hid its breaking line.
 describe("the notes and the update dialog agree on which subjects are shown", () => {
   const repo = buildRepo();
-  after(() => fs.rmSync(repo.dir, { recursive: true, force: true }));
   repo.git("tag", "parity-base");
 
   const subjects: string[] = [];

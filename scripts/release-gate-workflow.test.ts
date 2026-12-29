@@ -111,7 +111,7 @@ const NOT_RUN_BY_THE_GATE: [command: string, reason: string][] = [
     "ci.yml's verdict over its own jobs; the release job's needs and if are the gate's",
   ],
   [
-    "UPDATE_REQUIRE_PWSH=1 node --import tsx --test scripts/update-scripts.test.ts",
+    "UPDATE_REQUIRE_PWSH=1 node scripts/run-tests.ts scripts/update-scripts.test.ts",
     "the gate's npm test runs this file in a shard, under the same UPDATE_REQUIRE_PWSH=1 (RUN_STRICTER_BY_THE_GATE)",
   ],
   [

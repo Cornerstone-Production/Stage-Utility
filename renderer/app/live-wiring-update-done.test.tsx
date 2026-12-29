@@ -40,20 +40,21 @@ function Wired() {
   return null;
 }
 
-const status = (lastResult: { ok: boolean } | null) => ({
+const status = (lastResult: { ok: boolean } | null, restartPending: boolean) => ({
   phase: "idle",
   version: "9.0.0",
   error: null,
+  restartPending,
   lastResult: lastResult && { ...lastResult, finishedAt: "2020-01-02T03:00:00.000Z", log: lastResult.ok ? "" : "[update] npm run build failed" },
 });
 
-async function pressedUpdateThenStatus(lastResult: { ok: boolean } | null) {
+async function pressedUpdateThenStatus(lastResult: { ok: boolean } | null, restartPending = false) {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     render(<Wired />);
     await settle();
     markUpdatePending();
-    await act(async () => FakeEventSource.last?.push("update:status", status(lastResult)));
+    await act(async () => FakeEventSource.last?.push("update:status", status(lastResult, restartPending)));
     await settle();
   } finally {
     mock.timers.reset();
@@ -69,6 +70,12 @@ test("a run that failed is not taken for a finished update: no reload, no succes
 test("a run that succeeded still reloads onto the success banner", async () => {
   await pressedUpdateThenStatus({ ok: true });
   assert.deepEqual(takeJustUpdated(), { version: "9.0.0" });
+});
+
+test("a run whose restart is still waiting is not taken for a finished update", async () => {
+  await pressedUpdateThenStatus({ ok: true }, true);
+  assert.equal(takeJustUpdated(), null, "the page said the old version was the update, installed");
+  assert.equal(pendingUpdate(), null);
 });
 
 // Settings is never reloaded under an operator (use-stage-state.ts), so a server

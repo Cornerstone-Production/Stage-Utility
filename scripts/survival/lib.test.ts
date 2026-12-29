@@ -14,31 +14,28 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../../main/services/fixtures/scratch-dir.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LIB = path.join(HERE, "lib.sh");
 
 /** Run `body` in bash with lib.sh sourced and a log in a fresh folder; the seconds it took, its status and stdout. */
-function bash(body: string): { status: number | null; seconds: number; stdout: string; stderr: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-survival-lib-"));
-  try {
-    const started = Date.now();
-    const r = spawnSync("bash", ["-c", `set -euo pipefail; . "${LIB}"; LOG="${dir}/log"; : >"$LOG"; ${body}`], { encoding: "utf8", timeout: 30_000 });
-    return { status: r.status, seconds: (Date.now() - started) / 1000, stdout: r.stdout, stderr: r.stderr };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+function bash(t: TestContext, body: string): { status: number | null; seconds: number; stdout: string; stderr: string } {
+  const dir = scratchDir(t);
+  const started = Date.now();
+  const r = spawnSync("bash", ["-c", `set -euo pipefail; . "${LIB}"; LOG="${dir}/log"; : >"$LOG"; ${body}`], { encoding: "utf8", timeout: 30_000 });
+  return { status: r.status, seconds: (Date.now() - started) / 1000, stdout: r.stdout, stderr: r.stderr };
 }
 
 describe("wait_for_finish", () => {
-  it("waits as long as the worker needs, then returns the moment it says FINISHED", () => {
+  it("waits as long as the worker needs, then returns the moment it says FINISHED", (t) => {
     // Three seconds is longer than any wait shorter than that could see, and far
     // shorter than the 14 the runners used to burn.
-    const r = bash(`
+    const r = bash(t, `
       ( sleep 3; echo FINISHED >>"$LOG" ) & bg=$!
       echo "START pid=$bg ppid=1" >>"$LOG"
       wait_for_finish "$LOG"; echo "status=$?"; grep -c FINISHED "$LOG" || true; wait`);
@@ -47,8 +44,8 @@ describe("wait_for_finish", () => {
     assert.ok(r.seconds >= 2.9 && r.seconds < 8, `took ${r.seconds}s`);
   });
 
-  it("returns when the worker is gone without FINISHED, as a torn-down worker is", () => {
-    const r = bash(`
+  it("returns when the worker is gone without FINISHED, as a torn-down worker is", (t) => {
+    const r = bash(t, `
       sleep 1 & bg=$!
       echo "START pid=$bg ppid=1" >>"$LOG"
       wait_for_finish "$LOG"; echo "status=$?"; grep -c FINISHED "$LOG" || true; wait`);
@@ -57,14 +54,14 @@ describe("wait_for_finish", () => {
     assert.ok(r.seconds < 8, `took ${r.seconds}s`);
   });
 
-  it("gives a worker that never wrote START only the grace, not the deadline", () => {
-    const r = bash(`START_GRACE_SECONDS=2; wait_for_finish "$LOG"; echo "status=$?"`);
+  it("gives a worker that never wrote START only the grace, not the deadline", (t) => {
+    const r = bash(t, `START_GRACE_SECONDS=2; wait_for_finish "$LOG"; echo "status=$?"`);
     assert.match(r.stdout, /status=0/);
     assert.ok(r.seconds >= 0.9 && r.seconds < 6, `took ${r.seconds}s`);
   });
 
-  it("gives up at the deadline on a worker that is still running, and says so", () => {
-    const r = bash(`
+  it("gives up at the deadline on a worker that is still running, and says so", (t) => {
+    const r = bash(t, `
       sleep 20 & bg=$!
       echo "START pid=$bg ppid=1" >>"$LOG"
       FINISH_DEADLINE_SECONDS=2

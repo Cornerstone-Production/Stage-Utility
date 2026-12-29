@@ -250,6 +250,12 @@ run passed it on the same tree, apart from the version its release bump changed 
 `package.json` and `package-lock.json` (`scripts/verified-tree.ts`); any other
 difference, or any doubt, and it runs.
 
+What a release carries is in
+[What a release contains](ops/distribution.md#what-a-release-contains). A file every
+release must have is listed in `scripts/release-assets.ts`, which stops a release short of
+one; [the built pages](ops/distribution.md#the-built-pages) a git install takes instead of
+building are among them.
+
 To force a major, mark the commit breaking — `feat(types)!: …` plus an explanation in
 the body.
 
@@ -565,7 +571,12 @@ does, for every file that project includes and every file they import.
 files, and stay. An update script is loaded before the pull, and an install updates
 from whatever release it is on straight to the newest, so an older install runs an
 update script that calls the `.mjs` paths. Renaming any script either update script
-calls needs a permanent forwarder at the old path.
+calls needs a permanent forwarder at the old path. The update script that calls one is the
+one installed before the move, and the script it calls is the new release's, so the
+arguments, exit statuses and output of `build-tools.ts`, `manifest-changed.ts` and
+`build-inputs.ts` can be added to, never changed. `fetch-web-build.ts take` and `place` are
+frozen as they are: a new need gets a new command, and `scripts/fetch-web-build.test.ts`
+goes red for a change to either.
 
 A script whose output a caller parses (`verified-tree.ts` writes `$GITHUB_OUTPUT`,
 `release-notes.ts` writes the notes) or whose stderr an update script shows runs with
@@ -742,6 +753,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/app-timezone.ts` | What day or hour is it? | `zonedDateKey`, `zonedParts`, `startOfZonedDay`, `addDays` (civil days; never `instant ± n * 24h`), `addZonedDays` (the same clock time n civil days on) |
 | `main/services/app-version.ts` | What version is running? (`package.json` in a checkout, the `VERSION` file in a packaged install, read once at start-up, since a failed update leaves the new one on disk under the old code; a bundle's `appVersion` stamp is this) | `pkgVersion` |
 | `main/services/archive/merge-records.ts` | Which run of one recording is the same run in another; two recordings' runs merged with both sides' item time corrections (History's merge and an import's); would the edit route take this correction: does it leave its run a span, inside the record's window, and which of a record's corrections pass both (the last step before a merge writes them)? | `pairRuns`, `mergeRunsKeepingCorrections`, `correctionFits`, `correctionInWindow`, `correctionsTheRecordTakes` |
+| `main/services/automation-param-validation.ts` | Is a rule, condition or action filled in well enough to run? And comma-separated text as a list (a multi-enum param, the ids of `?screens=a,b`) | `ruleIssues`, `validateParams`, `choiceList` |
 | `main/services/broadcaster.ts` | Is anyone watching this SSE channel? | `channelHasSubscribers` |
 | `main/services/bytes-format.ts` | A byte count | `formatBytes` |
 | `main/services/cached-read.ts` | One read shared while it is out and kept for a while, that an invalidate stops any read already out from filling | `CachedRead` |
@@ -753,11 +765,11 @@ code: the module exists and exports every name in its Call column.
 | `main/services/data-store.ts` | Persisting a store; keeping a stored list's entries no reader can use in the file, named once (a list store's, or lists in an object store's fields); the copies of a store's file set aside as corrupt | `DataStore`, `keepUnreadableEntries`, `keepUnreadableEntriesIn`, `setAsideCopies` |
 | `main/services/duration-format.ts` | Seconds as `h:mm:ss` | `formatHms`, `formatSignedHms` |
 | `main/services/errors.ts` | An error as text | `errorMessage` |
-| `main/services/exit-bound.ts` | How long does this server take to exit, and how long does anything waiting for it wait before ending it? | `EXIT_BOUND_MS`, `EXIT_WAIT_SEC` |
+| `main/services/exit-bound.ts` | How long does this server take to exit, and how long does anything waiting for it wait before ending it? | `EXIT_BOUND_MS`, `EXIT_WAIT_SEC`, `RESTART_BOUND_MS` |
 | `main/services/export-filename.ts` | A download's file name header | `attachmentDisposition` |
 | `main/services/field-rules.ts` | Is this field off the wire one the server takes? (a route lets the refusal throw; a restore check runs it inside `checked`) | `oneLine`, `optionalOneLine`, `oneOf`, `isPcoId`, `isWireId`, `isWireKey` (an id used as a property name), `canonicalInstant` (an ISO date and time as toISOString spells it, one with no zone read in the app time zone, or null) |
 | `main/services/file-exists.ts` | Is there a file at this path? | `fileExists` |
-| `main/services/first-free.ts` | A name or id not already taken | `firstFree`, `firstFreeNumbered` |
+| `main/services/first-free.ts` | A name or id not already taken; the name something from an imported file lands under ("<name> (imported)" when taken, within a length) | `firstFree`, `firstFreeNumbered`, `freeName` |
 | `main/services/fixtures/ast-scan.ts` | What does this source do, parsed rather than grepped? (for a test that lists calls or comparisons; through the type checker, the string each call to a function passes whatever name reaches it, each subclass hands a base constructor, with every other reference listed, and every reference to a function or method, wherever it is called from) | `scanSource`, `SourceProgram`, `sourceFiles` |
 | `main/services/fixtures/boot-server.ts` | Starting the real server.ts in a test, once, on a data dir it seeded, and stopping it (an API call while it is up, a fault loaded ahead of it, its own environment) | `bootServer`, `snapshotDir` |
 | `main/services/fixtures/fake-network.ts` | The network in a test: the routes the test writes out, every request recorded, and a failed test for one no route answers | `fakeNetwork`, `reply`, `ok` |
@@ -782,7 +794,8 @@ code: the module exists and exports every name in its Call column.
 | `main/services/retry-after.ts` | A `Retry-After` header | `retryAfterMs` |
 | `main/services/routes/context.ts` | Reading a request body; a partial update's typed fields, or the one a route needs; a numeric query parameter | `readJsonObject` for an object, `readBody` for any JSON value, `typedFields`, `requiredField` (one field a route cannot do without), `queryNumber`; `readBodyOrEmpty`, `readBodyTolerant` and `readObjectBody` for the cases their comments name |
 | `main/services/saved-list.ts` | Editing a list a manager holds in memory and saves whole: one edit at a time, applied once saved | `SavedList` |
-| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept; a credential in a URL (replies, the console and /log all take it out) | `scrub`, `scrubCause`, `scrubError`, `hideAddresses`, `withoutCredentials` (the one credential scrub every path calls: parses each URL, fails closed, linear since outside text reaches it unbounded), `withoutSeveredFirstLine` (a cut log tail) |
+| `main/services/screen-bundle.ts` | Which of a screen's fields travel in a file, whether its settings are ones a screen takes (a restore asks too), which views a file is about, and what is left of it once some of it is unticked | `toBundleScreen`, `screenOptionProblem`, `bundleRoots`, `pruneBundle` |
+| `main/services/scrub.ts` | Outside text in a log line; a network address in text that is kept; a credential in a URL, a query, a form, JSON or a header (replies, the console and /log all take it out) | `scrub`, `scrubCause`, `scrubError`, `hideAddresses`, `withoutCredentials` (the one credential scrub every path calls: parses each URL and the value of each credential name, fails closed, linear since outside text reaches it unbounded), `withoutSeveredFirstLine` (a cut log tail) |
 | `main/services/secret-compare.ts` | Comparing a presented secret | `secretsMatch` |
 | `main/services/serial-queue.ts` | Running async work one piece at a time, in the order it was queued, on the server or in the browser (writes whose answers must land in order) | `WriteQueue` |
 | `main/services/service-activity.ts` | May the server restart, update or deploy now? | `serviceActivity`; `unknownHolds`, whether not knowing the service state holds an update now (30 minutes at most; every update asks it: the server's, a Mac helper's, the page deploy); `restartLock` for the server's own restart |
@@ -794,6 +807,7 @@ code: the module exists and exports every name in its Call column.
 | `main/services/timecode.ts` | A device's `HH:MM:SS.mmm` as milliseconds | `timecodeToMs` |
 | `main/services/timers.ts` | Arming a timer whose delay is not a constant (Node runs one past 2^31-1 ms as 1 ms); clearing a timer held in a nullable field; the next delay of a backing-off retry; whether a promise settles within a time | `armTimeout`, `armInterval` (with the range the caller allows), `cleared` (a timeout handle), `clearedInterval` (an interval handle), `backoffMs`, `settles` |
 | `main/services/uid.ts` | A new id in the browser (the renderer imports it as `@main/services/uid`) | `uid` |
+| `main/services/video/bundle-feeds.ts` | What an import does with each video feed in a file of views: used, added under which id and name, or left to the feed here (the review and the import both ask it) | `planBundleFeeds`, `toBundleFeed` |
 | `main/services/video/feed-secrets.ts` | What happens to a video feed's stored password when the feed is added, edited or imported (keep, clear, mint or set), and the shape of a push password | `secretChange`, `generatePushPassword`, `PUSH_PASSWORD_FORMAT` |
 | `main/services/write-queue.ts` | Serialised, atomic writes to one file outside a store; `stageWrite` for a writer that must stage several files before replacing any | `WriteQueue`, `KeyedQueue`, `atomicWrite`, `stageWrite` |
 | `main/services/zip-bounded.ts` | Unpacking an uploaded zip, counting what it really inflates to rather than what its headers claim | `inflateBounded` (each entry to a writer), `unzipToMemory`, `ZipLimitError` |
@@ -801,13 +815,17 @@ code: the module exists and exports every name in its Call column.
 | `main/types/is-record.ts` | Is this value a plain object? A bounded single line (no control, line-separator or text-direction character), or a bounded list of names? May a stored value skip a newer bound? Text from a file fitted to one line; text cut without splitting a surrogate pair | `isRecord`, `UNSAFE_TEXT`, `isOneLine`, `isNameList`, `storedOr`, `fitOneLine`, `cutText` |
 | `main/types/live.ts` | Is this live reading the followed plan's? (a reading carries the plan it was read for) | `isReadFor` |
 | `main/types/views.ts` | A view's layout revision as the number a save counts on from (a stored `"3"` is 3), and whether a value already is one | `layoutRevOf`, `isLayoutRev` |
+| `renderer/components/ui/checkbox.tsx` | A tick, and the state of one tick over a list | `Checkbox`, `groupState` |
 | `renderer/components/ui/number-input.tsx` | A numeric field | `NumberInput` |
 | `renderer/lib/age-label.ts` | How long ago, in words | `ageLabel`, `formatAge` |
 | `renderer/lib/api.ts` | Showing a write's reply that the server also pushes, without painting over a newer push; a fetch with its timeout armed and read, for a request whose reply is not JSON (`fetchWithin`) | `applyReplyUnlessPushed`, `fetchWithin` |
 | `renderer/lib/app-zone.ts` | Which zone a page answers "what day is it" in | `appZoneOf` |
+| `renderer/lib/brief-source.ts` | A video feed's source as one short line: its address, or its kind and protocol | `briefSource` |
+| `renderer/lib/bundle-selection.ts` | What is ticked in a list of screens and views, and what each tick brings with it (the export picker and the import review) | `broughtBy`, `selectedRoots`, `withTick` |
 | `renderer/lib/clipboard.ts` | Copying to the clipboard | `copyText` (returns whether it worked), `copyWithToast` |
 | `renderer/lib/clock-format.ts` | A time or date of an instant shown in the browser, in the app's zone and hour cycle | `formatClock`, `formatDate`, `formatDateTime` (`viewerZone()` to choose the page's own machine) |
 | `renderer/lib/download.ts` | Saving a file from the browser; a file the server answers as an attachment, fetched so a refusal is a toast (`fetchDownload` in `renderer/lib/api.ts`) | `downloadBlob`, `downloadJson`, `fileSlug` |
+| `renderer/lib/import-batch.ts` | Several picked files as one import: which can be used, what each feed and friendly link becomes, what is left to pick here, sending them in order, and one report over them | `openFiles`, `keptOf`, `feedOutcomes`, `needsHere`, `linksLeftOff`, `sendFiles`, `mergeReports` |
 | `renderer/lib/keyboard-target.ts` | Should a key press run a shortcut? | `isTypingTarget`, `modalOpen`, `isMod` |
 | `renderer/lib/list-move.ts` | Moving an item within a list | `moveTo` |
 | `renderer/lib/mask-field.ts` | A secret input over a stored credential: empty, the mask as its placeholder, Backspace to clear | `secretInputProps` |
@@ -844,11 +862,14 @@ for one here and in the table above before writing setup.
 | A recorded service, as the History stores keep it (timeline, people counts, sound levels, a baptism session) | `timelineRecord`, `attendanceRecord`, `splRecord`, `baptismSession` (`main/services/fixtures/history-records.ts`) |
 | A temporary folder | `scratchDir` (`main/services/fixtures/scratch-dir.ts`) |
 | A data directory | `tempDataDir` (`main/services/fixtures/temp-data-dir.ts`) |
+| A program a script under test runs | `writeShim` (`main/services/fixtures/write-shim.ts`) |
+| The clock | `t.mock.timers`, from `node:test`; `pinPageClock` (`renderer/test-dom.ts`) for a page with dated fixtures |
 | The real server, running | `bootServer` (`main/services/fixtures/boot-server.ts`) |
 | What the code wrote to the console, or a quiet one | `recordConsole` (`main/services/fixtures/console-record.ts`) |
 | A DOM, with or without React | `installDom`, `installRenderDom`, and `settle` to wait (`renderer/test-dom.ts`) |
 | What the app wraps a page in, and Testing Library | `appProviders` (`renderer/test-fixtures/app-providers.tsx`) |
 | The live stream, with pushes | `FakeEventSource` (`renderer/test-fixtures/fake-event-source.ts`) |
+| A custom view with a layout object for each config given | `layoutView` (`renderer/test-fixtures/layout-view.ts`) |
 | What a ProVideoPlayer widget is handed, live or stale | `pvpView` (`renderer/test-fixtures/pvp-view.ts`) |
 
 - **A base records everything, and a test reads what it needs.** `fakeNetwork` keeps
@@ -911,6 +932,16 @@ git reports on a Mac, and it is short enough to hold a unix socket. A folder tha
 a name of its own is made inside. One that cannot be removed, because a mode was not put
 back or a process is still writing in it, is named on stderr and fails the file.
 `tempDataDir` is a `scratchDir()` that `STAGE_UTILITY_DATA` points into.
+
+`writeShim(dir, name, body)` writes a stand-in program, a `/bin/sh` script, and returns its
+path. Put `dir` first on the script's PATH. A stand-in that cannot be found or run is passed
+over in silence and the machine's real program runs instead, so it refuses a relative folder,
+replaces what is there rather than writing through a link, and can be run whatever the umask.
+
+The clock is `t.mock.timers.enable({ apis: ["Date"], now })`, moved with `setTime` or `tick`. It
+moves `Date.now()` and `new Date()` together and is put back when the test ends. An assigned
+`Date.now` leaves `new Date()` at the real time, and stays for the next test unless something
+puts it back.
 
 `recordConsole` keeps every line at every level, in order, and prints none of them while
 all is well, so a test that only wants the console quiet still shows what was said when it

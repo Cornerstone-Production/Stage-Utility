@@ -78,6 +78,21 @@ last good and says so once on `/log`:
 
 ## Stopping and restarting
 
+A start reads its files, then answers screens. With the slots' names saved from before the
+restart it answers at once and shows them while Planning Center is read. Without them it
+reads Planning Center first: a few seconds, or about a minute for each read that is never
+answered. The public ServiceCue page and published stage plots start once that read has
+ended either way. A config restore meanwhile is refused (`409`, `The server has just
+started and is still reading Planning Center`), and a stop is taken as at any other time.
+
+The live state is read as soon as screens are answered. Until that read has an answer the
+server says nothing of a live service, so a screen that was open through the restart keeps
+its countdown running. A page loaded meanwhile (every screen reloads itself after an update)
+asks for itself, and if Planning Center has not answered in 15 seconds shows no live service
+until it does. If the read fails the countdown stays as it is in any outage, and a
+`[live-poller]` line says so; a screen opened after that shows no live service until Planning
+Center answers.
+
 A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
 import or recall) and a crash all leave the same way, each step with its own
 bound, so a step that does not finish is named on `/log` and the next one runs:
@@ -191,6 +206,7 @@ machine's history rather than how you set it up:
 | `baptism.json` | baptism sessions |
 | `host-names-seen.json` | the host names requests have used, waiting to be accepted or dismissed |
 | `home-snoozes.json` | the problems snoozed on Home's Needs attention; they lapse or clear when a service starts, so a restore would only bring back old ones |
+| `last-roster.json` | the names the slots last showed, for one plan, shown after a restart until Planning Center answers ([Planning Center](../integrations/planning-center.md)) |
 | `messages.json` | the day's stage messages: a message describes one day, and last winter's would only reappear on this Sunday's screens |
 | `checklist-ticks.json` | which checklist rows are ticked, per plan |
 | `automation-log.json` | the Activity log |

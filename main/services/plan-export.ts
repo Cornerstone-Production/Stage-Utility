@@ -116,9 +116,11 @@ async function buildPlan(
     }
   }
 
+  // loadStrict refuses (503) while patch.json cannot be read, as the patch page does: a file with the
+  // patch left out reads on the far end as a type that has none.
   const patchVariants: NonNullable<ViewBundle["sideData"]["patchVariants"]> = [];
   if (opts.patch) {
-    for (const sheet of (await patchStore.load()).sheets) {
+    for (const sheet of (await patchStore.loadStrict()).sheets) {
       const assigned = sheet.assignments?.byServiceType ?? {};
       if (!Object.hasOwn(assigned, opts.serviceTypeId)) continue;
       const variant = sheet.variants.find((v) => v.id === assigned[opts.serviceTypeId]);

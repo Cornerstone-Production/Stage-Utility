@@ -1,5 +1,7 @@
 // first-free.ts — "base, else base-2, base-3 … until nothing answers to it".
 
+import { fitOneLine } from "../types/is-record.js";
+
 /**
  * `base` when `isTaken` refuses it, else the first `join(base, n)` for n = 2, 3 …
  * that it refuses. `join` is where a caller keeps its own rule for where the
@@ -37,4 +39,16 @@ export function truncatingJoin(max: number): (base: string, n: number) => string
     const suffix = `-${n}`;
     return `${base.slice(0, max - suffix.length).replace(/-+$/g, "")}${suffix}`;
   };
+}
+
+/**
+ * The name something from an imported file lands under: its own when free, else
+ * "<name> (imported)", then "(imported 2)". `max` is the longest name its kind may
+ * have: the suffix can pass it, so the name is cut to make room.
+ */
+export function freeName(name: string, taken: ReadonlySet<string>, max: number): string {
+  const free = (base: string): string =>
+    taken.has(base) ? firstFree(`${base} (imported)`, (s) => taken.has(s), (_, n) => `${base} (imported ${n})`) : base;
+  const found = free(name);
+  return found.length > max ? free(fitOneLine(name, max - 16)) : found;
 }

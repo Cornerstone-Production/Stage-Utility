@@ -13,12 +13,10 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import COMMIT_TYPE_FILE from "../main/services/commit-types.json" with { type: "json" };
 import { parseSubject, releaseLevel } from "../main/services/commit-subject.ts";
 import { subjectIsValid } from "./check-commit-subjects.ts";
@@ -123,26 +121,22 @@ describe("one reading of a subject", () => {
 });
 
 describe("what the lint tells an author whose subject it rejects", () => {
-  it("offers exactly the types the shared list names", () => {
+  it("offers exactly the types the shared list names", (t) => {
     // The real script over a real bad commit: its message is a second place the
     // list could be written out by hand.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-subjects-"));
-    try {
-      const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env });
-      git("init", "-q", "-b", "main");
-      git("commit", "-q", "--allow-empty", "-m", "chore: seed");
-      git("tag", "base");
-      git("commit", "-q", "--allow-empty", "-m", "wip: half a thing");
+    const dir = scratchDir(t);
+    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "chore: seed");
+    git("tag", "base");
+    git("commit", "-q", "--allow-empty", "-m", "wip: half a thing");
 
-      const script = fileURLToPath(new URL("./check-commit-subjects.ts", import.meta.url));
-      const r = spawnSync("node", [script, "base"], { cwd: dir, encoding: "utf8" });
-      assert.equal(r.status, 1, r.stdout);
-      const offered = /type must be one of:\n\s+(.+)\n/.exec(r.stderr)?.[1].split(" ");
-      assert.deepEqual([...(offered ?? [])].sort(), [...ALL_TYPES].sort());
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const script = fileURLToPath(new URL("./check-commit-subjects.ts", import.meta.url));
+    const r = spawnSync("node", [script, "base"], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 1, r.stdout);
+    const offered = /type must be one of:\n\s+(.+)\n/.exec(r.stderr)?.[1].split(" ");
+    assert.deepEqual([...(offered ?? [])].sort(), [...ALL_TYPES].sort());
   });
 });
 

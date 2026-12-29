@@ -8,11 +8,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { isMain } from "./is-main.ts";
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
@@ -51,15 +51,10 @@ describe("isMain", () => {
     assert.equal(isMain("file:///repo/scripts/x.mjs", ""), false);
   });
 
-  test("follows a symlink to the script", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "is-main-"));
-    try {
-      const link = path.join(dir, "link.mjs");
-      fs.symlinkSync(path.join(SCRIPTS, "is-main.ts"), link);
-      assert.equal(isMain(`file://${SCRIPTS}/is-main.ts`, link), true);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  test("follows a symlink to the script", (t) => {
+    const link = path.join(scratchDir(t), "link.mjs");
+    fs.symlinkSync(path.join(SCRIPTS, "is-main.ts"), link);
+    assert.equal(isMain(`file://${SCRIPTS}/is-main.ts`, link), true);
   });
 });
 
@@ -67,7 +62,7 @@ describe("every script that runs itself asks it", () => {
   test("and runs when started by its own path, which is the decision isMain makes", () => {
     // Real runs: each of these printed nothing, or did nothing, when the check was false.
     const manifest = spawnSync(process.execPath, [path.join(SCRIPTS, "manifest-changed.ts"), "HEAD", "HEAD"], { encoding: "utf8" });
-    assert.equal(manifest.stdout, '{"deps":false,"manifest":false}');
+    assert.equal(manifest.stdout, '{"deps":false,"manifest":false,"runtime":false}');
     const inputs = spawnSync(process.execPath, [path.join(SCRIPTS, "build-inputs.ts")], { input: "renderer/x.ts\n", encoding: "utf8" });
     assert.equal(inputs.stdout, "true");
   });

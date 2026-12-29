@@ -9,12 +9,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const WORKFLOWS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".github", "workflows");
 
@@ -42,12 +44,11 @@ const step = job?.steps?.find((st) => st.run !== undefined);
 const signal = doc.jobs["signal"];
 const signalStep = signal?.steps?.find((st) => st.run !== undefined);
 
-const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-beta-wait-"));
-after(() => fs.rmSync(bin, { recursive: true, force: true }));
+const bin = scratchDir();
 const calls = path.join(bin, "calls");
-fs.writeFileSync(path.join(bin, "date"), `#!/bin/sh\necho "$FAKE_NOW"\n`, { mode: 0o755 });
-fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\necho "sleep $*" >> "${calls}"\n`, { mode: 0o755 });
-fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "gh $*" >> "${calls}"\nexit "\${GH_EXIT:-0}"\n`, { mode: 0o755 });
+writeShim(bin, "date", `echo "$FAKE_NOW"`);
+writeShim(bin, "sleep", `echo "sleep $*" >> "${calls}"`);
+writeShim(bin, "gh", `echo "gh $*" >> "${calls}"\nexit "\${GH_EXIT:-0}"`);
 
 /** Run the step at the given UTC time on 5 Dec 2026; what it slept, dispatched and logged. */
 function at(h: number, m: number, s: number, ghExit = 0) {

@@ -12,7 +12,7 @@
 // read is in flight share it rather than each asking Planning Center again.
 
 import assert from "node:assert/strict";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, beforeEach, describe, it, type TestContext } from "node:test";
 import { recordConsole } from "./fixtures/console-record.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import type { PcoReadCache } from "./pco-read-cache.js";
@@ -52,7 +52,8 @@ let recentFailing = new Set<string>();
 // transport (the background plan re-selection) gets an empty answer, never the network.
 after(() => restorePcoRequest(pcoHttp));
 
-beforeEach(() => {
+beforeEach((t) => {
+  (t as TestContext).mock.timers.enable({ apis: ["Date"], now: NOW });
   setPcoAccount(pcoHttp, "app-upcoming", "secret");
   stubPcoRequest(pcoHttp, () => jsonApi([]));
   reads = [];
@@ -81,8 +82,8 @@ beforeEach(() => {
 });
 
 /** The list as of `at` ms after NOW. */
-async function listAt(t: { mock: { method: (o: object, n: string, f: () => number) => unknown } }, at: number) {
-  t.mock.method(Date, "now", () => NOW + at);
+async function listAt(t: { mock: { timers: { setTime: (ms: number) => void } } }, at: number) {
+  t.mock.timers.setTime(NOW + at);
   return stageController.getUpcomingPlanList(60);
 }
 
@@ -250,7 +251,7 @@ describe("getUpcomingPlanList caching", () => {
       await gate;
       return { plans: [PLAN(`p${id}`)], recentFailed: false };
     };
-    t.mock.method(Date, "now", () => NOW);
+    t.mock.timers.setTime(NOW);
     const a = stageController.getUpcomingPlanList(60);
     const b = stageController.getUpcomingPlanList(60);
     release();
@@ -263,7 +264,7 @@ describe("getUpcomingPlanList caching", () => {
   it("holds an outage only for the window it was asked for", async (t) => {
     typesFail = true;
     await listAt(t, 0);
-    t.mock.method(Date, "now", () => NOW + 1000);
+    t.mock.timers.setTime(NOW + 1000);
     await stageController.getUpcomingPlanList(30);
     assert.equal(typeReads, 2, "an outage held for sixty days answered for thirty");
   });
@@ -287,7 +288,7 @@ describe("getUpcomingPlanList caching", () => {
       await gate;
       return { plans: [PLAN(`p${id}`)], recentFailed: false };
     };
-    t.mock.method(Date, "now", () => NOW);
+    t.mock.timers.setTime(NOW);
     const a = stageController.getUpcomingPlanList(60);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
     const b = stageController.getUpcomingPlanList(60);
@@ -308,7 +309,7 @@ describe("getUpcomingPlanList caching", () => {
       await gate;
       return { plans: [PLAN(`p${id}`)], recentFailed: false };
     };
-    t.mock.method(Date, "now", () => NOW);
+    t.mock.timers.setTime(NOW);
     const a = stageController.getUpcomingPlanList(60);
     await new Promise((r) => setTimeout(r, 0));
     ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
@@ -337,7 +338,7 @@ describe("getUpcomingPlanList caching", () => {
       }
       return [{ id: "1", name: "Sunday" }];
     };
-    t.mock.method(Date, "now", () => NOW);
+    t.mock.timers.setTime(NOW);
     const a = stageController.getUpcomingPlanList(60);
     ctl.state = { ...ctl.state, allowedServiceTypeIds: ["1"] };
     release();

@@ -18,11 +18,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
 import { ALLOWED_IPV4, BINARY_FORMATS, findViolations, formatFinding, listTrackedFiles, loadPrivateTerms } from "./check-public-hygiene.ts";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-public-hygiene.ts");
@@ -33,8 +33,6 @@ const unixHome = (root: string, user: string) => `/${root}/${user}`;
 const winHome = (user: string, sep = "\\") => ["C:", "Users", user].join(sep);
 const v6 = (...groups: string[]) => groups.join(":");
 const host = (name: string, suffix: string) => `${name}.${suffix}`;
-
-const made: string[] = [];
 
 interface RepoOptions {
   /** Written but never `git add`ed. */
@@ -49,8 +47,7 @@ interface RepoOptions {
 
 /** A git repo whose index holds `tracked`. */
 function makeRepo(tracked: Record<string, string | Buffer>, opts: RepoOptions = {}): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hygiene-test-"));
-  made.push(dir);
+  const dir = scratchDir();
   execFileSync("git", ["init", "-q"], { cwd: dir });
   for (const [name, content] of Object.entries(tracked)) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
@@ -66,10 +63,6 @@ function makeRepo(tracked: Record<string, string | Buffer>, opts: RepoOptions = 
   if (opts.privateTerms !== undefined) fs.writeFileSync(path.join(dir, ".private-terms"), opts.privateTerms);
   return dir;
 }
-
-after(() => {
-  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
-});
 
 const scan = (repo: string, terms: string[] = [], skipped: { file: string; line: number }[] = []) => {
   const { root, files } = listTrackedFiles(repo);
@@ -275,8 +268,7 @@ describe("what the scan does not read", () => {
   it("reads a tracked symlink's target path as its text, never the file it points at", () => {
     // In a directory of its own, made with an unpredictable name, never a fixed
     // name straight in the shared temp directory.
-    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "hygiene-outside-"));
-    made.push(outsideDir);
+    const outsideDir = scratchDir();
     const outside = path.join(outsideDir, "outside.txt");
     fs.writeFileSync(outside, `${ip(192, 168, 16, 61)}\n`);
     const repo = makeRepo(
@@ -401,8 +393,7 @@ describe("the command line", () => {
   });
 
   it("runs when invoked through a symlink with another name", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hygiene-link-"));
-    made.push(dir);
+    const dir = scratchDir();
     const link = path.join(dir, "gate.mjs");
     fs.symlinkSync(SCRIPT, link);
     const repo = makeRepo({ "a.md": `${ip(192, 168, 16, 61)}\n` });

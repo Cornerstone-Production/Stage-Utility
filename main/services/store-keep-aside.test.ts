@@ -337,7 +337,7 @@ describe("the keep mechanism, through a store that reads and writes its file", (
   });
 
   test("two files set aside in one millisecond keep both copies", async (t) => {
-    t.mock.method(Date, "now", () => 1_700_000_000_000);
+    t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
     const file = `kept-mechanism-${n++}.json`;
     for (const bytes of ["{ first", "{ second"]) {
       fs.writeFileSync(path.join(DIR, file), bytes);

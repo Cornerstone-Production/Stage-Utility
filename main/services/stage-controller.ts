@@ -33,6 +33,7 @@ import { seedHomeView, screensListViews, HOME_VIEW_ID } from "./home-view.js";
 import { messagingStore } from "./messaging-store.js";
 import { notesStore, type NotesContent } from "./notes-store.js";
 import { checklistTicksStore } from "./checklist-ticks-store.js";
+import { lastRoster } from "./last-roster.js";
 import {
   planChecklistItems,
   selectNotes,
@@ -101,12 +102,13 @@ import type { AutoUpdateSettings, ChargerBayDTO, DisplayInfo, LayoutDTO, LayoutO
 import { isReadFor } from "../types/live.js";
 import { CHARGER_BAYS_CHANNEL, WIRELESS_STATUS_CHANNEL, type DeviceStatus } from "../types/devices.js";
 import { broadcast, channelHasSubscribers, channelInDemand } from "./broadcaster.js";
-import { type PcoAccount, pcoHttp } from "./pco-http.js";
+import { type PcoAccount, PcoNotFoundError, pcoHttp } from "./pco-http.js";
 import { pcoLive } from "./pco-live.js";
 import { pcoServicesApi } from "./pco-services-api.js";
 import { presetsStore } from "./presets-store.js";
 import { PrepTagBook } from "./pco-prep-tags.js";
-import { resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
+import { notesForPins, resolveSlots, stripResolvedFields, unrosteredPersonIds, type AvatarFit } from "./slot-resolver.js";
+import { RepeatLog } from "./repeat-log.js";
 import type { ServiceActivity } from "./service-activity.js";
 import { PersonDirectory } from "./person-directory.js";
 import { iconBackgrounds, iconToSettings, type AppIconInput } from "./app-icon.js";
@@ -672,13 +674,19 @@ export class StageController {
   /** `serviceTypeId:planId` the roster above belongs to, so a failed refresh can
    *  tell "the same plan, momentarily unreachable" from "a different plan". */
   private teamMembersKey: string | null = null;
+  /** The roster above is the one saved before a restart (restoreRoster), and no read has answered since. */
+  private rosterIsSaved = false;
+  /** The account the roster above was read with. */
+  private rosterReadWith: PcoAccount | null = null;
+  private readonly rosterSaveErrors = new RepeatLog("[last-roster] could not be saved:");
 
-  /** The plan's scheduled team, for the roster-driven automation action. A copy,
-   *  so a caller cannot mutate the controller's own list. */
+  /** The plan's scheduled team, for the roster-driven automation action: nobody until
+   *  Planning Center has answered, as the names saved before a restart are not news. A
+   *  copy, so a caller cannot mutate the controller's own list. */
   getTeamMembers(): TeamMemberDTO[] {
     // Defensive: an action provider must never throw, and this is the seam it
     // reads the roster through.
-    return Array.isArray(this.teamMembers) ? this.teamMembers.map((m) => ({ ...m })) : [];
+    return Array.isArray(this.teamMembers) && !this.rosterIsSaved ? this.teamMembers.map((m) => ({ ...m })) : [];
   }
   // Raw (un-resolved) slots per BOARD id, for the ACTIVE service type AND the
   // current plan (a board can have a layout saved against one plan). Every
@@ -763,7 +771,12 @@ export class StageController {
   private autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** Remembered so pauseBackgroundWork can restart at the same cadence. */
   private autoRefreshIntervalMs = 60 * 60 * 1000;
-  private isRefreshing = false;
+  /** Refreshes running now, whoever asked: a background one never starts beside another. */
+  private refreshesRunning = 0;
+  /** When the start's refresh failed, until one succeeds. See retryFirstRefresh. */
+  private firstRefreshFailedAt: number | null = null;
+  /** The start's refresh is running: a config restore waits for it (config-snapshot.ts). */
+  firstRefreshRunning = false;
   /** Roster-only re-pull, and only while a service window is open. */
   private rosterRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** A roster tick is in flight — a slow one must not overlap the next. */
@@ -1370,6 +1383,8 @@ export class StageController {
 
   /** Planning Center's account was set (pcoHttp.configure); `changed` when it differs from the last. */
   private pcoAccountSet(changed: boolean): void {
+    // Not at the start, when the first account set is the one the roster was saved with.
+    if (changed && this.pcoCredentialsLoaded) this.savingRoster(lastRoster.forget());
     this.pcoCredentialsLoaded = true;
     // Every person read under the old credentials may not hold under the new ones.
     this.personDirectory.reset();
@@ -2812,7 +2827,11 @@ export class StageController {
       }
       return this.planTurnSuperseded(turn, "scan", what);
     };
-    console.log("[stage-controller] selectGlobalNextPlan — scanning allowed service types");
+    // While Planning Center cannot be read a scan runs every minute, and says nothing new.
+    const scans = (line: string): void => {
+      if (this.firstRefreshFailedAt === null && !this.reads.outages.failing("scan")) console.log(`[stage-controller] selectGlobalNextPlan — ${scrub(line, Infinity)}`);
+    };
+    scans("scanning allowed service types");
 
     const allTypes = await pcoServicesApi.listServiceTypes(acct);
     const allowed = this.state.allowedServiceTypeIds;
@@ -2821,9 +2840,7 @@ export class StageController {
         ? allTypes
         : allTypes.filter((t) => allowed.includes(t.id));
 
-    console.log(
-      `[stage-controller] selectGlobalNextPlan — ${scrub(candidates.length)} candidate types: ${scrub(candidates.map((c) => c.id).join(", "))}`,
-    );
+    scans(`${candidates.length} candidate types: ${candidates.map((c) => c.id).join(", ")}`);
 
     // For each candidate, fetch its nearest upcoming plan.
     let best: Candidate | null = null;
@@ -2877,16 +2894,14 @@ export class StageController {
       } catch (err) {
         failed++;
         failures.set(type.id, errorMessage(err));
-        // The type id stays OUT of the format string. It comes from PCO, and a
-        // `%s` in the first argument would eat the error standing beside it —
-        // the operator told that fetching failed and not told why.
-        console.error(
-          "[stage-controller] selectGlobalNextPlan — error fetching plans for type:",
-          scrub(type.id),
-          scrubError(err),
-        );
       }
     }
+    if (failed > 0) {
+      const why = [...new Set(failures.values())].join("; ");
+      this.reads.outages.fail("scan", why, Date.now(), (note) =>
+        console.error(`[plans] could not read the upcoming plans of ${scrub(failed)} of ${scrub(candidates.length)} service types (${scrub([...failures.keys()].join(", "))}): ${scrubCause(why)}${scrub(note)}`),
+      );
+    } else this.reads.outages.ok("scan", Date.now(), (note) => console.log(`[plans] auto mode reads every service type's plans again${scrub(note)}`));
 
     // No plan found while any type failed to read is a failed read, not an
     // empty week: the type that failed may be the one whose plan the screens
@@ -4176,6 +4191,8 @@ export class StageController {
           continue;
         }
         const next = plans.slice(0, 2); // next couple plans per type is plenty
+        // A plan picked before a restart is followed without its date, which saving its roster needs.
+        if (t.id === this.state.serviceTypeId) this.currentPlanSortDate ??= plans.find((p) => p.id === this.state.planId)?.sortDate ?? null;
         plansByType.set(t.id, next.map((p) => p.id));
         for (const p of next) {
           const key = `${t.id}:${p.id}`;
@@ -4209,15 +4226,24 @@ export class StageController {
       this.noteAutoUpdateWindow();
       if (gaps > 0) {
         serviceWindow.markUnknown();
-        console.warn(`[stage-controller] reconnect windows recomputed with ${scrub(gaps)} plan read(s) failing, so the schedule counts as unknown until the next refresh; ${scrub(kept)} window(s) kept from the last good read`);
+        this.windowsUnread(`recomputed with ${gaps} plan read(s) failing; ${kept} window(s) kept from the last good read`);
       } else {
+        this.reads.outages.ok("windows", Date.now(), (note) => console.log(`[stage-controller] reconnect windows can be read again${scrub(note)}`));
         this.noteIfKnown();
         console.log(`[stage-controller] reconnect windows recomputed: ${scrub(windows.length)}`);
       }
+      this.keepRoster();
     } catch (err) {
       serviceWindow.markUnknown();
-      console.warn("[stage-controller] refreshServiceWindows failed:", scrubError(err));
+      this.windowsUnread(`not read: ${scrubCause(errorMessage(err))}`);
     }
+  }
+
+  /** Said once per outage: a start that failed computes them every minute. */
+  private windowsUnread(what: string): void {
+    this.reads.outages.fail("windows", "unread", Date.now(), (note) =>
+      console.warn(`[stage-controller] reconnect windows ${scrub(what)}, so the schedule counts as unknown until they can be read${scrub(note)}`),
+    );
   }
 
   /** The next scheduled auto-update time in the coming week that falls inside a
@@ -5577,13 +5603,7 @@ export class StageController {
         const allocated = await settingsStore.allocateIds(
           "output",
           (next): { output: Output; outputs: Output[] } => {
-            // Not another screen's address either: `/<id>` and `/<address>` are
-            // one namespace, so an id equal to one would answer for two screens.
-            // A taken number is skipped, and the floor moves past it.
-            const ids = this.state.outputs.map((o) => o.id);
-            const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
-            let id = next(ids);
-            while (addresses.has(id)) id = next(ids);
+            const id = this.nextOutputId(next);
             const num = parseInt(id.replace("display-", ""), 10);
             // Thrown before `this.state` is touched, so nothing has been assigned
             // or written when it fires.
@@ -5631,6 +5651,58 @@ export class StageController {
     this.recomputeResolved();
     this.broadcast();
     return { state: this.state, output };
+  }
+
+  /**
+   * The next free screen id, for allocateIds' callback. Not another screen's address
+   * either: `/<id>` and `/<address>` are one namespace, so an id equal to one would answer
+   * for two screens. A taken number is skipped, and the floor moves past it.
+   */
+  private nextOutputId(next: (existingIds: readonly string[]) => string): string {
+    const ids = this.state.outputs.map((o) => o.id);
+    const addresses = new Set(this.state.outputs.flatMap((o) => (o.slug ? [o.slug.toLowerCase()] : [])));
+    let id = next(ids);
+    while (addresses.has(id)) id = next(ids);
+    return id;
+  }
+
+  /** `count` screen ids for an import to give its screens, never to be handed out again.
+   *  Before the screens exist, because the views that embed them are written first. */
+  allocateOutputIds(count: number): Promise<string[]> {
+    return settingsStore.allocateIds("output", (next) => Array.from({ length: count }, () => this.nextOutputId(next)));
+  }
+
+  /**
+   * Add the screens an import built, under ids allocateOutputIds gave, in one write: all
+   * of them or none. A friendly link in use here, wanted twice, or one of the app's own is
+   * left off its screen and answered, judged in the same synchronous turn as the
+   * assignment: the review the operator read was of screens that may have changed since.
+   */
+  async addImportedOutputs(list: Output[]): Promise<{ added: Output[]; slugsLeftOff: { id: string; slug: string }[] }> {
+    const slugsLeftOff: { id: string; slug: string }[] = [];
+    const added = await this.outputWrites.enqueue(async () => {
+      const inUse = this.takenSlugs();
+      const clash = list.find((o) => inUse.includes(o.id));
+      if (clash) throw new Error(`"/${clash.id}" was given to another screen while this was importing`);
+      const taken = [...inUse, ...list.map((o) => o.id)];
+      const views = new Set(this.state.views.map((v) => v.id));
+      const outputs = list.map(({ slug, ...screen }): Output => {
+        // A view deleted since it was added a moment ago is not one to point at.
+        const o = screen.viewId !== null && views.has(screen.viewId) ? screen : { ...screen, viewId: null };
+        if (!slug) return o;
+        if (!validateSlug(slug, taken).ok) {
+          slugsLeftOff.push({ id: o.id, slug });
+          return o;
+        }
+        taken.push(slug);
+        return { ...o, slug };
+      });
+      await this.commitOutputs([...this.state.outputs, ...outputs]);
+      return outputs;
+    });
+    this.recomputeResolved();
+    this.broadcast();
+    return { added, slugsLeftOff };
   }
 
   /** The output with this id, or a throw naming the operation (`outputs:setView`) that asked. */
@@ -6477,7 +6549,20 @@ export class StageController {
   }
 
   async refresh(full = true): Promise<StageState> {
-    console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
+    return this.counted(() => this.pullPlan(full));
+  }
+
+  private async counted<T>(refresh: () => Promise<T>): Promise<T> {
+    this.refreshesRunning++;
+    try {
+      return await refresh();
+    } finally {
+      this.refreshesRunning--;
+    }
+  }
+
+  private async pullPlan(full: boolean): Promise<StageState> {
+    if (this.firstRefreshFailedAt === null) console.log(`[stage-controller] refresh (${scrub(full ? "full" : "targeted")})`);
     // Manual "Refresh now" (full) drops the whole cache for a clean re-pull. The
     // unattended periodic tick only invalidates the active plan, so static
     // metadata (service types, note categories, team positions, other plans'
@@ -6511,6 +6596,119 @@ export class StageController {
     return this.state;
   }
 
+  /**
+   * The refresh a start makes. Until one succeeds the slots have the names saved
+   * before the restart (restoreRoster) or none, and the next refresh may be a day
+   * away: a failure is retried every minute (retryFirstRefresh).
+   */
+  async firstRefresh(): Promise<void> {
+    this.firstRefreshRunning = true;
+    const failed = await this.counted(() => this.refreshFailure(true)).finally(() => (this.firstRefreshRunning = false));
+    if (!failed) return;
+    this.firstRefreshFailedAt = Date.now();
+    console.warn("[stage-controller] the first Planning Center refresh failed; trying again every minute until one succeeds:", scrubError(failed.err));
+  }
+
+  /**
+   * Refresh, and hand back what Planning Center did not answer, if anything: the
+   * scan that chooses the plan, or the followed plan's roster. A failed roster read
+   * does not throw, so the roster is asked for by its key. What failed here (a save,
+   * a board) is said, and is no reason to ask Planning Center again.
+   */
+  private async refreshFailure(full: boolean): Promise<{ err: unknown } | null> {
+    const scanned = this.applied.scan;
+    const chose = (): boolean => this.state.planMode !== "auto" || this.applied.scan !== scanned;
+    let failed: { err: unknown } | null = null;
+    try {
+      await this.pullPlan(full);
+    } catch (err) {
+      if (chose()) console.error("[stage-controller] Planning Center was read, but the refresh did not finish:", scrubError(err));
+      else failed = { err };
+    }
+    const { serviceTypeId, planId } = this.state;
+    if (!serviceTypeId || !planId) return failed;
+    const key = `${serviceTypeId}:${planId}`;
+    if (!chose()) {
+      // The followed plan stays, held or because the scan failed, and nothing read its
+      // roster. Every time, not once: the roster's own minute is this retry's meanwhile.
+      await this.fetchTeamMembers(serviceTypeId, planId);
+      this.recomputeResolved();
+      this.broadcast();
+    }
+    return failed ?? (this.teamMembersKey === key && !this.rosterIsSaved ? null : { err: "the plan's team could not be read" });
+  }
+
+  /** One retry, from the roster timer's minute. Its failures are not said again:
+   *  firstRefresh said the retrying began, and the reads say what they could not read. */
+  private async retryFirstRefresh(failedAt: number): Promise<void> {
+    if (this.refreshesRunning > 0 || !this.state.pcoConfigured) return;
+    if (await this.counted(() => this.refreshFailure(false))) return;
+    this.firstRefreshFailedAt = null;
+    console.log(`[stage-controller] Planning Center refreshed, ${scrub(Math.round((Date.now() - failedAt) / 60_000))} min after the first refresh failed`);
+  }
+
+  /**
+   * Show the names saved before the restart until Planning Center answers, if they are
+   * the followed plan's, read with this account, and its day is not over. Whether they
+   * are shown: without them a start reads Planning Center before it serves a screen.
+   */
+  async restoreRoster(): Promise<boolean> {
+    const saved = await lastRoster.load();
+    if (!saved) return false;
+    if (!pcoHttp.configured || saved.appId !== pcoHttp.account().appId) {
+      this.savingRoster(lastRoster.forget());
+      return false;
+    }
+    if (!isReadFor(saved, this.state) || zonedDateKey(Date.parse(saved.sortDate)) < zonedDateKey(Date.now())) return false;
+    this.teamMembers = saved.members;
+    this.teamMembersKey = `${saved.serviceTypeId}:${saved.planId}`;
+    this.rosterIsSaved = true;
+    this.prepTags.restore(new Map(saved.prep.map(({ personId, capsule, ownIems }) => [personId, { capsule, ownIems }])));
+    this.personDirectory.restore(new Map(saved.people.map(({ personId, name, photoUrl }) => [personId, { name, photoUrl }])));
+    this.recomputeResolved();
+    console.log(`[last-roster] the slots show the ${scrub(saved.members.length + saved.people.length)} names saved at ${scrub(saved.readAt)} until Planning Center answers`);
+    return true;
+  }
+
+  /** Save the roster the slots show, once Planning Center has answered for the plan followed. */
+  private keepRoster(): void {
+    const { serviceTypeId, planId } = this.state;
+    const [sortDate, acct] = [this.currentPlanSortDate, this.rosterReadWith];
+    if (!serviceTypeId || !planId || !sortDate || !acct || !pcoHttp.inUse(acct)) return;
+    if (this.rosterIsSaved || this.teamMembersKey !== `${serviceTypeId}:${planId}`) return;
+    const slots = [...this.rawSlotsByBoard.values()].flat();
+    const others = unrosteredPersonIds(slots, this.teamMembers);
+    const shown = new Set([...this.teamMembers.flatMap((m) => m.personId ?? []), ...others]);
+    const having = <T extends object>(ids: Iterable<string>, by: ReadonlyMap<string, T>) =>
+      [...ids].flatMap((personId) => (by.has(personId) ? [{ personId, ...by.get(personId)! }] : []));
+    this.savingRoster(
+      lastRoster.keep({
+        serviceTypeId,
+        planId,
+        sortDate,
+        appId: acct.appId,
+        readAt: new Date().toISOString(),
+        members: notesForPins(this.teamMembers, slots),
+        prep: having(shown, this.prepTags.map),
+        people: having(others, this.personDirectory.people),
+      }),
+    );
+  }
+
+  /** Nobody waits on these saves, so a failure is said here: once while it lasts. */
+  private savingRoster(save: Promise<void>): void {
+    save.then(
+      () => {
+        const { line } = this.rosterSaveErrors.ok(Date.now());
+        if (line) console.log(scrub(line));
+      },
+      (err: unknown) => {
+        const { line } = this.rosterSaveErrors.fail(scrubCause(errorMessage(err)), Date.now());
+        if (line) console.error(scrub(line));
+      },
+    );
+  }
+
   // ── Auto-refresh ───────────────────────────────────────────────────────
 
   startAutoRefresh(intervalMs = 60 * 60 * 1000): void {
@@ -6527,14 +6725,15 @@ export class StageController {
     this.autoRefreshTimer.unref();
     // The roster timer ticks at a fixed cadence but only does work inside a
     // service window, so it costs nothing the rest of the week (see
-    // rosterRefreshTick).
+    // rosterRefreshTick), or while the start's refresh is still owed.
     this.rosterRefreshTimer = setInterval(() => {
       // The process boundary, where autoRefreshTick and updateCheckTick also
       // report and continue. There is no caller to hand a failure back to, and an
       // unhandled rejection out of a timer would take the server down mid-service.
       // The roster read itself already reports its own failure and keeps the
       // last-known names on screen rather than blanking them.
-      void this.rosterRefreshTick().catch((err) => {
+      const owedSince = this.firstRefreshFailedAt;
+      void (owedSince === null ? this.rosterRefreshTick() : this.retryFirstRefresh(owedSince)).catch((err) => {
         console.error("[stage-controller] roster refresh failed:", scrubError(err));
       });
     }, ROSTER_WINDOW_INTERVAL_MS);
@@ -6577,16 +6776,13 @@ export class StageController {
   }
 
   private async autoRefreshTick(): Promise<void> {
-    if (this.isRefreshing) return;
+    if (this.refreshesRunning > 0) return;
     if (!this.state.pcoConfigured || !this.state.serviceTypeId) return;
-    this.isRefreshing = true;
     try {
       console.log("[stage-controller] auto-refresh tick");
       await this.refresh(false);
     } catch (err) {
       console.error("[stage-controller] auto-refresh failed:", scrubError(err));
-    } finally {
-      this.isRefreshing = false;
     }
   }
 
@@ -6620,7 +6816,7 @@ export class StageController {
     // still be in flight — listTeamMembers paginates and backs off on a 429, so a
     // slow window can outlast the 60s cadence. Either way, two writers racing over
     // this.teamMembers is what we are avoiding.
-    if (this.isRefreshing || this.rosterRefreshing) return;
+    if (this.refreshesRunning > 0 || this.rosterRefreshing) return;
     if (!this.state.pcoConfigured || !pcoHttp.configured) return;
     const { serviceTypeId, planId } = this.state;
     if (!serviceTypeId || !planId) return;
@@ -7221,6 +7417,7 @@ export class StageController {
     opts: { fresh?: boolean } = {},
   ): Promise<void> {
     const key = `${serviceTypeId}:${planId}`;
+    const acct = pcoHttp.configured ? pcoHttp.account() : null;
     if (opts.fresh) pcoServicesApi.clearTeamMembersCache(serviceTypeId, planId);
     // Rides along with the roster, read CONCURRENTLY: a cold cache or a 429
     // backoff on the tags must not hold the roster up. Every caller re-resolves
@@ -7239,7 +7436,10 @@ export class StageController {
         { serviceTypeId, planId },
         "roster",
         async () => new Map([["roster", await keyRead(pcoServicesApi.listTeamMembers(serviceTypeId, planId))]]),
-        (_roster, fetched) => this.takeRoster(key, { fetched }),
+        (_roster, fetched) => {
+          this.takeRoster(key, { fetched });
+          this.rosterReadWith = acct;
+        },
         {
           failed: (_roster, err) => this.takeRoster(key, { err }),
           dropped: (reads) => {
@@ -7264,6 +7464,8 @@ export class StageController {
     if ("fetched" in read) {
       this.teamMembers = read.fetched;
       this.teamMembersKey = key;
+      this.rosterIsSaved = false;
+      this.reads.outages.ok("roster", Date.now());
       console.log(`[stage-controller] fetched ${scrub(this.teamMembers.length)} team members`);
       return;
     }
@@ -7273,18 +7475,20 @@ export class StageController {
     // network blip during the hourly refresh blanked every name and photo on
     // every stage display at once, and left them blank until the next refresh
     // an hour later. Keep the last-known roster when it belongs to this same
-    // plan; only a roster for some OTHER plan is worse than nothing.
-    if (this.teamMembersKey === key && this.teamMembers.length > 0) {
-      console.error(
-        "[stage-controller] fetchTeamMembers failed — keeping known member(s):",
-        scrub(this.teamMembers.length),
-        scrubError(err),
+    // plan; only a roster for some OTHER plan is worse than nothing. A saved one is
+    // not kept for a plan that is not there: see the end.
+    const gone = err instanceof PcoNotFoundError;
+    if (this.teamMembersKey === key && this.teamMembers.length > 0 && !(gone && this.rosterIsSaved)) {
+      this.reads.outages.fail("roster", `kept ${key} ${errorMessage(err)}`, Date.now(), (note) =>
+        console.error("[stage-controller] fetchTeamMembers failed — keeping known member(s):", scrub(this.teamMembers.length), scrubError(err), scrub(note)),
       );
       return;
     }
-    console.error("[stage-controller] fetchTeamMembers error:", scrubError(err));
+    this.reads.outages.fail("roster", `${key} ${errorMessage(err)}`, Date.now(), (note) => console.error("[stage-controller] fetchTeamMembers error:", scrubError(err), scrub(note)));
     this.teamMembers = [];
-    this.teamMembersKey = null;
+    // A plan that is not there is an answer: nobody is on it, and asking again changes nothing.
+    this.teamMembersKey = gone ? key : null;
+    this.rosterIsSaved = false;
   }
 
   /**
@@ -7558,6 +7762,7 @@ export class StageController {
     // Reuse the dedupe serialization as the SSE frame body so the fan-out doesn't
     // re-stringify the full state once per client.
     broadcast("stage:state-changed", this.state, sig);
+    this.keepRoster();
   }
 }
 

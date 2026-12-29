@@ -10,10 +10,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = { "install.sh": path.join(HERE, "..", "install.sh"), "scripts/install.sh": path.join(HERE, "install.sh") };
@@ -26,22 +28,17 @@ function functionText(file: string): string {
 
 let bin = "";
 let calls = "";
-beforeEach(() => {
-  bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-ffmpeg-inst-"));
+beforeEach((t) => {
+  bin = scratchDir(t);
   calls = path.join(bin, "calls.log");
   // The one real tool the function uses besides builtins.
   fs.symlinkSync(spawnSync("sh", ["-c", "command -v tail"], { encoding: "utf8" }).stdout.trim(), path.join(bin, "tail"));
-  stub("id", `echo 0`);
+  writeShim(bin, "id", `echo 0`);
 });
-afterEach(() => fs.rmSync(bin, { recursive: true, force: true }));
 
-/** A command on the stand-in PATH. `body` is shell; $@ is what it was given. */
-function stub(name: string, body: string): void {
-  fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-}
 /** A package manager that logs its arguments and then answers `answer` (a shell command). */
 function manager(name: string, answer: string): void {
-  stub(name, `echo "${name} $*" >> "${calls}"\n${answer}`);
+  writeShim(bin, name, `echo "${name} $*" >> "${calls}"\n${answer}`);
 }
 const called = (): string[] => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) : []);
 
@@ -63,7 +60,7 @@ function run(file: string): { status: number | null; out: string } {
     });
 
     it("refreshes the package lists and tries once more when the first apt-get install fails", () => {
-      stub("apt-get", `echo "apt-get $*" >> "${calls}"\nif [ "$1" = update ]; then exit 0; fi\nif [ -f "${bin}/updated" ]; then exit 0; fi\ntouch "${bin}/updated"; exit 100`);
+      writeShim(bin, "apt-get", `echo "apt-get $*" >> "${calls}"\nif [ "$1" = update ]; then exit 0; fi\nif [ -f "${bin}/updated" ]; then exit 0; fi\ntouch "${bin}/updated"; exit 100`);
       const r = run(file);
       assert.equal(r.status, 0, r.out);
       assert.deepEqual(called(), ["apt-get install -y ffmpeg", "apt-get update", "apt-get install -y ffmpeg"]);
@@ -98,7 +95,7 @@ function run(file: string): { status: number | null; out: string } {
     });
 
     it("does nothing when ffmpeg is already installed", () => {
-      stub("ffmpeg", "exit 0");
+      writeShim(bin, "ffmpeg", "exit 0");
       manager("apt-get", "exit 0");
       const r = run(file);
       assert.equal(r.status, 0, r.out);
@@ -106,7 +103,7 @@ function run(file: string): { status: number | null; out: string } {
     });
 
     it("does not try to install without the rights to", () => {
-      stub("id", "echo 1000");
+      writeShim(bin, "id", "echo 1000");
       manager("apt-get", "exit 0");
       const r = run(file);
       assert.equal(r.status, 0, r.out);
@@ -189,7 +186,7 @@ describe("Install-Ffmpeg in install.ps1", { skip: hasPwsh ? false : "pwsh is not
   }
   /** Runs the function under `$ErrorActionPreference = "Stop"`, as the installer does,
    *  with a PATH holding nothing, `winget` and `ffmpeg` being whatever `stubs` defines. */
-  function run(stubs: string): { status: number | null; out: string } {
+  function run(t: TestContext, stubs: string): { status: number | null; out: string } {
     const script = [
       '$ErrorActionPreference = "Stop"',
       "$env:PATH = $env:TEMP_EMPTY",
@@ -201,48 +198,43 @@ describe("Install-Ffmpeg in install.ps1", { skip: hasPwsh ? false : "pwsh is not
       "Install-Ffmpeg",
       'Write-Host "END calls=$($global:calls -join \';\')"',
     ].join("\n");
-    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "su-ps1-"));
-    try {
-      const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, TEMP_EMPTY: empty } });
-      return { status: r.status, out: r.stdout + r.stderr };
-    } finally {
-      fs.rmSync(empty, { recursive: true, force: true });
-    }
+    const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, TEMP_EMPTY: scratchDir(t) } });
+    return { status: r.status, out: r.stdout + r.stderr };
   }
   const winget = (body: string) => `function winget { $global:calls += ($args -join ' '); ${body} }`;
 
-  it("installs Gyan.FFmpeg with winget when winget exists", () => {
-    const r = run(winget("$global:LASTEXITCODE = 0"));
+  it("installs Gyan.FFmpeg with winget when winget exists", (t) => {
+    const r = run(t, winget("$global:LASTEXITCODE = 0"));
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /END calls=install --id Gyan\.FFmpeg -e /);
     assert.match(r.out, /LOG ffmpeg installed/);
   });
-  it("says so and carries on when winget is not there", () => {
-    const r = run("");
+  it("says so and carries on when winget is not there", (t) => {
+    const r = run(t, "");
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /warn: winget was not found/);
     assert.match(r.out, /END calls=$/m);
   });
-  it("judges winget by its exit code: an error record on stderr with exit 0 is a success", () => {
-    const r = run(winget('Write-Error "progress"; $global:LASTEXITCODE = 0'));
+  it("judges winget by its exit code: an error record on stderr with exit 0 is a success", (t) => {
+    const r = run(t, winget('Write-Error "progress"; $global:LASTEXITCODE = 0'));
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /LOG ffmpeg installed/);
     assert.doesNotMatch(r.out, /could not install/);
   });
-  it("warns, and still finishes, when winget fails", () => {
-    const r = run(winget("$global:LASTEXITCODE = 1"));
+  it("warns, and still finishes, when winget fails", (t) => {
+    const r = run(t, winget("$global:LASTEXITCODE = 1"));
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /warn: could not install ffmpeg \(winget exit 1\)/);
     assert.match(r.out, /END/);
   });
-  it("warns, and still finishes, when winget throws", () => {
-    const r = run(winget('throw "boom"'));
+  it("warns, and still finishes, when winget throws", (t) => {
+    const r = run(t, winget('throw "boom"'));
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /warn: could not install ffmpeg: boom/);
     assert.match(r.out, /END/);
   });
-  it("does nothing when ffmpeg is already installed", () => {
-    const r = run(`function ffmpeg { }\n${winget("$global:LASTEXITCODE = 0")}`);
+  it("does nothing when ffmpeg is already installed", (t) => {
+    const r = run(t, `function ffmpeg { }\n${winget("$global:LASTEXITCODE = 0")}`);
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /LOG ffmpeg is already installed/);
     assert.match(r.out, /END calls=$/m);

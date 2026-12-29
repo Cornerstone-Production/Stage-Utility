@@ -3,12 +3,11 @@
 // ffprobe. The tool run against a real relay is the drive recorded in the PR.
 
 import { strict as assert } from "node:assert";
-import * as fs from "node:fs/promises";
 import * as net from "node:net";
-import * as os from "node:os";
-import * as path from "node:path";
 import { test } from "node:test";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 import {
   matchVideo,
   parseArgs,
@@ -240,24 +239,18 @@ test("the RTSP client says why when there is no audio to time", async () => {
 
 // ── Reading packets off ffprobe ─────────────────────────────────────────────
 
-test("each packet is stamped when its line arrives, a line split across writes is whole, and the reader ends with ffprobe", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "listen-measure-"));
-  const fake = path.join(dir, "ffprobe");
-  await fs.writeFile(
-    fake,
+test("each packet is stamped when its line arrives, a line split across writes is whole, and the reader ends with ffprobe", async (t) => {
+  const fake = writeShim(
+    scratchDir(t),
+    "ffprobe",
     ["#!/bin/sh", "printf 'packet|codec_type=audio|dts_time=0.1|data_hash=CRC32:a\\n'", "sleep 0.4", "printf 'packet|codec_type=vid'", "sleep 0.1", "printf 'eo|dts_time=0.2|data_hash=CRC32:b\\n'", "echo 'oops' >&2"].join("\n"),
-    { mode: 0o755 },
   );
-  try {
-    const start = performance.now();
-    const reader = readPackets(fake, "rtsp://127.0.0.1:1/x", start);
-    await new Promise<void>((r) => reader.proc.on("close", () => r()));
-    assert.deepEqual(reader.packets.map((p) => [p.kind, p.ts, p.crc]), [["audio", 0.1, "CRC32:a"], ["video", 0.2, "CRC32:b"]]);
-    assert.ok(reader.packets[1]!.wall - reader.packets[0]!.wall >= 0.4, "both lines were stamped at the same instant");
-    assert.equal(reader.lastError(), "oops");
-  } finally {
-    await fs.rm(dir, { recursive: true });
-  }
+  const start = performance.now();
+  const reader = readPackets(fake, "rtsp://127.0.0.1:1/x", start);
+  await new Promise<void>((r) => reader.proc.on("close", () => r()));
+  assert.deepEqual(reader.packets.map((p) => [p.kind, p.ts, p.crc]), [["audio", 0.1, "CRC32:a"], ["video", 0.2, "CRC32:b"]]);
+  assert.ok(reader.packets[1]!.wall - reader.packets[0]!.wall >= 0.4, "both lines were stamped at the same instant");
+  assert.equal(reader.lastError(), "oops");
 });
 
 test("a missing ffprobe is a reader that ended with the reason, not a crashed process", async () => {
