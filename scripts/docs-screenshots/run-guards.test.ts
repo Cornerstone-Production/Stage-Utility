@@ -18,9 +18,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { EventEmitter } from "node:events";
@@ -30,17 +29,9 @@ import { parseArgs, staleBuild } from "./lib/preflight.ts";
 import { run, type RunDeps } from "./run.ts";
 import { startServer, type StartDeps } from "./lib/server.ts";
 import { seedPatch } from "./seed/patch.ts";
+import { scratchDir } from "../../main/services/fixtures/scratch-dir.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const scratch: string[] = [];
-const mkdtemp = (prefix: string): string => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  scratch.push(dir);
-  return dir;
-};
-after(() => {
-  for (const dir of scratch) fs.rmSync(dir, { recursive: true, force: true });
-});
 
 describe("parseArgs", () => {
   it("reads every flag", () => {
@@ -64,8 +55,8 @@ describe("parseArgs", () => {
 
 describe("staleBuild", () => {
   /** A git checkout with a renderer source file and a build, the build older or newer than the source. */
-  function checkout(buildIsNewer: boolean): string {
-    const root = mkdtemp("docs-shots-build-");
+  function checkout(ctx: TestContext, buildIsNewer: boolean): string {
+    const root = scratchDir(ctx);
     fs.mkdirSync(path.join(root, "renderer"));
     fs.mkdirSync(path.join(root, "build/renderer"), { recursive: true });
     fs.writeFileSync(path.join(root, "renderer/app.tsx"), "x");
@@ -81,12 +72,12 @@ describe("staleBuild", () => {
     return root;
   }
 
-  it("names the source file that changed after the build", () => {
-    assert.deepEqual(staleBuild(checkout(false)), ["renderer/app.tsx"]);
+  it("names the source file that changed after the build", (t) => {
+    assert.deepEqual(staleBuild(checkout(t, false)), ["renderer/app.tsx"]);
   });
 
-  it("is empty for a build newer than its source, whatever else is tracked", () => {
-    assert.deepEqual(staleBuild(checkout(true)), []);
+  it("is empty for a build newer than its source, whatever else is tracked", (t) => {
+    assert.deepEqual(staleBuild(checkout(t, true)), []);
   });
 });
 
@@ -102,8 +93,8 @@ describe("seedPatch", () => {
 
 describe("guardChild", () => {
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    it(`stops the server it was given by its own pid when the run gets ${signal}`, async () => {
-      const dir = mkdtemp("docs-shots-guard-");
+    it(`stops the server it was given by its own pid when the run gets ${signal}`, async (t) => {
+      const dir = scratchDir(t);
       const fixture = path.join(dir, "run.ts");
       fs.writeFileSync(
         fixture,
@@ -158,30 +149,30 @@ describe("run", () => {
     };
     return { calls, deps };
   }
-  const argv = () => ["--data", path.join(mkdtemp("docs-shots-run-"), "scratch"), "--out", mkdtemp("docs-shots-out-")];
+  const argv = (t: TestContext) => ["--data", path.join(scratchDir(t), "scratch"), "--out", scratchDir(t)];
 
-  it("refuses a stale build, naming the files, before it starts a server", async () => {
+  it("refuses a stale build, naming the files, before it starts a server", async (t) => {
     const { calls, deps } = stubs(["renderer/app.tsx"]);
-    await assert.rejects(run(argv(), deps), /older than the source it is made from \(renderer\/app\.tsx\)/);
+    await assert.rejects(run(argv(t), deps), /older than the source it is made from \(renderer\/app\.tsx\)/);
     assert.deepEqual(calls, []);
   });
 
-  it("refuses a missing build before it starts a server", async () => {
+  it("refuses a missing build before it starts a server", async (t) => {
     const { calls, deps } = stubs([]);
-    await assert.rejects(run(argv(), { ...deps, builtApp: () => false }), /the app is not built/);
+    await assert.rejects(run(argv(t), { ...deps, builtApp: () => false }), /the app is not built/);
     assert.deepEqual(calls, []);
   });
 
-  it("starts the server, seeds, captures and stops the server for a fresh build", async () => {
+  it("starts the server, seeds, captures and stops the server for a fresh build", async (t) => {
     const { calls, deps } = stubs([]);
-    await run(argv(), deps);
+    await run(argv(t), deps);
     assert.deepEqual(calls, ["startServer", "seedApp", "capture", "stop"]);
   });
 });
 
 describe("startServer", () => {
-  it("hands the server it spawned to the guard that stops it with the run", async () => {
-    const dir = mkdtemp("docs-shots-start-");
+  it("hands the server it spawned to the guard that stops it with the run", async (t) => {
+    const dir = scratchDir(t);
     const dataDir = path.join(dir, "data");
     fs.mkdirSync(dataDir);
     const free = http.createServer();
