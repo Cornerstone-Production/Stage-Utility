@@ -21,7 +21,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
@@ -34,7 +34,7 @@ import { recordConsole } from "../main/services/fixtures/console-record.ts";
 import { killIfStillOurs, ownProcess, pidOrThrow, type OwnedProcess } from "../main/services/fixtures/own-process.ts";
 import { tempDataDir } from "../main/services/fixtures/temp-data-dir.ts";
 import { scratchDir } from "../main/services/fixtures/scratch-dir.ts";
-import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { testSigningKey, type TestSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { writeShim } from "../main/services/fixtures/write-shim.ts";
 import { GITHUB_RELEASE_DOWNLOAD } from "../main/services/github-repo.ts";
 import { FIRST_SIGNED } from "./update-gate.ts";
@@ -501,6 +501,9 @@ interface Case {
   /** The update's commit replaces the release signing key, and the release is still signed
    *  with the one before it, as a rotation signs the release that brings the new key. */
   newKeyInTree?: boolean;
+  /** The keys the installed tree trusts and those the update's commit does: the main key,
+   *  then the optional second one. By default the main key alone, the same in both. */
+  trusts?: { installed: [TestSigningKey, TestSigningKey?]; release: [TestSigningKey, TestSigningKey?] };
   /** Before the run, the checkout takes the new key by hand, as docs/ops/distribution.md
    *  says a box stranded by a key rotation does (run it as a track switch, too). */
   trustNewKey?: boolean;
@@ -546,6 +549,10 @@ interface Case {
   /** The first run is killed part way through the swap, before the nth rename, the update
    *  script with it; the second run is the one returned. */
   killedAtRename?: number;
+  /** The first run is killed while git moves the checkout, before it writes the main key: files
+   *  mixed, HEAD still the old commit. The next run must fail and move nothing; then the
+   *  checkout is cleaned by hand, and the run after that is the one returned. */
+  killedMidMove?: boolean;
   /** The release's tree has no scripts/fetch-web-build.ts: an older one. */
   noFetcher?: boolean;
   /** The restart-pending marker's path is in a directory that does not exist, so no write to it can succeed. */
@@ -581,6 +588,8 @@ interface Release {
   signed?: string;
   /** Signed by a key other than the installed one. */
   key?: "other";
+  /** Whose signature the release also publishes, as release-commit.txt.next.sig. */
+  next?: TestSigningKey;
   /** This asset is not published. */
   missing?: "release-commit.txt" | "release-commit.txt.sig";
   /** GitHub cannot be reached. */
@@ -589,6 +598,14 @@ interface Release {
   redirectTo?: string;
   /** The signature is padded past the size cap. */
   oversize?: boolean;
+}
+
+/** Put `keys` where a tree holds the ones it trusts. */
+function trust(root: string, [main, also]: [TestSigningKey, TestSigningKey?]): void {
+  write(root, "scripts/kiosk/release-signing.pub.pem", main.publicPem);
+  const second = "scripts/kiosk/release-signing-also.pub.pem";
+  if (also) write(root, second, also.publicPem);
+  else fs.rmSync(path.join(root, second), { force: true });
 }
 
 /** One update, whole: what npm was asked to do, and the run's log as the result file carries it. */
@@ -621,7 +638,7 @@ function runUpdate(
   // What the release check runs from the installed tree, and the key it trusts.
   for (const f of ["update-gate.ts", "update-log-text.ts", "verify-release.ts"]) write(repo, `scripts/${f}`, fs.readFileSync(path.join(SCRIPTS, f), "utf8"));
   for (const f of ["release-tags.ts", "github-repo.ts"]) write(repo, `main/services/${f}`, fs.readFileSync(path.join(SCRIPTS, "..", "main", "services", f), "utf8"));
-  write(repo, "scripts/kiosk/release-signing.pub.pem", KEY.publicPem);
+  trust(repo, c.trusts?.installed ?? [KEY]);
   if (c.brokenGate !== undefined) write(repo, "scripts/update-gate.ts", `${c.brokenGateSays ? `console.log(${JSON.stringify(c.brokenGateSays)}); ` : ""}process.exit(${c.brokenGate});\n`);
   if (c.brokenVerifier !== undefined) write(repo, "scripts/verify-release.ts", `process.exit(${c.brokenVerifier});\n`);
   write(repo, "package.json", `{"name":"x","version":"${c.installed ?? (c.tag ? INSTALLED : TIP_INSTALL)}","scripts":{}}\n`);
@@ -651,6 +668,7 @@ function runUpdate(
   git(dir, "clone", "-q", origin, other);
   for (const f of c.changes) write(other, f, `changed ${f}\n`);
   if (c.keySwapped || c.newKeyInTree) write(other, "scripts/kiosk/release-signing.pub.pem", OTHER_KEY.publicPem);
+  if (c.trusts) trust(other, c.trusts.release);
   if (c.lock?.after) write(other, "package-lock.json", lockfile(c.lock.after));
   if (c.noFetcher) fs.rmSync(path.join(other, "scripts/fetch-web-build.ts"));
   if (c.bump) write(other, "package.json", `{"name":"x","version":"${c.bump}","scripts":{}}\n`);
@@ -694,6 +712,7 @@ function runUpdate(
       fs.mkdirSync(path.join(assets, c.tag.name), { recursive: true });
       fs.writeFileSync(path.join(assets, c.tag.name, "release-commit.txt.sig"), sig);
     }
+    if (rel.next) fs.writeFileSync(path.join(assets, c.tag.name, "release-commit.txt.next.sig"), rel.next.sign(manifest));
     if (rel.unreachable) write(assets, ".unreachable", "");
     if (c.webBuild) {
       const web = c.webBuild;
@@ -796,6 +815,24 @@ function runUpdate(
     assert.ok(fs.existsSync(path.join(repo, "build/.web-build")), "it left the folder it was working in");
     assert.ok(!fs.existsSync(calls), "nothing was installed or built yet");
     fs.rmSync(path.join(dir, "assets", ".die"));
+  }
+  if (c.killedMidMove) {
+    // git runs a smudge filter as it writes a file: this one kills git, and the update script
+    // that started it once its own parent is seen to be this process.
+    const attributes = path.join(repo, ".git/info/attributes");
+    fs.mkdirSync(path.dirname(attributes), { recursive: true });
+    fs.writeFileSync(attributes, "scripts/kiosk/release-signing.pub.pem filter=die\n");
+    git(repo, "config", "filter.die.smudge", `up=$(ps -o ppid= -p $PPID | tr -d ' '); [ "$(ps -o ppid= -p "$up" | tr -d ' ')" = ${process.pid} ] && kill -9 "$up" $PPID; cat`);
+    assert.equal(start().signal, "SIGKILL", "the first run is killed part way");
+    fs.rmSync(attributes);
+    // What the server refuses to update from (updater.ts, "uncommitted changes").
+    assert.notEqual(git(repo, "status", "--porcelain"), "", "the move had begun");
+    const stuck = runOnce(true);
+    assert.match(stuck.log, /git merge failed/);
+    assert.match(stuck.log, /signed by the installed release signing key \(main, /, "the release is checked with HEAD's keys, not the files on disk");
+    assert.equal(git(repo, "rev-parse", "HEAD").trim(), before);
+    fs.rmSync(path.join(repo, ".git/index.lock"));
+    git(repo, "checkout", "--", ".");
   }
   if (c.buildFails) fs.writeFileSync(path.join(dir, "npm-fails"), "run build\n");
   if (c.installFails) fs.writeFileSync(path.join(dir, "npm-fails"), `${CI_RUN}\n`);
@@ -912,7 +949,7 @@ for (const [script, available] of SCRIPT_LIST) {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], failOnce: "run build" });
       const manifests = r.fetchCalls.filter((c) => c.startsWith(`${DOWNLOAD}${NEXT}/release-commit.txt `));
       assert.equal(manifests.length, 2, `the retry did not download the signed manifest again: ${r.fetchCalls.join("\n")}`);
-      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key \\(main, SHA-256 [0-9a-f]{12}\\) and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
     });
 
     test("a retry after a failed build refuses a release whose signature no longer verifies, and builds nothing", () => {
@@ -1317,7 +1354,7 @@ for (const [script, available] of SCRIPT_LIST) {
     test("a release whose signed manifest verifies is installed, and the log says it was checked", () => {
       const r = runUpdate(script, { changes: ["renderer/app/x.tsx"], tag: { name: NEXT, pushed: true } });
       assert.equal(r.head, r.second);
-      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
+      assert.match(r.log, new RegExp(`\\[update\\] release-commit\\.txt is signed by the installed release signing key \\(main, SHA-256 [0-9a-f]{12}\\) and names ${esc(NEXT)} at ${r.second.slice(0, 12)}`));
       // GitHub, then its asset host, for each of the two files; never more than one hop, never unbounded.
       assert.deepEqual(r.fetchCalls.filter((c) => c.includes("/release-commit.txt")).map((c) => c.split(" ")[0].replace(/\?.*/, "")), [
         `${DOWNLOAD}${NEXT}/release-commit.txt`,
@@ -1356,7 +1393,42 @@ for (const [script, available] of SCRIPT_LIST) {
     test("a box stranded by a key rotation recovers with the documented commands, and still verifies the release", () => {
       const r = runUpdate(script, { ...next, keySwapped: true, trustNewKey: true, trackSwitch: true });
       assert.equal(r.head, r.second);
-      assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key and names ${esc(NEXT)}`));
+      assert.match(r.log, new RegExp(`release-commit\\.txt is signed by the installed release signing key \\(main, SHA-256 [0-9a-f]{12}\\) and names ${esc(NEXT)}`));
+    });
+
+    // A change of signing key: the checkout moves to a tree that trusts other keys, npm ci
+    // fails, and the retry checks the same release with the keys of the tree it is now in.
+    for (const [label, installed, release, by, asked] of [
+      ["makes the new key the main one", [KEY, OTHER_KEY], [OTHER_KEY, KEY], ["also", KEY], ["release-commit.txt", "release-commit.txt.sig"]],
+      ["stops trusting the old key", [OTHER_KEY, KEY], [OTHER_KEY], ["main", OTHER_KEY], ["release-commit.txt", "release-commit.txt.sig", "release-commit.txt.next.sig"]],
+    ] as const) {
+      test(`an update that ${label} is installed, and a retry after a failed npm ci checks it with the keys it brought`, () => {
+        const r = runUpdate(script, { changes: ["package-lock.json"], failOnce: CI_BUILD, trusts: { installed: [...installed], release: [...release] }, release: { next: OTHER_KEY } });
+        assert.equal(r.head, r.second);
+        assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+        const fingerprint = createHash("sha256").update(createPublicKey(by[1].publicPem).export({ type: "spki", format: "der" })).digest("hex").slice(0, 12);
+        assert.match(r.log, new RegExp(`^\\[update\\] release-commit\\.txt is signed by the installed release signing key \\(${by[0]}, SHA-256 ${fingerprint}\\) and names ${esc(NEXT)} at ${r.second.slice(0, 12)}$`, "m"));
+        // The first run needs only the first signature; the retry, what its own keys call for.
+        const downloads = r.fetchCalls.filter((c) => c.startsWith(`${DOWNLOAD}${NEXT}/release-commit.txt`)).map((c) => c.split(" ")[0]!.split("/").pop());
+        assert.deepEqual(downloads, ["release-commit.txt", "release-commit.txt.sig", ...asked]);
+      });
+    }
+
+    test("an update killed while the checkout moves to new keys leaves the old commit's in force, and works again once the checkout is cleaned", () => {
+      const r = runUpdate(script, { changes: ["package-lock.json"], killedMidMove: true, trusts: { installed: [KEY, OTHER_KEY], release: [OTHER_KEY, KEY] } });
+      assert.equal(r.head, r.second);
+      assert.deepEqual(r.calls, [CI_BUILD, "run build"]);
+      assert.match(r.log, /signed by the installed release signing key \(main, /);
+    });
+
+    test("a second key that cannot be used stops nothing the main key signed, and is said on the line that says who signed the release, or why it was refused", () => {
+      const notAKey = { ...OTHER_KEY, publicPem: OTHER_KEY.privatePem };
+      const trusts: Case["trusts"] = { installed: [KEY, notAKey], release: [KEY] };
+      const said = "; the second release signing key \\(scripts/kiosk/release-signing-also\\.pub\\.pem\\) is not one RSA public key, so it was not used";
+      const r = runUpdate(script, { ...next, trusts });
+      assert.equal(r.head, r.second);
+      assert.match(r.log, new RegExp(`names ${esc(NEXT)} at ${r.second.slice(0, 12)}${said}$`, "m"));
+      refused({ ...next, trusts, release: { key: "other" } }, new RegExp(`does not verify against the installed release signing key${said} ${refusing}`));
     });
 
     test("a signed manifest naming another commit is refused", () => {
