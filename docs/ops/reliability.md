@@ -81,7 +81,8 @@ A start reads its files, then answers screens. With the slots' names saved from 
 restart it answers at once and shows them while Planning Center is read. Without them it
 reads Planning Center first: a few seconds, or about a minute for each read that is never
 answered. The live countdown, the public ServiceCue page and published stage plots start
-once that read has ended either way. Until then a config restore is refused (`409`, `The
+once that read has ended either way: until then a timer on a screen that has connected
+reads `No live service`, during a service too. A config restore meanwhile is refused (`409`, `The
 server has just started and is still reading Planning Center`), and a stop is taken as at
 any other time.
 
