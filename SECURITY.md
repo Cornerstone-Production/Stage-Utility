@@ -224,6 +224,12 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   rollback otherwise needs `STAGE_UPDATE_ALLOW_UNSIGNED=1` set by hand. See
   [A release must be signed](docs/ops/updates-and-logs.md#a-release-must-be-signed).
 
+  The built pages such an update takes instead of building them are checked the same way:
+  `web-build.txt`, signed with the same key, names the tag, the commit and the archive's
+  SHA-256, and is verified against the public key of the tree the box ran before the
+  update. Pages that fail any check are not used: the box builds them from the source it
+  has already verified. See [The pages come built](docs/ops/updates-and-logs.md#the-pages-come-built).
+
   The first install is the exception: the installer and the key it installs come from
   the server, over plain HTTP, so `curl ... | sudo sh` and `irm ... | iex` trust that
   server as they always have. So is any reinstall whose installer comes from a server that

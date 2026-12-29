@@ -49,6 +49,7 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
     }
     if (!v?.layout) continue;
     const viewId = v.id;
+    const viewName = v.name;
 
     walkLayoutObjects(v.layout.objects, (o) => {
       objectIds.push(o.id);
@@ -93,12 +94,15 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
 
       // Hardware. Named individually because the import report is a work list,
       // not a count — the operator has to find these objects to fix them.
+      // `label` is the object's own name or a plain description, and "" when it
+      // has neither: never an id. The report reads `label || typeLabel(objectType)`,
+      // and shows the bound id under it, so a row never leads with one.
       const push = (kind: UnresolvableRef["kind"], value: string, label: string): void => {
-        if (value) unresolvable.push({ kind, viewId, objectId: o.id, label: label || o.id, value });
+        if (value) unresolvable.push({ kind, viewId, viewName, objectId: o.id, objectType: o.config.type, label, value });
       };
       if (type === "wireless-channel") push("wireless", str(c.channelId), str(c.label));
-      if (type === "spl-meter") push("spl", str(c.meterId), str(c.meterId));
-      if (type === "people-counter") push("sensource", str(c.zoneId), str(c.zoneId));
+      if (type === "spl-meter") push("spl", str(c.meterId), "");
+      if (type === "people-counter") push("sensource", str(c.zoneId), str(c.label));
       if (type === "charger-battery") {
         for (const b of Array.isArray(c.bays) ? c.bays : []) {
           push("charger", str((b as Record<string, unknown>)?.id), "Charger bay");
@@ -117,19 +121,17 @@ export function collectRefsFrom(all: readonly View[], rootIds: readonly string[]
       // objects to check, rather than the operator finding out from a wall of
       // "That screen no longer exists" on a Sunday.
       //
-      // No output name to borrow — a bundle carries no outputs, so there is
-      // nothing here to read one from (see above). The object id at least
-      // tells two rows on a producer wall apart; the literal "Screen" told
-      // them apart from nothing.
-      if (type === "screen-embed") push("output", str(c.outputId), o.id);
+      // No output name to borrow: a bundle carries no outputs. The row reads
+      // "Embedded screen, in <view>" with the bound id under it, which is what
+      // tells two tiles on a producer wall apart.
+      if (type === "screen-embed") push("output", str(c.outputId), "");
       // Same reasoning as screen-embed, one line up: a Video widget's feedId
       // is set up on the Video feeds page, per install (see
       // docs/moving-a-view.md), and a bundle carries no feeds either — a feed
       // on the destination with the same id resolves it (the id is the
       // slug of the name the feed was first given, and a rename keeps it),
-      // and there is no feed name to borrow for the label, so the object id
-      // is the label.
-      if (type === "video") push("video-feed", str(c.feedId), o.id);
+      // and there is no feed name to borrow for the label.
+      if (type === "video") push("video-feed", str(c.feedId), "");
     });
   }
 

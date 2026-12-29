@@ -25,7 +25,7 @@ test("a release's version bump needs neither a reinstall nor a rebuild", () => {
     a: { "package.json": pkg("1.9.2-beta.1"), "package-lock.json": lock("1.9.2-beta.1") },
     b: { "package.json": pkg("1.9.2-beta.2"), "package-lock.json": lock("1.9.2-beta.2") },
   });
-  assert.deepEqual(compareRevs("a", "b", read), { deps: false, manifest: false });
+  assert.deepEqual(compareRevs("a", "b", read), { deps: false, manifest: false, runtime: false });
 });
 
 test("an added dependency needs a reinstall", () => {
@@ -61,7 +61,7 @@ test("a changed build script needs a rebuild but not a reinstall", () => {
       "package-lock.json": lock("1.0.0"),
     },
   });
-  assert.deepEqual(compareRevs("a", "b", read), { deps: false, manifest: true });
+  assert.deepEqual(compareRevs("a", "b", read), { deps: false, manifest: true, runtime: false });
 });
 
 test("a version bump alongside a real dependency change still reinstalls", () => {
@@ -76,11 +76,33 @@ test("a version bump alongside a real dependency change still reinstalls", () =>
   assert.equal(compareRevs("a", "b", read).deps, true);
 });
 
+/** package.json and a lockfile whose root names `dev` packages, installed as `packages`. */
+const tree = (packages: Record<string, unknown>, dev: Record<string, string> = {}) => ({
+  "package.json": pkg("1.0.0", { devDependencies: dev }),
+  "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": { version: "1.0.0", dependencies: { tsx: "^4" }, devDependencies: dev }, "node_modules/tsx": { version: "4.0.0" }, ...packages } }),
+});
+const vite = (version: string) => ({ "node_modules/vite": { version, dev: true } });
+
+for (const [label, a, b, runtime] of [
+  ["a build tool upgraded", tree(vite("7.0.0"), { vite: "^7" }), tree(vite("8.0.0"), { vite: "^8" }), false],
+  ["a build tool added", tree({}), tree(vite("8.0.0"), { vite: "^8" }), false],
+  ["a package the server runs upgraded", tree(vite("7.0.0")), tree({ ...vite("7.0.0"), "node_modules/tsx": { version: "5.0.0" } }), true],
+  ["a package that was a build tool's becomes the server's", tree(vite("7.0.0")), tree({ "node_modules/vite": { version: "7.0.0" } }), true],
+  // npm ci --omit=dev installs this one.
+  ["a package both a build tool and an optional one bring", tree({ "node_modules/x": { version: "1.0.0", devOptional: true } }), tree({ "node_modules/x": { version: "2.0.0", devOptional: true } }), true],
+] as const) {
+  test(`${label}: ${runtime ? "the server's packages changed" : "only the build's packages changed"}`, () => {
+    const got = compareRevs("a", "b", reader({ a, b }));
+    assert.equal(got.deps, true, "a build needs the reinstall either way");
+    assert.equal(got.runtime, runtime);
+  });
+}
+
 // ── Failing safe ───────────────────────────────────────────────────────────
 
 test("an unreadable manifest does the work rather than skipping it", () => {
   const read = reader({ a: {}, b: {} });
-  assert.deepEqual(compareRevs("a", "b", read), { deps: true, manifest: true });
+  assert.deepEqual(compareRevs("a", "b", read), { deps: true, manifest: true, runtime: true });
 });
 
 test("unparseable JSON does the work rather than skipping it", () => {
@@ -88,16 +110,16 @@ test("unparseable JSON does the work rather than skipping it", () => {
     a: { "package.json": "{ not json", "package-lock.json": "{ not json" },
     b: { "package.json": pkg("1.0.0"), "package-lock.json": lock("1.0.0") },
   });
-  assert.deepEqual(compareRevs("a", "b", read), { deps: true, manifest: true });
+  assert.deepEqual(compareRevs("a", "b", read), { deps: true, manifest: true, runtime: true });
 });
 
 test("a missing old revision does the work", () => {
-  assert.deepEqual(compareRevs("none", "b", reader({})), { deps: true, manifest: true });
-  assert.deepEqual(compareRevs("", "b", reader({})), { deps: true, manifest: true });
+  assert.deepEqual(compareRevs("none", "b", reader({})), { deps: true, manifest: true, runtime: true });
+  assert.deepEqual(compareRevs("", "b", reader({})), { deps: true, manifest: true, runtime: true });
 });
 
 test("an unchanged revision needs nothing", () => {
-  assert.deepEqual(compareRevs("a", "a", reader({})), { deps: false, manifest: false });
+  assert.deepEqual(compareRevs("a", "a", reader({})), { deps: false, manifest: false, runtime: false });
 });
 
 test("a lockfile without a packages block is still compared", () => {

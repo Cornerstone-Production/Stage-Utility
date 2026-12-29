@@ -18,7 +18,21 @@ const { updater } = await import("./updater.js");
 
 const MARKER = path.join(TMP, "update-restart-pending");
 type Probe = { status: { phase: string; step?: string | null } };
-const u = updater as unknown as Probe & { restart(): unknown; getStatus(): { restartPending: boolean } };
+const u = updater as unknown as Probe & { restart(): unknown; getStatus(): { restartPending: boolean; step: string | null; pages?: true } };
+
+// A page from an earlier version, still open in a browser, looks each step up in the list it
+// knows and fails to draw on any other.
+it("tells a page an update is taking built pages beside a step every page knows", () => {
+  const says = (phase: string, step: string | null) => {
+    u.status = { ...u.status, phase, step };
+    const s = u.getStatus();
+    return { step: s.step, pages: s.pages };
+  };
+  assert.deepEqual(says("updating", "pages"), { step: "pull", pages: true });
+  assert.deepEqual(says("updating", "pull"), { step: "pull", pages: undefined });
+  assert.deepEqual(says("updating", "build"), { step: "build", pages: undefined });
+  assert.deepEqual(says("idle", "pages"), { step: null, pages: undefined });
+});
 
 describe("restart while an update is running", () => {
   beforeEach(() => {

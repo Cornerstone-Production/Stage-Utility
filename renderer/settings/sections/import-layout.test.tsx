@@ -16,7 +16,7 @@
 // time: a sibling file ran 81.5 s and was killed with no assertion text at all.
 
 import assert from "node:assert/strict";
-import { describe, test, after, afterEach } from "node:test";
+import { describe, test, after, afterEach, mock } from "node:test";
 import { recordConsole } from "../../../main/services/fixtures/console-record.js";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { installDom } from "../../test-dom.js";
@@ -45,6 +45,7 @@ const testRouter = createRouter({
 });
 
 const { ImportLayout } = await import("./import-layout.js");
+const { reportSeconds } = await import("./import-result.js");
 
 const TYPES = [
   { id: "st-here", name: "Sunday AM", itemTypeColors: [] },
@@ -69,8 +70,7 @@ function planFile(over: Record<string, unknown> = {}, sideOver: Record<string, u
   };
 }
 
-const net = fakeNetwork({
-  "POST /api/views/import": {
+const REPORT = {
     views: [{ id: "v-new", name: "Mic Board" }],
     targetsAdded: [], targetsKept: [], images: { written: 0, shared: 0, failed: [] },
     skipped: [], rebind: [],
@@ -78,10 +78,14 @@ const net = fakeNetwork({
     slotBoards: 1, slotRows: 2,
     patchVariants: [{ sheetName: "Analog", variantName: "Sunday rig", outcome: "added" }],
     presets: { added: 1, kept: 0, replaced: 0 },
-  },
-});
+};
+/** What the server answers the next import with; each test that needs another sets it. */
+let answer: Record<string, unknown> = REPORT;
+const net = fakeNetwork({ "POST /api/views/import": () => answer });
 afterEach(() => {
   net.requests.length = 0;
+  answer = REPORT;
+  mock.timers.reset();
 });
 
 /** What the Confirm button posted. */
@@ -303,6 +307,189 @@ describe("the report", () => {
     assert.ok(!!screen.queryByText("1 board, 2 rows"));
     assert.ok(!!screen.queryByText('"Sunday rig" on Analog'));
     assert.ok(!!screen.queryByText("1 added, 0 kept, 0 replaced"));
+    m.unmount();
+  });
+});
+
+// What the report does by itself. NOT unit-tested here, and driven in a real browser instead:
+// the progress line's width and its hiding under prefers-reduced-motion, and the pointer
+// that pressed Import resting on the report (jsdom loads no stylesheet and has no layout).
+// The hold rules themselves are in renderer/lib/use-auto-close.test.tsx.
+
+const REBIND_ROW = (over: Record<string, unknown> = {}) => ({
+  kind: "wireless", viewId: "v-new", viewName: "Mic Board", objectId: "o1",
+  objectType: "wireless-channel", label: "Handheld 3", value: "conn-1::3", ...over,
+});
+const withRebind = () => ({ ...REPORT, plan: undefined, patchVariants: [], rebind: [REBIND_ROW()] });
+
+describe("reportSeconds", () => {
+  const clean = { ...REPORT, patchVariants: [] } as never;
+  test("10 when nothing is left to do", () => {
+    assert.equal(reportSeconds(clean), 10);
+  });
+  test("30 when an object needs something", () => {
+    assert.equal(reportSeconds({ ...REPORT, rebind: [REBIND_ROW()] } as never), 30);
+  });
+  test("never when something was skipped, an image failed, or a patch variant had no sheet", () => {
+    assert.equal(reportSeconds({ ...REPORT, skipped: ["the notes in \"Left\""] } as never), null);
+    assert.equal(reportSeconds({ ...REPORT, images: { written: 0, shared: 0, failed: ["a.png"] } } as never), null);
+    assert.equal(
+      reportSeconds({ ...REPORT, patchVariants: [{ sheetName: "Analog", variantName: "Rig", outcome: "no-such-sheet" }] } as never),
+      null,
+    );
+  });
+  test("a failure outranks work left", () => {
+    assert.equal(reportSeconds({ ...REPORT, rebind: [REBIND_ROW()], skipped: ["x"] } as never), null);
+  });
+});
+
+/** Take the file, press Import, and wait for the report's heading. */
+async function importIt(m: ReturnType<typeof mount>): Promise<void> {
+  await m.take();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Import 1 view/ })); });
+  for (let i = 0; i < 100 && !screen.queryByRole("status"); i++) {
+    await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
+  }
+}
+const plainFile = () => {
+  const file = planFile() as Record<string, unknown>;
+  delete file.plan;
+  delete file.roots;
+  return file;
+};
+const tick = (ms: number) => act(() => mock.timers.tick(ms));
+
+/** The page left and come back to: Screens is kept inside <Activity>, so leaving destroys the
+ *  Effects and keeps the state. */
+function mountKept() {
+  const tree = (mode: "visible" | "hidden") =>
+    React.createElement(
+      RouterContextProvider as unknown as React.FunctionComponent<Record<string, unknown>>,
+      { router: testRouter },
+      <React.Activity mode={mode}><ImportLayout serviceTypes={TYPES} currentServiceTypeId="st-other" /></React.Activity>,
+    );
+  const r = render(tree("visible"));
+  return {
+    ...r,
+    async take(file: unknown) {
+      const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, "files", { value: [{ text: async () => JSON.stringify(file), name: "v.json" }], configurable: true });
+      await act(async () => { fireEvent.change(input); });
+      for (let i = 0; i < 100 && !screen.queryByRole("button", { name: /^Import \d+ view/ }); i++) {
+        await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
+      }
+    },
+    show: (mode: "visible" | "hidden") => act(() => r.rerender(tree(mode))),
+  };
+}
+
+describe("the report closes by itself", () => {
+  test("a clean report closes after 10 s and leaves no Last import", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    answer = { ...REPORT, patchVariants: [], plan: undefined };
+    const m = mount(plainFile());
+    await importIt(m);
+    assert.equal(screen.getByRole("status").textContent, "Imported 1 view");
+    tick(9750);
+    assert.ok(!!screen.queryByRole("status"), "closed early");
+    tick(250);
+    assert.ok(!screen.queryByRole("status"), "still open after 10 s");
+    assert.ok(!screen.queryByRole("button", { name: "Last import" }), "a clean report is not worth coming back to");
+    m.unmount();
+  });
+
+  test("a report with work left stays 30 s, then Last import brings the same list back with a fresh count", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    answer = withRebind();
+    const m = mount(plainFile());
+    await importIt(m);
+    assert.ok(!!screen.queryByText("Handheld 3, in Mic Board"));
+    tick(29750);
+    assert.ok(!!screen.queryByRole("status"), "closed before 30 s");
+    tick(250);
+    assert.ok(!screen.queryByRole("status"));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Last import" })); });
+    assert.ok(!!screen.queryByText("Handheld 3, in Mic Board"), "not the same list");
+    assert.equal(net.sent("POST /api/views/import").length, 1, "reopening ran the import again");
+    assert.equal(document.querySelector("footer .font-mono")?.textContent, "30", "the count did not start again");
+    m.unmount();
+  });
+
+  test("a failure never closes, and says so", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    answer = { ...REPORT, patchVariants: [], plan: undefined, skipped: ["the notes in \"Mic Board\": text could not be read"] };
+    const m = mount(plainFile());
+    await importIt(m);
+    tick(10 * 60 * 1000);
+    assert.ok(!!screen.queryByRole("status"));
+    assert.ok(!!screen.queryByText("Stays open until you close it"));
+    // Closed by hand, it can be brought back.
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); });
+    assert.ok(!!screen.queryByRole("button", { name: "Last import" }));
+    m.unmount();
+  });
+
+  test("the heading is the status and the countdown is not announced", async () => {
+    mock.timers.enable({ apis: ["setInterval"] });
+    answer = withRebind();
+    const m = mount(plainFile());
+    await importIt(m);
+    assert.equal(screen.getAllByRole("status").length, 1);
+    assert.ok(!screen.getByRole("status").textContent!.includes("Closes"));
+    assert.ok(document.querySelector("[aria-live]") === null, "something on the page is a live region");
+    assert.ok(!!screen.queryByText("Closes in", { exact: false }));
+    m.unmount();
+  });
+
+  test("Last import is gone once another import's review opens", async () => {
+    answer = withRebind();
+    const m = mount(plainFile());
+    await importIt(m);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); });
+    assert.ok(!!screen.queryByRole("button", { name: "Last import" }));
+    await m.take();
+    assert.ok(!screen.queryByRole("button", { name: "Last import" }), "it stayed beside a new review");
+    m.unmount();
+  });
+
+  test("leaving the page closes the report, and Last import still has it", async () => {
+    answer = withRebind();
+    const m = mountKept();
+    await m.take(plainFile());
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Import 1 view/ })); });
+    for (let i = 0; i < 100 && !screen.queryByRole("status"); i++) {
+      await act(async () => { await new Promise((res) => setTimeout(res, 5)); });
+    }
+    // Left with the report open, as Open editor on one of its rows leaves it.
+    await m.show("hidden");
+    await m.show("visible");
+    assert.ok(!screen.queryByRole("status"), "the report was still open after the page was left");
+    assert.ok(!!screen.queryByRole("button", { name: "Last import" }), "the rows after the first were lost with the page");
+    m.unmount();
+  });
+});
+
+describe("a needs row never leads with an id", () => {
+  test("it reads its own name or its type, then the view, with the bound id under it", async () => {
+    answer = {
+      ...REPORT, plan: undefined, patchVariants: [],
+      rebind: [
+        REBIND_ROW({ kind: "video-feed", objectId: "o-v", objectType: "video", label: "", value: "program" }),
+        REBIND_ROW({ kind: "output", objectId: "o-s", objectType: "screen-embed", label: "", value: "out-1" }),
+        REBIND_ROW({ kind: "spl", objectId: "o-m", objectType: "spl-meter", label: "", value: "m-1", viewName: "Wall" }),
+        REBIND_ROW(),
+      ],
+    };
+    const m = mount(plainFile());
+    await importIt(m);
+    const rows = [...document.querySelectorAll("section .text-footnote")].map((e) => e.textContent);
+    assert.equal(rows[0], "Video, in Mic Board", "what is left to do comes before what was added");
+    assert.ok(rows.includes("Video, in Mic Board"), rows.join(" | "));
+    assert.ok(rows.includes("Embedded screen, in Mic Board"), rows.join(" | "));
+    assert.ok(rows.includes("SPL meter, in Wall"), rows.join(" | "));
+    assert.ok(rows.includes("Handheld 3, in Mic Board"), rows.join(" | "));
+    for (const id of ["o-v", "o-s", "o-m"]) assert.ok(!screen.queryByText(id), `${id} is on the page`);
+    assert.ok(!!screen.queryByText("program"), "the bound id is not under the row");
     m.unmount();
   });
 });

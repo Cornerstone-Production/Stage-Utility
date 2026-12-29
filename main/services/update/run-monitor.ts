@@ -99,11 +99,15 @@ function readPowerShellText(file: string): string {
   return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
 }
 
+/** A run's step as the scripts write it. "pages" reaches a client as step "pull" and `pages`
+ *  (UpdateStatus). A server too old to know it keeps the step it was at. */
+export type RunStep = UpdateStatus["step"] | "pages";
+
 /** What the monitor needs from the updater that owns the run. */
 export interface RunHost {
-  run(): Pick<UpdateStatus, "phase" | "step">;
+  run(): { phase: UpdateStatus["phase"]; step: RunStep };
   /** Set the run's phase and step, and tell every client. */
-  set(phase: UpdateStatus["phase"], step: UpdateStatus["step"]): void;
+  set(phase: UpdateStatus["phase"], step: RunStep): void;
   /** Tell every client, when only the result file changed. */
   broadcast(): void;
   restartPending(): boolean;
@@ -144,7 +148,7 @@ export class RunMonitor {
    *  read its own mark as the script's verdict. */
   private stallMark: string | null = null;
   /** The step the run was at when it was marked stalled. */
-  private lastStep: UpdateStatus["step"] = null;
+  private lastStep: RunStep = null;
   /** The hard ceiling's stop went out for this run. */
   private stopSent = false;
   /** Why the stop did not take, while the script it could not stop lives:
@@ -195,11 +199,11 @@ export class RunMonitor {
   }
 
   /** Read the detached updater's current step (written by scripts/update.*). */
-  private readProgressStep(): UpdateStatus["step"] {
+  private readProgressStep(): RunStep {
     try {
       const r = JSON.parse(readPowerShellText(this.progressFile())) as { step?: string };
       const s = r.step;
-      if (s === "pull" || s === "install" || s === "build" || s === "restarting") return s;
+      if (s === "pull" || s === "pages" || s === "install" || s === "build" || s === "restarting") return s;
       return null;
     } catch {
       return null;

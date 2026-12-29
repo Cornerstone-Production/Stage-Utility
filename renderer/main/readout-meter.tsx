@@ -14,8 +14,8 @@
 //
 // ONE IMPLEMENTATION, because there are two rules and they are the same rule:
 // the readout composition's `meter` (ProVideoPlayer "now") and the per-row rule
-// in the ProVideoPlayer layer list. Both read `computePvpProgress`, both tick at
-// 1 Hz, and both stepped. Fixing one and leaving the other is the mistake this
+// in the ProVideoPlayer layer list. Both read `computePvpProgress`, both get a new
+// value about once a second, and both stepped. Fixing one and leaving the other is the mistake this
 // repo makes most often, so the second one imports this instead of copying it.
 //
 // jsdom can observe neither a transition nor a rendered width, so what a test
@@ -103,14 +103,13 @@ export interface MeterSample {
  *    slides BACKWARDS across the widget for a second, which reads as a bug
  *    rather than as a rewind. Far enough forwards is a seek or a woken display.
  *
- * "Backwards" is qualified by METER_DRIFT_PCT. The server re-anchors whenever
- * the clip drifts past a second, and a correction landing a hair behind where
- * the client had interpolated to is a retreat of a hundredth of a percent on a
+ * "Backwards" is qualified by METER_DRIFT_PCT. A correction landing a hair behind
+ * where the client had counted to is a retreat of a hundredth of a percent on a
  * long clip — treated as a discontinuity, that stalls a smooth bar for a whole
  * second to correct something a fraction of a pixel wide.
  *
- * A PAUSED clip needs no case of its own: `computePvpProgress` multiplies by
- * `playbackRate`, so at rate 0 the fraction is identical every tick, the width
+ * A PAUSED clip needs no case of its own: its time left stands still
+ * (pvp-clip-clock.ts), so the fraction is identical every tick, the width
  * never changes, and there is nothing for a transition to animate. The bar holds
  * where it is rather than creeping toward a next value it was never given.
  */

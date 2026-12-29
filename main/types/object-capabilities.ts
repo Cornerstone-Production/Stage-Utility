@@ -67,6 +67,7 @@ export const CAPABILITIES: Record<LayoutObjectType, Capability[]> = externKeyed(
   "current-service-item": ["readout"],
   "current-slide-notes": ["readout"],
   "current-slide-text": ["readout"],
+  date: ["readout"],
   image: ["readout"],
   lyrics: ["readout"],
   "ndi-video": ["readout"],

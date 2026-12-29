@@ -91,6 +91,7 @@ function recorder(over: Partial<Actions> = {}): { calls: Call[]; actions: Action
     onSetRotation: rec("rotation"),
     onSetVideoMode: rec("videoMode"),
     onSetAllowHls: rec("allowHls"),
+    onSetVideoQuality: rec("videoQuality"),
     onSetGroups: rec("groups"),
     onSetShowInSidebar: rec("sidebar"),
     onOpenMessagingSettings: rec("openMessaging"),
@@ -303,6 +304,26 @@ describe("the HLS switch", () => {
     const { calls } = mount({});
     await click(sw("Use HLS"));
     assert.deepEqual(calls, [["allowHls", "display-1", false]]);
+  });
+});
+
+describe("video quality", () => {
+  const qualityButton = (name: string) => within(screen.getByRole("group", { name: "Video quality" })).getByRole("button", { name });
+
+  test("Auto until one is set, and its help says what the chosen one does", () => {
+    mount({});
+    assert.equal(qualityButton("Auto").getAttribute("aria-pressed"), "true");
+    assert.ok(screen.getByText(/^720p on tiles 720 pixels tall or less/));
+    cleanup();
+    mount({ outputs: [{ ...MINE, videoQuality: "full" }] });
+    assert.equal(qualityButton("Full").getAttribute("aria-pressed"), "true");
+    assert.ok(screen.getByText("Always the full feed, even on small tiles."));
+  });
+
+  test("choosing one sends it for THIS screen", async () => {
+    const { calls } = mount({});
+    await click(qualityButton("720p"));
+    assert.deepEqual(calls, [["videoQuality", "display-1", "720p"]]);
   });
 });
 

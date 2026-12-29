@@ -13,9 +13,8 @@
 // collide at all — an imported view gets a fresh id, so its boards are keys this
 // machine has never used.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@main/services/errors";
-import { useRouter } from "@tanstack/react-router";
 
 import { invoke } from "../../lib/api";
 import {
@@ -31,6 +30,7 @@ import {
 import { cn } from "../../lib/cn";
 import { collectRefsFrom } from "@main/services/view-refs";
 import type { ViewBundle, ImportReport, UnresolvableRef } from "@main/types/view-bundle";
+import { Group, ImportResult, RebindList, Row, reportSeconds } from "./import-result";
 import type { ServiceTypeDTO } from "@main/types/pco";
 import { plural } from "@main/services/plural";
 import { readBundleFile } from "../../lib/read-bundle-file";
@@ -56,16 +56,6 @@ interface Review {
   patchVariants: { sheetName: string; variantName: string }[];
   presets: number;
 }
-
-const KIND_LABEL: Record<UnresolvableRef["kind"], string> = {
-  wireless: "a wireless channel",
-  charger: "a charger bay",
-  spl: "an SPL meter",
-  sensource: "a people counter zone",
-  propresenter: "a ProPresenter instance",
-  output: "a screen",
-  "video-feed": "a video feed",
-};
 
 function review(bundle: ViewBundle): Review {
   const root = bundle.views[0];
@@ -107,7 +97,9 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
 } = {}) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<Review | null>(null);
-  const [report, setReport] = useState<ImportReport | null>(null);
+  // The last import's report, and whether it is showing. Kept after it closes when it had
+  // work left, so "Last import" can bring it back.
+  const [last, setLast] = useState<{ report: ImportReport; open: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -118,9 +110,15 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
   const fileTypeIsHere = !!plan && serviceTypes.some((t) => t.id === plan.serviceTypeId);
   const canClash = !!pending && (pending.patchVariants.length > 0 || pending.presets > 0);
 
+  // Screens is a KEPT page: this state outlives a trip to Home, and leaving destroys the
+  // Effects. So this cleanup IS the leave, as in screens-route.tsx. The report closes and is
+  // not dropped: "Open editor" on one of its rows leaves the page, and the rows after it are
+  // still to do.
+  useEffect(() => () => setLast((l) => l && { ...l, open: false }), []);
+
   async function take(file: File): Promise<void> {
     setError(null);
-    setReport(null);
+    setLast(null);
     try {
       const parsed = await readBundleFile<ViewBundle>(file, "stage-utility-view", "a view export");
       if (!Array.isArray(parsed.views) || parsed.views.length === 0) {
@@ -146,12 +144,13 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
     if (!pending) return;
     setBusy(true);
     try {
-      setReport(await invoke<ImportReport>("views:import", {
+      const report = await invoke<ImportReport>("views:import", {
         bundle: pending.bundle,
         // Only for a plan file. The server ignores them otherwise, but sending
         // them would still read as a choice that was made.
         ...(plan ? { serviceTypeId: landUnder || undefined, onClash } : {}),
-      }));
+      });
+      setLast({ report, open: true });
       setPending(null);
       setError(null);
     } catch (err) {
@@ -191,6 +190,16 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
       >
         Import layout…
       </Button>
+      {last && !last.open && reportSeconds(last.report) !== 10 && (
+        <Button
+          variant="transparent"
+          size="small"
+          className="text-accent"
+          onClick={() => setLast({ report: last.report, open: true })}
+        >
+          Last import
+        </Button>
+      )}
 
       {error && <ErrorNote className="mt-2 basis-full">{error}</ErrorNote>}
 
@@ -306,207 +315,13 @@ export function ImportLayout({ serviceTypes = [], currentServiceTypeId = null }:
         </section>
       )}
 
-      {report && (
+      {last?.open && (
         <ImportResult
-          report={report}
+          report={last.report}
           nameOfType={(id) => serviceTypes.find((t) => t.id === id)?.name ?? id}
-          onClose={() => setReport(null)}
+          onClose={() => setLast({ report: last.report, open: false })}
         />
       )}
     </>
-  );
-}
-
-/** "2 objects need a wireless channel" / "1 object needs an SPL meter".
- *  One place, because the review sheet and the report both say it. */
-function needLine(kind: UnresolvableRef["kind"], count: number): string {
-  return count === 1
-    ? `1 object needs ${KIND_LABEL[kind]}`
-    : `${count} objects need ${KIND_LABEL[kind]}`;
-}
-
-function groupByKind(list: UnresolvableRef[]): Record<string, UnresolvableRef[]> {
-  const out: Record<string, UnresolvableRef[]> = {};
-  for (const u of list) (out[u.kind] ??= []).push(u);
-  return out;
-}
-
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <h4 className="mb-1.5 text-caption2 font-semibold uppercase tracking-wider text-fg-subtle">{title}</h4>
-      <div className="overflow-hidden rounded-lg border border-line">{children}</div>
-    </div>
-  );
-}
-
-function Row({ label, sub, tag, warn, mono, action, onClick }: {
-  label: string; sub?: string; tag?: string; warn?: boolean; mono?: boolean;
-  action?: string; onClick?: () => void;
-}) {
-  const inner = (
-    <>
-      <span aria-hidden="true" className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", warn ? "bg-warn-9" : "bg-accent")} />
-      <span className="min-w-0 flex-1">
-        <span className="block text-footnote text-fg">{label}</span>
-        {sub && <span className={cn("block truncate text-caption2 text-fg-subtle", mono && "font-mono")}>{sub}</span>}
-      </span>
-      {tag && <span className="shrink-0 rounded-full border border-line-strong px-2 py-0.5 text-caption2 text-fg-subtle">{tag}</span>}
-      {action && <span className="shrink-0 text-caption2 text-accent">{action}</span>}
-    </>
-  );
-  const shared = "flex w-full items-start gap-2.5 border-b border-line px-3 py-2 text-left last:border-b-0";
-  return onClick
-    ? <button type="button" onClick={onClick} className={cn(shared, "transition-colors hover:bg-fill")}>{inner}</button>
-    : <div className={shared}>{inner}</div>;
-}
-
-/**
- * The work list.
- *
- * Named individually rather than counted, because the destination is a
- * different rig and rebinding is the expected path — a count tells you there is
- * work but not where. Each entry opens the editor for the view that holds it;
- * selecting the object itself needs an editor change and rides with the inline
- * pickers in the follow-up.
- */
-function RebindList({ list, onOpen }: { list: UnresolvableRef[]; onOpen?: (u: UnresolvableRef) => void }) {
-  return (
-    <>
-      {Object.entries(groupByKind(list)).map(([kind, entries]) => (
-        <Group key={kind} title={needLine(kind as UnresolvableRef["kind"], entries.length)}>
-          {entries.map((u) => (
-            <Row
-              key={`${u.viewId}:${u.objectId}`}
-              label={u.label}
-              sub={u.value}
-              mono
-              warn
-              action={onOpen && "Open editor"}
-              onClick={onOpen && (() => onOpen(u))}
-            />
-          ))}
-        </Group>
-      ))}
-      <p className="text-caption1 text-warn-11">
-        These keep their bindings. Most render as unconfigured; a screen tile
-        instead says the screen no longer exists. Nothing is cleared.
-      </p>
-    </>
-  );
-}
-
-type PatchRow = ImportReport["patchVariants"][number];
-
-/** One line each, in the operator's words rather than the wire's. "reassigned"
- *  is not here: it has to name the variant the assignment came off, so it is
- *  built per row by patchLine below. */
-const PATCH_OUTCOME: Record<Exclude<PatchRow["outcome"], "reassigned">, string> = {
-  added: "added to that sheet, and this type now uses it",
-  assigned: "already here — yours was kept, and this type now points at it",
-  kept: "nothing changed — the sheet and its assignment are yours",
-  replaced: "overwritten with the file's copy, and this type now uses it",
-  "no-such-sheet": "no sheet here matches by id or name — nothing was written",
-};
-
-function patchLine(p: PatchRow): string {
-  return p.outcome === "reassigned"
-    ? `this type pointed at "${p.previousVariantName}" — it now uses the file's variant instead`
-    : PATCH_OUTCOME[p.outcome];
-}
-
-/** What landed, and what is left to do. */
-function ImportResult({ report, nameOfType, onClose }: {
-  report: ImportReport;
-  /** A PCO service type id means nothing to a human. Resolved here rather than
-   *  on the server, which knows the FILE's type name and not this machine's. */
-  nameOfType: (id: string) => string;
-  onClose: () => void;
-}) {
-  const router = useRouter();
-  return (
-    <section className="mt-3 basis-full overflow-hidden rounded-xl border border-line-strong bg-surface">
-      <header className="border-b border-line px-4 py-3">
-        <h3 className="text-callout font-semibold text-fg">
-          Imported {plural(report.views.length, "view")}
-        </h3>
-      </header>
-      <div className="flex flex-col gap-3 px-4 py-3">
-        {report.plan && (
-          <Group title="Service type">
-            <Row
-              label={nameOfType(report.plan.serviceTypeId)}
-              sub={report.plan.retypedFrom
-                ? `the file was exported from "${report.plan.serviceTypeName}" — landed here under this type instead`
-                : "the type the file names, and the one it landed under"}
-            />
-            <Row
-              label="Slot boards"
-              sub={`${plural(report.slotBoards, "board")}, ${plural(report.slotRows, "row")}`}
-            />
-          </Group>
-        )}
-
-        {report.patchVariants.length > 0 && (
-          <Group title="Patch variants">
-            {report.patchVariants.map((p) => (
-              <Row
-                key={`${p.sheetName}:${p.variantName}`}
-                label={`"${p.variantName}" on ${p.sheetName}`}
-                sub={patchLine(p)}
-                warn={p.outcome === "no-such-sheet"}
-              />
-            ))}
-          </Group>
-        )}
-
-        {(report.presets.added + report.presets.kept + report.presets.replaced) > 0 && (
-          <Group title="Slot presets">
-            <Row
-              label={`${report.presets.added} added, ${report.presets.kept} kept, ${report.presets.replaced} replaced`}
-              sub="matched by id; a kept one is yours, untouched"
-            />
-          </Group>
-        )}
-
-        <Group title="Added">
-          {report.views.map((v) => (
-            <Row
-              key={v.id}
-              label={v.name}
-              sub={v.renamedFrom ? `renamed — a view called "${v.renamedFrom}" was already here` : undefined}
-            />
-          ))}
-          {report.targetsAdded.map((t) => <Row key={t.id} label={`${t.kind.toUpperCase()} target "${t.name}"`} />)}
-        </Group>
-
-        {report.targetsKept.length > 0 && (
-          <Group title="Left alone">
-            {report.targetsKept.map((t) => (
-              <Row key={t.id} label={`${t.kind.toUpperCase()} target "${t.name}"`} sub="already here — yours was kept, untouched" />
-            ))}
-          </Group>
-        )}
-
-        {report.images.failed.length > 0 && (
-          <Group title="Images that could not be written">
-            {report.images.failed.map((f) => <Row key={f} label={f} warn />)}
-          </Group>
-        )}
-
-        {report.skipped.length > 0 && (
-          <Group title="Skipped">
-            {report.skipped.map((k) => <Row key={k} label={k} sub="the file used a name that cannot be stored" warn />)}
-          </Group>
-        )}
-
-        {report.rebind.length > 0 && (
-          <RebindList list={report.rebind} onOpen={(u) => router.navigate({ to: `/screens/${u.viewId}/edit` as never })} />
-        )}
-      </div>
-      <footer className="flex justify-end border-t border-line bg-fill/40 px-4 py-3">
-        <Button variant="transparent" size="small" onClick={onClose}>Close</Button>
-      </footer>
-    </section>
   );
 }

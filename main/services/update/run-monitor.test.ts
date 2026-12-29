@@ -100,6 +100,10 @@ describe("RunMonitor reading files PowerShell wrote", () => {
     );
     const m = monitor as unknown as { readProgressStep(): string | null };
     assert.equal(m.readProgressStep(), "build");
+    fs.writeFileSync(path.join(dir, "update-progress.json"), '{"step":"pages"}');
+    assert.equal(m.readProgressStep(), "pages");
+    fs.writeFileSync(path.join(dir, "update-progress.json"), '{"step":"a later version\'s step"}');
+    assert.equal(m.readProgressStep(), null, "one this server does not know moves nothing");
   });
 });
 

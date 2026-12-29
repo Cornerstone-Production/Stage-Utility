@@ -1,17 +1,17 @@
-// A finished PVP clip sitting on its last frame, through the real path: the
-// stand-in workspace through the real fetchWorkspace and emitFresh, every frame
-// the server broadcasts, and the countdown widget drawn with what a display
-// holds — the last frame, and the last second's tick of useServerNow (a frame
-// is drawn with that tick, which is earlier than the frame's own stamp).
+// A PVP countdown from ProVideoPlayer's answer to the digits on the wall, through the
+// real path: the stand-in workspace through the real fetchWorkspace and emitFresh,
+// every frame the server broadcasts to a page showing a countdown, the page's own
+// clock, and the widget.
 
 import { strict as assert } from "node:assert";
 import { describe, test, type TestContext } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { addBroadcastListener } from "@main/services/broadcaster";
+import { addBroadcastListener, setNamedSubscriberCheck } from "@main/services/broadcaster";
 import { fakeNetwork } from "@main/services/fixtures/fake-network";
 import { PvpService } from "@main/services/pvp-service";
-import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
+import { PVP_TIME_CHANNEL, type PvpLayerDTO, type PvpStatusDTO, type PvpTimeDTO } from "@main/types/pvp";
+import { PvpClipClock } from "./pvp-clip-clock";
 import { PvpNowObject, type PvpNowConfig } from "./pvp-now";
 
 const COUNTDOWN = {
@@ -38,66 +38,83 @@ const workspace = (layers: (typeof A)[]) =>
     })),
   });
 
-let frames: PvpStatusDTO[] = [];
+type Frame = { channel: string; payload: unknown };
+let frames: Frame[] = [];
 addBroadcastListener((channel, payload) => {
-  if (channel === "pvp:status") frames.push(payload as PvpStatusDTO);
+  if (channel === "pvp:status" || channel === PVP_TIME_CHANNEL) frames.push({ channel, payload });
 });
 
-/** What each layer's tile read on every frame and every whole-second tick of 65 s, read every 1.04 s. */
-async function tiles(t: TestContext, layers: (typeof A)[]): Promise<{ frames: number; read: string[] }> {
+/** What each layer's tile read four times a second, with `layersAt(ms)` read every 1.04 s. */
+async function tiles(
+  t: TestContext,
+  layersAt: (ms: number) => (typeof A)[],
+  endMs = 65_000,
+): Promise<{ frames: Frame[]; reads: { atMs: number; text: string }[] }> {
   const T0 = Date.parse("2026-12-20T15:30:00.000Z");
-  const END_MS = 65_000;
   t.mock.timers.enable({ apis: ["Date"], now: T0 });
-  fakeNetwork({ "GET http://pvp.invalid:1/api/0/transportState/workspace": workspace(layers) }, t);
-  frames = [];
+  setNamedSubscriberCheck((channel) => channel === PVP_TIME_CHANNEL);
+  let atMs = 0;
+  fakeNetwork({ "GET http://pvp.invalid:1/api/0/transportState/workspace": () => workspace(layersAt(atMs)) }, t);
   const svc = new PvpService();
   const read = svc as unknown as {
     emitFresh: (l: PvpLayerDTO[], at: number) => void;
     fetchWorkspace: (target: object) => Promise<PvpLayerDTO[]>;
   };
-  const events: { at: number; frame?: PvpStatusDTO }[] = [];
+  const clock = new PvpClipClock();
+  const sent: Frame[] = [];
+  const reads: { atMs: number; text: string }[] = [];
   try {
-    for (let ms = 0; ms <= END_MS; ms += 1040) {
-      t.mock.timers.setTime(T0 + ms);
-      const before = frames.length;
+    for (; atMs <= endMs; atMs += 1040) {
+      t.mock.timers.setTime(T0 + atMs);
+      frames = [];
       read.emitFresh(await read.fetchWorkspace({ host: "pvp.invalid", port: 1, https: false, token: null }), Date.now());
-      for (const frame of frames.slice(before)) events.push({ at: ms + 20, frame });
+      for (const f of frames) {
+        if (f.channel === "pvp:status") clock.noteStatus(f.payload as PvpStatusDTO, atMs);
+        else clock.noteTime(f.payload as PvpTimeDTO, atMs);
+      }
+      sent.push(...frames);
+      for (let ms = atMs; ms < atMs + 1040; ms += 260) {
+        const text = layersAt(atMs).map((l) => {
+          const html = renderToStaticMarkup(
+            <PvpNowObject config={{ ...COUNTDOWN, layerName: l.name }} view={clock.view(ms)} now={T0 + ms} />,
+          );
+          return /data-pvp-countdown-value[^>]*>([^<]*)</.exec(html)?.[1] ?? "?";
+        });
+        reads.push({ atMs: ms, text: text.join(" | ") });
+      }
     }
   } finally {
     svc.stop();
+    setNamedSubscriberCheck(() => false);
   }
-  for (let ms = 1003; ms <= END_MS; ms += 1000) events.push({ at: ms });
-  events.sort((a, b) => a.at - b.at);
-
-  let status: PvpStatusDTO | null = null;
-  let now = T0;
-  const out: string[] = [];
-  for (const e of events) {
-    if (e.frame) status = e.frame;
-    else now = T0 + e.at;
-    if (!status) continue;
-    out.push(
-      layers
-        .map((l) => {
-          const html = renderToStaticMarkup(<PvpNowObject config={{ ...COUNTDOWN, layerName: l.name }} status={status} now={now} />);
-          return /data-pvp-countdown-value[^>]*>([^<]*)</.exec(html)?.[1] ?? "?";
-        })
-        .join(" | "),
-    );
-  }
-  return { frames: events.filter((e) => e.frame).length, read: out };
+  return { frames: sent, reads };
 }
 
-describe("a finished PVP clip's countdown, with a frame on every poll", () => {
-  test("THE GUARD: 0.0417 s from its end, the tile reads 0:00 on every frame and every tick", async (t) => {
-    const { frames: sent, read } = await tiles(t, [A]);
-    // The server re-anchors a clip whose time has stopped and sends it on nearly every poll.
-    assert.ok(sent > 50, `only ${sent} frames: too few to prove anything`);
-    assert.deepEqual([...new Set(read)], ["0:00"]);
+const shown = (reads: { text: string }[]): string[] => [...new Set(reads.map((r) => r.text))];
+
+describe("a PVP countdown, with a time on every read", () => {
+  test("THE GUARD: two finished clips held on their last frame each read 0:00 for as long as they are held", async (t) => {
+    const { frames: sent, reads } = await tiles(t, () => [A, B]);
+    assert.ok(sent.length > 60, `only ${sent.length} frames: too few to prove anything`);
+    assert.deepEqual(shown(reads), ["0:00 | 0:00"]);
   });
 
-  test("two finished clips at once each read 0:00", async (t) => {
-    const { read } = await tiles(t, [A, B]);
-    assert.deepEqual([...new Set(read)], ["0:00 | 0:00"]);
+  test("a clip frozen with 1.2 s left reads one value", async (t) => {
+    const { reads } = await tiles(t, () => [{ ...A, elapsed: 178.8, duration: 180 }]);
+    assert.deepEqual(shown(reads), ["0:01"]);
   });
+
+  for (const [name, elapsedAt] of [
+    ["stalls from 10 s to 20 s and plays again", (ms: number) => Math.min(ms, 10_000) / 1000 + Math.max(0, ms - 20_000) / 1000],
+    ["sits at its start for 8 s while it loads, and plays", (ms: number) => Math.max(0, ms - 8000) / 1000],
+  ] as const) {
+    test(`a clip that ${name} is never more than a second and a digit out`, async (t) => {
+      const { reads } = await tiles(t, (ms) => [{ ...A, elapsed: elapsedAt(ms), duration: 180 }], 40_000);
+      for (const r of reads) {
+        const [min, sec] = r.text.split(":").map(Number);
+        const real = 180 - elapsedAt(r.atMs);
+        assert.ok(Math.abs(min * 60 + sec - real) <= 1.6, `at ${r.atMs} ms the tile read ${r.text} and the clip had ${real.toFixed(1)} s`);
+      }
+    });
+  }
 });

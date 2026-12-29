@@ -31,7 +31,7 @@ const teardown = installRenderDom();
 
 const { render, screen, cleanup, within } = await appProviders();
 const React = await import("react");
-const { OutputRow, OutputsSection, struggleSentences } = await import("./outputs-section.js");
+const { OutputRow, OutputsSection, streamSentence, struggleSentences } = await import("./outputs-section.js");
 const { DEFAULT_STAGE_STATE } = await import("../../main/test-render-ctx.js");
 const { __resetReplayCacheForTests } = await import("../../lib/api.js");
 
@@ -233,6 +233,51 @@ test("a screen both struggling and lagging on one feed shows both boxes", () => 
   );
   assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./));
   assert.ok(screen.getByText("Holding 1.5 s of Program (IMAG) in its own buffer."));
+});
+
+// ── Which stream a screen plays ───────────────────────────────────────────
+
+test("streamSentence: how many feeds play at 720p, which one was moved there, and nothing with no 720p address about", () => {
+  const f = (feedName: string, over: object = {}) => ({ feedId: feedName, feedName, ...over });
+  const full = { stream: "full" } as const;
+  const small = { stream: "720p" } as const;
+  for (const [feeds, says] of [
+    [[], null],
+    [[f("Lobby"), f("Wide")], null],
+    [[f("Program", full)], "Playing its feed in full."],
+    [[f("Program", small)], "Playing its feed at 720p."],
+    [[f("Program", full), f("Wide", full)], "Playing every feed in full."],
+    [[f("Program", small), f("Wide", small)], "Playing every feed at 720p."],
+    [[f("Program", full), f("Wide", small), f("Lobby")], "Playing 1 of 3 feeds at 720p."],
+    [[f("Program", { ...small, moved: true }), f("Wide", small)], "Playing every feed at 720p. Moved Program there after it dropped too many frames."],
+    [[f("Program", { ...small, moved: true }), f("Wide", { ...small, moved: true })], "Playing every feed at 720p. Moved Program and Wide there after they dropped too many frames."],
+  ] as const) assert.equal(streamSentence(feeds), says);
+});
+
+test("a feed with a 720p address: the card says what plays, why it is the full feed, and never to change the encoder", async () => {
+  const pair = (over: object) => ({
+    outputId: OUTPUT.id, feedId: "program", via: "webrtc" as const, struggling: true, lagging: false, jitterBufferMsInWindow: null, droppedInWindow: 300, decodedInWindow: 4000, stallsInWindow: 0,
+    width: 1920, height: 1080, reportedAt: Date.now(), episode: { droppedInWindow: 300, decodedInWindow: 4000, stallsInWindow: 0, width: 1920, height: 1080 }, laggingEpisode: null, ...over,
+  });
+  const show = async (output: Output, over: object) => {
+    cleanup();
+    __resetReplayCacheForTests();
+    const state = videoState([pair(over)]);
+    state.feeds[0]!.substream = { play: { via: "relay", whep: "/video/program_720p/whep", hls: "/video/program_720p/index.m3u8" }, status: { state: "standby" } };
+    stubVideoState(state);
+    const { container } = await mountInAct(render,
+      React.createElement(OutputsSection, { stageState: stageStateWith([output]), handlers: NOOP_HANDLERS, panelOpen: false, selected: null, onSelect: () => {}, onAddScreen: () => {}, onRequestNewView: () => {}, onRemoveScreen: () => {}, onDeleteView: () => {} }),
+    );
+    await eventually(() => assert.ok(screen.getByText(/Struggling with Program \(IMAG\)\./)));
+    return container.textContent!;
+  };
+  const down = await show(OUTPUT, { stream: "full", substreamDown: true });
+  assert.ok(down.includes("Playing its feed in full."));
+  assert.ok(down.includes("Program (IMAG)'s 720p address is not answering. This screen is playing the full feed."));
+  assert.ok(!down.includes("Lower the encoder's output"), "the encoder already sends 720p");
+  const forced = await show({ ...OUTPUT, videoQuality: "full" }, { stream: "full", substreamDown: false });
+  assert.ok(forced.includes("Set this screen's Video quality to Auto or 720p."));
+  assert.ok(!forced.includes("not answering"));
 });
 
 // ── The full wiring: OutputsSection itself, hydrated from a real video:state ──

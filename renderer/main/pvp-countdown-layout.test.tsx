@@ -21,6 +21,7 @@ import {
 } from "./pvp-now-config.js";
 import { LAYOUT_OBJECTS } from "./layout-objects.js";
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 
 const T = "2026-08-30T12:00:00.000Z";
 const AT = Date.parse(T);
@@ -44,7 +45,7 @@ const status = (layers: PvpLayerDTO[], over: Partial<PvpStatusDTO> = {}): PvpSta
   connected: true, layers, sampledAt: T, imageDurationSec: null, ...over,
 });
 const draw = (s: PvpStatusDTO | null, config: PvpNowConfig = {}): string =>
-  renderToStaticMarkup(<PvpNowObject config={config} status={s} now={AT} />);
+  renderToStaticMarkup(<PvpNowObject config={config} view={s && pvpView(s)} now={AT} />);
 
 /** The inline style of the element whose ONLY content is `text` — the digits
  *  themselves, so a colour on the hairline beside them cannot satisfy a check on
@@ -146,7 +147,7 @@ describe("Countdown only draws the time left and nothing else", () => {
 
 describe("Countdown only honours the Align pad", () => {
   const at = (align: "left" | "center" | "right" | undefined) =>
-    renderToStaticMarkup(<PvpNowObject config={{ layout: "countdown" }} status={status([clip(277)])} now={AT} align={align} />);
+    renderToStaticMarkup(<PvpNowObject config={{ layout: "countdown" }} view={pvpView(status([clip(277)]))} now={AT} align={align} />);
 
   test("left, centre and right each draw their own alignment", () => {
     assert.ok(at("left").includes("align-items:flex-start"), at("left"));

@@ -41,7 +41,7 @@ import { fetchReleaseByTag, fetchReleases, fetchTagCommit, readFailureOf, type R
 import { PackagedCheck, trackRecordFile, type TapFetch } from "./update/package-availability.js";
 import { CheckoutCheck, TagFetchError, TagListError } from "./update/git-strategy.js";
 import { selectStrategy, type UpdateStrategy } from "./update/strategy.js";
-import { isThisRunsResult, RunMonitor, type RunDeps } from "./update/run-monitor.js";
+import { isThisRunsResult, RunMonitor, type RunDeps, type RunStep } from "./update/run-monitor.js";
 import { pinnedDepsFor, restorePinnedLineEnds, type PinnedDeps, type PinnedResult } from "./update/pinned-line-ends.js";
 import { exitForRestart, selfRecovers } from "./update/relaunch.js";
 import { answerExitForUpdate, EXIT_ACCEPTED, ExitTicket } from "./update/exit-for-update.js";
@@ -224,7 +224,7 @@ export class Updater {
   // parameter properties are assigned, so reading `this.deps` here crashes.
   // Harmless to skip the seam — this initial value is never observed, because
   // getStatus() overwrites `version` on every read.
-  private status: UpdateStatus = {
+  private status: Omit<UpdateStatus, "step"> & { step: RunStep } = {
     isGitRepo: false,
     branch: null,
     tracks: TRACKS,
@@ -391,6 +391,7 @@ export class Updater {
     const ready = this.ready();
     const lastResult = this.monitor.readResult();
     const failedUpdate = this.failedUpdate(lastResult);
+    const step = this.status.phase === "updating" ? this.status.step : null;
     const status: UpdateStatus = {
       ...this.status,
       canUpdate: ready.strategy !== null,
@@ -401,7 +402,7 @@ export class Updater {
       selfRecovers: selfRecovers(this.kind),
       ...(this.canDeferRestart() ? {} : { canDeferRestart: false }),
       version: this.version(),
-      step: this.status.phase === "updating" ? this.status.step : null,
+      ...(step === "pages" ? { step: "pull", pages: true } : { step }),
       restartPending: this.isRestartPending(),
       lastResult,
       ...(failedUpdate ? { failedUpdate } : {}),

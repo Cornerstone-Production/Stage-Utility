@@ -433,10 +433,12 @@ export abstract class StatusIntegration<T extends { connected: boolean; rev?: nu
     return false;
   }
 
-  /** Refresh last even when there is no change worth broadcasting. */
-  protected emitIfChanged(next: T): void {
-    if (this.changed(this.last, next)) this.emit(next);
+  /** Refresh last even when there is no change worth broadcasting. True when it was broadcast. */
+  protected emitIfChanged(next: T): boolean {
+    const changed = this.changed(this.last, next);
+    if (changed) this.emit(next);
     else this.last = next;
+    return changed;
   }
 
   /** Store and broadcast. Overridable for integrations that throttle (Smaart

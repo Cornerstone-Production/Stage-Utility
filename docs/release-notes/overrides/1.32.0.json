@@ -148,5 +148,10 @@
     "commit": "d33979fcb",
     "omit": true,
     "reason": "Its subject names a hook; the notes say what the Patch page does now."
+  },
+  {
+    "commit": "76de51850",
+    "omit": true,
+    "reason": "Its subject says a retried merge adds nothing twice. Two stops still can, as its body says; the overview says what a retry does."
   }
 ]

@@ -107,7 +107,7 @@ interface LiveLengthReading {
   lengthSec: number | null;
   /** The rundown's Item.length. */
   planLen: number;
-  /** Live's ItemTime length_offset. */
+  /** Live's ItemTime length_offset, in seconds. */
   offset: number;
 }
 
@@ -372,8 +372,10 @@ class PcoLive {
       // plus any live length_offset the operator set. `lengthSec` is PCO's
       // `length` on the Item, which is the attribute the dropped include carried.
       const planLen = planItem.lengthSec;
+      // length_offset is in MILLISECONDS, unlike every other PCO length, and PCO's
+      // docs give no unit: 4:03 added in Live arrives as 243000.
       const offset =
-        typeof it.attributes.length_offset === "number" ? it.attributes.length_offset : 0;
+        typeof it.attributes.length_offset === "number" ? Math.round(it.attributes.length_offset / 1000) : 0;
       const adjLen = planLen + offset;
       const lengthSec = planLen > 0 || offset !== 0 ? adjLen : null;
       this.noteLiveLength(`${serviceTypeId}/${planId}`, planItem.title, { itemId: planItem.id, liveStartAt, lengthSec, planLen, offset }, Date.now());

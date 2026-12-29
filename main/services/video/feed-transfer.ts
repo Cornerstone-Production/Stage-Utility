@@ -162,6 +162,7 @@ function sourceDifferences(here: VideoSource, file: VideoSource): FeedDifference
   };
   if (here.kind === "pull" && file.kind === "pull") {
     diff("url", here.url, file.url);
+    diff("substreamUrl", here.substreamUrl ?? "", file.substreamUrl ?? "");
     diff("username", here.username, file.username);
   } else if (here.kind === "push" && file.kind === "push") {
     diff("protocol", here.protocol, file.protocol);

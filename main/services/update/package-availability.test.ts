@@ -58,6 +58,11 @@ describe("tarballInstallable", () => {
     const [r] = parseReleases([rel("v1.10.1")]);
     assert.equal(tarballInstallable(r, "darwin", "arm64"), false);
   });
+
+  it("the pages a release carries for git installs are no machine's archive", () => {
+    const [r] = parseReleases([rel("v1.10.1", ["web-build.tar.gz", "web-build.txt", "web-build.txt.sig"])]);
+    for (const [os, cpu] of [["linux", "x64"], ["darwin", "arm64"], ["win32", "x64"]] as const) assert.equal(tarballInstallable(r, os, cpu), false);
+  });
 });
 
 describe("homebrewInstallable", () => {

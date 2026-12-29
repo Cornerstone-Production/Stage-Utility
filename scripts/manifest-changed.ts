@@ -19,7 +19,10 @@
 // version-only change genuinely needs neither step.
 //
 // Usage:  node scripts/manifest-changed.ts <oldRev> <newRev>
-// Output: {"deps":bool,"manifest":bool}   (deps => reinstall, either => rebuild)
+// Output: {"deps":bool,"manifest":bool,"runtime":bool}
+//         deps => reinstall, either of the first two => rebuild. runtime: a package the
+//         server runs changed. False beside deps means only build tools did, which an
+//         install that takes the release's built pages does not need.
 //
 // Fails safe: anything unreadable or unparseable reports true, so an unknown
 // state does the work rather than skipping it.
@@ -49,16 +52,22 @@ function parse(text: string | null): unknown {
   }
 }
 
-/** The lockfile's dependency graph — everything except this package's version. */
 type Json = Record<string, any>;
 
-function lockShape(lock: unknown): string | null {
+/** The lockfile's dependency graph — everything except this package's version, and
+ *  with `runtime`, except what only a build needs (what `npm ci --omit=dev` leaves out). */
+function lockShape(lock: unknown, runtime = false): string | null {
   if (!lock || typeof lock !== "object") return null;
   const copy: Json = structuredClone(lock);
   delete copy.version;
   // npm writes the root package's version here too (lockfileVersion 2+).
   if (copy.packages && typeof copy.packages === "object" && copy.packages[""]) {
     delete copy.packages[""].version;
+    if (runtime) delete copy.packages[""].devDependencies;
+  }
+  // Only `dev`: npm installs a `devOptional` package without the build tools too.
+  if (runtime && copy.packages && typeof copy.packages === "object") {
+    copy.packages = Object.fromEntries(Object.entries(copy.packages as Json).filter(([, p]) => p?.dev !== true));
   }
   return JSON.stringify(copy);
 }
@@ -75,22 +84,25 @@ export function compareRevs(
   oldRev: string | undefined,
   newRev: string | undefined,
   read: (rev: string, file: string) => string | null = fileAt,
-): { deps: boolean; manifest: boolean } {
+): { deps: boolean; manifest: boolean; runtime: boolean } {
   // No old revision to compare against — do everything.
   if (!oldRev || !newRev || oldRev === "none" || newRev === "none") {
-    return { deps: true, manifest: true };
+    return { deps: true, manifest: true, runtime: true };
   }
-  if (oldRev === newRev) return { deps: false, manifest: false };
+  if (oldRev === newRev) return { deps: false, manifest: false, runtime: false };
 
-  const oldLock = lockShape(parse(read(oldRev, "package-lock.json")));
-  const newLock = lockShape(parse(read(newRev, "package-lock.json")));
+  const oldTree = parse(read(oldRev, "package-lock.json"));
+  const newTree = parse(read(newRev, "package-lock.json"));
+  const oldLock = lockShape(oldTree);
+  const newLock = lockShape(newTree);
   const oldPkg = manifestShape(parse(read(oldRev, "package.json")));
   const newPkg = manifestShape(parse(read(newRev, "package.json")));
 
   // Unreadable or unparseable at either end: assume the worst and do the work.
   const deps = oldLock === null || newLock === null ? true : oldLock !== newLock;
   const manifest = oldPkg === null || newPkg === null ? true : oldPkg !== newPkg;
-  return { deps, manifest };
+  const runtime = oldLock === null || newLock === null || lockShape(oldTree, true) !== lockShape(newTree, true);
+  return { deps, manifest, runtime };
 }
 
 // Only run when invoked directly, so the test can import the function.
@@ -99,6 +111,6 @@ if (isMain(import.meta.url, process.argv[1])) {
   try {
     process.stdout.write(JSON.stringify(compareRevs(oldRev, newRev)));
   } catch {
-    process.stdout.write(JSON.stringify({ deps: true, manifest: true }));
+    process.stdout.write(JSON.stringify({ deps: true, manifest: true, runtime: true }));
   }
 }

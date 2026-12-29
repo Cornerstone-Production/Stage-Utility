@@ -4,7 +4,7 @@
 // images, targets and hardware. These types name the three outcomes — travels,
 // resolves anyway, needs rebinding — so no caller has to re-derive them.
 
-import type { View } from "./views.js";
+import type { View, LayoutObjectType } from "./views.js";
 import type { Slot, ServiceCueLayout, SlotPreset } from "./pco.js";
 import type { PatchVariant } from "./patch.js";
 import type { OscTargetConfig } from "./osc.js";
@@ -19,7 +19,12 @@ export interface UnresolvableRef {
   viewId: string;
   /** The layout object holding it. */
   objectId: string;
-  /** What to call it in the rebind list, e.g. "Handheld 3". */
+  /** The name of the view that holds it, for "<object>, in <view>". */
+  viewName: string;
+  /** The kind of object it is, which names it when it has no name of its own. */
+  objectType: LayoutObjectType;
+  /** The object's own name, or a plain description of it ("Handheld 3",
+   *  "Charger bay"); "" when it has neither. Never an id. */
   label: string;
   /** The id it points at, shown so an operator can recognise it. */
   value: string;

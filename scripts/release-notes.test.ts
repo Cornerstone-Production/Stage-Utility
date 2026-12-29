@@ -781,8 +781,10 @@ describe("the overrides in docs/release-notes/overrides", () => {
       "fix(video): a stored feed the page cannot play no longer stops the server, and video's start is its own failure",
     ]);
     // Left out: two server fixes a later commit replaces, the merge's counted carry a later
-    // commit reverts, and three whose subjects say nothing an operator meets.
+    // commit reverts, three whose subjects say nothing an operator meets, and one that
+    // promises more than its body does.
     assert.deepEqual(list.filter((e) => e.omit).map((e) => subjectOf(e.commit)).sort(), [
+      "fix(archive): a merge removes each source's files once they have moved, so a retry adds nothing twice",
       "fix(history): merging keeps the target's left-out item left out on a run the source adds",
       "fix(history): merging two services keeps an item left out of the timers left out",
       "fix(patch): one usePatchFile hook reads the patch again on a backoff, and a pushed patch beats a failure",

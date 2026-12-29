@@ -175,3 +175,16 @@ describe("a Button's right-click menu", () => {
     assert.equal(buildCardMenu(clock, page().deps(clock)).some((i) => i.label === "Presses…"), false);
   });
 });
+
+describe("the Date card's right-click menu", () => {
+  test("offers every setting the inspector does, ticks what is drawn, and saves the choice", () => {
+    const date = card({ type: "date", month: "a word nobody offers" });
+    const p = page();
+    const menu = buildCardMenu(date, p.deps(date));
+    assert.deepEqual(shape(menu), ["Year", "Lines", "Weekday", "Month", "-", "Size", "Show", "-", "Remove Date"]);
+    const ticked = (label: string) => menu.find((i) => i.label === label)!.items!.filter((i) => i.checked).map((i) => i.label);
+    assert.deepEqual([ticked("Lines"), ticked("Weekday"), ticked("Month")], [["Two"], ["Sunday"], ["Dec"]]);
+    menu.find((i) => i.label === "Weekday")!.items!.find((i) => i.label === "Off")!.onSelect!();
+    assert.equal(pickedValue(p.saved[0]![0]!, "weekday"), "off");
+  });
+});

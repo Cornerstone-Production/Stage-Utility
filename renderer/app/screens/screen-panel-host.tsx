@@ -95,6 +95,7 @@ export function ScreenPanelHost({
     onSetRotation: handlers.handleSetOutputRotation,
     onSetVideoMode: handlers.handleSetOutputVideoMode,
     onSetAllowHls: handlers.handleSetOutputAllowHls,
+    onSetVideoQuality: handlers.handleSetOutputVideoQuality,
     onSetGroups: handlers.handleSetOutputGroups,
     onSetShowInSidebar: handlers.handleSetViewShowInSidebar,
     onOpenMessagingSettings,

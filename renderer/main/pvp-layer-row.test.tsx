@@ -41,6 +41,7 @@ import { parseWorkspace } from "@main/services/pvp-parse";
 import { PvpLayerRow, rowQualifiers } from "./pvp-layer-row.js";
 import { PvpObject, emptyReason, visibleLayers } from "./pvp-object.js";
 import type { PvpLayerDTO, PvpStatusDTO } from "@main/types/pvp";
+import { pvpView } from "../test-fixtures/pvp-view.js";
 import type { LayoutObjectConfig } from "@main/types/stage";
 
 type Config = Extract<LayoutObjectConfig, { type: "pvp-layers" }>;
@@ -64,7 +65,7 @@ const AT = Date.parse(T);
 
 const draw = (l: PvpLayerDTO, showProgress = true): string =>
   renderToStaticMarkup(
-    <PvpLayerRow layer={l} sampledAt={T} now={AT} showProgress={showProgress} />,
+    <PvpLayerRow layer={l} clip={pvpView({ connected: true, layers: [l], sampledAt: T, imageDurationSec: null }).clips.get(l.uuid)} now={AT} showProgress={showProgress} />,
   );
 
 const EMPTY = {
@@ -288,7 +289,7 @@ describe("emptyReason", () => {
 
 describe("PvpObject", () => {
   const render = (config: Config, status: PvpStatusDTO | null): string =>
-    renderToStaticMarkup(<PvpObject config={config} status={status} now={AT} H={1080} />);
+    renderToStaticMarkup(<PvpObject config={config} view={status && pvpView(status)} now={AT} H={1080} />);
   const live: PvpStatusDTO = { connected: true, layers: FIXTURE_LAYERS, sampledAt: T, imageDurationSec: 20 };
 
   test("draws one row per visible layer", () => {
@@ -347,6 +348,30 @@ describe("PvpObject", () => {
     const off = render({ type: "pvp-layers", show: "all", showProgress: false }, live);
     assert.notEqual(on, off, "toggling the rule changed nothing, so nothing would re-measure");
     assert.ok(on.includes("data-pvp-bar") && !off.includes("data-pvp-bar"));
+  });
+});
+
+describe("a layer whose time is held", () => {
+  const status: PvpStatusDTO = {
+    connected: true, layers: [layer(), layer({ uuid: "l2", name: "Lower", ...STILL })], sampledAt: T, imageDurationSec: null,
+  };
+  const list = (cause?: "pvp" | "server"): string =>
+    renderToStaticMarkup(
+      <PvpObject config={{ type: "pvp-layers", show: "with-content" }} view={pvpView(status, cause)} now={AT} H={1080} />,
+    );
+
+  test("its row says stale beside the dimmed time, and the row beside it does not", () => {
+    assert.ok(!list().includes("stale"), list());
+    const html = list("server");
+    assert.equal(html.split(">stale<").length - 1, 1, html);
+    assert.ok(/opacity:0\.6[^>]*>0:10</.test(html), html);
+    assert.ok(html.includes("slide_b.png"), "a still is not a held clip, so its row stays as it was");
+  });
+
+  test("with ProVideoPlayer down only the held clip is drawn", () => {
+    const html = list("pvp");
+    assert.ok(html.includes(">stale<") && html.includes("loop_a.mp4"), html);
+    assert.ok(!html.includes("slide_b.png"), html);
   });
 });
 
