@@ -16,7 +16,7 @@ import { useListSaves, type ListEdit, type ListIo, type ListSaveResult } from ".
 import { CategoryRoles, type RoleActions } from "./servicecue-roles-section";
 import { PublicLinkStatusRow } from "./servicecue-public-link";
 import { uid } from "@main/services/uid";
-import { NOT_OFFERED } from "./pco-options";
+import { goneTypes } from "./pco-options";
 import { LayoutCard, type LayoutPatch, type PreviewSource } from "./servicecue-layout-card";
 import {
   byOrder,
@@ -191,10 +191,9 @@ export function ServiceCueSection() {
 
   // Saved landing-page types Planning Center no longer lists: deleted or hidden there. Kept
   // and shown, ticked, until the operator unticks them.
-  const goneIds = typesRead ? shownIds.filter((id) => !types.some((t) => t.id === id)) : [];
-  const goneLabel = (id: string) => `${id} ${NOT_OFFERED}`;
+  const gone = goneTypes(shownIds, typesRead ? types : null);
   // The ones that can be read from Planning Center: a gone type has no categories to ask for.
-  const shownListed = shownIds.filter((id) => !goneIds.includes(id));
+  const shownListed = shownIds.filter((id) => !gone.some((t) => t.id === id));
 
   /** Ticks or unticks one landing-page type. The edit is built from the list as it is when
    *  it saves, so two quick ticks both land, and a refused one is rolled back. Ids Planning
@@ -586,7 +585,7 @@ export function ServiceCueSection() {
     typesFailed,
   };
 
-  const shownNames = shownIds.map((id) => typeName(id) ?? (goneIds.includes(id) ? goneLabel(id) : undefined)).filter((n): n is string => !!n);
+  const shownNames = shownIds.map((id) => typeName(id) ?? gone.find((t) => t.id === id)?.name).filter((n): n is string => !!n);
 
   return (
     <div className="max-w-[920px] pt-5 max-sm:pt-4 pb-[50vh] max-sm:pb-24">
@@ -610,7 +609,7 @@ export function ServiceCueSection() {
               columns.
             </p>
           )}
-          {types.length === 0 && goneIds.length === 0 ? (
+          {types.length === 0 && gone.length === 0 ? (
             <p className="text-caption1 text-fg-subtle">
               {pcoConfigured === false ? (
                 <>
@@ -621,7 +620,7 @@ export function ServiceCueSection() {
               )}
             </p>
           ) : (
-            [...types.map((t) => ({ id: t.id, name: t.name })), ...goneIds.map((id) => ({ id, name: goneLabel(id) }))].map((t) => (
+            [...types, ...gone].map((t) => (
               <label key={t.id} className="flex cursor-pointer items-center gap-2 text-footnote text-fg">
                 <Checkbox
                   checked={shownIds.includes(t.id)}

@@ -225,6 +225,15 @@ describe("overlaidTimeline", () => {
     assert.equal(out.itemTimeEdits?.length, 2, "the orphan is kept, in case the run comes back");
   });
 
+  test("an entry that is not a correction, or no list at all, does not stop the record being read", () => {
+    const good = { itemId: "vid-1", sequence: 0, endedAt: PREROLL_FIXED_END, editedAt: END };
+    const rec = record([preroll(), welcome()], [null, "x", good] as never);
+    const out = overlaidTimeline(rec);
+    assert.equal(out.items[0].endedAt, good.endedAt, "the readable correction beside it was not applied");
+    assert.deepEqual(out.itemTimeEdits, [null, "x", good], "a read changed what is stored");
+    for (const edits of ["abc", 3, {}]) assert.equal(overlaidTimeline(record([preroll()], edits as never)).items.length, 1);
+  });
+
   test("the same item running twice takes the edit on the run it names", () => {
     const rec = record(
       [

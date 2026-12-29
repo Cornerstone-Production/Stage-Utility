@@ -193,6 +193,12 @@ them can be chosen. Auto mode never chooses a past plan, so switching to Auto
 moves off one. A list of service types or plans that cannot be read says so, with
 the reason and **Retry**.
 
+An active service type Planning Center no longer lists (deleted or hidden there) stays
+saved. **Active Service Types** lists it, on, by its id and "(not in Planning Center)";
+turning it off removes it, and if it was the only one on, every type is active again. The
+Manual picker marks a chosen type the same way. Neither says so until Planning Center has
+answered with its list.
+
 The **Pre-service countdown** option picks what the countdown counts to: *Plan
 start* (matches PCO's green timer, service time minus pre-service items above a
 "service start" header) or *Service start time*. A header counts as the service start when its title contains "service start", "start of service" or "service begin", and as the service end when it contains "service end", "end of service" or "service dismiss"; a title where PRE, POST, BEFORE or COUNTDOWN TO comes directly before the phrase ("Pre-Service Start") does not. People's photos are proxied at

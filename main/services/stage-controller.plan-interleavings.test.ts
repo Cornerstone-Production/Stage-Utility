@@ -83,6 +83,12 @@ const { pcoServicesApi } = await import("./pco-services-api.js");
 const { settingsStore } = await import("./settings-store.js");
 const { slotsStore } = await import("./slots-store.js");
 const { addBroadcastListener } = await import("./broadcaster.js");
+// The routes too, though only later tests call them: an await between two tests lets after() put
+// the real transport back while tests are still to come, and those would ask Planning Center.
+const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
+const { callRoute } = await import("./routes/route-harness.js");
+const { viewRoutes } = await import("./routes/view-routes.js");
+const { boardRoutes } = await import("./routes/board-routes.js");
 
 /** Fixed: the same schedules on every run and every machine. */
 const SEEDS = Array.from({ length: 1500 }, (_, i) => 1009 + i * 7919);
@@ -912,8 +918,6 @@ it("on paper (R6): a newer roster read that fails does not keep an older good on
 
 // ── A board read that fails on a plan change (review 7) ──────────────────
 
-const { serviceCueRoutes } = await import("./routes/servicecue-routes.js");
-const { callRoute } = await import("./routes/route-harness.js");
 /** Each board's rows, by name, as `<pair>#<read>` (or `#w<edit>` for rows a save wrote). */
 const rowsByName = (): Record<string, string> => Object.fromEntries([...ctl.rawSlotsByBoard].map(([b, v]) => [stageController.describeBoard(b), tagOf(v)]));
 const boardNamed = (n: string): string => [...ctl.boards.keys()].find((b) => stageController.describeBoard(b) === n)!;
@@ -1015,8 +1019,6 @@ it("a service type picked in Manual reads no plans, and lands while Planning Cen
 // way to an empty board. The save is made, so its reply is the state, naming
 // the board, and it is sent to the displays before the reply.
 
-const { viewRoutes } = await import("./routes/view-routes.js");
-const { boardRoutes } = await import("./routes/board-routes.js");
 type Reply = { status: number | null; json: unknown };
 const answered = (p: Promise<Reply>): Promise<Reply> => p.catch((err: unknown) => ({ status: 500, json: String(err) }));
 

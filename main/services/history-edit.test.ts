@@ -427,6 +427,27 @@ describe("editServiceWindow and recalcAttendance", () => {
     );
   });
 
+  it("a stored entry that is not a correction stops neither a window edit nor an item's times, and is kept", async () => {
+    await serviceTimelineStore.upsert(
+      without(
+        timelineRecord({
+          ...identity,
+          serviceKey: LIVE_KEY,
+          items: [
+            olderItem({ itemId: "a", title: "Doors", sequence: 0, plannedLengthSec: null, startedAt: "2026-07-26T11:00:00.000Z", endedAt: "2026-07-26T11:10:00.000Z", actualDurationSec: 600 }),
+          ],
+          itemTimeEdits: [null] as never,
+        }),
+        "serviceTypeName", "openingItemId", "pacingResetAt",
+      ),
+    );
+    const trim = await editServiceWindow(LIVE_KEY, { endedAt: "2026-07-26T11:15:00.000Z", trim: true });
+    assert.equal(trim.itemTimeEdits, 0, "it was counted as a correction the trim removed");
+    await setItemTimes(LIVE_KEY, "a", 0, { endedAt: "2026-07-26T11:12:00.000Z" });
+    const edits = (await serviceTimelineStore.get(LIVE_KEY))!.itemTimeEdits!;
+    assert.deepEqual(edits.map((e) => e?.endedAt ?? null), [null, "2026-07-26T11:12:00.000Z"]);
+  });
+
   it("drops a correction whose run the window edit trimmed away, and says so", async (t) => {
     await serviceTimelineStore.upsert(
       without(

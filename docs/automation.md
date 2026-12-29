@@ -283,7 +283,10 @@ They keep triggers simple: "when occupancy rises above 50" would also fire for a
 Tuesday meeting, so you add "and a service is live".
 
 **Service type is** picks from the service types on your Planning Center account,
-so a rule can be built for Sunday morning and left alone on a Wednesday.
+so a rule can be built for Sunday morning and left alone on a Wednesday. A type
+Planning Center no longer lists (deleted or hidden there) stays on the rule, shown by its
+id and "(not in Planning Center)", and never holds until another is picked. It is only the
+id while the list is loading or cannot be read.
 
 Conditions cannot be negated — the list is a plain AND — which is why **a service
 is live** and **no service is live** are two separate entries rather than one with

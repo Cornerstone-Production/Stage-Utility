@@ -100,6 +100,12 @@ What a given week resolves to, lowest priority first:
 default  →  service-type standing variant  →  per-plan variant  →  week tweaks
 ```
 
+The **Weekly assignment** card has a row per service type that is active on the Plan
+page. A type Planning Center no longer lists (deleted or hidden there) keeps its row while
+a variant is assigned to it, named by its id and "(not in Planning Center)"; choosing
+**Default patch** clears it. That is only said once Planning Center has answered with its
+list.
+
 Anything differing from the default is marked as changed, which is what drives the
 volunteer highlight.
 

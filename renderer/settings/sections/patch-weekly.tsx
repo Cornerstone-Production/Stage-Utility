@@ -7,6 +7,7 @@ import { pcoConnected, useStageState } from "../../main/use-stage-state";
 import { ErrorNote, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { plural } from "@main/services/plural";
 import { EYEBROW } from "./patch-device-manager";
+import { goneTypes } from "./pco-options";
 
 const WA_ROW = "flex items-center justify-between gap-2 border-t border-line py-1.5 text-caption1";
 const WA_SELECT = "h-6 max-w-[9.5rem] shrink-0 px-2";
@@ -68,6 +69,8 @@ export function PatchWeekly({
     };
   }, [pcoConfigured, fail, clear]);
   const visibleTypes = !types ? [] : allowed.length === 0 ? types : types.filter((t) => allowed.includes(t.id));
+  // An assigned type Planning Center no longer lists keeps a row, so it can be cleared.
+  const rows = [...visibleTypes, ...goneTypes(Object.keys(assignments.byServiceType), types)];
 
   function setStanding(stId: string, variantId: string) {
     onChange((a) => {
@@ -109,10 +112,10 @@ export function PatchWeekly({
         <ErrorNote>Couldn't load the service types.</ErrorNote>
       ) : !types ? (
         <p className="border-t border-line pt-2 text-footnote text-fg-subtle">Loading service types…</p>
-      ) : visibleTypes.length === 0 ? (
+      ) : rows.length === 0 ? (
         <p className="border-t border-line pt-2 text-footnote text-fg-subtle">No service types to assign.</p>
       ) : (
-        visibleTypes.map((t) => (
+        rows.map((t) => (
           <div key={t.id} className={WA_ROW}>
             <span className="min-w-0 text-fg">{t.name}</span>
             <Select value={assignments.byServiceType[t.id] ?? ""} onValueChange={(v) => setStanding(t.id, v)}>

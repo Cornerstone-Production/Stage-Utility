@@ -14,6 +14,7 @@
 //   - Touch the raw rows. `events.csv` and the sample archive are the evidence;
 //     an edit is a statement about the summary, and Reset puts the summary back.
 
+import { isRecord } from "../types/is-record.js";
 import type { ServiceItemTimeEdit, ServiceTimeline, ServiceTimelineItem } from "../types/stage.js";
 import { correctionFits, pairRuns } from "./archive/merge-records.js";
 import { broadcast } from "./broadcaster.js";
@@ -26,6 +27,14 @@ import { scrub } from "./scrub.js";
  *  which worked and made grep treat this file as binary.) */
 function runKey(run: { itemId: string; sequence: number }): string {
   return JSON.stringify([run.itemId, run.sequence]);
+}
+
+/** The record's corrections that can be read. An import by an older release, or a hand edit,
+ *  can have stored an entry that is not an object, or no list at all: that corrects nothing,
+ *  and one of them must not stop every service being listed. It stays in the record. */
+function readableEdits(record: ServiceTimeline): ServiceItemTimeEdit[] {
+  const edits: unknown = record.itemTimeEdits;
+  return Array.isArray(edits) ? edits.filter((e): e is ServiceItemTimeEdit => isRecord(e)) : [];
 }
 
 /**
@@ -60,7 +69,7 @@ function rawItem(it: ServiceTimelineItem): ServiceTimelineItem {
  *  not applied, and kept, so the run coming back restores the correction. */
 export function overlaidTimeline(record: ServiceTimeline): ServiceTimeline {
   const items = record.items.map(rawItem);
-  const edits = record.itemTimeEdits ?? [];
+  const edits = readableEdits(record);
   if (edits.length === 0) return { ...record, items };
 
   // At most ONE correction per run is applied, and it is the LAST.
@@ -196,6 +205,10 @@ export function clampItemTimeEdits(record: ServiceTimeline): CarriedItemTimeEdit
   const kept: ServiceItemTimeEdit[] = [];
   const orphaned: ServiceItemTimeEdit[] = [];
   for (const edit of edits) {
+    if (!isRecord(edit)) {
+      kept.push(edit); // corrects nothing (readableEdits), so the window has nothing to say about it
+      continue;
+    }
     const item = record.items.find((x) => x.itemId === edit.itemId && x.sequence === edit.sequence);
     if (!item) {
       orphaned.push(edit); // its run was trimmed away with the window
