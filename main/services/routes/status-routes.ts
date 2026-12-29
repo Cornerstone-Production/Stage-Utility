@@ -132,6 +132,18 @@ export async function statusRoutes(c: RouteCtx): Promise<void> {
       return;
     }
 
+    if (method === "GET" && pathname === "/api/resi/playback") {
+      const kind = c.url.searchParams.get("kind");
+      if (kind !== "encoder" && kind !== "decoder") {
+        error(res, 'kind must be "encoder" or "decoder"');
+        return;
+      }
+      const at = resiDevices.playback(kind, c.url.searchParams.get("id") ?? "");
+      if (at) json(res, at);
+      else error(res, "No running stream was found for this device", 404);
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/resi/inventory") {
       try {
         json(res, await integrationManager.getResiInventory());

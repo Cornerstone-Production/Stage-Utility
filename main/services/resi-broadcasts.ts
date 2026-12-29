@@ -32,6 +32,8 @@ export interface ResiEvent {
   stopAfter?: string | null;
   /** Its DASH manifest, with no scheme. Read only through manifestUrl(). */
   cloudUrl?: string | null;
+  /** The same stream as an HLS playlist, written the same way. */
+  hlsUrl?: string | null;
 }
 
 /**

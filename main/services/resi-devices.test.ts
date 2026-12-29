@@ -617,6 +617,36 @@ describe("a problem", () => {
   });
 });
 
+describe("where a stream can be played", () => {
+  const ask = async (query: string) => {
+    const { statusRoutes } = await import("./routes/status-routes.js");
+    const { callRoute } = await import("./routes/route-harness.js");
+    return callRoute(statusRoutes, `/api/resi/playback?${query}`);
+  };
+  const both = { dash: "https://resi.media/bucket/wide/Manifest.mpd", hls: "https://resi.media/bucket/wide/Manifest.m3u8" };
+
+  test("an encoder's running broadcast, and the decoder playing it", async (t) => {
+    fakeResi(t);
+    const [running, old] = resi.events() as object[];
+    resi.events = () => [{ ...running, hlsUrl: "//resi.media/bucket/wide/Manifest.m3u8" }, old];
+    await start();
+    assert.deepEqual((await ask("kind=encoder&id=slate")).json, both);
+    assert.deepEqual((await ask("kind=decoder&id=juniper")).json, both);
+    for (const none of ["kind=encoder&id=basalt", "kind=decoder&id=alder", "kind=encoder&id=unwatched", "kind=encoder&id=juniper", "kind=encoder"]) assert.equal((await ask(none)).status, 404, none);
+    assert.equal((await ask("kind=screen&id=slate")).status, 400);
+    resiService.stop();
+    assert.equal((await ask("kind=encoder&id=slate")).status, 404);
+  });
+
+  test("only on Resi's own media host", async (t) => {
+    fakeResi(t);
+    const [running] = resi.events() as object[];
+    resi.events = () => [{ ...running, hlsUrl: "//elsewhere.example/Manifest.m3u8" }];
+    await start();
+    assert.deepEqual((await ask("kind=encoder&id=slate")).json, { ...both, hls: null });
+  });
+});
+
 test("a broadcast that is not on the list yet is not taken for the encoder's last one", async (t) => {
   fakeResi(t);
   resi.telemetry = () => ({ currentEventId: "event-new" });
