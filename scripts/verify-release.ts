@@ -4,8 +4,11 @@
 //       run in the checkout after the fetch and before it moves. Downloads the
 //       release's release-commit.txt and release-commit.txt.sig from GitHub, and
 //       checks them against the release signing key of the tree installed now
-//       (HEAD:scripts/kiosk/release-signing.pub.pem, never the fetched one) and
-//       <commit>: the one the update script resolved the tag to once, and moves to.
+//       (HEAD:scripts/kiosk/release-signing.pub.pem, never the fetched one), or the
+//       optional second key beside it, release-signing-also.pub.pem: either passes.
+//       A signature by neither is not the end when the release also publishes
+//       release-commit.txt.next.sig, which is then tried the same way.
+//       <commit> is the one the update script resolved the tag to once, and moves to.
 //       The tag is never resolved again here: a tag moved while this downloads (a
 //       concurrent `git fetch --tags --force`) would otherwise have its new commit
 //       installed under the old one's signature. scripts/update.sh and
@@ -130,8 +133,9 @@ export function signedLine(bytes: Buffer): string {
   return words(bytes.subarray(0, 160).toString("latin1").split("\n")[0], 160);
 }
 
-/** Throws Refused unless `signature` over `bytes`, release `tag`'s asset `name`, is by
- *  `keyPem`. Checked over the bytes as they came, before anything they say is read:
+/** Which key of `keyPem`, one or several, made `signature` (the asset `sigName`) over
+ *  `bytes`, release `tag`'s asset `name`. Throws Refused when none did. Checked over the
+ *  bytes as they came, before anything they say is read:
  *
  *  - of the file's `shape`: ManifestRefused, a file tampered with or signed by another key;
  *  - not that file at all (empty, a proxy's HTML, cut short), or an empty signature: plain
@@ -139,19 +143,22 @@ export function signedLine(bytes: Buffer): string {
  *
  *  So an unsigned file is read for its shape, its length and an escaped preview, and
  *  nothing it says is shown as what a release names. */
-export function checkSignature(name: string, shape: RegExp, bytes: Buffer, signature: Buffer, keyPem: string, tag: string): void {
-  try {
-    if (crypto.verify("sha256", bytes, keyPem, signature)) return;
-  } catch {
-    // An unreadable key or signature verifies nothing: refused below.
-  }
+export function checkSignature(name: string, shape: RegExp, bytes: Buffer, signature: Buffer, keyPem: string | string[], tag: string, sigName = `${name}.sig`): string {
+  const signer = [keyPem].flat().find((pem) => {
+    try {
+      return crypto.verify("sha256", bytes, pem, signature);
+    } catch {
+      return false; // An unreadable key or signature verifies nothing: refused below.
+    }
+  });
+  if (signer !== undefined) return signer;
   const size = (b: Buffer) => `${b.length} byte${b.length === 1 ? "" : "s"}`;
   if (!shape.test(bytes.toString("latin1"))) {
     const starts = bytes.length === 0 ? "" : `, starts '${words(bytes.subarray(0, PREVIEW).toString("latin1"), PREVIEW)}${bytes.length > PREVIEW ? "..." : ""}'`;
     throw new Refused(`${name} for ${shown(tag)} came back empty or unreadable (${size(bytes)}${starts})`);
   }
-  if (signature.length === 0) throw new Refused(`${name}.sig for ${shown(tag)} came back empty or unreadable (${size(signature)})`);
-  throw new ManifestRefused(`${name}.sig does not verify against the installed release signing key`);
+  if (signature.length === 0) throw new Refused(`${sigName} for ${shown(tag)} came back empty or unreadable (${size(signature)})`);
+  throw new ManifestRefused(`${sigName} does not verify against the installed release signing key`);
 }
 
 /** Throws Refused unless `manifest` is signed by `keyPem` (checkSignature) and is exactly
@@ -160,30 +167,75 @@ export function checkSignature(name: string, shape: RegExp, bytes: Buffer, signa
 export function checkManifest(manifest: Buffer, signature: Buffer, keyPem: string, tag: string, commit: string): void {
   if (!COMMIT_RE.test(commit)) throw new Refused(`'${shown(commit)}' is not a full commit sha, so there is nothing to check the manifest against`);
   checkSignature("release-commit.txt", MANIFEST_SHAPE, manifest, signature, keyPem, tag);
+  checkLine(manifest, tag, commit);
+}
+
+/** Throws ManifestRefused unless `manifest`, already known to be signed, names `tag` at `commit`. */
+function checkLine(manifest: Buffer, tag: string, commit: string): void {
   // Byte for byte the line the release workflow signs: one line, nothing more.
   if (manifest.equals(Buffer.from(`${tag} ${commit}\n`))) return;
   throw new ManifestRefused(`the signed manifest names '${signedLine(manifest)}', not ${shown(tag)} at ${commit}`);
 }
 
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
 /** The release signing key of the tree at `rev`, from the checkout in the working
  *  directory. Throws Refused when that tree has none to check `tag` against. */
 export function signingKeyAt(rev: string, tag: string): string {
   try {
-    return execFileSync("git", ["show", `${rev}:scripts/kiosk/release-signing.pub.pem`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return git("show", `${rev}:scripts/kiosk/release-signing.pub.pem`);
   } catch {
     throw new Refused(`the installed tree has no release signing key (scripts/kiosk/release-signing.pub.pem) to check ${tag} against`);
   }
+}
+
+const SECOND_KEY = "scripts/kiosk/release-signing-also.pub.pem";
+
+/** The installed tree's optional second key. `{}` when git lists no such file in it. One
+ *  that is there and cannot be used is `unusable`, saying why, and never a refusal: the
+ *  main key still decides. Only a file of one public key block is a key, so a private
+ *  key, or a second block node would silently pass over, is not. */
+function secondKey(): { pem?: string; unusable?: string } {
+  let pem: string;
+  try {
+    if (git("ls-tree", "--full-tree", "HEAD", "--", SECOND_KEY) === "") return {};
+    pem = git("show", `HEAD:${SECOND_KEY}`);
+  } catch {
+    return { unusable: "could not be read" };
+  }
+  try {
+    if (/^-----BEGIN PUBLIC KEY-----[^-]+-----END PUBLIC KEY-----\s*$/.test(pem) && crypto.createPublicKey(pem).asymmetricKeyType === "rsa") return { pem };
+  } catch {
+    // The right shape, and no key inside it.
+  }
+  return { unusable: "is not one RSA public key" };
 }
 
 /** Release `tag` at `commit`, checked from the checkout in the working directory. Throws Refused. */
 export async function verifyRelease(tag: string, commit: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<string> {
   if (!TAG_RE.test(tag)) throw new Refused(`${shown(tag)} is not a release tag`);
   if (!COMMIT_RE.test(commit)) throw new Refused(`'${shown(commit)}' is not a full commit sha, so there is nothing to check ${tag} against`);
-  const keyPem = signingKeyAt("HEAD", tag);
-  const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
-  const signature = await downloadAsset(tag, "release-commit.txt.sig", fetchImpl);
-  checkManifest(manifest, signature, keyPem, tag, commit);
-  return `release-commit.txt is signed by the installed release signing key and names ${tag} at ${commit.slice(0, 12)}`;
+  const main = signingKeyAt("HEAD", tag);
+  const second = secondKey();
+  const note = second.unusable ? `; the second release signing key (${SECOND_KEY}) ${second.unusable}, so it was not used` : "";
+  try {
+    const manifest = await downloadAsset(tag, "release-commit.txt", fetchImpl);
+    const signerOf = async (sigName: string) =>
+      checkSignature("release-commit.txt", MANIFEST_SHAPE, manifest, await downloadAsset(tag, sigName, fetchImpl), second.pem ? [main, second.pem] : main, tag, sigName);
+    const signer = await signerOf("release-commit.txt.sig").catch((refusal: unknown) => {
+      // Only for a whole manifest and signature that no key here fits.
+      if (!(refusal instanceof ManifestRefused)) throw refusal;
+      return signerOf("release-commit.txt.next.sig").catch((err: unknown) => {
+        throw err instanceof AssetMissing ? refusal : err;
+      });
+    });
+    checkLine(manifest, tag, commit);
+    const fingerprint = crypto.hash("sha256", crypto.createPublicKey(signer).export({ type: "spki", format: "der" })).slice(0, 12);
+    return `release-commit.txt is signed by the installed release signing key (${signer === main ? "main" : "also"}, SHA-256 ${fingerprint}) and names ${tag} at ${commit.slice(0, 12)}${note}`;
+  } catch (err) {
+    if (err instanceof Refused) err.message += note;
+    throw err;
+  }
 }
 
 async function main(): Promise<void> {

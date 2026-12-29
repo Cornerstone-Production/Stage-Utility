@@ -24,7 +24,7 @@ export const pages = (mark: string): Record<string, string> => ({
   "servicecue/public/index.html": `<viewer ${mark}>`,
 });
 
-export function writeTree(root: string, files: Record<string, string>): void {
+export function writeTree(root: string, files: Record<string, string | Buffer>): void {
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
     fs.writeFileSync(path.join(root, name), text);

@@ -286,7 +286,6 @@ const BASES: Base[] = [
       "scripts/release-workflow-helper.test.ts",
       "scripts/update-homebrew-formula.test.ts",
       "scripts/update-scripts.test.ts",
-      "scripts/verify-release.test.ts",
     ],
     exceptions: {
       "main/services/data-store.test.ts": "its data folder must not exist yet, so that a first save makes it; tempDataDir makes it",
