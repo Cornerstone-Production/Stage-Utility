@@ -224,13 +224,29 @@ test("while the service types are loading, nothing is called gone", async (t) =>
   await eventually(() => assert.deepEqual(rows(), ["Weekend: unticked", "Youth: unticked", "Kids: unticked", `99 ${GONE}: ticked`]));
 });
 
-test("when the service types cannot be read, nothing is called gone", async (t) => {
-  const server = fakeServer(t, ["99", "22"], { layouts: LAYOUT, types: () => reply(502, { error: "Planning Center is down" }) });
+test("when the service types cannot be read, nothing is called gone and the preview tries the first saved type", async (t) => {
+  const server = fakeServer(t, ["22", "99"], { layouts: LAYOUT, types: () => reply(502, { error: "Planning Center is down" }) });
   await mount();
   await eventually(() => assert.equal(summary(), "Landing page· Service types unavailable"));
   assert.equal(page.container.textContent?.includes(GONE), false, "a failed read was taken for a gone type");
   assert.deepEqual(rows(), []);
-  assert.deepEqual(server.plansAskedFor(), [], "a plan was asked for with no type known to be listed");
+  await eventually(() => assert.deepEqual(server.plansAskedFor(), ["22"], "the preview did not draw the first saved type"));
+  assert.deepEqual(server.stored(), ["22", "99"]);
+});
+
+test("a list with no service types says so, not that it is loading", async (t) => {
+  fakeServer(t, [], { types: () => [] });
+  await mount();
+  await eventually(() => assert.equal(summary(), "Landing page· No service types"));
+});
+
+test("a refused untick of a gone type brings its row back", async (t) => {
+  const server = fakeServer(t, ["99", "22"], { refuse: true });
+  await mount();
+  await eventually(() => assert.equal(rows().includes(`99 ${GONE}: ticked`), true));
+  fireEvent.click(box(`99 ${GONE}`));
+  await server.drain();
+  await eventually(() => assert.equal(rows().includes(`99 ${GONE}: ticked`), true, "the row did not come back"));
   assert.deepEqual(server.stored(), ["99", "22"]);
 });
 

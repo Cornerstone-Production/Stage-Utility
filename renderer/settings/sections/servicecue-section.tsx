@@ -178,11 +178,15 @@ export function ServiceCueSection() {
     };
   }, [pcoConfigured, settingsRead, fail, clear]);
 
-  // Preview against the first landing-page type Planning Center lists, else its first. Chosen
-  // once, when the list is in: a saved id it no longer lists has no plan to draw, and ticking
-  // a type afterwards does not move the preview under the operator.
-  useResyncOn([typesRead], () => {
-    if (typeId === null && typesRead) setTypeId(shownIds.find((id) => types.some((t) => t.id === id)) ?? types[0]?.id ?? null);
+  // Preview against the first landing-page type Planning Center lists, else its first: a saved
+  // id it no longer lists has no plan to draw. Chosen when the list is in, so ticking a type
+  // afterwards does not move the preview under the operator. When the list cannot be read the
+  // first saved type is tried as it is; its plan is a separate read and may well answer.
+  const typesFailed = failed.has("types");
+  useResyncOn([typesRead, typesFailed], () => {
+    if (typesRead) {
+      if (!types.some((t) => t.id === typeId)) setTypeId(shownIds.find((id) => types.some((t) => t.id === id)) ?? types[0]?.id ?? null);
+    } else if (typesFailed && typeId === null) setTypeId(shownIds[0] ?? null);
   });
 
   // Saved landing-page types Planning Center no longer lists: deleted or hidden there. Kept
@@ -579,7 +583,7 @@ export function ServiceCueSection() {
     noteCats: (typeId && catsByType.get(typeId)) || [],
     pcoConfigured,
     rundownFailed: failed.has("rundown"),
-    typesFailed: failed.has("types"),
+    typesFailed,
   };
 
   const shownNames = shownIds.map((id) => typeName(id) ?? (goneIds.includes(id) ? goneLabel(id) : undefined)).filter((n): n is string => !!n);
