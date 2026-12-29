@@ -19,5 +19,5 @@ it("a PowerShell a test starts does not write the startup file all of them would
   const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "'ran'"], { encoding: "utf8", env: { ...process.env, XDG_CACHE_HOME: cache } });
   assert.equal(r.stdout.trim(), "ran", r.stderr);
   const written = fs.readdirSync(cache, { recursive: true, encoding: "utf8" });
-  assert.deepEqual(written.filter((f) => path.basename(f).startsWith("StartupProfileData")), [], "it kept a startup file, so the ones running beside it could read it half written");
+  assert.deepEqual(written.filter((f) => path.basename(f).startsWith("StartupProfileData")), [], "it kept a startup file, so the ones running beside it could read it half written; is this run by scripts/run-tests.ts, which gives the setting?");
 });
