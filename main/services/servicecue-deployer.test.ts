@@ -1203,10 +1203,8 @@ describe("Update the page now, repeated", () => {
     recordConsole(t);
     // A real minute, and the clock moved past it by hand: a 40 ms window was
     // outrun by a loaded machine between the deploy and the press that must be
-    // limited. Only Date.now is shifted; timers and the fake Cloudflare stay real.
-    const realNow = Date.now;
-    let skewMs = 0;
-    t.mock.method(Date, "now", () => realNow() + skewMs);
+    // limited. Only Date is moved; timers and the fake Cloudflare stay real.
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const d = makeDeployer(FAST);
     fake.respond = (r) => (r.method === "PUT" ? failure(500, 1, "down") : undefined);
     assert.equal((await d.deployNow()).kind, "failed");
@@ -1215,7 +1213,7 @@ describe("Update the page now, repeated", () => {
     d.consider(BUILD_A);
     await d.settled();
     assert.equal((await d.deployNow()).kind, "limited");
-    skewMs += 60_001;
+    t.mock.timers.tick(60_001);
     assert.equal((await d.deployNow()).kind, "deployed");
   });
 });

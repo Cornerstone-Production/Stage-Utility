@@ -6,7 +6,7 @@
 //               and the bar a chip is pressed in does not move under the pointer
 //   hops        a hop is added, edited and removed from the chip on the row
 //   sheet menu  Rename and Delete live on the active tab; the confirm names the sheet
-//   export      unavailable while unsaved, and each format is a link to the saved sheet
+//   export      unavailable while unsaved, each format fetches the saved sheet, and a refusal is a toast
 //   devices     a device opens its editor from the list
 //
 // jsdom loads no stylesheet and measures nothing, so what this cannot see is
@@ -23,7 +23,7 @@ import { after, afterEach, describe, test, type TestContext } from "node:test";
 
 import { eventually, installRenderDom, settle, mountInAct, resetClientCaches } from "../../test-dom.js";
 import { appProviders } from "../../test-fixtures/app-providers.js";
-import { fakeNetwork, type FakeRequest } from "@main/services/fixtures/fake-network";
+import { fakeNetwork, reply, type FakeRequest } from "@main/services/fixtures/fake-network";
 import { DEFAULT_STAGE_STATE } from "../../main/test-render-ctx.js";
 
 const teardown = installRenderDom();
@@ -73,9 +73,18 @@ const fixture = (): PatchFile => ({
  *  for `savingServer`; with `stubServer` a save has no route and fails the test. */
 function server(t: TestContext, start: PatchFile, saves: boolean) {
   let current = start;
+  const exports: string[] = [];
+  const state = { refuseExport: "" };
+  const exported = (req: FakeRequest) => {
+    exports.push(req.url);
+    if (state.refuseExport) return reply(503, { error: state.refuseExport });
+    return new Response("x", { headers: { "Content-Disposition": `attachment; filename="analog.${req.query.get("format")}"` } });
+  };
   const net = fakeNetwork(
     {
       "GET /api/patch": () => current,
+      "GET /api/patch/export?format&sheetId": exported,
+      "GET /api/patch/export?format&sheetId&variantId": exported,
       ...(saves && {
         "POST /api/patch": (req: FakeRequest) => {
           current = (req.body as { file: PatchFile }).file;
@@ -89,6 +98,9 @@ function server(t: TestContext, start: PatchFile, saves: boolean) {
   );
   return {
     net,
+    /** The export URLs the page fetched, in order. */
+    exports,
+    set refuseExport(reason: string) { state.refuseExport = reason; },
     /** The files the page saved, in order. */
     get saves() {
       return saves ? net.sent("POST /api/patch").map((r) => (r.body as { file: PatchFile }).file) : [];
@@ -432,27 +444,55 @@ describe("export", () => {
     assert.equal(trigger().getAttribute("title"), "Save your changes first — the export comes from the saved sheet");
   });
 
-  test("after Save, each format is a link to the saved sheet", async (t) => {
+  /** Pick an export item with the download's anchor click recorded: the name the file was saved under. */
+  async function pick(name: string) {
+    const saved: string[] = [];
+    const realClick = window.HTMLAnchorElement.prototype.click;
+    const url = URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown };
+    const [realCreate, realRevoke] = [url.createObjectURL, url.revokeObjectURL];
+    window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { saved.push(this.download); };
+    url.createObjectURL = () => "blob:patch";
+    url.revokeObjectURL = () => undefined;
+    try {
+      await openMenu(trigger());
+      await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name })); });
+      await settle();
+    } finally {
+      window.HTMLAnchorElement.prototype.click = realClick;
+      [url.createObjectURL, url.revokeObjectURL] = [realCreate, realRevoke];
+    }
+    return saved;
+  }
+
+  test("after Save, each format fetches the saved sheet and is saved under the server's filename", async (t) => {
     const f = savingServer(t);
     await mount();
     await type(sourceOf(5), "Edited");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
     await eventually(() => assert.equal((trigger() as HTMLButtonElement).disabled, false));
     assert.equal(f.saves.length, 1, "saved once");
-    await openMenu(trigger());
-    const links = Object.fromEntries(screen.getAllByRole("menuitem").map((a) => [a.textContent, a.getAttribute("href")]));
-    assert.deepEqual(links, {
-      "Export CSV": "/api/patch/export?sheetId=analog&format=csv",
-      "Export Excel": "/api/patch/export?sheetId=analog&format=xlsx",
-    });
+    for (const [name, format] of [["Export CSV", "csv"], ["Export Excel", "xlsx"]] as const) {
+      f.exports.length = 0;
+      assert.deepEqual(await pick(name), [`analog.${format}`]);
+      assert.deepEqual(f.exports, [`/api/patch/export?sheetId=analog&format=${format}`]);
+    }
   });
 
   test("exports the variant being edited", async (t) => {
-    stubServer(t);
+    const f = stubServer(t);
     await mount();
     await act(async () => { fireEvent.change(screen.getByLabelText("Patch being edited"), { target: { value: "var1" } }); });
-    await openMenu(trigger());
-    assert.equal(screen.getByRole("menuitem", { name: "Export CSV" }).getAttribute("href"), "/api/patch/export?sheetId=analog&format=csv&variantId=var1");
+    await pick("Export CSV");
+    assert.deepEqual(f.exports, ["/api/patch/export?sheetId=analog&format=csv&variantId=var1"]);
+  });
+
+  test("a refused export is a toast with the server's reason, and the page stays", async (t) => {
+    const f = stubServer(t);
+    f.refuseExport = "patch.json could not be read (EISDIR)";
+    await mount();
+    assert.deepEqual(await pick("Export CSV"), [], "a refusal body was saved as a file");
+    await eventually(() => assert.ok((document.body.textContent ?? "").includes("Could not export the patch: patch.json could not be read (EISDIR)"), "no toast said why"));
+    assert.equal(!!screen.queryByRole("tab", { name: "Analog" }), true, "the page was replaced by the route's JSON");
   });
 });
 

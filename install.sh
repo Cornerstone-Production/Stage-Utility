@@ -272,7 +272,7 @@ stop_server() {
   fi
   local pending="the new build is installed and waits for a restart from Settings"
   if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ] && ! date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null >"$STAGE_UPDATE_RESTART_PENDING"; then
-    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app will not show that a restart is waiting"
+    pending="the new build is installed, but the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING could not be written, so the app offers the restart in Settings only after a few minutes"
   fi
   echo "$why; $pending"
   return 1
@@ -564,7 +564,7 @@ if [ "${STAGE_UPDATE_MODE:-}" = "swap" ]; then
     if [ -n "${STAGE_UPDATE_RESTART_PENDING:-}" ]; then
       # The marker is how the app learns a restart is pending; log a failure, carry on.
       date -u +%Y-%m-%dT%H:%M:%SZ > "$STAGE_UPDATE_RESTART_PENDING" 2>/dev/null ||
-        echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app will not show that a restart is waiting"
+        echo "[update] could not write the restart-pending marker at $STAGE_UPDATE_RESTART_PENDING; the app offers the restart in Settings only after a few minutes"
     fi
     write_result true ""
     log "update staged; restart deferred"

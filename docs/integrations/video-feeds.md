@@ -681,7 +681,7 @@ on this server, each tagged:
   the file · importing replaces this server's": the password is never shown,
   and never compared with the one stored here.
 - **Can't import**: this build cannot take the feed (a source kind it does not
-  offer, an address with a login inside it, an SRT address on the same camera
+  offer, an address with a user name and password before the host, an SRT address on the same camera
   whose kept password is not a valid passphrase); the reason is shown and the
   feed is skipped.
 
@@ -710,6 +710,11 @@ rest still land.
 A file that is not a video feeds export, is the wrong version, lists a feed id
 twice or carries an id this server cannot use is refused whole, with the
 reason.
+
+A file of screens and views can carry the feeds they play too, never with a password, and
+its import adds only feeds that are not here: see
+[Moving a view](../moving-a-view.md#the-video-feeds-they-use). It goes through this same
+import, so it writes a `[video-import]` line as well.
 
 ## The Video widget
 

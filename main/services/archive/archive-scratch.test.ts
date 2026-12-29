@@ -3,6 +3,7 @@
 // unpacks to 210 to 730 MB, and a Pi has 1 to 4 GB of memory.
 
 import { strict as assert } from "node:assert";
+import fsp from "node:fs/promises";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -16,7 +17,7 @@ import { tempDataDir } from "../fixtures/temp-data-dir.js";
 tempDataDir("archive-scratch-");
 
 const { ARCHIVE_KIND, importArchive, inspectArchive } = await import("./archive-bundle.js");
-const { ArchiveScratchError, scratchRoot, unzipBounded } = await import("./archive-unzip.js");
+const { ArchiveScratchError, dropScratch, makeScratch, scratchRoot, unzipBounded } = await import("./archive-unzip.js");
 const { archiveRoot } = await import("./archive-paths.js");
 const { archiveRoutes } = await import("../routes/archive-routes.js");
 const { callRoute } = await import("../routes/route-harness.js");
@@ -120,6 +121,77 @@ test("a scratch folder an earlier run left behind is removed, and a recent one k
   assert.deepEqual(await scratchEntries(), ["archive-import-recent"]);
   assert.ok(lines().includes("[archive] removed archive-import-stale, an earlier import's scratch folder left behind"), lines().join("\n"));
   await fs.rm(recent, { recursive: true });
+});
+
+async function backdate(dir: string): Promise<void> {
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  await fs.utimes(dir, twoHoursAgo, twoHoursAgo);
+}
+
+const exists = (p: string) => fs.access(p).then(() => true, () => false);
+
+test("a scratch folder whose import is still running survives another import's sweep, however old its mtime", async (t) => {
+  const said = recordConsole(t);
+  // A folder's mtime does not move while files in its subfolders are written, so a long import looks stale.
+  const live = await makeScratch();
+  const abandoned = path.join(scratchRoot(), "archive-import-abandoned");
+  await fs.mkdir(abandoned, { recursive: true });
+  await backdate(live);
+  await backdate(abandoned);
+
+  const second = await makeScratch();
+  assert.ok(await exists(live), "the running import's folder is still there");
+  assert.ok(!(await exists(abandoned)), "a folder nobody here owns is swept by age");
+  assert.ok(said.text("log").includes("[archive] removed archive-import-abandoned, an earlier import's scratch folder left behind"), said.text().join("\n"));
+  assert.ok(!said.text().some((l) => l.includes(path.basename(live))), "nothing is said about the live one");
+
+  // Finished: released, so a folder of that name left by a crash is swept like any other.
+  assert.equal(await dropScratch(live), true);
+  assert.ok(!(await exists(live)));
+  await fs.mkdir(live);
+  await backdate(live);
+  await makeScratch().then(dropScratch);
+  assert.ok(!(await exists(live)), "a finished folder's name is not owned for ever");
+  await dropScratch(second);
+  assert.deepEqual(await scratchEntries(), []);
+});
+
+test("a folder that could not be removed is released, so the next sweep takes it by age", async (t) => {
+  recordConsole(t);
+  const dir = await makeScratch();
+  t.mock.method(fsp, "rm", async () => {
+    throw new Error("EBUSY");
+  });
+  assert.equal(await dropScratch(dir), false);
+  t.mock.restoreAll();
+  await backdate(dir);
+  await makeScratch().then(dropScratch);
+  assert.ok(!(await exists(dir)), "released although its removal failed");
+});
+
+test("an import running over an hour keeps its scratch folder when a preview starts", async (t) => {
+  recordConsole(t);
+  const zip = zipSync({
+    "manifest.json": manifest([{ serviceKey: "st1:pL:t1", dir: "long" }]),
+    "archive/long/spl.csv": meterRows(4 * 1024, 3),
+  });
+  const original = fsp.readFile.bind(fsp);
+  let preview: Promise<unknown> | null = null;
+  // Part way through the write phase, the import's folder looks an hour old and a preview starts.
+  t.mock.method(fsp, "readFile", async (...args: Parameters<typeof fsp.readFile>) => {
+    const file = String(args[0]);
+    if (preview === null && file.startsWith(scratchRoot())) {
+      await backdate(path.dirname(file));
+      preview = inspectArchive(zipSync({ "manifest.json": manifest([]) }));
+      await preview;
+    }
+    return original(...args);
+  });
+  const res = await importArchive(zip);
+  assert.ok(preview !== null, "the import read from its scratch folder");
+  assert.deepEqual(res.added, ["st1:pL:t1"]);
+  assert.deepEqual(res.rawFilesFailed, []);
+  assert.deepEqual(await scratchEntries(), []);
 });
 
 test("a scratch folder that will not take an entry is this box's failure, not a bad zip", (t) => {

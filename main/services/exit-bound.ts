@@ -28,3 +28,12 @@ export const EXIT_WAIT_SEC = 22;
  * already started.
  */
 export const COMEBACK_WAIT_SEC = 75;
+
+/**
+ * How long after an update's build succeeded the server that is to be replaced may
+ * still be here before the restart is taken not to have happened. The scripts pause
+ * 2 s, wait up to 10 s for an answer and EXIT_WAIT_SEC for the exit, then force it:
+ * 34 s. A Homebrew update can take longest: EXIT_WAIT_SEC for its bootout, the 60 s
+ * `brew services` gives a stop, and a way out: about 98 s, plus brew's own start.
+ */
+export const RESTART_BOUND_MS = 3 * 60 * 1000;

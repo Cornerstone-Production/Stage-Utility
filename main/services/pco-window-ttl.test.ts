@@ -24,7 +24,7 @@
 import assert from "node:assert/strict";
 import { fakeNetwork } from "./fixtures/fake-network.js";
 import { setPcoAccount } from "./fixtures/pco-request.js";
-import { test, describe, beforeEach, afterEach } from "node:test";
+import { test, describe, beforeEach, afterEach, type TestContext } from "node:test";
 
 import { pcoServicesApi } from "./pco-services-api.js";
 import { pcoHttp } from "./pco-http.js";
@@ -38,34 +38,30 @@ const MIN = 60 * SEC;
 /** A fixed instant to hang the fake clock off. Any value; nothing depends on it. */
 const T0 = Date.parse("2026-03-01T14:00:00.000Z");
 
-let now = T0;
 const PCO = "https://api.planningcenteronline.com/services/v2";
 const net = fakeNetwork({
   [`GET ${PCO}/service_types/11/plans/21/team_members?include&per_page`]: () => ({ data: [], included: [] }),
   [`GET ${PCO}/service_types?per_page`]: () => ({ data: [], included: [] }),
 });
-const realNow = Date.now;
 
 /** Put "now" inside a service window, or well outside every one. */
 function inWindow(yes: boolean): void {
   serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
   serviceWindow.setWindows(
     yes
-      ? [{ open: now - 30 * MIN, close: now + 4 * 60 * MIN }]
-      : [{ open: now + 48 * 60 * MIN, close: now + 49 * 60 * MIN }],
+      ? [{ open: Date.now() - 30 * MIN, close: Date.now() + 4 * 60 * MIN }]
+      : [{ open: Date.now() + 48 * 60 * MIN, close: Date.now() + 49 * 60 * MIN }],
   );
 }
 
 describe("MEDIUM cache TTL inside a service window", () => {
-  beforeEach(() => {
-    now = T0;
+  beforeEach((t) => {
+    (t as TestContext).mock.timers.enable({ apis: ["Date"], now: T0 });
     net.requests.length = 0;
-    Date.now = () => now;
     pcoServicesApi.clearCache();
   });
 
   afterEach(() => {
-    Date.now = realNow;
     serviceWindow.setWindows([]);
     serviceWindow.setSchedule({ ...DEFAULT_RECONNECT_SCHEDULE });
     pcoServicesApi.clearCache();
@@ -73,18 +69,18 @@ describe("MEDIUM cache TTL inside a service window", () => {
 
   // ── Inside the window ───────────────────────────────────────────────────
 
-  test("inside a window a MEDIUM entry is still held at 30s", async () => {
+  test("inside a window a MEDIUM entry is still held at 30s", async (t) => {
     inWindow(true);
     await pcoServicesApi.listTeamMembers("11", "21");
-    now += 30 * SEC;
+    t.mock.timers.tick(30 * SEC);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(net.requests.length, 1, "30s is inside the 45s in-window TTL — should be a cache hit");
   });
 
-  test("inside a window a MEDIUM entry expires by 60s", async () => {
+  test("inside a window a MEDIUM entry expires by 60s", async (t) => {
     inWindow(true);
     await pcoServicesApi.listTeamMembers("11", "21");
-    now += 60 * SEC;
+    t.mock.timers.tick(60 * SEC);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
       net.requests.length,
@@ -96,10 +92,10 @@ describe("MEDIUM cache TTL inside a service window", () => {
 
   // ── Outside the window — the half a fast-path-only test would miss ──────
 
-  test("outside every window the MEDIUM tier is unchanged at 3 minutes", async () => {
+  test("outside every window the MEDIUM tier is unchanged at 3 minutes", async (t) => {
     inWindow(false);
     await pcoServicesApi.listTeamMembers("11", "21");
-    now += 60 * SEC;
+    t.mock.timers.tick(60 * SEC);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
       net.requests.length,
@@ -108,26 +104,26 @@ describe("MEDIUM cache TTL inside a service window", () => {
         "well inside the 3-minute MEDIUM TTL and should be a cache hit",
     );
 
-    now += 2.5 * MIN; // 3.5 min total
+    t.mock.timers.tick(2.5 * MIN); // 3.5 min total
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(net.requests.length, 2, "past 3 minutes it should re-pull, as it always did");
   });
 
-  test("with no windows known at all the MEDIUM tier stays at 3 minutes", async () => {
+  test("with no windows known at all the MEDIUM tier stays at 3 minutes", async (t) => {
     // No PCO schedule — no credentials, or the schedule fetch failed. The roster
     // and plan content then move at the operator's configured cadence, exactly as
     // before. Failing towards MORE requests here would hit every install that has
     // never had a window computed.
     serviceWindow.setWindows([]);
     await pcoServicesApi.listTeamMembers("11", "21");
-    now += 60 * SEC;
+    t.mock.timers.tick(60 * SEC);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(net.requests.length, 1);
   });
 
   // ── Read time, not write time ───────────────────────────────────────────
 
-  test("a window opening AFTER the write shortens an entry already cached", async () => {
+  test("a window opening AFTER the write shortens an entry already cached", async (t) => {
     inWindow(false);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(net.requests.length, 1);
@@ -135,7 +131,7 @@ describe("MEDIUM cache TTL inside a service window", () => {
     // 60s later a service window opens. Under a write-time TTL this entry was
     // stamped with a 3-minute expiry and would still be served; the tightening
     // would not bite until it had expired on its own.
-    now += 60 * SEC;
+    t.mock.timers.tick(60 * SEC);
     inWindow(true);
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(
@@ -146,25 +142,25 @@ describe("MEDIUM cache TTL inside a service window", () => {
     );
   });
 
-  test("a window closing after the write relaxes the entry back to 3 minutes", async () => {
+  test("a window closing after the write relaxes the entry back to 3 minutes", async (t) => {
     inWindow(true);
     await pcoServicesApi.listTeamMembers("11", "21");
 
     // The window closes 30s in. The entry is 30s old and, off-window, has a
     // 3-minute life — so it stays valid rather than being dropped at 45s.
-    now += 30 * SEC;
+    t.mock.timers.tick(30 * SEC);
     inWindow(false);
-    now += 30 * SEC; // 60s old
+    t.mock.timers.tick(30 * SEC); // 60s old
     await pcoServicesApi.listTeamMembers("11", "21");
     assert.equal(net.requests.length, 1);
   });
 
   // ── The other tiers are untouched ───────────────────────────────────────
 
-  test("the LONG tier keeps its 15 minutes inside a window", async () => {
+  test("the LONG tier keeps its 15 minutes inside a window", async (t) => {
     inWindow(true);
     await pcoServicesApi.listServiceTypes();
-    now += 10 * MIN;
+    t.mock.timers.tick(10 * MIN);
     await pcoServicesApi.listServiceTypes();
     assert.equal(net.requests.length, 1, "service types are static day-of; the window must not shorten them");
   });

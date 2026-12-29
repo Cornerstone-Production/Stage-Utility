@@ -19,22 +19,17 @@
 // file. Every name is invented.
 
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { bootServer, type Booted } from "./fixtures/boot-server.js";
+import { scratchDir } from "./fixtures/scratch-dir.js";
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 
 // Only so importing the stores to read the registry touches no real data dir.
 tempDataDir("stage-boot-shapes-registry-", { home: true });
 await import("./stores.js");
 const { allStores } = await import("./store-registry.js");
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
 
 /** The values every file is booted over. Sorted, one per line. */
 const VALUES: [string, string][] = [
@@ -136,8 +131,7 @@ const REWRITTEN = [
 let settled: string | null = null;
 async function settledInstall(): Promise<string> {
   if (settled) return settled;
-  const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-  dirs.push(dir);
+  const dir = scratchDir();
   const r = await bootServer(dir, 120_000);
   assert.equal(r.ended, "listening", `an empty data dir did not start:\n${r.output.slice(-2000)}`);
   settled = dir;
@@ -179,9 +173,8 @@ function copiesOf(dir: string, file: string): string[] {
 
 const bytesOf = (p: string): string | null => (existsSync(p) ? readFileSync(p).toString("base64") : null);
 
-async function run(c: Case, into?: string): Promise<Outcome> {
-  const dir = into ?? mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-  if (!into) dirs.push(dir);
+async function run(c: Case, t: TestContext, into?: string): Promise<Outcome> {
+  const dir = into ?? scratchDir(t);
   const target = path.join(dir, c.file);
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, c.json);
@@ -259,17 +252,16 @@ const INNER: [string, string, (j: Json) => unknown, number][] = [
 
 describe("a shape inside a file that once stopped every start", { timeout: 300_000 }, () => {
   for (const [what, file, edit, copies] of INNER) {
-    it(`${what} (${file}): starts, file as it was, at most ${copies} cop${copies === 1 ? "y" : "ies"} aside, once`, { timeout: 300_000 }, async () => {
+    it(`${what} (${file}): starts, file as it was, at most ${copies} cop${copies === 1 ? "y" : "ies"} aside, once`, { timeout: 300_000 }, async (t) => {
       const from = await settledInstall();
-      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-      dirs.push(dir);
+      const dir = scratchDir(t);
       for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
       // A service type selected, so a stored slot is resolved at boot.
       const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
       writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ ...settings, serviceTypeId: "100" }));
       const target = path.join(dir, file);
       const current = existsSync(target) ? (JSON.parse(readFileSync(target, "utf8")) as Json) : {};
-      const o = await run({ file, what, json: JSON.stringify(edit(current)) }, dir);
+      const o = await run({ file, what, json: JSON.stringify(edit(current)) }, t, dir);
       assert.equal(o.booted.ended, "listening", `did not start:\n${o.booted.output.slice(-3000)}`);
       assert.equal(o.booted.stateStatus, 200);
       assert.equal(o.changed, false, "the file was rewritten or removed");
@@ -306,10 +298,9 @@ describe("a list all of whose entries are kept aside is not a first run", { time
     ["views with no id", VIEWS.map(({ id: _id, ...v }) => v), SCREENS],
   ];
   for (const [what, views, outputs] of CASES) {
-    it(`every one of the ${what}: the operator's views and screens are left as they are`, { timeout: 300_000 }, async () => {
+    it(`every one of the ${what}: the operator's views and screens are left as they are`, { timeout: 300_000 }, async (t) => {
       const from = await settledInstall();
-      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-shapes-"));
-      dirs.push(dir);
+      const dir = scratchDir(t);
       for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
       const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
       writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ ...settings, outputs }, null, 2));
@@ -351,10 +342,9 @@ describe("a list all of whose entries are kept aside is not a first run", { time
   ];
   for (const [views, viewsFile] of VIEWS_FILE) {
     for (const [settingsWhat, settingsFile] of SETTINGS_FILE) {
-      it(`views.json ${views}, settings.json ${settingsWhat}: two starts replace nothing they did not create`, { timeout: 300_000 }, async () => {
+      it(`views.json ${views}, settings.json ${settingsWhat}: two starts replace nothing they did not create`, { timeout: 300_000 }, async (t) => {
         const from = await settledInstall();
-        const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-pairs-"));
-        dirs.push(dir);
+        const dir = scratchDir(t);
         for (const f of readdirSync(from)) if (f.endsWith(".json")) copyFileSync(path.join(from, f), path.join(dir, f));
         const settled = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Json;
         const write = (file: string, body: string | null) => (body === null ? rmSync(path.join(dir, file), { force: true }) : writeFileSync(path.join(dir, file), body));
@@ -447,9 +437,8 @@ const KEPT_AT_BOOT: [string, string, unknown[], [string, (j: any) => string[]], 
 
 describe("an entry its store cannot use, beside one it can, at boot", { timeout: 300_000 }, () => {
   for (const [what, file, entries, [route, ids], edit, after] of KEPT_AT_BOOT) {
-    it(`${what} (${file}): starts, serves the good one only, names the bad one once, and a save keeps it in place`, { timeout: 300_000 }, async () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "stage-boot-kept-"));
-      dirs.push(dir);
+    it(`${what} (${file}): starts, serves the good one only, names the bad one once, and a save keeps it in place`, { timeout: 300_000 }, async (t) => {
+      const dir = scratchDir(t);
       writeFileSync(path.join(dir, file), JSON.stringify(entries, null, 2));
       let served: string[] = [];
       let edited = 0;
@@ -480,12 +469,12 @@ describe("every store file, holding a shape no reader expects, at boot", { timeo
 
   // Its own limit: the runner's per-test default (two minutes) is shorter than
   // this table takes under a full suite's load.
-  it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async () => {
+  it("starts, serves /api/state, moves a wrong-kind file aside whole, and sets at most one copy aside, once", { timeout: 900_000 }, async (t) => {
     const cases: Case[] = FILES.flatMap((file) => [
       ...VALUES.map(([what, json]) => ({ file, what, json })),
       ...ENTRY_VALUES.filter(([, json]) => keeps(file, json)).map(([what, json]) => ({ file, what, json })),
     ]);
-    const outcomes = await pool(cases, 2, (c) => run(c));
+    const outcomes = await pool(cases, 2, (c) => run(c, t));
     const failures: string[] = [];
     const rewritten: string[] = [];
     outcomes.forEach((o, i) => {

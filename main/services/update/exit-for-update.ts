@@ -12,7 +12,7 @@
 //    Sec-Fetch-* are all a client's to write), and the machine's LAN address is
 //    not loopback, so a request to it from this machine is refused too.
 // 2. While this server's own update run is in progress (the updater spawned a
-//    script and has not seen it fail or defer): 409 otherwise.
+//    script and has not seen it fail or defer, or it still runs): 409 otherwise.
 // 3. Presenting the run's token in the X-Stage-Update-Token header. The token
 //    is 32 random bytes made as the updater spawns the script, kept in memory,
 //    handed to the script in its environment only, compared in constant time

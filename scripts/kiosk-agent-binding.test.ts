@@ -16,10 +16,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(ROOT, "helper/macos/Fixtures/release-handover.json"), "utf8")) as {
@@ -33,9 +34,6 @@ const B = FIXTURE.servers.b.url;
 const OLD = R.aClaimed.replace(',"claimed":true', "");
 assert.notEqual(OLD, R.aClaimed, "the fixture's aClaimed no longer ends in claimed:true");
 const FORGOT = "[kiosk] server srv-a no longer has this screen set up; forgot it, so any server can set it up";
-
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-binding-"));
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const has = (cmd: string): boolean => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
 
@@ -77,7 +75,7 @@ type Agent = (bound: string | null, answers: string[][]) => Boot;
 
 function boot(once: (dir: string) => { out: string; err: string }, boundTo = "bound-to"): Agent {
   return (bound, answers) => {
-    const dir = fs.mkdtempSync(path.join(TMP, "state-"));
+    const dir = scratchDir();
     fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
     fs.writeFileSync(path.join(dir, "token"), "t");
     const file = path.join(dir, boundTo);

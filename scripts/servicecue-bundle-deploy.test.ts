@@ -15,19 +15,18 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { ACCOUNT_ID, API_TOKEN, FakeCloudflare } from "../main/services/fixtures/fake-cloudflare.js";
 import { assetHash, cloudflareOrigin, createCloudflare, failureMarkerOf, readBundle } from "../main/services/servicecue-cloudflare.js";
 import { bundleServiceCue, failureMarker } from "./servicecue-bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKER = path.join(ROOT, "publish/servicecue");
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "servicecue-bundle-deploy-"));
-after(() => fs.rmSync(OUT, { recursive: true, force: true }));
+const OUT = scratchDir();
 
 describe("the real bundle, deployed to a fake Cloudflare", () => {
   test("registers and uploads every file of the page, and sends deploy.json's metadata", async () => {

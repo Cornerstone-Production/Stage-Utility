@@ -215,7 +215,8 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   A server installed as a git checkout checks its own updates the same way. Each
   release also publishes `release-commit.txt`, one line naming its tag and commit, signed
   with the same key. Before the checkout moves, the update script verifies that
-  signature against the public key in the tree it already runs, never one that came
+  signature against the public key in the tree it already runs (or the second one that
+  tree may hold), never one that came
   with the fetch, and requires the line to name the tag at the commit it fetched. A
   missing, invalid or mismatched manifest, or one that cannot be downloaded, refuses the
   update with nothing changed. A checkout also refuses a version older than the one it
@@ -223,6 +224,12 @@ The [threat model](docs/threat-model.md) lists the assets, trust boundaries and 
   release on that track as the server worked it out from GitHub's release list; a
   rollback otherwise needs `STAGE_UPDATE_ALLOW_UNSIGNED=1` set by hand. See
   [A release must be signed](docs/ops/updates-and-logs.md#a-release-must-be-signed).
+
+  The built pages such an update takes instead of building them are checked the same way:
+  `web-build.txt`, signed with the same key, names the tag, the commit and the archive's
+  SHA-256, and is verified against the public key of the tree the box ran before the
+  update. Pages that fail any check are not used: the box builds them from the source it
+  has already verified. See [The pages come built](docs/ops/updates-and-logs.md#the-pages-come-built).
 
   The first install is the exception: the installer and the key it installs come from
   the server, over plain HTTP, so `curl ... | sudo sh` and `irm ... | iex` trust that

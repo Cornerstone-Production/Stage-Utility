@@ -19,8 +19,6 @@ const LATE_SLATE = readFileSync(new URL("./fixtures/espn-late-slate.json", impor
 const team = (league: string, teamId: string): ScoreFavourite =>
   ({ league, teamId, displayName: "Invented", abbreviation: "INV", logo: null, color: null }) as ScoreFavourite;
 
-const realNow = Date.now;
-
 const BASEBALL = "GET https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates";
 const FOOTBALL = "GET https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates";
 const noGames = () => Response.json({ events: [] });
@@ -35,15 +33,13 @@ async function settle(): Promise<void> {
 afterEach(() => {
   scoresService.setConnectionListener(() => {});
   scoresService.stop();
-  Date.now = realNow;
   setAppTimeZone(null);
 });
 
 test("the row goes back to connected when the failing league answers again", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   setAppTimeZone("America/New_York");
   // 23:50 on the late slate's day, so the followed baseball game is on it.
-  Date.now = () => Date.parse("2026-09-01T03:50:00.000Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-09-01T03:50:00.000Z") });
   let footballDown = true;
   fakeNetwork({ [BASEBALL]: () => new Response(LATE_SLATE), [FOOTBALL]: () => (footballDown ? down() : noGames()) }, t);
   const reports: string[] = [];
@@ -63,7 +59,7 @@ test("the row goes back to connected when the failing league answers again", asy
 
 test("a league that answers with no games counts as answered when another fails", async (t) => {
   setAppTimeZone("America/New_York");
-  Date.now = () => Date.parse("2026-09-01T03:50:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-09-01T03:50:00.000Z") });
   fakeNetwork({ [BASEBALL]: down, [FOOTBALL]: noGames }, t);
   const reports: string[] = [];
   scoresService.setConnectionListener((state) => reports.push(state));
@@ -76,7 +72,7 @@ test("a league that answers with no games counts as answered when another fails"
 
 test("every league failing still takes the board offline", async (t) => {
   setAppTimeZone("America/New_York");
-  Date.now = () => Date.parse("2026-09-01T03:50:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-09-01T03:50:00.000Z") });
   fakeNetwork({ [BASEBALL]: down, [FOOTBALL]: down }, t);
   scoresService.configure([team("mlb", "9101"), team("nfl", "9201")]);
   await settle();

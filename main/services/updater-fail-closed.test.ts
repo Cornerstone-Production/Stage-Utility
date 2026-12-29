@@ -25,6 +25,7 @@ import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { recordConsole } from "./fixtures/console-record.js";
 import { until } from "./fixtures/within.js";
 import { killIfStillOurs, ownProcess, pidOrThrow } from "./fixtures/own-process.js";
+import { writeShim } from "./fixtures/write-shim.js";
 
 const TMP = tempDataDir("stage-fail-closed-", { home: true });
 const ROOT = path.join(TMP, "app");
@@ -202,7 +203,7 @@ const ROWS: Row[] = [
   { name: "check throws in the local read", arrange: async (t) => { const u = boot(); await u.checkForUpdate(); t.mock.method(updateNoticesStore, "load", async () => { throw new Error("EIO: i/o error"); }); const s = await u.checkForUpdate(); t.mock.restoreAll(); return { u, s }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: .*EIO/, works: true },
   { name: "clock stepped back during the failed run", arrange: async () => { w.finishAt = new Date(Date.now() - 3_600_000).toISOString(); const u = await failedNew(); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "failed", tag: NEW }, panel: "failed", log: null, works: true },
   { name: "installed, its result lost, started offline", arrange: async () => { await failedNew(); fs.rmSync(RESULT, { force: true }); await restart(); w.offline = true; const b = boot(NEW); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "check" }, panel: "none", log: /^\[updater\] cannot check for updates: /, works: true },
-  { name: "installed, waiting for its restart", arrange: async () => { w.outcome = "ok"; const u = boot(); await u.checkForUpdate(); await u.applyUpdate({ deferRestart: true }); await settle(u); return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "restart", tag: NEW }, panel: "none", log: null, works: true },
+  { name: "installed, waiting for its restart", arrange: async () => { w.outcome = "ok"; const u = boot(); await u.checkForUpdate(); await u.applyUpdate({ deferRestart: true }); await settle(u); w.outcome = "fail"; return { u, s: await u.checkForUpdate() }; }, applies: false, blocked: { why: "restart", tag: NEW }, panel: "none", log: null, works: true },
   { name: "no attempt record, nothing tried here", arrange: async () => { const u = boot(); return { u, s: await u.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "notices store and result both missing (reads as a fresh install)", arrange: async () => { await failedNew(); fs.rmSync(NOTICES, { force: true }); fs.rmSync(RESULT, { force: true }); fs.rmSync(PREV, { force: true }); await restart(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: true, blocked: undefined, panel: "none", log: null, works: true },
   { name: "notices store corrupt and set aside", arrange: async () => { await failedNew(); fs.writeFileSync(NOTICES, "{not json"); await updateNoticesStore.reload(); const b = boot(); return { u: b, s: await b.checkForUpdate() }; }, applies: false, blocked: { why: "record" }, panel: "none", log: /^\[data-store\] update-notices\.json could not be parsed/, works: true },
@@ -450,13 +451,14 @@ const STUB = path.join(STUBS, "update-stub.sh");
 const REFUSING = path.join(STUBS, "refusing");
 fs.mkdirSync(REFUSING, { recursive: true });
 for (const tool of ["brew", "curl", "git", "launchctl", "systemctl", "bash"]) {
-  fs.writeFileSync(path.join(REFUSING, tool), `#!/bin/sh\necho "refusing fake ${tool}: a test stub reached it" >&2\nexit 97\n`, { mode: 0o755 });
+  writeShim(REFUSING, tool, `echo "refusing fake ${tool}: a test stub reached it" >&2\nexit 97`);
 }
 // What install.sh and the Homebrew plan write: {ok, finishedAt, log}, and a deferred
 // restart's marker. The failure's log carries a URL with a (fake) credential: the panel
 // shows the reason through the credential scrub.
-fs.writeFileSync(
-  STUB,
+writeShim(
+  STUBS,
+  "update-stub.sh",
   [
     "#!/bin/sh",
     'now=$(date -u +%Y-%m-%dT%H:%M:%SZ)',
@@ -471,7 +473,6 @@ fs.writeFileSync(
     "exit 98",
     "",
   ].join("\n"),
-  { mode: 0o755 },
 );
 
 // The strategy's own plan, run where it fails before trying anything: the Homebrew plan
@@ -481,8 +482,9 @@ fs.writeFileSync(
 const PLAN_BIN = path.join(STUBS, "plan-bin");
 const STUB_BREW = path.join(PLAN_BIN, "brew");
 fs.mkdirSync(PLAN_BIN, { recursive: true });
-fs.writeFileSync(
-  STUB_BREW,
+writeShim(
+  PLAN_BIN,
+  "brew",
   [
     "#!/bin/sh",
     'case "$1" in',
@@ -494,9 +496,8 @@ fs.writeFileSync(
     "exit 96",
     "",
   ].join("\n"),
-  { mode: 0o755 },
 );
-fs.writeFileSync(path.join(PLAN_BIN, "curl"), '#!/bin/sh\necho "curl: (6) Could not resolve host: example.com" >&2\nexit 6\n', { mode: 0o755 });
+writeShim(PLAN_BIN, "curl", 'echo "curl: (6) Could not resolve host: example.com" >&2\nexit 6');
 
 type PackagedKind = "homebrew" | "tarball";
 const REASON: Record<PackagedKind, { log: string; exit: string }> = {

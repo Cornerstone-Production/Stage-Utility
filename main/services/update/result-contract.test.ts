@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../fixtures/scratch-dir.js";
+import { writeShim } from "../fixtures/write-shim.js";
 import { isThisRunsResult } from "./run-monitor.js";
 
 // The result file is the ONLY thing that tells the UI an apply is over, and five
@@ -40,13 +42,13 @@ function pollerAccepts(raw: string, applyStartedAt: number): boolean {
   return isThisRunsResult(r.finishedAt ?? "", applyStartedAt);
 }
 
-function tmpResultPath(): string {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "stage-result-")), "result.json");
+function tmpResultPath(t: TestContext): string {
+  return path.join(scratchDir(t), "result.json");
 }
 
 describe("update result-file contract", () => {
-  it("install.sh writes a result the poller accepts, and carries the reason", () => {
-    const out = tmpResultPath();
+  it("install.sh writes a result the poller accepts, and carries the reason", (t) => {
+    const out = tmpResultPath(t);
     // Drive the REAL script down its failure path: swap mode against a prefix it
     // cannot write reaches the precondition and calls die() -> write_result.
     const startedAt = Date.now() - 1000;
@@ -72,9 +74,9 @@ describe("update result-file contract", () => {
     assert.match(parsed.log, /Cannot write/, "the failure reason must reach the operator");
   });
 
-  it("the Homebrew strategy writes a result the poller accepts", async () => {
+  it("the Homebrew strategy writes a result the poller accepts", async (t) => {
     const { HomebrewStrategy } = await import("./homebrew-strategy.js");
-    const out = tmpResultPath();
+    const out = tmpResultPath(t);
     const startedAt = Date.now() - 1000;
     const plan = new HomebrewStrategy().plan({
       track: "beta",
@@ -101,8 +103,8 @@ describe("update result-file contract", () => {
     assert.ok(pollerAccepts(raw, startedAt), `poller rejected the brew result: ${raw}`);
   });
 
-  it("scripts/update.sh writes a result the poller accepts", () => {
-    const out = tmpResultPath();
+  it("scripts/update.sh writes a result the poller accepts", (t) => {
+    const out = tmpResultPath(t);
     const log = path.join(path.dirname(out), "update.log");
     fs.writeFileSync(log, "some update output\n");
     const startedAt = Date.now() - 1000;
@@ -145,8 +147,8 @@ describe("the installer records which track it was asked for", () => {
   // the download, verify and unpack all succeed offline — the record is written
   // after those, deliberately, so that a failed install never relabels the track
   // of a working one. A source check would not have caught that ordering.
-  it("writes the track into the data directory, where it outlives every release", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-track-"));
+  it("writes the track into the data directory, where it outlives every release", (t) => {
+    const dir = scratchDir(t);
     const data = path.join(dir, "data");
     const prefix = path.join(dir, "prefix");
     const bin = path.join(dir, "bin");
@@ -154,11 +156,7 @@ describe("the installer records which track it was asked for", () => {
     fs.mkdirSync(bin, { recursive: true });
 
     const DIGEST = "0".repeat(64);
-    const stub = (name: string, body: string) => {
-      const f = path.join(bin, name);
-      fs.writeFileSync(f, `#!/usr/bin/env bash\n${body}\n`);
-      fs.chmodSync(f, 0o755);
-    };
+    const stub = (name: string, body: string) => writeShim(bin, name, `#!/usr/bin/env bash\n${body}\n`);
     // -o means "download the archive"; anything else is the releases API call,
     // which must name the archive and carry its digest.
     stub(
