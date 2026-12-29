@@ -1848,10 +1848,10 @@ class IntegrationManager {
       }
       this.setConnectionState("planning-center", "connected", `Connected — ${answer.types} service type(s)`);
       this.broadcastStates();
-      // Restart the poller to bypass its five-minute auth backoff.
+      // Restart the poller to bypass its five-minute auth backoff. Not the boot's read, if out.
       try {
         const { livePoller } = await import("./live-poller.js");
-        livePoller.start();
+        livePoller[opts.refresh ? "start" : "ensureReading"]();
       } catch (err) {
         console.error("[integration-manager] could not restart the live poller:", scrubError(err));
         // Said on the tile too: the credentials work, and a tile that reads "connected" over a poller that is not running is wrong.

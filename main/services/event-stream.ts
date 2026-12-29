@@ -20,6 +20,7 @@ import { ChannelReports, MAX_CID_LENGTH, MAX_SUBSCRIBE_BODY_BYTES, usableCid } f
 
 import { displayHeartbeat, presenceSnapshot, setKnownOutputIds } from "./display-presence.js";
 import type { VideoPlaybackReport } from "../types/video.js";
+import { livePoller } from "./live-poller.js";
 import { hostNames } from "./host-names.js";
 import { integrationManager } from "./integration-manager.js";
 import { obsService } from "./obs-service.js";
@@ -324,7 +325,7 @@ export function hasNamedSubscriber(channel: string): boolean {
 // again after a stop does not register a second broadcast listener, which sent
 // every frame twice.
 setNamedSubscriberCheck(hasNamedSubscriber);
-addBroadcastListener((channel, payload, serialized) => {
+const fanOut: Parameters<typeof addBroadcastListener>[0] = (channel, payload, serialized) => {
   // Poll clients collect from a replay buffer rather than a held stream.
   // A no-op when none are attached, so an appliance with only SSE clients
   // pays nothing for this.
@@ -337,7 +338,8 @@ addBroadcastListener((channel, payload, serialized) => {
     if (frame === null) frame = `event: ${channel}\ndata: ${serialized ?? JSON.stringify(payload)}\n\n`;
     if (!sseWriteFrame(client, frame)) dropStream(client);
   }
-});
+};
+addBroadcastListener(fanOut);
 
 /**
  * Where a hello-burst frame goes.
@@ -357,6 +359,14 @@ function sseWrite(res: EventSink, event: string, data: unknown): boolean {
   }
   return sseWriteFrame(res, `event: ${event}\ndata: ${serialized}\n\n`);
 }
+
+/**
+ * Whether the live poll, or a recorder it feeds, may be sent as `v`. Null on their
+ * channels is an answer, "no service is live", so it is not sent until the first poll
+ * since the start has one: a screen that reconnects in the middle of a service keeps
+ * its reading, as it did while the server was down.
+ */
+const known = (v: unknown): boolean => v !== null || !livePoller.liveUnknown;
 
 /**
  * The connect-time state snapshot ("the hello burst").
@@ -388,14 +398,17 @@ export function writeHelloBurst(res: EventSink): void {
   // channels otherwise only broadcast on change, leaving a fresh client blank.
   stageController.ensureResolvedFresh(); // fold in any device status that changed while idle
   sseWrite(res, "stage:state-changed", stageController.getState());
-  sseWrite(res, "pco:live", stageController.getLastLive());
+  const live = stageController.getLastLive();
+  if (known(live)) sseWrite(res, "pco:live", live);
   sseWrite(res, "propresenter:status", propresenterService.getStatus());
   sseWrite(res, "propresenter:instances", propresenterManager.getInstancesDto());
   sseWrite(res, "spl:metrics", smaartService.getLatest());
-  sseWrite(res, "spl:history", splRecorder.getCurrent());
-  sseWrite(res, "attendance:history", attendanceRecorder.getCurrent());
-  const liveTimeline = serviceTimelineRecorder.getCurrent();
-  sseWrite(res, "service-timeline:history", liveTimeline && overlaidTimeline(liveTimeline));
+  const spl = splRecorder.getCurrent();
+  if (known(spl)) sseWrite(res, "spl:history", spl);
+  const attendance = attendanceRecorder.getCurrent();
+  if (known(attendance)) sseWrite(res, "attendance:history", attendance);
+  const timeline = serviceTimelineRecorder.getCurrent();
+  if (known(timeline)) sseWrite(res, "service-timeline:history", timeline && overlaidTimeline(timeline));
   sseWrite(res, "baptism:state", baptismTimerService.getState());
   sseWrite(res, "obs:status", obsService.getLatest());
   sseWrite(res, "reaper:status", reaperService.getLatest());
@@ -490,6 +503,15 @@ function helloSnapshot(): PollFrame[] {
   writeHelloBurst(sink);
   return sink.collected;
 }
+
+const LIVE_CHANNELS = new Set(["attendance:history", "pco:live", "service-timeline:history", "spl:history"]);
+// Whoever connected before the answer is told it now, null included. Not through
+// broadcast(): its other listeners act on a change, and this is none.
+livePoller.onFirstAnswer(() => {
+  for (const { channel, serialized } of helloSnapshot()) {
+    if (LIVE_CHANNELS.has(channel)) fanOut(channel, null, serialized);
+  }
+});
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
