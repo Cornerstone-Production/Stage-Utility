@@ -110,12 +110,15 @@ test("a DASH copy that never shows a picture gives way to HLS", async () => {
   mock.timers.tick(START_WITHIN_MS - 1);
   await turns();
   assert.equal(FakeHls.instances.length, 0);
-  let stoppedFirst: string | undefined;
-  FakeHls.onMade = () => (stoppedFirst = FakeShaka.players[0]!.calls.at(-1));
+  let letGo = () => {};
+  FakeShaka.letGo = () => new Promise((r) => (letGo = r));
   mock.timers.tick(1);
   await turns();
+  assert.equal(FakeShaka.players[0]!.calls.at(-1), "destroy");
+  assert.equal(FakeHls.instances.length, 0, "HLS started on a picture Shaka still held, and would lose it when Shaka let go");
+  letGo();
+  await turns();
   assert.equal(FakeHls.instances.length, 1);
-  assert.equal(stoppedFirst, "destroy", "HLS started on a picture Shaka still held, and would lose it when Shaka let go");
   assert.match(said()[0]!, /no picture after 20 s/);
   p.picture();
   mock.timers.tick(START_WITHIN_MS * 3);
@@ -176,6 +179,7 @@ test("stopped while a player is still starting, nothing is left playing and noth
   q.stop();
   FakeShaka.load = () => Promise.reject(new Error("x"));
   await settle();
+  assert.equal(FakeShaka.players.length, 1, "a preview stopped while Shaka was downloading started playing");
   assert.equal(FakeHls.instances.length, 0, "a stopped preview fell back");
   assert.deepEqual(said(), []);
 });

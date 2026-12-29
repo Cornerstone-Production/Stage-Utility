@@ -33,7 +33,7 @@ class FakePlayer {
   }
   destroy(): Promise<void> {
     this.calls.push("destroy");
-    return Promise.resolve();
+    return FakeShaka.letGo();
   }
   raise(code: number, severity = CRITICAL): void {
     this.onError?.({ detail: { severity, code } });
@@ -47,12 +47,14 @@ export const FakeShaka = {
   loads: 0,
   /** What load() does; a manifest that plays unless a test says otherwise. */
   load: (): Promise<void> => Promise.resolve(),
+  /** Resolves when a destroyed player has let the element go. */
+  letGo: (): Promise<void> => Promise.resolve(),
   channels: 8 as number | null,
 };
 
 /** Routes startDash to FakeShaka. Returns the undo. */
 export function installFakeShaka(): () => void {
-  Object.assign(FakeShaka, { players: [], loads: 0, load: () => Promise.resolve(), channels: 8 });
+  Object.assign(FakeShaka, { players: [], loads: 0, load: () => Promise.resolve(), letGo: () => Promise.resolve(), channels: 8 });
   const library = { Player: Object.assign(FakePlayer, { isBrowserSupported: () => true }), util: { Error: { Severity: { RECOVERABLE: 1, CRITICAL } } } };
   __setShakaLoaderForTests((async () => (FakeShaka.loads++, library)) as unknown as Parameters<typeof __setShakaLoaderForTests>[0]);
   return () => __setShakaLoaderForTests(null);
