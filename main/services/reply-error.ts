@@ -49,7 +49,7 @@ function fileCode(err: unknown): string | undefined {
   return lead && FILE_CODES.has(lead) ? lead : undefined;
 }
 
-/** `text` with its stack frames, file paths and any credential in a URL taken out. Unchanged when it has none. */
+/** `text` with its stack frames, file paths and any credential (withoutCredentials) taken out. Unchanged when it has none. */
 export function replyText(text: string): string {
   // Credentials first, whatever the text: the scrub every path shares (scrub.ts).
   const clean = withoutCredentials(text);
