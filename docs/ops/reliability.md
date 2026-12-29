@@ -80,11 +80,15 @@ last good and says so once on `/log`:
 A start reads its files, then answers screens. With the slots' names saved from before the
 restart it answers at once and shows them while Planning Center is read. Without them it
 reads Planning Center first: a few seconds, or about a minute for each read that is never
-answered. The live countdown, the public ServiceCue page and published stage plots start
-once that read has ended either way: until then a timer on a screen that has connected
-reads `No live service`, during a service too. A config restore meanwhile is refused (`409`, `The
-server has just started and is still reading Planning Center`), and a stop is taken as at
-any other time.
+answered. The public ServiceCue page and published stage plots start once that read has
+ended either way. A config restore meanwhile is refused (`409`, `The server has just
+started and is still reading Planning Center`), and a stop is taken as at any other time.
+
+The live state is read as soon as screens are answered. Until that read has an answer the
+server says nothing of a live service, so a screen that was open through the restart keeps
+its countdown running. If the read fails the countdown stays as it is in any outage, and a
+`[live-poller]` line says so; a screen opened after that reads `No live service` until
+Planning Center answers.
 
 A stop (`SIGTERM` or `SIGINT`), a restart (an update, the Restart button, a config
 import or recall) and a crash all leave the same way, each step with its own

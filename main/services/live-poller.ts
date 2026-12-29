@@ -110,6 +110,9 @@ class LivePoller {
   /** Bumped by start() and stop(). A tick that started under another one is
    *  stale: see LiveTick's "superseded". */
   private generation = 0;
+  /** The start's first read: until it answers nobody knows whether a service is live. */
+  private firstRead: "waiting" | "failed" | "answered" = "waiting";
+  private readonly firstAnswerListeners: (() => void)[] = [];
   private lastSig: string | null = null;
   private lastBroadcastAt = 0;
   /** Collapses a repeating failure so one outage cannot evict the whole log. */
@@ -196,6 +199,22 @@ class LivePoller {
     };
   }
 
+  /** Nothing has been read since the start, and a read will say: "none" is not yet true. */
+  get liveUnknown(): boolean {
+    return this.firstRead === "waiting" && !["off", "no-plan"].includes(stageController.liveFeedState());
+  }
+
+  /** Called once, when the first good read has been shown and recorded. */
+  onFirstAnswer(listener: () => void): void {
+    this.firstAnswerListeners.push(listener);
+  }
+
+  private noteAnswered(): void {
+    if (this.firstRead === "answered") return;
+    this.firstRead = "answered";
+    for (const listener of this.firstAnswerListeners) listener();
+  }
+
   /** The delay table. */
   private nextDelayMs(outcome: LiveTick | null): number {
     switch (outcome) {
@@ -234,10 +253,10 @@ class LivePoller {
 
   /** Fire-and-forget a per-tick side effect: its failure is said once per outage
    *  (the cause, no stack), and so is its recovery. */
-  private fireAndLog(who: string, p: Promise<unknown>): void {
+  private fireAndLog(who: string, p: Promise<unknown>): Promise<void> {
     const outage = this.sideEffectErrors.get(who) ?? new RepeatLog(`[live-poller] ${who} tick failed:`);
     this.sideEffectErrors.set(who, outage);
-    void p.then(
+    return p.then(
       () => {
         const healed = outage.ok(Date.now());
         if (healed.line) console.log(healed.line);
@@ -263,6 +282,10 @@ class LivePoller {
       reading = await stageController.fetchLiveReading();
     } catch (err) {
       if (generation !== this.generation) return this.superseded();
+      if (this.firstRead === "waiting") {
+        this.firstRead = "failed";
+        console.warn("[live-poller] the first live read since the start failed; screens connected before it keep the reading they had until one succeeds");
+      }
       // Bad credentials are usually a CONFIGURATION fault: every retry fails the
       // same way and asking again every 4s writes one line per tick until the
       // log holds nothing else. So back off hard — but do NOT stop.
@@ -357,18 +380,20 @@ class LivePoller {
       // rejection is unhandled, and Node's default is to take the whole server —
       // and every stage display with it — down mid-service.
       // Fold the current SPL reading into the live item's running max/avg.
-      this.fireAndLog("spl-recorder", splRecorder.onLiveTick(live, reading));
+      const recorded = [this.fireAndLog("spl-recorder", splRecorder.onLiveTick(live, reading))];
       // Sample the live attendance/occupancy into the service's trend.
-      this.fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live, reading));
+      recorded.push(this.fireAndLog("attendance-recorder", attendanceRecorder.onLiveTick(live, reading)));
       // Record the actual rundown timing (item starts/durations vs planned).
-      this.fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live, reading));
+      recorded.push(this.fireAndLog("service-timeline-recorder", serviceTimelineRecorder.onLiveTick(live, reading)));
       // Start the baptism timer from the plan, when it has been told how.
-      this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live, reading));
-    }
+      void this.fireAndLog("baptism-timer", baptismTimerService.onLiveTick(live, reading));
+      // After the recorders, so an open recording is resumed before it is told.
+      if (!left && this.firstRead !== "answered") void Promise.all(recorded).then(() => this.noteAnswered());
+    } else this.noteAnswered();
 
     // Auto mode: roll to the next event once the current one ended (+1h grace).
     if (left) return false;
-    this.fireAndLog("auto-advance", stageController.maybeAutoAdvance());
+    void this.fireAndLog("auto-advance", stageController.maybeAutoAdvance());
     return true;
   }
 }

@@ -83,7 +83,8 @@ moves on the configured interval, except after a start that could not read it, b
 The names the slots show are saved with the plan they are for (`last-roster.json`): the
 team's names, positions and photo addresses, their prep tags, and the people slots name
 by hand. A team member's note is not saved, only which of the slots' own note prefixes it
-starts with. After a restart the screens connect at once and show those names until
+starts with. The file holds people's names, so no backup or config export carries it.
+After a restart the screens connect at once and show those names until
 Planning Center answers, which takes a few seconds; Companion gets the same names, the ones
 it had before the restart. An automation that reads the team finds nobody until then. A
 `[last-roster]` line says how many names are shown and when they were saved.

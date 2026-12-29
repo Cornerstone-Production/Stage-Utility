@@ -108,5 +108,6 @@ it("a start with saved names serves them while Planning Center never answers, ta
   assert.equal(booted.ended, "listening", booted.output.slice(-3000));
   assert.match(booted.output, /shutdown complete/);
   assert.match(readFileSync(path.join(dir, "last-roster.json"), "utf8"), /A\. Person/, "the start's own account read as a change of account");
-  assert.doesNotMatch(booted.output, /\[live-poller\] start|\[server\] ready/, "what waits for the first refresh started before it, or after the stop");
+  assert.equal(booted.output.split("\n").filter((l) => l === "[live-poller] start").length, 1, "the live state was not read at once");
+  assert.doesNotMatch(booted.output, /\[server\] ready/, "what waits for the first refresh started before it, or after the stop");
 });
