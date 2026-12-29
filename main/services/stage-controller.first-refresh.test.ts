@@ -118,7 +118,7 @@ describe("the first refresh", () => {
     t.mock.timers.tick(MIN);
     await settle();
     assert.deepEqual(names(), ["A. Person"]);
-    assert.deepEqual(said(/after the first refresh failed/), ["[stage-controller] Planning Center refreshed, 4 min after the first refresh failed"]);
+    assert.deepEqual(said(/after the retries began/), ["[stage-controller] Planning Center refreshed, 4 min after the retries began"]);
 
     t.mock.timers.tick(5 * MIN);
     await settle();
@@ -131,7 +131,7 @@ describe("the first refresh", () => {
     t.mock.timers.tick(5 * MIN);
     await settle();
     assert.equal(reads, 1);
-    assert.deepEqual(said(/first Planning Center refresh failed|after the first refresh failed/), []);
+    assert.deepEqual(said(/first Planning Center refresh failed|after the retries began/), []);
   });
 
   it("tries again in auto mode until the plan is chosen", async (t) => {
@@ -148,7 +148,7 @@ describe("the first refresh", () => {
     t.mock.timers.tick(MIN);
     await settle();
     assert.deepEqual(names(), ["A. Person"], "the plan it still follows has no names");
-    assert.deepEqual(said(/after the first refresh failed/), [], "a scan that failed was taken for a refresh");
+    assert.deepEqual(said(/after the retries began/), [], "a scan that failed was taken for a refresh");
 
     // Somebody is swapped while the plans still cannot be read.
     roster = async () => [{ ...PERSON, name: "B. Person" }];
@@ -161,7 +161,7 @@ describe("the first refresh", () => {
     pco.listUpcomingPlans = async (typeId: string) => (typeId === "1" ? [PLAN] : []);
     t.mock.timers.tick(MIN);
     await settle();
-    assert.equal(said(/after the first refresh failed/).length, 1);
+    assert.equal(said(/after the retries began/).length, 1);
   });
 
   it("still chooses the plan after Auto is turned off and on between two tries", async (t) => {
@@ -197,7 +197,7 @@ describe("the first refresh", () => {
     await settle();
     assert.equal(ctl.state.planId, PLAN.id);
     assert.deepEqual(names(), ["A. Person"]);
-    assert.equal(said(/after the first refresh failed/).length, 1);
+    assert.equal(said(/after the retries began/).length, 1);
     const asked = reads;
     t.mock.timers.tick(5 * MIN);
     await settle();

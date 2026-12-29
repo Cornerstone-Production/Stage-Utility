@@ -46,13 +46,15 @@ const OVER = plan("900", "Last service", "2026-11-15T14:00:00Z");
 const NEXT = plan("901", "Next service", "2026-11-22T15:00:00Z");
 const PICKED = plan("902", "Picked by hand", "2026-11-29T15:00:00Z");
 
-const endOf = (id: string): string => (id === OVER.id ? "2026-11-15T15:00:00Z" : "2026-11-30T16:00:00Z");
+const ENDS = new Map([[OVER.id, "2026-11-15T15:00:00Z"]]);
 
 /** Whether the plan lists answer, and with what. */
 let listsDown: boolean;
 /** Whether the plans' own times do. */
 let timesDown: boolean;
 let upcoming: unknown[];
+/** A second service type, when a test has one: what it lists, and whether that answers. */
+let second: { upcoming: unknown[]; down: boolean } | null;
 let net: FakeNetwork;
 
 const UPCOMING = `GET ${API}/:type/plans?filter&order&per_page`;
@@ -60,14 +62,15 @@ const asked = (): number => net.sent(UPCOMING).length;
 const said = (what: RegExp): string[] => heard.text("log", "warn", "error").filter((l) => what.test(l));
 const planId = (): string | null => stageController.getState().planId;
 
-/** Until nothing the timers or an operator started is still running. */
-const settle = async (): Promise<void> => {
+const until = async (done: () => boolean, never: string): Promise<void> => {
   const deadline = performance.now() + 5_000;
   do {
-    assert.ok(performance.now() < deadline, "a refresh never ended");
+    assert.ok(performance.now() < deadline, never);
     await new Promise((r) => setImmediate(r));
-  } while (ctl.refreshesRunning > 0 || ctl.reselectInFlight);
+  } while (!done());
 };
+/** Until nothing the timers or an operator started is still running. */
+const settle = (): Promise<void> => until(() => ctl.refreshesRunning === 0 && !ctl.reselectInFlight, "a refresh never ended");
 /** `n` minutes, one at a time, each let finish. */
 const minutes = async (t: TestContext, n: number): Promise<void> => {
   for (let i = 0; i < n; i++) {
@@ -78,19 +81,23 @@ const minutes = async (t: TestContext, n: number): Promise<void> => {
 
 beforeEach(async (context) => {
   const t = context as TestContext;
-  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: NOW });
   t.mock.method(pcoHttp as unknown as { sleep(): Promise<void> }, "sleep", async () => {});
   // Reads the same lists for the reconnect windows, and is no part of choosing a plan.
   t.mock.method(stageController, "refreshServiceWindows", async () => {});
   listsDown = true;
   timesDown = false;
   upcoming = [NEXT, PICKED];
+  second = null;
   net = fakeNetwork(
     {
-      [`GET ${API}?per_page`]: jsonApi([{ id: "1", type: "ServiceType", attributes: { name: "Sunday" } }]),
-      [UPCOMING]: () => (listsDown ? reply(503, { errors: [{ title: "No healthy upstream" }] }) : jsonApi(upcoming)),
+      [`GET ${API}?per_page`]: () => jsonApi(["1", ...(second ? ["2"] : [])].map((id) => ({ id, type: "ServiceType", attributes: { name: `Type ${id}` } }))),
+      [UPCOMING]: (req) => {
+        const list = req.path.includes("/2/") ? second! : { upcoming, down: listsDown };
+        return list.down ? reply(503, { errors: [{ title: "No healthy upstream" }] }) : jsonApi(list.upcoming);
+      },
       [`GET ${API}/:type/plans/:plan/plan_times?per_page`]: (req) =>
-        timesDown ? reply(503, {}) : jsonApi([{ id: "t-1", type: "PlanTime", attributes: { time_type: "service", starts_at: "2026-11-15T14:00:00Z", ends_at: endOf(req.path.split("/").at(-2)!) } }]),
+        timesDown ? reply(503, {}) : jsonApi([{ id: "t-1", type: "PlanTime", attributes: { time_type: "service", starts_at: "2026-11-15T14:00:00Z", ends_at: ENDS.get(req.path.split("/").at(-2)!) ?? "2026-11-30T16:00:00Z" } }]),
       [`GET ${API}/:type/plans/:plan/team_members?include&per_page`]: jsonApi([]),
       [`GET ${SERVICES}/tag_groups?per_page`]: jsonApi([]),
     },
@@ -109,6 +116,7 @@ beforeEach(async (context) => {
 });
 afterEach(() => stageController.stopAutoRefresh());
 
+const reselect = stageController as unknown as { planTurns: number; scheduleGlobalReselect(turn: number): void };
 /** Every way a scan is started, and how a failed one is told to whoever started it. */
 const WAYS: { way: string; start: (t: TestContext) => Promise<unknown>; told: RegExp }[] = [
   { way: "the rollover", start: () => stageController.maybeAutoAdvance(), told: /auto rollover error: .*could not read the upcoming plans/ },
@@ -144,7 +152,7 @@ describe("a plan that is over, while no plan list can be read", () => {
       listsDown = false;
       await minutes(t, 1);
       assert.equal(planId(), NEXT.id);
-      assert.equal(said(/Planning Center refreshed, \d+ min after the first refresh failed/).length, 1);
+      assert.equal(said(/Planning Center refreshed, \d+ min after the retries began/).length, 1);
       const answered = asked();
       await minutes(t, 10);
       assert.equal(asked(), answered, "it went on asking after a plan was found");
@@ -162,6 +170,26 @@ describe("a plan that is over, while no plan list can be read", () => {
     assert.equal(asked(), answered);
     assert.equal(planId(), null);
   });
+
+  for (const { way, start } of WAYS) {
+    it(`${way}: an empty week that could not be saved is still an empty week, not asked again`, async (t) => {
+      listsDown = false;
+      upcoming = [];
+      t.mock.method(settingsStore, "patch", async () => {
+        throw new Error("ENOSPC: no space left on device");
+      });
+      // The allowed types' own save fails before any scan: that way in starts one as the press of Auto does.
+      if (way.includes("allowed")) reselect.scheduleGlobalReselect(++reselect.planTurns);
+      else await start(t);
+      await settle();
+      assert.equal(planId(), null);
+      assert.ok(said(/ENOSPC/).length > 0, "no save failed, so this proves nothing");
+      assert.deepEqual(said(/trying again every minute/), [], "a full disk was said to be a failed read");
+      const answered = asked();
+      await minutes(t, 5);
+      assert.equal(asked(), answered, "it went on reading Planning Center because this box could not save");
+    });
+  }
 
   it("is rolled over from again, when a scan that could not read its end had followed it back", async (t) => {
     await stageController.maybeAutoAdvance();
@@ -193,9 +221,12 @@ describe("a plan that is over, while no plan list can be read", () => {
 function holdTypes(t: TestContext): { out: () => boolean; answer: () => void } {
   let answer!: () => void;
   const held = new Promise<void>((r) => (answer = r));
-  const list = t.mock.method(pcoServicesApi, "listServiceTypes", async () => {
+  const read = pcoServicesApi.listServiceTypes.bind(pcoServicesApi);
+  // Later reads answer at once.
+  const list = t.mock.method(pcoServicesApi, "listServiceTypes", read);
+  list.mock.mockImplementationOnce(async () => {
     await held;
-    return [{ id: "1", name: "Sunday" }];
+    return read();
   });
   return { out: () => list.mock.callCount() === 1, answer };
 }
@@ -226,6 +257,88 @@ describe("while the scan is owed", () => {
       assert.equal(asked(), answered, "it went on asking for a plan the operator had chosen");
     });
   }
+
+  for (const { way, start } of WAYS) {
+    it(`after ${way}, a service type picked with its plans unread does not end it`, async (t) => {
+      await start(t);
+      await settle();
+      await assert.rejects(stageController.setServiceType("1"), /503/);
+      await minutes(t, 2);
+      assert.equal(planId(), null);
+      listsDown = false;
+      await minutes(t, 1);
+      assert.equal(planId(), NEXT.id, `no plan is followed, and nothing asks for one: ${heard.text().join("\n")}`);
+    });
+  }
+
+  it("Next plan finding none does not end it", async (t) => {
+    await stageController.maybeAutoAdvance();
+    listsDown = false;
+    upcoming = [];
+    await stageController.selectNextPlan();
+    pcoServicesApi.clearCache();
+    upcoming = [NEXT];
+    await minutes(t, 1);
+    assert.equal(planId(), NEXT.id);
+  });
+
+  it("a start's retry overtaken by the rollover that clears the plan does not end it", async (t) => {
+    const down = t.mock.method(pcoServicesApi, "listServiceTypes", async () => {
+      throw new Error("Planning Center returned 503");
+    });
+    await stageController.firstRefresh();
+    assert.equal(planId(), OVER.id);
+    down.mock.restore();
+    const types = holdTypes(t);
+    t.mock.timers.tick(MIN);
+    await turns();
+    assert.ok(types.out(), "no retry is out, so this proves nothing");
+    await stageController.maybeAutoAdvance();
+    assert.equal(planId(), null);
+    // The retry's own lists answer; its scan is older than the rollover's.
+    listsDown = false;
+    pcoServicesApi.clearCache();
+    types.answer();
+    await settle();
+    assert.equal(said(/dropped: superseded by a newer scan/).length, 1);
+    assert.deepEqual(said(/Planning Center refreshed/), [], "a scan that applied nothing was said to be a refresh");
+    await minutes(t, 1);
+    assert.equal(planId(), NEXT.id);
+  });
+
+  for (const landing of ["between two tries", "while a retry reads"]) {
+    it(`a pick begun before the scan failed, and landing ${landing}, stays`, async (t) => {
+      let found!: () => void;
+      t.mock.method(stageController as unknown as { findPlan(): Promise<unknown> }, "findPlan", () => new Promise((r) => (found = () => r({ id: PICKED.id, title: "Picked by hand", seriesTitle: null, sortDate: "2026-11-29T15:00:00Z", dates: "Nov 29" }))));
+      const picking = stageController.setPlan(PICKED.id);
+      await stageController.maybeAutoAdvance();
+      listsDown = false;
+      const types = landing === "while a retry reads" ? holdTypes(t) : null;
+      if (types) {
+        t.mock.timers.tick(MIN);
+        await turns();
+        assert.ok(types.out(), "no retry is out, so this proves nothing");
+      }
+      found();
+      await picking;
+      types?.answer();
+      await minutes(t, 2);
+      assert.equal(planId(), PICKED.id, "a retry replaced the operator's pick");
+    });
+  }
+
+  it("is said without blaming Planning Center when a config restore stopped the scan", async (t) => {
+    listsDown = false;
+    ctl.state = { ...ctl.state, planId: null };
+    const resume = stageController.pauseBackgroundWork();
+    t.after(resume);
+    await assert.rejects(stageController.selectGlobalNextPlan(), /a config restore is landing/);
+    assert.deepEqual(said(/trying again every minute/), ["[stage-controller] no plan is followed, as the scan for one did not finish; trying again every minute until one does"]);
+    resume();
+    await minutes(t, 1);
+    assert.equal(planId(), NEXT.id);
+    assert.deepEqual(said(/Planning Center refreshed/), ["[stage-controller] Planning Center refreshed, 1 min after the retries began"]);
+  });
 
   it("turning Auto off ends it, and says nothing was refreshed", async (t) => {
     await stageController.maybeAutoAdvance();
@@ -259,6 +372,20 @@ describe("while the scan is owed", () => {
     await settle();
     assert.equal(said(/plan re-selection failed/).length, 1);
     assert.deepEqual(said(/trying again every minute/), []);
+  });
+
+  it("turning Auto off while a retry reads ends it, and says nothing was refreshed", async (t) => {
+    await stageController.maybeAutoAdvance();
+    const types = holdTypes(t);
+    t.mock.timers.tick(MIN);
+    await turns();
+    assert.ok(types.out(), "no retry is out, so this proves nothing");
+    await stageController.setPlanMode("manual");
+    listsDown = false;
+    types.answer();
+    await settle();
+    assert.deepEqual(said(/Planning Center refreshed/), []);
+    assert.equal(ctl.firstRefreshFailedAt, null);
   });
 
   it("a plan picked while a retry reads Planning Center stays", async (t) => {
