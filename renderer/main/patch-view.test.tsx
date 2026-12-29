@@ -846,6 +846,11 @@ describe("at desk width", () => {
       assert.equal(reads(), 2);
       assert.equal(alerts(), "");
       assert.ok(sources(tableFor("Alpha Rack")).includes("Kick"), "the patch left the screen when the read failed");
+      // The backoff goes on from there: the patch on screen is the last good one, not a pushed one.
+      patchRoute = piano;
+      await tick(PATCH_REREAD.firstMs);
+      assert.equal(reads(), 3, "the failed read was not asked again");
+      assert.ok(hasPiano(), "the patch saved meanwhile is not on screen");
     });
   });
 

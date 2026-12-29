@@ -17,7 +17,8 @@
 // announced to nobody, and the connect-time snapshot does not carry the patch.
 //
 // While a read again is out, `known` and `failed` keep what the last answer said, so a failure
-// stays on screen and does not blink to Loading. A failure is logged once per run of failures,
+// stays on screen and does not blink to Loading. A read again that fails over a patch already on
+// screen leaves it there and is asked for again on the backoff. A failure is logged once per run of failures,
 // and again when its reason changes, not on every attempt.
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -67,11 +68,19 @@ export function usePatchFile(read: () => Promise<PatchFile | null | undefined>, 
     if (known) setHeld({ known, failed });
   });
 
+  // The patch on screen when the last window opened. A failed read over that very patch is still
+  // a patch not known to be current, so it is asked for again; over another one (a push brought it)
+  // the push is the newer, and the failure is moot.
+  const [opened, setOpened] = useState<PatchFile | null>(null);
+  useResyncOn([known], () => {
+    if (!known) setOpened(file);
+  });
+
   const wait = useRef(0);
   useEffect(() => {
     if (!known) return;
     if (!failed) loggedReason.current = null;
-    if (!failed || file) {
+    if (!failed || (file && file !== opened)) {
       wait.current = 0;
       return;
     }
@@ -81,7 +90,7 @@ export function usePatchFile(read: () => Promise<PatchFile | null | undefined>, 
       setAttempt((a) => a + 1);
     }, withJitter(next));
     return () => clearTimeout(t);
-  }, [known, failed, file]);
+  }, [known, failed, file, opened]);
 
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
   return { file, known: held.known, failed: held.failed, reason, retry };
