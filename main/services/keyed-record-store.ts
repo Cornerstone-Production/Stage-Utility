@@ -59,8 +59,8 @@ export class KeyedRecordStore<T extends Keyed> {
   private unread = new Map<string, StoreReadError>();
   /** Files a save has already been held beside, so that is said once. */
   private heldLogged = new Set<string>();
-  /** Per record with a damaged item, what sets it aside and puts it back. Kept, so
-   *  a record is named on the log once and not on every read. */
+  /** Per record read, what sets a damaged item aside and puts it back. Kept, so a
+   *  record is named on the log once and not on every read. */
   private keeps = new Map<string, KeepAside<T>>();
 
   /**
