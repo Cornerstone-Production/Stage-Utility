@@ -742,7 +742,7 @@ const meterLines = (lines: string[]) => lines.filter((l) => /Listen meter|Web Au
 test("a meter the browser will not give reaches /log once per cause, and the sound plays on", async () => {
   const none = await listeningWith(undefined);
   try {
-    assert.deepEqual(meterLines(none.logLines()), ["this browser has no Web Audio; the sound plays without the Listen meter"]);
+    assert.deepEqual(meterLines(none.logLines()), ["this browser has no Web Audio for the Listen meter; the sound plays without it"]);
   } finally {
     none.done();
   }

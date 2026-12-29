@@ -152,6 +152,7 @@ export const SHARED_READ_PATHS: ReadonlyMap<string, { channel: string; rev: bool
   ["/api/propresenter/status", { channel: "propresenter:status", rev: true }],
   ["/api/pvp/status", { channel: "pvp:status", rev: true }],
   ["/api/reaper/status", { channel: "reaper:status", rev: true }],
+  ["/api/resi/devices", { channel: "resi:devices", rev: true }],
   ["/api/resi/status", { channel: "resi:status", rev: true }],
   ["/api/scores/status", { channel: "scores:status", rev: true }],
   ["/api/service-timeline/current", { channel: "service-timeline:history", rev: false }],
@@ -729,7 +730,10 @@ export type IpcChannel =
   | "pvp:getStatus"
   | "reaper:getStatus"
   | "resi:getStatus"
+  | "resi:getDevices"
+  | "resi:history"
   | "resi:inventory"
+  | "resi:playback"
   | "automation:resi-encoders"
   | "rosstalk:addTarget"
   | "rosstalk:commands"
@@ -1175,6 +1179,12 @@ export async function invoke<T>(channel: IpcChannel, params?: Params): Promise<T
 
     case "resi:getStatus":
       return apiFetch<T>("/api/resi/status");
+    case "resi:getDevices":
+      return apiFetch<T>("/api/resi/devices");
+    case "resi:history":
+      return apiFetch<T>(`/api/resi/history?minutes=${Number(p.minutes)}`);
+    case "resi:playback":
+      return apiFetch<T>(`/api/resi/playback?kind=${encodeURIComponent(String(p.kind))}&id=${encodeURIComponent(String(p.id))}`);
     case "resi:inventory":
       return apiFetch<T>("/api/resi/inventory");
     case "automation:resi-encoders":
@@ -2150,12 +2160,14 @@ const channelListeners = new Map<string, SseListener>();
  * state frame from the case above it, and pass or fail on test ORDER.
  *
  * Reads still in flight go with it, for the same reason: a case that holds a
- * read open must not hand it to the next case's first read of that path.
+ * read open must not hand it to the next case's first read of that path. So does
+ * the stream's status: a cold page's stream has never been up.
  */
 export function __resetReplayCacheForTests(): void {
   lastPayload.clear();
   readsInFlight.clear();
   contentAt.clear();
+  streamStatus = { up: false, downSince: null };
 }
 
 /** "?serviceTypeId=…&planId=…" for the boards reads that take a target, or "". */

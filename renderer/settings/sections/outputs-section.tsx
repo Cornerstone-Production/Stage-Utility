@@ -39,7 +39,7 @@ import type { StreamInUse } from "@main/types/video";
 import { joinWithAnd } from "@main/services/plural";
 import { Mono } from "../../main/stageplots/mono";
 import { useMessageGroups, type MessageGroups } from "../../main/use-message-groups";
-import { useDisplayPresence } from "../../app/screens/use-display-presence";
+import { useDisplayPresenceStatus } from "../../main/use-display-presence";
 
 /** ScreenVideoHealth.episode reduced to what the card's warning box needs to
  *  say — computed once in OutputsSection from video:state's `screens` and
@@ -819,6 +819,7 @@ export function OutputsSection({
   onRemoveScreen,
   onDeleteView,
   serviceTypes = [],
+  serviceTypesRead,
   banner,
 }: Pick<SectionProps, "stageState" | "handlers"> & {
   /** Something to say above the cards, under the hint: the Screens page's banner
@@ -841,6 +842,7 @@ export function OutputsSection({
   /** For a plan import's service type picker. Defaulted so the one other
    *  caller — none today — is not forced to thread it. */
   serviceTypes?: SectionProps["serviceTypes"];
+  serviceTypesRead: SectionProps["serviceTypesRead"];
   /** Open the layout editor for a view. Absent when there is nowhere to open. */
   onEditLayout?: (viewId: string) => void;
 }) {
@@ -866,7 +868,7 @@ export function OutputsSection({
 
   // Live per-display presence (Connected/Offline dot). The server broadcasts the
   // connected-output set on change; kiosk pages heartbeat to keep it fresh.
-  const connected = useDisplayPresence();
+  const { onlineOutputIds } = useDisplayPresenceStatus();
 
   // Every screen's own struggling feeds, keyed by outputId — the same
   // change-driven video:state channel the Video feeds page and every Video
@@ -956,7 +958,7 @@ export function OutputsSection({
                 output={output}
                 views={views}
                 baseUrl={baseUrl}
-                online={connected.has(output.id)}
+                online={onlineOutputIds.includes(output.id)}
                 struggles={strugglesByOutput.get(output.id) ?? []}
                 lags={lagsByOutput.get(output.id) ?? []}
                 feeds={feedsByOutput.get(output.id)}
@@ -1052,6 +1054,7 @@ export function OutputsSection({
             where you would look for one. */}
         <ImportLayout
           serviceTypes={serviceTypes}
+          serviceTypesRead={serviceTypesRead}
           currentServiceTypeId={stageState.serviceTypeId ?? null}
           outputs={outputs}
           views={views}

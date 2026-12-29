@@ -23,7 +23,7 @@ import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { fakeNetwork, reply } from "@main/services/fixtures/fake-network";
 import { DEFAULT_VIDEO_PORTS, type VideoState } from "@main/types/video";
 import { eventually, installRenderDom, settle } from "../../test-dom.js";
-import { settingsHookReads } from "../../test-fixtures/idle-reads.js";
+import { idleReads, settingsHookReads } from "../../test-fixtures/idle-reads.js";
 
 const teardown = installRenderDom();
 
@@ -74,6 +74,7 @@ const net = fakeNetwork({
   // The page holds a device scan open while it is on screen, and reads the video relay's state.
   "POST /api/devices/scan": (req) => ({ scanning: (req.body as { stop?: boolean }).stop !== true }),
   "GET /api/video/state": VIDEO,
+  ...idleReads("GET /api/displays/presence"),
   ...settingsHookReads(),
 });
 /** The PATCHes of a screen the page sent, in order: the address each went to and what it said. */

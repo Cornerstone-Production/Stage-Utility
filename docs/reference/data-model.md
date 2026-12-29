@@ -435,6 +435,7 @@ class means for backups.
 | `osc-targets.json` | config | [OSC](../integrations/osc.md) targets |
 | `patch.json` | config | The [patch sheet](../patch-sheet/README.md) |
 | `presets.json` | config | Slot presets |
+| `resi-history.json` | runtime | The [Resi history](../integrations/resi.md#history): only the folder `resi-history/` exists, a CSV file per UTC day, each removed 30 days after its last row |
 | `rosstalk-settings.json` | config | The RossTalk simulate switch |
 | `rosstalk-targets.json` | config | [RossTalk](../integrations/rosstalk.md) targets |
 | `saved-colors.json` | config | Colors kept from the color picker |
@@ -460,7 +461,7 @@ class means for backups.
 | `views.json` | config | Views and their layouts |
 | `wireless-connections.json` | config | Receiver and charger connections (not their passwords) |
 
-The three recordings are keyed stores: the name in the table is the legacy
+The three service recordings are keyed stores: the name in the table is the legacy
 single-document file a pre-split install may still hold, and the live data is the
 folder beside it (`attendance-history/`, `service-timeline/`, `spl-history/`).
 Uploaded logos, layout images and stage-plot backgrounds are files in

@@ -82,7 +82,7 @@ let updateStatusAnswer: unknown;
 type CreateBody = { name?: string; viewId?: string; newView?: "wall" | "control"; viewKind?: View["kind"] };
 
 /** The server, as a small one: a write changes the lists, and the next read shows it. */
-const idle = { ...idleReads("GET /api/messages"), ...settingsHookReads() };
+const idle = { ...idleReads("GET /api/displays/presence", "GET /api/messages"), ...settingsHookReads() };
 /** The refusal when the view changed kind under the create, or null: go on and make it. */
 const refusedByMove = (req: { body: unknown }) => {
   const body = req.body as CreateBody;
@@ -1228,6 +1228,16 @@ describe("a new view from a card's picker", () => {
     const patch = writes().find((w) => w.method === "PATCH");
     assert.equal(patch?.url, "/api/outputs/display-3");
     assert.equal((patch?.body as { expectSurface?: string }).expectSurface, "display");
+  });
+
+  test("+ New wall view… on a control surface, made as a Dashboard, asks with the truth about its buttons", async () => {
+    await mountScreens();
+    await choose(cardPicker("Booth panel"), "__new_wall__");
+    const dlg = await eventually(() => screen.getByRole("dialog"));
+    await choose(dlg.querySelector("select")!, "dashboard");
+    await createViewNamed("Booth board");
+    const d = await dialog();
+    assert.ok(d.getByText('"Booth board" is a wall view. Its Previous, Next and Reset pacing buttons will work on this screen, for anyone standing at it.'));
   });
 
   test("the panel's picker sends the kind it asked about too", async () => {

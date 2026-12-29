@@ -27,7 +27,7 @@ const SERVICES_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const STORE_BASE = "(?:DataStore|KeyedRecordStore)";
 /**
- * A store DECLARATION. Two forms, and both have to count.
+ * A store DECLARATION. Three forms, and all have to count.
  *
  * `= new DataStore(…)` is the ordinary one. `class X extends KeyedRecordStore`
  * is the other: the subclass constructs one through super(), registering it
@@ -36,16 +36,19 @@ const STORE_BASE = "(?:DataStore|KeyedRecordStore)";
  * counted 22 against 23 registered — the guard working, so it is taught rather
  * than loosened.
  *
- * Both remain shapes prose cannot take: an `=` before the constructor, or the
+ * A directory of appended files is not either class: its module calls
+ * registerStore() itself, at the start of a line.
+ *
+ * All remain shapes prose cannot take: an `=` before the constructor, or the
  * literal `class NAME extends`. Matching a bare constructor name counted three
  * mentions inside comments — including store-registry.ts's own comment
  * explaining the bug — and reported 26 against 23. That is the third guard in
  * this codebase a comment has satisfied.
  */
-const CONSTRUCTION_SOURCE = `=\\s*new ${STORE_BASE}\\b|\\bclass\\s+\\w+\\s+extends\\s+${STORE_BASE}\\b`;
+const CONSTRUCTION_SOURCE = `=\\s*new ${STORE_BASE}\\b|\\bclass\\s+\\w+\\s+extends\\s+${STORE_BASE}\\b|^registerStore\\(`;
 /** Fresh each call: a shared /g/ regex carries lastIndex between .test() calls
  *  and silently starts mid-string, which under-counted by two. */
-const construction = (): RegExp => new RegExp(CONSTRUCTION_SOURCE, "g");
+const construction = (): RegExp => new RegExp(CONSTRUCTION_SOURCE, "gm");
 
 /**
  * Files under main/ that construct a store, found by walking the tree.
@@ -155,6 +158,8 @@ const EXPECTED_RUNTIME = [
   // The day's stage messages: an observation, cleared nightly.
   "last-roster.json",
   "messages.json",
+  // A minute-by-minute record of what the Resi devices reported.
+  "resi-history.json",
   "service-timeline.json",
   "signals.json",
   "spl-history.json",

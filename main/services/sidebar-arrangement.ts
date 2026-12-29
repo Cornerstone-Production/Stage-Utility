@@ -73,8 +73,8 @@ export const DEFAULT_SIDEBAR: readonly SidebarSection[] = [
   // Patch is here because volunteers READ it at /patch.
   { id: "content", label: "Content", kind: "pages", members: ["servicecue", "patch", "stageplots"] },
   { id: "screens", label: "Screens", kind: "pages", members: ["screens", "mic-slots", "video-feeds"] },
-  // Automation rules act ON integrations.
-  { id: "devices", label: "Devices", kind: "pages", members: ["automation"] },
+  // Automation rules act ON integrations; Resi's encoders and decoders are read through one.
+  { id: "devices", label: "Devices", kind: "pages", members: ["automation", "resi"] },
   { id: "services", label: "Services", kind: "pages", members: ["plan", "history", "baptisms"] },
   {
     id: "settings",

@@ -222,7 +222,7 @@
 :root {
   /* Tier 1 — brand primitives */
   --live-9: #22c55e;   /* emerald — chosen live-accent fill (dots, tile tints) */
-  --live-11: #86efac;  /* emerald — live-accent text (LIVE, on-pace countdown) */
+  --live-11: #86efac;  /* emerald — live-accent text on dark (LIVE, on-pace countdown) */
 
   /* Tier 2 — semantic tokens. Settings LIGHT defaults are explicit neutral hex
      matching the approved mockup (a true neutral — NOT slate/tinted). `.dark`
@@ -281,7 +281,7 @@
   --su-fill-hover:     var(--gray-a4);
   --su-fill-active:    var(--gray-a5);
   --su-live-9:         var(--live-9);
-  --su-live-11:        var(--live-11);
+  --su-live-11:        var(--green-11);  /* --live-11 is 1.4:1 on white; .dark takes it */
   --su-danger-9:       var(--red-9);
   --su-danger-11:      var(--red-11);
   --su-warn-9:         #f59e0b;
@@ -324,6 +324,7 @@
   --su-accent-hover:  color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 14%);
   --su-accent-active: color-mix(in srgb, var(--brand-accent), var(--su-accent-shift) 26%);
   --su-accent-soft-fg: var(--su-accent-text);
+  --su-live-11:        var(--live-11);
   --su-shadow-1: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 4px 18px rgba(0, 0, 0, 0.40);
   --su-shadow-2: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 44px rgba(0, 0, 0, 0.55);
 }
@@ -622,6 +623,8 @@
      the Listen button's "Listening" caption sits on a scrim over live video in a
      kiosk surface, in either theme. The value is Radix's dark green-11. */
   --color-ok-11:          #3dd68c;
+  /* And for LIVE: the light app's --su-live-11 is that same green-11. */
+  --color-live-11:        var(--live-11);
 }
 
 /* The accent, on a kiosk surface embedded in the LIGHT app only. Not in the block

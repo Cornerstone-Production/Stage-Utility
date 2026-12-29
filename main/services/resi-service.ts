@@ -10,7 +10,9 @@ import { StatusIntegration } from "./integration-base.js";
 import { encoderIsLive, startedAtFrom, type ResiEncoder, type ResiEvent } from "./resi-broadcasts.js";
 import { ResiClient } from "./resi-client.js";
 import { resiDevices } from "./resi-devices.js";
-import { WATCH_ALL, watchedEncoders } from "./resi-watch.js";
+import { RESI_SAMPLE_MS, resiHistory } from "./resi-history-store.js";
+import { entriesOf, WATCH_ALL, watchedEncoders } from "./resi-watch.js";
+import { serviceWindow } from "./service-window.js";
 import { streamStartStore } from "./stream-start-store.js";
 import { plural } from "./plural.js";
 
@@ -39,7 +41,7 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
   private watch: ResiWatch = WATCH_ALL;
   /** Resi's encoders at the last good poll. */
   private listed: ResiEncoder[] = [];
-  /** The last poll was good and read no device details, so its timer may be cut short when something asks for them. */
+  /** The last poll was good and nothing was reading device details, so its timer may be cut short when something asks for them. */
   private resting = false;
 
   constructor() {
@@ -162,11 +164,17 @@ class ResiService extends StatusIntegration<StreamStatusDTO> {
       });
 
       const details = this.detailsWanted;
+      const recording = live.length > 0 || resiDevices.decoderPlaying;
+      resiHistory.setRecording(recording);
+      // A decoder can play with no encoder live. Looked for around a service, not all week.
+      const looking = !recording && !details && entriesOf(this.watch, "decoder").length > 0 && !serviceWindow.isDormant();
       this.resting = !details;
+      const poll = { client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) };
       // Before the details, which come from other hosts: one that hangs does not hold up the live state.
-      this.scheduleIn(details || this.inDemand ? POLL_MS : IDLE_POLL_MS, run);
-      if (details) await resiDevices.refresh({ client, encoders: all, watch: this.watch, startedAt: this.last.startedAt, current: () => this.current(run) });
-      else resiDevices.rest();
+      this.scheduleIn(details || this.inDemand ? POLL_MS : recording ? resiHistory.nextIn() : looking ? RESI_SAMPLE_MS : IDLE_POLL_MS, run);
+      if (details || resiHistory.due()) await resiDevices.refresh(poll);
+      else if (!recording) resiDevices.rest(poll);
+      if (looking) await resiDevices.lookForPlaying(poll);
     } catch (err) {
       // A replaced run's failure keeps the new run's state.
       if (this.current(run)) {

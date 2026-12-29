@@ -103,6 +103,9 @@ const net = fakeNetwork({
   "GET https://central.resi.io/api_v2.svc/users/me": { customerId: CUSTOMER },
   [STATUS]: () => encodersPayload,
   [EVENTS]: () => (eventsStatus === 200 ? eventsPayload : reply(eventsStatus, { error: "gone" })),
+  // What the history reads of a live encoder. Nothing here is about it.
+  "GET https://status.resi.io/api/v1/customers/:customer/encoders/:id": {},
+  "GET https://status.resi.io/api/v1/customers/:customer/encoders/:id/minimum/option": {},
 });
 
 /** The private state one poll needs, and the private poll itself. */

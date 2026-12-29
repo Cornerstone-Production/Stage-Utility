@@ -404,7 +404,9 @@ the date, with **Recall into** that board (or another, from the arrow beside it)
 a **⋯** menu: **Overwrite** with the board named in the Save picker, **Rename**,
 **Export file** (a `.slots.json`) and **Delete**. Rows are dragged into order.
 **Import a file** reads such a file (one holding no slots says so and imports
-nothing), and **Export the current board** writes one.
+nothing), and **Export the current board** writes one. A list that cannot be read
+says "Couldn’t load the saved layouts." with the reason and **Retry**, never
+"No saved layouts yet".
 
 **Recall fills the editor only.** It replaces that board's slots in the editor,
 asks first if the board has unsaved edits, and nothing reaches a screen until Save

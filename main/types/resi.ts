@@ -88,3 +88,24 @@ export interface ResiInventoryDTO {
   encoders: { id: string; name: string }[];
   decoders: { id: string; name: string }[];
 }
+
+/** One reading kept in the history. */
+export interface ResiSample extends Pick<ResiEncoderDevice, "mbps" | "cpu" | "tempC" | "memUsed" | "memTotal" | "inputPresent">, Pick<ResiDecoderDevice, "bufferSec"> {
+  at: string;
+  /** Audio channels in the stream. */
+  channels: number | null;
+}
+
+/** GET /api/resi/history. A minute nothing was read has no sample. */
+export interface ResiHistoryDTO {
+  sampleSec: number;
+  devices: { id: string; samples: ResiSample[] }[];
+  /** UTC days asked for whose file could not be read. */
+  unreadable: string[];
+}
+
+/** GET /api/resi/playback: one running stream, as a DASH manifest and as an HLS playlist. Either can be missing. */
+export interface ResiPlaybackDTO {
+  dash: string | null;
+  hls: string | null;
+}

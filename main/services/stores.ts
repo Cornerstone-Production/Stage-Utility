@@ -32,6 +32,7 @@ import "./messaging-store.js";
 import "./osc-store.js";
 import "./patch-store.js";
 import "./presets-store.js";
+import "./resi-history-store.js";
 import "./rosstalk-store.js";
 import "./bar-config-store.js";
 import "./saved-colors-store.js";
