@@ -24,10 +24,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../../main/services/fixtures/scratch-dir.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.join(HERE, "..", "..");
@@ -156,15 +157,8 @@ console.log(JSON.stringify(results));
 process.exit(0);
 `;
 
-const made: string[] = [];
-after(() => {
-  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
-});
-
-function runUnderPreload(): Record<string, string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-shots-preload-"));
-  made.push(dir);
-  const probe = path.join(dir, "probe.mjs");
+function runUnderPreload(t: TestContext): Record<string, string> {
+  const probe = path.join(scratchDir(t), "probe.mjs");
   fs.writeFileSync(probe, PROBE);
   const r = spawnSync(process.execPath, ["--import", "tsx", "--import", PRELOAD, probe], {
     cwd: REPO_ROOT,
@@ -176,8 +170,8 @@ function runUnderPreload(): Record<string, string> {
 }
 
 describe("the screenshot preload's network sandbox", () => {
-  it("refuses every way off the machine, by its own refusal, and leaves loopback working", () => {
-    const got = runUnderPreload();
+  it("refuses every way off the machine, by its own refusal, and leaves loopback working", (t) => {
+    const got = runUnderPreload(t);
     const refused = (outcome: string | undefined) => (outcome?.includes("[docs-screenshots] refused") ? "refused" : outcome);
     assert.deepEqual(
       Object.fromEntries(Object.entries(got).map(([k, v]) => [k, refused(v)])),

@@ -20,13 +20,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 import { type Entry, type Event, RELEASE_PUSH, listChanged } from "./changed-files-test-helpers.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -76,10 +77,10 @@ function run(script: string, cwd: string, bin: string, env: Record<string, strin
 }
 
 /** A temporary directory holding stand-in commands that log what they were asked. */
-function stubs(log: string, commands: Record<string, string>): string {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-ci-bin-"));
+function stubs(t: TestContext, log: string, commands: Record<string, string>): string {
+  const bin = scratchDir(t);
   for (const [name, body] of Object.entries(commands)) {
-    fs.writeFileSync(path.join(bin, name), `#!/bin/bash\nLOG=${JSON.stringify(log)}\n${body}\n`, { mode: 0o755 });
+    writeShim(bin, name, `#!/bin/bash\nLOG=${JSON.stringify(log)}\n${body}\n`);
   }
   return bin;
 }
@@ -150,23 +151,19 @@ describe("the gate runs the Mac build for the helper's paths and for nothing els
   function decide(c: Omit<Event, "via"> & { via?: Event["via"] }): { run: boolean; calls: string[]; log: string } {
     assert.ok(gate?.run, "no gate step");
     const listed = listChanged({ via: c.event === "pull_request" ? "pr" : "none", ...c });
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-gate-"));
-    try {
-      const out = path.join(tmp, "output");
-      const file = path.join(tmp, "files.txt");
-      fs.writeFileSync(out, "");
-      fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
-      // Actions runs a `run:` step with no `shell:` as `bash -e {0}`.
-      const r = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", gate.run], {
-        encoding: "utf8",
-        env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: out, ALL: String(listed.all), FILES: file },
-      });
-      assert.equal(r.status, 0, r.stderr);
-      assert.ok(/^run=(true|false)\n$/.test(fs.readFileSync(out, "utf8")), fs.readFileSync(out, "utf8"));
-      return { run: fs.readFileSync(out, "utf8") === "run=true\n", calls: listed.calls, log: listed.log + r.stdout };
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const tmp = scratchDir();
+    const out = path.join(tmp, "output");
+    const file = path.join(tmp, "files.txt");
+    fs.writeFileSync(out, "");
+    fs.writeFileSync(file, listed.files.map((f) => `${f}\n`).join(""));
+    // Actions runs a `run:` step with no `shell:` as `bash -e {0}`.
+    const r = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", gate.run], {
+      encoding: "utf8",
+      env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: out, ALL: String(listed.all), FILES: file },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(/^run=(true|false)\n$/.test(fs.readFileSync(out, "utf8")), fs.readFileSync(out, "utf8"));
+    return { run: fs.readFileSync(out, "utf8") === "run=true\n", calls: listed.calls, log: listed.log + r.stdout };
   }
   const pr = (...files: Entry[]) => decide({ event: "pull_request", files });
 
@@ -271,34 +268,25 @@ describe("the gate runs the Mac build for the helper's paths and for nothing els
 describe("the build step builds the package and then runs its tests, in helper/macos", () => {
   const build = (job.steps ?? []).find((s) => s.run?.includes("./test.sh"));
 
-  function runBuild(swiftExit: number): { status: number | null; log: string[]; err: string } {
+  function runBuild(t: TestContext, swiftExit: number): { status: number | null; log: string[]; err: string } {
     assert.ok(build?.run, "no step runs ./test.sh");
-    const tree = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-ci-"));
+    const tree = scratchDir(t);
     const log = path.join(tree, "log");
-    const bin = stubs(log, { swift: `echo "swift $* in $(basename "$PWD")" >>"$LOG"\nexit ${swiftExit}` });
-    try {
-      fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
-      fs.writeFileSync(
-        path.join(tree, "helper", "macos", "test.sh"),
-        `#!/bin/bash\necho "test.sh in $(basename "$PWD")" >>${JSON.stringify(log)}\n`,
-        { mode: 0o755 },
-      );
-      const r = run(build.run, tree, bin);
-      return { status: r.status, err: r.stderr, log: fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [] };
-    } finally {
-      fs.rmSync(tree, { recursive: true, force: true });
-      fs.rmSync(bin, { recursive: true, force: true });
-    }
+    const bin = stubs(t, log, { swift: `echo "swift $* in $(basename "$PWD")" >>"$LOG"\nexit ${swiftExit}` });
+    fs.mkdirSync(path.join(tree, "helper", "macos"), { recursive: true });
+    writeShim(path.join(tree, "helper", "macos"), "test.sh", `#!/bin/bash\necho "test.sh in $(basename "$PWD")" >>${JSON.stringify(log)}\n`);
+    const r = run(build.run, tree, bin);
+    return { status: r.status, err: r.stderr, log: fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [] };
   }
 
-  it("runs `swift build`, then ./test.sh, both in helper/macos", () => {
-    const r = runBuild(0);
+  it("runs `swift build`, then ./test.sh, both in helper/macos", (t) => {
+    const r = runBuild(t, 0);
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(r.log, ["swift build in macos", "test.sh in macos"]);
   });
 
-  it("stops, failing, when the build fails, without running the tests", () => {
-    const r = runBuild(1);
+  it("stops, failing, when the build fails, without running the tests", (t) => {
+    const r = runBuild(t, 1);
     assert.notEqual(r.status, 0);
     assert.deepEqual(r.log, ["swift build in macos"]);
   });
@@ -313,34 +301,29 @@ describe("the build step builds the package and then runs its tests, in helper/m
 describe("the Xcode step picks the newest Xcode 16 or later, or fails saying why", () => {
   const select = action.runs.steps?.find((s) => s.run?.includes("xcode-select"));
 
-  function runSelect(xcodes: string[]): { status: number | null; out: string; log: string[] } {
+  function runSelect(t: TestContext, xcodes: string[]): { status: number | null; out: string; log: string[] } {
     assert.ok(select?.run, "no step selects an Xcode");
-    const apps = fs.mkdtempSync(path.join(os.tmpdir(), "su-helper-ci-apps-"));
+    const apps = scratchDir(t);
     const log = path.join(apps, "log");
-    const bin = stubs(log, {
+    const bin = stubs(t, log, {
       sudo: `"$@"`,
       "xcode-select": `echo "xcode-select $*" >>"$LOG"`,
       swift: `echo "swift $*" >>"$LOG"`,
     });
-    try {
-      for (const x of xcodes) fs.mkdirSync(path.join(apps, x));
-      const r = run(select.run, apps, bin, { XCODE_APPS: apps });
-      const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-      return { status: r.status, out: r.stdout, log: lines.map((l) => l.replaceAll(apps, "<apps>")) };
-    } finally {
-      fs.rmSync(apps, { recursive: true, force: true });
-      fs.rmSync(bin, { recursive: true, force: true });
-    }
+    for (const x of xcodes) fs.mkdirSync(path.join(apps, x));
+    const r = run(select.run, apps, bin, { XCODE_APPS: apps });
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    return { status: r.status, out: r.stdout, log: lines.map((l) => l.replaceAll(apps, "<apps>")) };
   }
 
-  it("chooses the newest of several, by version, not by name", () => {
-    const r = runSelect(["Xcode_15.4.app", "Xcode_16.2.app", "Xcode_16.10.app", "Xcode_16.app", "Xcode.app"]);
+  it("chooses the newest of several, by version, not by name", (t) => {
+    const r = runSelect(t, ["Xcode_15.4.app", "Xcode_16.2.app", "Xcode_16.10.app", "Xcode_16.app", "Xcode.app"]);
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.log, ["xcode-select -s <apps>/Xcode_16.10.app", "swift --version"]);
   });
 
-  it("fails with an error annotation when only older ones are there", () => {
-    const r = runSelect(["Xcode_15.0.1.app", "Xcode_15.4.app"]);
+  it("fails with an error annotation when only older ones are there", (t) => {
+    const r = runSelect(t, ["Xcode_15.0.1.app", "Xcode_15.4.app"]);
     assert.notEqual(r.status, 0);
     assert.match(r.out, /::error title=Mac output helper::no Xcode 16 or later/);
     assert.deepEqual(r.log, []);

@@ -19,14 +19,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "kiosk-cadence-"));
-after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 const text = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 /** The one cadence every agent shares: FAST_SECONDS between probes for FAST_PROBES
@@ -47,13 +47,10 @@ interface Boot {
 
 /** One boot of a shell launcher, bound to srv-a, hearing nobody until the 40th probe. */
 function bootShell(installer: string, tool: "nc" | "socat"): Boot {
-  const dir = fs.mkdtempSync(path.join(TMP, "boot-"));
+  const dir = scratchDir();
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
-  const shim = (name: string, body: string) => {
-    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  };
-  shim(
+  writeShim(bin,
     tool,
     [
       `cat >> "${dir}/probes"; echo >> "${dir}/probes"`,
@@ -61,8 +58,8 @@ function bootShell(installer: string, tool: "nc" | "socat"): Boot {
       "exit 0",
     ].join("\n"),
   );
-  shim("ifconfig", "exit 0");
-  shim("sleep", `echo "$1" >> "${dir}/sleeps"`);
+  writeShim(bin, "ifconfig", "exit 0");
+  writeShim(bin, "sleep", `echo "$1" >> "${dir}/sleeps"`);
   fs.writeFileSync(path.join(dir, "device-id"), "dev-1");
   fs.writeFileSync(path.join(dir, "bound-to"), "srv-a");
 
@@ -83,7 +80,7 @@ function bootShell(installer: string, tool: "nc" | "socat"): Boot {
 
 /** One boot of the Windows launcher's loop, with Send-Probe and Start-Sleep replaced. */
 function bootWindows(): Boot {
-  const dir = fs.mkdtempSync(path.join(TMP, "boot-"));
+  const dir = scratchDir();
   const launcher = text("scripts/kiosk/kiosk-windows.ps1").split("\n");
   const from = launcher.findIndex((l) => l.startsWith("function Find-Server"));
   const to = launcher.findIndex((l, i) => i > from && l.startsWith("$target ="));

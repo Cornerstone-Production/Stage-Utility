@@ -6,19 +6,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "install.sh");
 
 let dir: string;
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "install-sh-"));
-});
-afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
+beforeEach((t) => {
+  dir = scratchDir(t);
 });
 
 /** Run a copy of install.sh over an active service; returns its exit and the service's state after. */
@@ -29,15 +28,14 @@ function install({ npmCi = 0, root = false, flags = [] }: { npmCi?: number; root
   fs.copyFileSync(SCRIPT, path.join(dir, "repo", "scripts", "install.sh"));
   fs.mkdirSync(bin);
   fs.writeFileSync(state, "active\n");
-  const stub = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, "calls"), "");
   // Every systemctl and lsof call is recorded, for a test of what a run left alone.
-  stub("lsof", `echo "lsof $*" >> "${path.join(dir, "calls")}"`);
-  stub("systemctl", `echo "systemctl $*" >> "${path.join(dir, "calls")}"\ncase "$1" in\n  is-active) [ "$(cat "${state}")" = active ] ;;\n  stop) echo inactive > "${state}" ;;\n  start|restart) echo active > "${state}" ;;\n  *) exit 0 ;;\nesac`);
-  stub("npm", `[ "$1" = ci ] && exit ${npmCi}\nexit 0`);
-  stub("node", `case "$1" in -p) echo 24 ;; -v) echo v24.0.0 ;; esac`);
-  stub("id", root ? `[ "$1" = -u ] && { echo 0; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0` : `[ "$1" = -u ] && { echo 1000; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0`);
-  for (const name of ["chown", "ffmpeg", "sleep"]) stub(name, "exit 0");
+  writeShim(bin, "lsof", `echo "lsof $*" >> "${path.join(dir, "calls")}"`);
+  writeShim(bin, "systemctl", `echo "systemctl $*" >> "${path.join(dir, "calls")}"\ncase "$1" in\n  is-active) [ "$(cat "${state}")" = active ] ;;\n  stop) echo inactive > "${state}" ;;\n  start|restart) echo active > "${state}" ;;\n  *) exit 0 ;;\nesac`);
+  writeShim(bin, "npm", `[ "$1" = ci ] && exit ${npmCi}\nexit 0`);
+  writeShim(bin, "node", `case "$1" in -p) echo 24 ;; -v) echo v24.0.0 ;; esac`);
+  writeShim(bin, "id", root ? `[ "$1" = -u ] && { echo 0; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0` : `[ "$1" = -u ] && { echo 1000; exit 0; }\n[ "$1" = -un ] && { echo op; exit 0; }\nexit 0`);
+  for (const name of ["chown", "ffmpeg", "sleep"]) writeShim(bin, name, "exit 0");
   const r = spawnSync("bash", [path.join(dir, "repo", "scripts", "install.sh"), "--data-dir", path.join(dir, "data"), "--user", "op", ...flags], {
     encoding: "utf8",
     env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir },

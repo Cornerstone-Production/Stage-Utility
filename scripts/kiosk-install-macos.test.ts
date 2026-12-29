@@ -20,10 +20,12 @@ import * as https from "node:https";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
+import { writeShim } from "../main/services/fixtures/write-shim.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "kiosk", "install-macos.sh");
@@ -110,12 +112,9 @@ exit "$rc"
 `;
 const SHIMMED = ["launchctl", "pmset", "defaults", "pgrep", "pkill", "chown", "chgrp", "plutil"];
 
-const shimDirs: string[] = [];
-
 function makeShims(): { dir: string; log: () => string[]; env: Record<string, string> } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-shims-"));
-  shimDirs.push(dir);
-  for (const name of SHIMMED) fs.writeFileSync(path.join(dir, name), SHIM, { mode: 0o755 });
+  const dir = scratchDir();
+  for (const name of SHIMMED) writeShim(dir, name, SHIM);
   const log = path.join(dir, "calls.log");
   fs.writeFileSync(log, "");
   return {
@@ -129,12 +128,8 @@ const dryRun = (root: string, args: string[], env: Record<string, string> = {}) 
   sh('exec sh "$@"', { STAGE_INSTALL_TEST_ROOT: root, ...env }, [SCRIPT, "--dry-run", ...args]);
 
 let scratch: string;
-beforeEach(() => {
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), "su-install-"));
-});
-afterEach(() => {
-  fs.rmSync(scratch, { recursive: true, force: true });
-  for (const d of shimDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+beforeEach((t) => {
+  scratch = scratchDir(t);
 });
 
 describe("install-macos.sh is valid shell", () => {
@@ -188,13 +183,9 @@ describe("the digest extraction in install.sh and in install-macos.sh", () => {
   const viaInstallSh = (json: string) =>
     spawnSync("bash", ["-c", `${functionText(INSTALL_SH, "release_digest")}\nrelease_digest "$NAME" "$JSON"`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", NAME, JSON: json } });
   const viaInstallMacos = (json: string) => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "su-digest-")), "release.json");
-    try {
-      fs.writeFileSync(file, json);
-      return spawnSync("sh", ["-c", `${functionText(SCRIPT, "digest_from_release")}\nZIP_NAME="$NAME"; digest_from_release "$FILE"`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", NAME, FILE: file } });
-    } finally {
-      fs.rmSync(path.dirname(file), { recursive: true, force: true });
-    }
+    const file = path.join(scratchDir(), "release.json");
+    fs.writeFileSync(file, json);
+    return spawnSync("sh", ["-c", `${functionText(SCRIPT, "digest_from_release")}\nZIP_NAME="$NAME"; digest_from_release "$FILE"`], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", NAME, FILE: file } });
   };
 
   for (const [label, json, want] of fixtures) {
@@ -278,11 +269,10 @@ describe("--dry-run", () => {
     }
   });
 
-  it("asks the real sysctl when the test hook is not set", async () => {
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "su-sysctl-"));
-    shimDirs.push(bin);
+  it("asks the real sysctl when the test hook is not set", async (t) => {
+    const bin = scratchDir(t);
     const env = (script: string) => ({ ...server, STAGE_INSTALL_TEST_UNAME_M: "x86_64", STAGE_INSTALL_TEST_HW_ARM64: undefined as unknown as string, PATH: `${bin}:${process.env.PATH ?? ""}`, SYSCTL_SCRIPT: script });
-    fs.writeFileSync(path.join(bin, "sysctl"), '#!/bin/sh\n[ "$1 $2" = "-n hw.optional.arm64" ] || exit 2\neval "$SYSCTL_SCRIPT"\n', { mode: 0o755 });
+    writeShim(bin, "sysctl", '#!/bin/sh\n[ "$1 $2" = "-n hw.optional.arm64" ] || exit 2\neval "$SYSCTL_SCRIPT"\n');
     const rosetta = await dryRun(scratch, [], env("echo 1"));
     assert.match(rosetta.out, /this Mac: arm64\n/, rosetta.err);
     const intel = await dryRun(scratch, [], env("echo \"sysctl: unknown oid 'hw.optional.arm64'\" >&2; exit 1"));
@@ -419,7 +409,7 @@ function makeZip(dir: string, marker: string, version = "1.26.0", extra: (conten
     path.join(app, "Info.plist"),
     `<?xml version="1.0"?><plist><dict>\n  <key>CFBundleIdentifier</key>\n  <string>com.stageutility.output</string>\n  <key>CFBundleShortVersionString</key><string>${version}</string>\n</dict></plist>\n`,
   );
-  fs.writeFileSync(path.join(app, "MacOS", "StageUtilityOutput"), `#!/bin/sh\necho ${marker}\n`, { mode: 0o755 });
+  writeShim(path.join(app, "MacOS"), "StageUtilityOutput", `#!/bin/sh\necho ${marker}\n`);
   extra(app);
   const file = path.join(dir, `${marker}.zip`);
   const r = spawnSync("zip", ["-qr", file, "StageUtilityOutput.app"], { cwd: path.join(dir, "build"), encoding: "utf8" });
@@ -654,12 +644,11 @@ describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip
   describe("how long a zip download may take", () => {
     /** A `curl` that records its arguments, one call a line, and then runs the real one. */
     const spyOnCurl = () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-curl-"));
-      shimDirs.push(dir);
+      const dir = scratchDir();
       const real = spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).stdout.trim();
       const log = path.join(dir, "curl.log");
       fs.writeFileSync(log, "");
-      fs.writeFileSync(path.join(dir, "curl"), `#!/bin/sh\nprintf '%s\\n' "$*" >>"${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+      writeShim(dir, "curl", `#!/bin/sh\nprintf '%s\\n' "$*" >>"${log}"\nexec "${real}" "$@"\n`);
       return { env: { PATH: `${dir}:${process.env.PATH ?? ""}` }, zipCalls: () => fs.readFileSync(log, "utf8").split("\n").filter((l) => /\.zip(\s|$)/.test(l)) };
     };
 
@@ -884,7 +873,7 @@ describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip
     const tree = path.join(scratch, "prepared");
     fs.mkdirSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS"), { recursive: true });
     fs.writeFileSync(path.join(tree, "StageUtilityOutput.app", "Contents", "Info.plist"), "<plist><dict>\n<key>CFBundleIdentifier</key>\n<string>com.stageutility.output</string>\n</dict></plist>");
-    fs.writeFileSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS", "StageUtilityOutput"), "#!/bin/sh\n", { mode: 0o4755 });
+    writeShim(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS"), "StageUtilityOutput", "#!/bin/sh\n");
     fs.chmodSync(path.join(tree, "StageUtilityOutput.app", "Contents", "MacOS", "StageUtilityOutput"), 0o4755);
     publish(stageServer, "/kiosk", zipA);
     const r = await install(`detect_arch; fetch_helper; unpack_zip() { cp -Rp "${tree}/." "$2/"; }; stage_app; find "$STAGING" -perm -4000 | wc -l | tr -d ' '`);
@@ -895,7 +884,7 @@ describe("fetching, verifying and swapping the app", { skip: !has("zip") && "zip
     const evil = path.join(scratch, "evil");
     fs.mkdirSync(path.join(evil, "StageUtilityOutput.app", "Contents", "MacOS"), { recursive: true });
     fs.writeFileSync(path.join(evil, "StageUtilityOutput.app", "Contents", "Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>com.example.other</string></dict></plist>");
-    fs.writeFileSync(path.join(evil, "StageUtilityOutput.app", "Contents", "MacOS", "StageUtilityOutput"), "#!/bin/sh\n", { mode: 0o755 });
+    writeShim(path.join(evil, "StageUtilityOutput.app", "Contents", "MacOS"), "StageUtilityOutput", "#!/bin/sh\n");
     const z = path.join(scratch, "evil.zip");
     assert.equal(spawnSync("zip", ["-qr", z, "StageUtilityOutput.app"], { cwd: evil }).status, 0);
     publish(stageServer, "/kiosk", { bytes: fs.readFileSync(z) });
@@ -1798,11 +1787,11 @@ describe("the device identity survives a re-run", () => {
   it("makes the token readable only by its owner from its first write", { skip: !(has("uuidgen") && has("xxd")) && "needs uuidgen and xxd" }, async () => {
     const shims = makeShims();
     const modes = path.join(shims.dir, "token-modes");
-    fs.writeFileSync(path.join(shims.dir, "chmod"), [
+    writeShim(shims.dir, "chmod", [
       "#!/bin/sh",
       `case $2 in */token) ls -ln "$2" | cut -c1-10 >> "${modes}" ;; esac`,
       'exec /bin/chmod "$@"',
-    ].join("\n"), { mode: 0o755 });
+    ].join("\n"));
     const r = await sh(`umask 022; . "${SCRIPT}"; DRY=0; CONSOLE_USER=""; write_state`, {
       STAGE_INSTALL_SOURCED: "1", STAGE_INSTALL_TEST_ROOT: scratch, ...shims.env,
     });
@@ -2026,7 +2015,7 @@ describe("following a redirect while downloading", { skip: !has("openssl") && "o
   let plainBase: string;
 
   before(async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "su-redirect-"));
+    dir = scratchDir();
     const made = spawnSync("openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
       "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "cert.pem"),
@@ -2055,7 +2044,6 @@ describe("following a redirect while downloading", { skip: !has("openssl") && "o
   after(async () => {
     await new Promise((r) => tls.close(r));
     await new Promise((r) => plain.close(r));
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   /** fetch_to on `url`: whether it got the file, and the reason when it did not. */

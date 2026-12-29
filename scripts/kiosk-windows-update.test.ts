@@ -25,11 +25,11 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { TEST_ENV } from "./run-tests.js";
 
@@ -145,8 +145,8 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     return f;
   };
 
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), "su-kiosk-win-"));
+  beforeEach((t) => {
+    root = scratchDir(t);
     state = path.join(root, "ProgramData", "StageUtility");
     app = path.join(root, "ProgramFiles", "StageUtility");
     fs.mkdirSync(state, { recursive: true });
@@ -157,7 +157,6 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     fs.writeFileSync(path.join(app, "release-signing.pub.xml"), KEY.publicXml);
   });
   afterEach(async () => {
-    fs.rmSync(root, { recursive: true, force: true });
     for (const f of fakes.splice(0)) await new Promise((r) => f.server.close(r));
   });
 
@@ -229,7 +228,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     // server so it goes straight to opening the screen. Opening it is stubbed: there
     // is no Chrome or Edge here, so it would be Start-Process.
     const launch = async (files: Record<string, string>, open = '"OPENED $args"') => {
-      const dir = fs.mkdtempSync(path.join(state, "launch-"));
+      const dir = scratchDir();
       for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
       const launcher = fs.readFileSync(path.join(KIOSK, "kiosk-windows.ps1"), "utf8");
       fs.writeFileSync(path.join(dir, "kiosk.ps1"), `function Start-Process { ${open} }\n${launcher}`);
@@ -292,7 +291,7 @@ describe("the Windows kiosk scripts", { skip: !hasPwsh && "pwsh is not installed
     const SERVED = '{"stageUtility":"server","v":1,"serverId":"srv-b","name":"B","url":"http://192.0.2.20:8788","claimed":false}';
     const TOKEN = "f".repeat(48);
     const find = async (server: string | null, opts: { owner?: string; link?: boolean; replies?: string[]; bound?: string } = {}) => {
-      const dir = fs.mkdtempSync(path.join(state, "find-"));
+      const dir = scratchDir();
       if (opts.bound !== undefined) {
         fs.mkdirSync(path.join(dir, "local", "StageUtility"), { recursive: true });
         fs.writeFileSync(path.join(dir, "local", "StageUtility", "bound-to"), opts.bound);
