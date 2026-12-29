@@ -343,9 +343,6 @@ const BASES: Base[] = [
     byHandIn: writesProgram,
     byHand: [
       "main/services/fixtures/launchctl-stub.ts",
-      "main/services/updater-fail-closed.test.ts",
-      "main/services/updater-tarball-git.test.ts",
-      "main/services/video/audio-listen-integration.test.ts",
       "scripts/beta-release-wait-workflow.test.ts",
       "scripts/changed-files-test-helpers.ts",
       "scripts/lint-shell.test.ts",

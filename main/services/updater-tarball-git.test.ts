@@ -15,6 +15,7 @@ import * as path from "node:path";
 
 import { tempDataDir } from "./fixtures/temp-data-dir.js";
 import { recordConsole } from "./fixtures/console-record.js";
+import { writeShim } from "./fixtures/write-shim.js";
 
 const TMP = tempDataDir("stage-tarball-git-", { home: true });
 const ROOT = path.join(TMP, "app");
@@ -56,7 +57,7 @@ const STUBS = {
 };
 
 function useGit(stub: keyof typeof STUBS): void {
-  fs.writeFileSync(path.join(BIN, "git"), STUBS[stub], { mode: 0o755 });
+  writeShim(BIN, "git", STUBS[stub]);
 }
 
 function boot(spawned: string[]) {
@@ -111,7 +112,7 @@ describe("a tarball install whose git is broken", { skip: !POSIX && "the git stu
     it(`checks, offers the release, updates and is not held, ${where}`, { timeout: 20_000 }, async (t: TestContext) => {
       recordConsole(t);
       const calls = path.join(TMP, "git-calls");
-      fs.writeFileSync(path.join(BIN, "git"), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 128\n`, { mode: 0o755 });
+      writeShim(BIN, "git", `echo "$@" >> "${calls}"\nexit 128`);
       if (where === "inside a parent git repository") {
         fs.mkdirSync(path.join(TMP, ".git"), { recursive: true });
         t.after(() => fs.rmSync(path.join(TMP, ".git"), { recursive: true, force: true }));
