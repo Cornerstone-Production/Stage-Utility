@@ -23,6 +23,7 @@ import {
   MonitorIcon,
   PaletteIcon,
   PlugIcon,
+  RadioTowerIcon,
   SlidersHorizontalIcon,
   VideoIcon,
   ZapIcon,
@@ -41,6 +42,7 @@ import { ScreensRouteSlot } from "./screens/kept-screens";
 import { ConsoleRoute } from "./console-route";
 import { ViewEditorRoute } from "./screens/view-editor-route";
 import { VideoFeedsRoute } from "./video-feeds/video-feeds-route";
+import { ResiRoute, ResiTabRoute } from "./resi/resi-route";
 import { MicSlotsPage } from "./mic-slots/mic-slots-page";
 import { ServiceCueSection } from "../settings/sections/servicecue-section";
 import {
@@ -158,6 +160,14 @@ export const DESTINATIONS: readonly Destination[] = [
     description: "When something happens in Stage, do something to a device.",
     icon: <ZapIcon className="size-4" />,
     Component: AutomationRoute,
+  },
+  {
+    id: "resi",
+    path: "/resi",
+    label: "Resi",
+    description: "Every Resi encoder and decoder: its picture, sound, readings and problems.",
+    icon: <RadioTowerIcon className="size-4" />,
+    Component: ResiRoute,
   },
   {
     id: "plan",
@@ -366,6 +376,8 @@ export const NESTED_ROUTES: readonly NestedRoute[] = [
   { path: "/settings/advanced/$tab", Component: AdvancedTabRoute },
   // One tab of Automation, nested and untitled for the same reason.
   { path: "/automation/$tab", Component: AutomationTabRoute },
+  // One of Resi's two, the same way.
+  { path: "/resi/$tab", Component: ResiTabRoute },
   // A view's editor is its own page rather than a panel beside a master list.
   { path: "/screens/$viewId/edit", Component: ViewEditorRoute },
   // A console, in the shell.

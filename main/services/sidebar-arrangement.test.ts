@@ -57,7 +57,7 @@ describe("resolving the sidebar", () => {
     const saved = spelledOut();
     saved.sections = saved.sections.filter((s) => s.id !== "devices");
     const r = resolveSidebar(saved, NO_CONSOLES);
-    assert.equal(membersOf(r, "settings")?.at(-1), "automation");
+    assert.deepEqual(membersOf(r, "settings")?.slice(-2), ["automation", "resi"]);
   });
 
   test("a new console joins the end of Consoles", () => {
