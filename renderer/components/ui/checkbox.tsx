@@ -41,9 +41,10 @@ export const Checkbox = React.forwardRef<
       "peer size-4 shrink-0 rounded-[5px] border border-line-strong bg-field",
       "transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
       "disabled:cursor-not-allowed disabled:opacity-40",
-      "aria-checked:border-accent aria-checked:bg-accent",
-      // Partly ticked ("indeterminate") is aria-checked="mixed", which aria-checked: does not match.
-      "aria-[checked=mixed]:border-accent aria-[checked=mixed]:bg-accent",
+      // Partly ticked is aria-checked="mixed", which aria-checked: does not match.
+      props.checked === "indeterminate"
+        ? "aria-[checked=mixed]:border-accent aria-[checked=mixed]:bg-accent"
+        : "aria-checked:border-accent aria-checked:bg-accent",
       className,
     )}
     {...props}
