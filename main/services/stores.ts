@@ -45,6 +45,7 @@ import "./servicecue-publish-store.js";
 import "./servicecue-roles-store.js";
 import "./service-timeline-store.js";
 import "./kiosk-devices-store.js";
+import "./last-roster.js";
 import "./settings-store.js";
 import "./signal-store.js";
 import "./update-notices-store.js";
