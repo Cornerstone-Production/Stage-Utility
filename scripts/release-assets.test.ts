@@ -14,14 +14,16 @@ import { runJailed } from "./release-tag-test-helpers.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `stage-utility-1.29.1-beta.5-${p}.tar.gz`);
 const EXPECTED = expectedAssets({ version: "1.29.1-beta.5", helper: true, arches: ["arm64", "x86_64"] });
-/** The signed payloads every release carries: the launcher's signature, and the manifest a git install checks with its own. */
-const SIGNED = ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"];
-// v1.29.1-beta.5's assets, with the manifest it predates: the x86_64 build never got a runner, and arm64's zip was dropped with it.
+/** What a git install takes in place of a build: the pages, and the line that names them with its signature. */
+const PAGES = ["web-build.tar.gz", "web-build.txt", "web-build.txt.sig"];
+/** The signed payloads every release carries: the launcher's signature, the manifest a git install checks with its own, and the pages. */
+const SIGNED = ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig", ...PAGES];
+// v1.29.1-beta.5's assets, with the manifest and pages it predates: the x86_64 build never got a runner, and arm64's zip was dropped with it.
 const BETA_5 = [...ARCHIVES, ...SIGNED];
 const HELPER = ["StageUtilityOutput-arm64.zip", "StageUtilityOutput-arm64.zip.sig", "StageUtilityOutput-x86_64.zip", "StageUtilityOutput-x86_64.zip.sig"];
 
 describe("expectedAssets", () => {
-  it("is the archives, the launcher's signature, the release manifest with its signature, and each architecture's zip with its signature", () => {
+  it("is the archives, the launcher's signature, the release manifest with its signature, the pages with theirs, and each architecture's zip with its signature", () => {
     assert.deepEqual(EXPECTED, [...HELPER, ...SIGNED, ...ARCHIVES].sort());
   });
 
@@ -86,6 +88,8 @@ describe("jobsFor", () => {
     assert.deepEqual(jobsFor(["kiosk-windows.ps1.sig", "StageUtilityOutput-arm64.zip", ARCHIVES[0]!]), ["archives", "helper", "sign"]);
     assert.deepEqual(jobsFor(HELPER), ["helper", "sign"]);
     assert.deepEqual(jobsFor(["release-commit.txt", "release-commit.txt.sig"]), ["sign"], "the manifest is attached with the signatures, so the sign job makes it");
+    assert.deepEqual(jobsFor(PAGES), ["archives"], "the sign job runs again after it, and signs a line for the pages it makes");
+    assert.deepEqual(jobsFor(PAGES.slice(1)), ["sign"], "the pages are there, so only their line is missing");
     assert.deepEqual(jobsFor([]), []);
   });
 });
@@ -130,7 +134,7 @@ describe("the release workflow's completeness check, on a release published alre
   it("finds nothing missing on a complete release", () => {
     const r = runStep([...ARCHIVES, ...SIGNED], "false");
     assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 8 assets/);
+    assert.match(r.out, /\[release\] v1\.29\.1-beta\.5 has all 11 assets/);
     assert.doesNotMatch(r.out, /::error/);
   });
 });

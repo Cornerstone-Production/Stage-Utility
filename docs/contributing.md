@@ -250,6 +250,12 @@ run passed it on the same tree, apart from the version its release bump changed 
 `package.json` and `package-lock.json` (`scripts/verified-tree.ts`); any other
 difference, or any doubt, and it runs.
 
+What a release carries is in
+[What a release contains](ops/distribution.md#what-a-release-contains). A file every
+release must have is listed in `scripts/release-assets.ts`, which stops a release short of
+one; [the built pages](ops/distribution.md#the-built-pages) a git install takes instead of
+building are among them.
+
 To force a major, mark the commit breaking — `feat(types)!: …` plus an explanation in
 the body.
 

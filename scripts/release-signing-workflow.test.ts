@@ -19,9 +19,12 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
+import { scratchDir } from "../main/services/fixtures/scratch-dir.js";
 import { testSigningKey } from "../main/services/fixtures/test-signing-key.js";
 import { FIRST_SIGNED } from "../main/services/release-tags.ts";
+import { readWebBuild } from "./fetch-web-build.ts";
 import { evaluate, git, pushedTag, runJailed, StepJail } from "./release-tag-test-helpers.ts";
+import { lineFor, packedPages, pages } from "./web-build-test-helpers.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -252,8 +255,10 @@ describe("release.yml", () => {
 
   it("signs in a job of its own that installs and runs nothing it does not list", () => {
     assert.ok(jobs["sign"], "no sign job");
-    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["helper", "helper-fallback", "release"]);
-    // What the `if` decides, not what it contains: whatever the helper did, and only for a published tag.
+    assert.deepEqual(needsOf(jobs["sign"]).sort(), ["archives", "helper", "helper-fallback", "release"]);
+    // What the `if` decides, not what it contains: whatever the jobs it waits for did (it
+    // reads none of their results but the helper's), and only for a published tag.
+    assert.doesNotMatch(jobs["sign"].if ?? "", /archives/);
     for (const helperResult of ["success", "failure", "cancelled", "skipped"]) {
       assert.equal(evaluate(jobs["sign"].if ?? "", { published: "true", present: "true", helperResult }), true, `the helper job's ${helperResult} skips signing`);
       assert.equal(evaluate(jobs["sign"].if ?? "", { published: "false", present: "true", helperResult }), false, "signs without a published tag");
@@ -262,6 +267,7 @@ describe("release.yml", () => {
     assert.deepEqual(sign.map(stepId), [
       "uses actions/checkout",
       "Fetch the Mac output helper (uses actions/download-artifact)",
+      "Fetch the built pages (uses actions/download-artifact)",
       "Sign the update payloads",
       "uses actions/upload-artifact",
     ]);
@@ -273,6 +279,7 @@ describe("release.yml", () => {
     tagged(LAUNCHER);
     payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
     payload("helper-dist/StageUtilityOutput-x86_64.zip", "x86");
+    payload("web-dist/web-build.tar.gz", "pages");
     const jail = new StepJail({ real: ["git"], recordPlumbing: true });
     try {
       jail.file(tree, "scripts/release-manifest.sh", 'printf "v%s %s\\n" "$2" "$3"');
@@ -286,7 +293,9 @@ describe("release.yml", () => {
         ["git", "rev-parse", "v1.2.3^{commit}"],
         ["mkdir", "-p", "sig-dist"],
         ["scripts/release-manifest.sh", "write", "1.2.3", commit],
-        ["scripts/sign-release-assets.sh", "sig-dist", "payloads/kiosk-windows.ps1", "sig-dist/release-commit.txt", "helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip"],
+        // Hashed, and nothing else: no tar, no gzip.
+        ["scripts/release-manifest.sh", "web-build", "1.2.3", commit, "web-dist/web-build.tar.gz"],
+        ["scripts/sign-release-assets.sh", "sig-dist", "payloads/kiosk-windows.ps1", "sig-dist/release-commit.txt", "helper-dist/StageUtilityOutput-arm64.zip", "helper-dist/StageUtilityOutput-x86_64.zip", "sig-dist/web-build.txt"],
       ]);
     } finally {
       jail.dispose();
@@ -397,6 +406,63 @@ describe("release.yml", () => {
     assert.equal(check.status, 0, check.stdout + check.stderr);
   });
 
+  it("signs the line naming the page archive's hash, which a git install checks, and hands it on beside its signature", (t) => {
+    tagged(LAUNCHER);
+    const archive = packedPages(scratchDir(t), pages("new"));
+    payload("web-dist/web-build.tar.gz", archive);
+    const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig", "web-build.txt", "web-build.txt.sig"]);
+    const at = (name: string) => path.join(tree, "sig-dist", name);
+    assert.equal(fs.readFileSync(at("web-build.txt"), "utf8"), lineFor("v1.2.3", taggedCommit(), archive));
+    // Installed servers compare the manifest byte for byte: the pages add nothing to it.
+    assert.equal(fs.readFileSync(at("release-commit.txt"), "utf8"), `v1.2.3 ${taggedCommit()}\n`);
+    const check = spawnSync(process.execPath, ["--no-warnings", path.join(HERE, "fetch-web-build.ts"), "check", at("web-build.txt"), at("web-build.txt.sig"), KEY.publicFile(), "v1.2.3", taggedCommit(), path.join(tree, "web-dist", "web-build.tar.gz")], { encoding: "utf8" });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+  });
+
+  it("signs the rest, and says so, when the archives job left no pages", () => {
+    tagged(LAUNCHER);
+    payload("helper-dist/StageUtilityOutput-arm64.zip", "arm");
+    const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "sig-dist")).sort(), ["StageUtilityOutput-arm64.zip.sig", "kiosk-windows.ps1.sig", "release-commit.txt", "release-commit.txt.sig"]);
+    assert.match(r.out, /^\[release\] the archives job left no web-build\.tar\.gz, so v1\.2\.3 gets no web-build\.txt; signing the rest$/m);
+  });
+
+  it("hands the sign and artifacts jobs the page archive alone, or nothing when it was not packed", () => {
+    const archives = jobs["archives"].steps ?? [];
+    const upload = archives.find((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.["path"] === "web-dist/");
+    assert.equal(upload?.with?.["name"], "web-build");
+    assert.equal(archives.find((s) => s.with?.["name"] === "archives")?.with?.["path"], "dist/", "the platform archives' artifact holds dist/ alone");
+    for (const steps of [sign, artifacts]) {
+      const step = steps.find((s) => s.name === "Fetch the built pages");
+      // By pattern: a name that is not there fails the step, and with it the job.
+      assert.deepEqual([step?.if, step?.with], [undefined, { pattern: "web-build", "merge-multiple": true, path: "web-dist" }]);
+    }
+  });
+
+  // The step's own shell, and the reader that takes what it made.
+  it("packs the pages after the archives are assembled, in a form a git install reads, from the two folders alone", () => {
+    const archives = jobs["archives"].steps ?? [];
+    const at = (run: RegExp) => archives.findIndex((s) => run.test(s.run?.trim() ?? ""));
+    const packing = at(/^scripts\/pack-web-build\.sh /);
+    // build-artifacts.sh stops the job when the ServiceCue page is missing or the build is stale.
+    assert.ok(packing > at(/^scripts\/build-artifacts\.sh "\$V" dist$/), "the pages are packed before their build is checked");
+    assert.equal(archives[packing]!.if, undefined);
+    const files = pages("new");
+    for (const [name, text] of Object.entries({ ...files, "server.mjs": "not a page", "servicecue.failed": "x" })) payload(`build/${name}`, text);
+    fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
+    fs.copyFileSync(path.join(HERE, "pack-web-build.sh"), path.join(tree, "scripts", "pack-web-build.sh"));
+    fs.chmodSync(path.join(tree, "scripts", "pack-web-build.sh"), 0o755);
+    const r = runJailed(archives[packing]!.run!, { cwd: tree, name: archives[packing]!.name!, noBuild: true, linked: ["tar", "gzip"] });
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(fs.readdirSync(path.join(tree, "web-dist")), ["web-build.tar.gz"]);
+    assert.ok(!fs.existsSync(path.join(tree, "dist")), "nothing is added to the platform archives");
+    const got = readWebBuild(fs.readFileSync(path.join(tree, "web-dist", "web-build.tar.gz")), "v1.2.3");
+    assert.deepEqual(Object.fromEntries(got.map((f) => [f.path, f.bytes.toString()]).sort()), files);
+  });
+
   it("signs no manifest for a tag that moved since the release job pushed it", () => {
     tagged(LAUNCHER);
     const r = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem, COMMIT: "b".repeat(40) });
@@ -417,7 +483,7 @@ describe("release.yml", () => {
     assert.ok(Number(String(gate[node].with?.["node-version"])) >= 24, "with Node 24 or later");
     const r = spawnSync("bash", [DRY_RUN], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", TMPDIR: tmp } });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    for (const refused of ["a manifest changed after signing", "a signature checked against another key", "a manifest for another tag", "a manifest for another commit"]) {
+    for (const refused of ["a manifest changed after signing", "a signature checked against another key", "a manifest for another tag", "a manifest for another commit", "pages other than the ones signed", "a web-build.txt changed after signing to name them", "pages checked against another key", "another tag's pages", "another commit's pages"]) {
       assert.match(r.stdout, new RegExp(`^refused, ${refused}: `, "m"));
     }
     assert.deepEqual(fs.readdirSync(tmp), [], "the throwaway keys are removed");
@@ -437,6 +503,7 @@ describe("release.yml", () => {
   });
 
   const check = artifacts.find((s) => s.name === "Check the release is complete");
+  const PAGES = "the page archive";
 
   /**
    * The choose, completeness-check and create steps' shells in the order the job runs them,
@@ -455,6 +522,7 @@ describe("release.yml", () => {
       // The workspace differs from the tag: the set must verify against the tag's.
       fs.writeFileSync(path.join(tree, "scripts", "kiosk", "kiosk-windows.ps1"), "Write-Output 'changed after the tag'\r\n");
       for (const p of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"]) payload(`dist/stage-utility-${version}-${p}.tar.gz`, "x");
+      payload("web-dist/web-build.tar.gz", PAGES);
       populate();
       // The create step checks the tag on GitHub; here it is where the release job pushed it.
       const { commit } = pushedTag(tree, `v${version}`);
@@ -478,7 +546,7 @@ describe("release.yml", () => {
       return {
         status: r.status,
         err: chosen.out + r.out,
-        attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|\$RUNNER_TEMP)\//.test(a)).sort(),
+        attached: args.map((a) => a.replace(`${tmp}/`, "$RUNNER_TEMP/")).filter((a) => /^(dist|helper-dist|sig-dist|web-dist|\$RUNNER_TEMP)\//.test(a)).sort(),
         check: { status: checked.status, out: checked.out, summary: checked.summary },
       };
     } finally {
@@ -493,8 +561,12 @@ describe("release.yml", () => {
   const manifestOf = () => `v${cutting} ${taggedCommit()}\n`;
   const ARCHIVES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win-x64"].map((p) => `dist/stage-utility-1.2.3-${p}.tar.gz`);
 
+  /** The signature of the line that names the page archive runCreate lays out, or of another. */
+  const sigOfPages = (line = lineFor(`v${cutting}`, taggedCommit(), Buffer.from(PAGES)), key = KEY) => sigOf("web-build.txt", line, key);
+
   it("attaches a whole set that verifies to the one release-create call", () => {
     const r = runCreate(() => {
+      sigOfPages();
       payload("helper-dist/StageUtilityOutput-arm64.zip", "a");
       sigOf("StageUtilityOutput-arm64.zip", "a");
       sigOf("kiosk-windows.ps1", LAUNCHER);
@@ -504,27 +576,70 @@ describe("release.yml", () => {
     assert.doesNotMatch(r.err, /title=Release signing/);
     assert.equal(r.check.status, 0, r.check.out);
     assert.doesNotMatch(r.check.out, /::error/);
-    assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", ...ARCHIVES, "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig"].sort());
+    assert.deepEqual(r.attached, ["$RUNNER_TEMP/payloads/release-commit.txt", ...ARCHIVES, "helper-dist/StageUtilityOutput-arm64.zip", "sig-dist/StageUtilityOutput-arm64.zip.sig", "sig-dist/kiosk-windows.ps1.sig", "sig-dist/release-commit.txt.sig", "$RUNNER_TEMP/payloads/web-build.txt", "sig-dist/web-build.txt.sig", "web-dist/web-build.tar.gz"].sort());
+    assert.equal(fs.readFileSync(path.join(tmp, "payloads", "web-build.txt"), "utf8"), lineFor("v1.2.3", taggedCommit(), Buffer.from(PAGES)), "the line attached is the one the sign job signed");
     assert.equal(fs.readFileSync(path.join(tmp, "payloads", "release-commit.txt"), "utf8"), manifestOf(), "the manifest attached is the line the sign job signed");
   });
 
+  /** A set that is whole but for the pages, which the archives job did not pack. */
+  const withoutPages = () => {
+      fs.rmSync(path.join(tree, "web-dist"), { recursive: true });
+      sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOf("release-commit.txt", manifestOf());
+  };
+
+  it("publishes a beta whose pages were not packed, naming all three files", () => {
+    const beta = runCreate(withoutPages, "1.2.3-beta.4");
+    assert.equal(beta.check.status, 0, beta.check.out);
+    assert.match(beta.check.out, /published without: web-build\.tar\.gz, web-build\.txt, web-build\.txt\.sig;/);
+    assert.equal(beta.status, 0, beta.err);
+    assert.ok(beta.attached.length > 0 && !beta.attached.some((a) => a.includes("web-build")), beta.attached.join(" "));
+  });
+
+  it("stops a stable release whose pages were not packed, naming all three files and the one job to re-run", () => {
+    const stable = runCreate(withoutPages);
+    assert.equal(stable.check.status, 1, stable.check.out);
+    assert.match(stable.check.out, /is not published: it is missing web-build\.tar\.gz, web-build\.txt, web-build\.txt\.sig, .*; `archives` makes these files/);
+  });
+
   for (const [label, populate, why] of [
-    ["no signatures, as after a sign job that failed", () => payload("helper-dist/StageUtilityOutput-arm64.zip", "a"), /the sign job left 0 signature\(s\) for 3 payload\(s\)/],
+    ["pages with no signature of their line", () => {
+      sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOf("release-commit.txt", manifestOf());
+    }, /left 2 signature\(s\) for 3 payload\(s\)/],
+    ...([
+      ["another archive", () => sigOfPages(lineFor("v1.2.3-beta.4", taggedCommit(), Buffer.from("another")))],
+      ["another commit", () => sigOfPages(lineFor("v1.2.3-beta.4", "c".repeat(40), Buffer.from(PAGES)))],
+      ["another version", () => sigOfPages(lineFor("v1.2.3-beta.3", taggedCommit(), Buffer.from(PAGES)))],
+      ["these pages, by another key", () => sigOfPages(undefined, OTHER_KEY)],
+    ] as const).map(([of, sigPages]) => [`a web-build.txt signed for ${of}`, () => {
+      sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOf("release-commit.txt", manifestOf());
+      sigPages();
+    }, /sig-dist\/web-build\.txt\.sig is missing or does not verify/] as const),
+    ["no signatures, as after a sign job that failed", () => payload("helper-dist/StageUtilityOutput-arm64.zip", "a"), /the sign job left 0 signature\(s\) for 4 payload\(s\)/],
     ["a set missing the helper's", () => {
       payload("helper-dist/StageUtilityOutput-arm64.zip", "a");
       sigOf("kiosk-windows.ps1", LAUNCHER);
       sigOf("release-commit.txt", manifestOf());
+      sigOfPages();
+    }, /left 3 signature\(s\) for 4 payload\(s\)/],
+    ["a set missing the manifest's", () => {
+      sigOf("kiosk-windows.ps1", LAUNCHER);
+      sigOfPages();
     }, /left 2 signature\(s\) for 3 payload\(s\)/],
-    ["a set missing the manifest's", () => sigOf("kiosk-windows.ps1", LAUNCHER), /left 1 signature\(s\) for 2 payload\(s\)/],
     ["a signature by another key", () => {
+      sigOfPages();
       sigOf("kiosk-windows.ps1", LAUNCHER, OTHER_KEY);
       sigOf("release-commit.txt", manifestOf());
     }, /sig-dist\/kiosk-windows\.ps1\.sig is missing or does not verify/],
     ["a signature of other bytes", () => {
+      sigOfPages();
       sigOf("kiosk-windows.ps1", "Write-Output 'not the tagged one'\n");
       sigOf("release-commit.txt", manifestOf());
     }, /does not verify/],
     ["a manifest signature over another commit", () => {
+      sigOfPages();
       sigOf("kiosk-windows.ps1", LAUNCHER);
       sigOf("release-commit.txt", `v1.2.3 ${"c".repeat(40)}\n`);
     }, /sig-dist\/release-commit\.txt\.sig is missing or does not verify/],
@@ -581,7 +696,7 @@ describe("release.yml", () => {
     const v = version.replaceAll(".", "\\.");
     const r = runCreate(() => sigOf("kiosk-windows.ps1", LAUNCHER), version);
     assert.equal(r.check.status, 1, `the completeness check let ${FIRST_SIGNED} through unsigned: ${r.check.out}`);
-    assert.match(r.check.out, new RegExp(`::error title=Release assets::\\[release\\] v${v} is not published: it is missing kiosk-windows\\.ps1\\.sig, release-commit\\.txt, release-commit\\.txt\\.sig, and a release is published signed or not at all`));
+    assert.match(r.check.out, new RegExp(`::error title=Release assets::\\[release\\] v${v} is not published: it is missing kiosk-windows\\.ps1\\.sig, release-commit\\.txt, release-commit\\.txt\\.sig, web-build\\.txt, web-build\\.txt\\.sig, and a release is published signed or not at all`));
     assert.equal(r.status, 1, `the create published ${FIRST_SIGNED} unsigned: ${r.err}`);
     assert.match(r.err, new RegExp(`::error title=Release signing::v${v} is not published: `));
     assert.deepEqual(r.attached, [], "gh release create is not run");
