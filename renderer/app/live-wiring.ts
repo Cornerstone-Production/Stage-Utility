@@ -61,10 +61,11 @@ export function useStageLiveWiring(): void {
       const status = payload as unknown as UpdateStatus;
       queryClient.setQueryData(QUERY_KEYS.updateStatus, status);
       if (!pendingUpdate() || status.phase === "updating") return;
-      if (status.error || status.lastResult?.ok === false) {
-        // Failed apply — the server stayed on the old build, and the run's result
-        // says why. Clear the flag and let the panel show it rather than reloading
-        // onto nothing new under "Update installed successfully".
+      if (status.error || status.lastResult?.ok === false || status.restartPending) {
+        // Failed apply, or one whose restart still waits — the server stayed on the
+        // old build, and the panel says why or offers the restart. Clear the flag and
+        // let the panel show it rather than reloading onto nothing new under "Update
+        // installed successfully".
         clearUpdatePending();
       } else {
         finishUpdateAndReload(status.version ?? null);
