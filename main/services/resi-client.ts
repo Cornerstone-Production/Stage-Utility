@@ -46,6 +46,11 @@ export class ResiClient {
     private readonly password: string,
   ) {}
 
+  /** A name from an answer about the encoder itself, for one no broadcast has named. */
+  learnName(id: string, name: string | null): void {
+    if (name && !this.names.has(id)) this.names.set(id, name);
+  }
+
   /** Is this the client for these credentials? */
   isFor(username: string, password: string): boolean {
     return username === this.username && password === this.password;
@@ -106,8 +111,10 @@ export class ResiClient {
   async inventory(): Promise<ResiInventoryDTO> {
     const [encoders, decoders] = await Promise.all([this.get(`${API_V2}/encoders`), this.decoders()]);
     if (!Array.isArray(encoders)) throw new Error("Resi's encoder list was not a list");
+    const named = encoders.map(readEncoder).filter((e) => e !== null);
+    for (const { id, name } of named) this.learnName(id, name);
     return {
-      encoders: encoders.map(readEncoder).filter((e) => e !== null),
+      encoders: named,
       decoders: decoders.map(readDecoder).filter((d) => d !== null).map((d) => ({ id: d.id, name: d.name ?? "" })),
     };
   }

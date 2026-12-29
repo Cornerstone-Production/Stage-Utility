@@ -416,6 +416,16 @@ describe("the account's devices, for Settings", () => {
     assert.equal(net.sent(`POST ${V3}/auth/token`).length, 1);
   });
 
+  test("the rule editor offers an encoder by the name Settings read, once it has", async (t) => {
+    fakeResi(t, { [ENCODERS]: [{ uuid: "unwatched", name: "Granite" }] });
+    named = false;
+    await start({ encoderMode: "all", devices: [] });
+    const labels = () => resiService.encoderOptions().map((o) => o.label);
+    assert.deepEqual(labels(), ["slate", "Basalt Encoder", "Encoder 3"]);
+    await resiService.inventory(`user${account}@example.invalid`, "pw");
+    assert.deepEqual(labels(), ["slate", "Basalt Encoder", "Granite"]);
+  });
+
   test("Test connection counts decoders, and still passes when only that list fails", async (t) => {
     fakeResi(t);
     assert.deepEqual(await resiService.test("a@example.invalid", "pw"), { ok: true, message: "Connected to Resi — 3 encoders, 2 streaming, 2 decoders" });

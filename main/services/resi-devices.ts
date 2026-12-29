@@ -102,7 +102,7 @@ class ResiDevices {
       const { name: _name, eventId: _event, ...telemetry } = shown?.telemetry ?? NO_TELEMETRY;
       const inputs = shown?.inputs ?? NO_INPUTS;
       const stream = streams.get(encoderEvents[i]) ?? null;
-      const name = entry.name || client.names.get(entry.id) || read?.telemetry.name || `Encoder ${i + 1}`;
+      const name = entry.name || client.names.get(entry.id) || `Encoder ${i + 1}`;
       const reportAge = now - Date.parse(inputs.reportedAt ?? "");
       return {
         kind: "encoder",
@@ -170,7 +170,11 @@ class ResiDevices {
       this.read("encoder readings", ids.map((id) => client.telemetry(id))),
       this.read("encoder inputs", ids.map((id) => client.inputs(id))),
     ]);
-    ids.forEach((id, i) => this.readings.set(id, { at, telemetry: readTelemetry(telemetry[i]), inputs: readInputs(inputs[i]) }));
+    ids.forEach((id, i) => {
+      const reading = { at, telemetry: readTelemetry(telemetry[i]), inputs: readInputs(inputs[i]) };
+      this.readings.set(id, reading);
+      client.learnName(id, reading.telemetry.name);
+    });
   }
 
   /** The format of each event's stream. An encoder and the decoders playing it share an event, so they share the read. */
