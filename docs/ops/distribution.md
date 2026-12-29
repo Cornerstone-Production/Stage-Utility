@@ -220,8 +220,8 @@ and so does a set that does not verify, since a partial set is never attached.
   with no release, which no server updates to. How to recover depends on whether the
   release job, which tagged, succeeded, and the message says which.
 
-A failed `archives` job stops the artifacts job earlier, at **Fetch the archives**,
-before the check, on a beta and a stable release alike; the error names the
+An `archives` job that failed before it uploaded the platform archives stops the artifacts
+job earlier, at **Fetch the archives**, before the check, on a beta and a stable release alike; the error names the
 `archives` artifact rather than each file. Recover it the same way: by the release
 job's result, below.
 
@@ -433,11 +433,18 @@ built](updates-and-logs.md#the-pages-come-built)): `renderer/`, the interface, a
 `servicecue/`, the public ServiceCue page, and nothing else. The `archives` job packs it
 (`scripts/pack-web-build.sh`) from the same build, after `scripts/build-artifacts.sh` has
 checked that both folders are there and current. It is not in `SHA256SUMS`, which lists
-the platform archives. The packaged updater, the Homebrew tap, the Mac helper and the kiosks
+the platform archives. What it packed is read back by the reader an update uses
+(`scripts/fetch-web-build.ts read`), so an archive no update would take, for what is in it
+or for its size, fails there. The packaged updater, the Homebrew tap, the Mac helper and the kiosks
 choose their files by name and never read it.
 
+Packing comes after the platform archives are uploaded. When it fails, the `archives` job
+is red and the archives are on the run all the same, so `sign` and `artifacts` go on: a
+beta is published without its pages, with the error annotation naming the three files, and
+git installs build their own; a stable release is stopped by the completeness check.
+
 `sign` runs after `archives`, writes `web-build.txt` (`scripts/release-manifest.sh
-web-build`) and signs it; when the `archives` job failed there is no archive to name, and
+web-build`) and signs it; when no pages were packed there is no archive to name, and
 it says so and signs the rest: `[release] the archives job left no web-build.tar.gz, so
 v1.33.0 gets no web-build.txt; signing the rest`. The artifacts job writes the line again
 from the commit it publishes and the archive it attaches, and checks the signature against

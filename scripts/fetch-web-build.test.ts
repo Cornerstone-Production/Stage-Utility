@@ -416,6 +416,18 @@ describe("fetch-web-build read, as the release runs it on the archive it has mad
     assert.deepEqual(read(t, zlib.gzipSync(Buffer.alloc(129 * 1024 * 1024))), [1, "web-build.tar.gz unpacks to more than 128 MB\n"]);
     assert.deepEqual(read(t, tar({ name: "renderer/x", type: "2", link: "y" })), [1, "web-build.tar.gz holds 'renderer/x', which is not a plain file or folder\n"]);
   });
+
+  it("fails scripts/pack-web-build.sh on a build without a page, and on one with a link", (t) => {
+    const pack = (change: (build: string) => void) => {
+      const dir = scratchDir(t);
+      writeTree(path.join(dir, "build"), pages("new"));
+      change(path.join(dir, "build"));
+      const r = spawnSync("bash", [path.join(path.dirname(SCRIPT), "pack-web-build.sh"), path.join(dir, "build"), path.join(dir, "out")], { encoding: "utf8" });
+      return [r.status, r.stdout];
+    };
+    assert.deepEqual(pack((build) => fs.rmSync(path.join(build, "servicecue/deploy.json"))), [1, "web-build.tar.gz has no servicecue/deploy.json\n"]);
+    assert.deepEqual(pack((build) => fs.symlinkSync("index.html", path.join(build, "renderer/link.html"))), [1, "web-build.tar.gz holds 'renderer/link.html', which is not a plain file or folder\n"]);
+  });
 });
 
 describe("fetch-web-build check, as the dry run runs it", () => {

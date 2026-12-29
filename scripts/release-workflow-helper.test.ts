@@ -932,7 +932,6 @@ describe("the archives are built beside the helper, not after it", () => {
     const jail = new StepJail({ stubs: { npm: "exit 0" } });
     try {
       jail.file(tree, "scripts/build-artifacts.sh");
-      jail.file(tree, "scripts/pack-web-build.sh");
       for (const st of steps.slice(0, smoke).filter((x) => x.run)) {
         const r = jail.run(st.run!, { cwd: tree, env: stepEnv(st.env, { "needs.release.outputs.version": "1.2.3" }), name: st.name! });
         assert.equal(r.status, 0, `${st.name}: ${r.out}`);
@@ -941,7 +940,6 @@ describe("the archives are built beside the helper, not after it", () => {
         ["npm", "ci", "--include=dev"],
         ["npm", "run", "build"],
         ["scripts/build-artifacts.sh", "1.2.3", "dist"],
-        ["scripts/pack-web-build.sh", "build", "web-dist"],
       ]);
     } finally {
       jail.dispose();

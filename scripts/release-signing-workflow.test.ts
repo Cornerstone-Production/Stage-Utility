@@ -442,6 +442,31 @@ describe("release.yml", () => {
     }
   });
 
+  // The case by name: the archives job is red, with its platform archives already on the run.
+  it("a pack that fails after the platform archives are uploaded leaves sign and artifacts running, with the archives to publish", () => {
+    const archives = jobs["archives"].steps ?? [];
+    const uploaded = (name: string) => archives.findIndex((s) => s.uses?.startsWith("actions/upload-artifact@") && s.with?.["name"] === name);
+    const packing = archives.findIndex((s) => s.name === "Pack the pages for git installs");
+    assert.ok(uploaded("archives") >= 0 && uploaded("archives") < packing, "a pack that fails would keep the platform archives off the run");
+    assert.ok(packing < uploaded("web-build"));
+    for (const st of archives.slice(uploaded("archives"))) assert.equal(st.if, undefined);
+
+    // What waits for that red job runs all the same: neither `if` reads its result.
+    for (const name of ["sign", "artifacts"]) {
+      assert.ok(needsOf(jobs[name]).includes("archives"), name);
+      assert.equal(evaluate(jobs[name].if!, { published: "true", present: "true" }), true, name);
+    }
+    // sign: the page archive it asks for by pattern is not there, and it signs the rest.
+    tagged(LAUNCHER);
+    const signing = runSign(signStep!, { RELEASE_SIGNING_KEY: KEY.privatePem });
+    assert.equal(signing.status, 0, signing.out);
+    // artifacts: the archives it asks for by name are there, and no step before the create
+    // looks at the archives job's result.
+    const before = artifacts.slice(0, artifacts.findIndex((s) => s.name === "Create the release with its assets"));
+    assert.equal(before.find((s) => s.name === "Fetch the archives")?.with?.["name"], "archives");
+    for (const st of artifacts) assert.doesNotMatch(JSON.stringify([st.if, st.env]), /needs\.archives/, st.name);
+  });
+
   // The step's own shell, and the reader that takes what it made.
   it("packs the pages after the archives are assembled, in a form a git install reads, from the two folders alone", () => {
     const archives = jobs["archives"].steps ?? [];
@@ -453,9 +478,13 @@ describe("release.yml", () => {
     const files = pages("new");
     for (const [name, text] of Object.entries({ ...files, "server.mjs": "not a page", "servicecue.failed": "x" })) payload(`build/${name}`, text);
     fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
-    fs.copyFileSync(path.join(HERE, "pack-web-build.sh"), path.join(tree, "scripts", "pack-web-build.sh"));
+    // The packing command reads its archive back with the updater's own reader.
+    for (const f of ["scripts/pack-web-build.sh", "scripts/fetch-web-build.ts", "scripts/verify-release.ts", "scripts/update-log-text.ts", "scripts/is-main.ts", "main/services/github-repo.ts"]) {
+      fs.mkdirSync(path.dirname(path.join(tree, f)), { recursive: true });
+      fs.copyFileSync(path.join(HERE, "..", f), path.join(tree, f));
+    }
     fs.chmodSync(path.join(tree, "scripts", "pack-web-build.sh"), 0o755);
-    const r = runJailed(archives[packing]!.run!, { cwd: tree, name: archives[packing]!.name!, noBuild: true, linked: ["tar", "gzip"] });
+    const r = runJailed(archives[packing]!.run!, { cwd: tree, name: archives[packing]!.name!, noBuild: true, linked: ["tar", "gzip", "node"] });
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(fs.readdirSync(path.join(tree, "web-dist")), ["web-build.tar.gz"]);
     assert.ok(!fs.existsSync(path.join(tree, "dist")), "nothing is added to the platform archives");
@@ -588,18 +617,22 @@ describe("release.yml", () => {
       sigOf("release-commit.txt", manifestOf());
   };
 
-  it("publishes a beta whose pages were not packed, naming all three files", () => {
+  it("after a pack that failed once the platform archives were uploaded, publishes a beta, with the warning any missing asset gets naming all three files", () => {
     const beta = runCreate(withoutPages, "1.2.3-beta.4");
     assert.equal(beta.check.status, 0, beta.check.out);
-    assert.match(beta.check.out, /published without: web-build\.tar\.gz, web-build\.txt, web-build\.txt\.sig;/);
+    // The annotation and the summary line, not only a line in the step's log.
+    const warning = "[release] v1.2.3-beta.4 published without: web-build.tar.gz, web-build.txt, web-build.txt.sig; a published release cannot be added to, so the next release carries them";
+    assert.ok(beta.check.out.split("\n").includes(`::error title=Release assets::${warning}`), beta.check.out);
+    assert.equal(beta.check.summary.trim(), warning);
+    assert.equal(beta.attached.filter((a) => a.startsWith("dist/")).length, 5, "with its platform archives");
     assert.equal(beta.status, 0, beta.err);
     assert.ok(beta.attached.length > 0 && !beta.attached.some((a) => a.includes("web-build")), beta.attached.join(" "));
   });
 
-  it("stops a stable release whose pages were not packed, naming all three files and the one job to re-run", () => {
+  it("after a pack that failed once the platform archives were uploaded, stops a stable release, naming all three files and the one job to re-run", () => {
     const stable = runCreate(withoutPages);
     assert.equal(stable.check.status, 1, stable.check.out);
-    assert.match(stable.check.out, /is not published: it is missing web-build\.tar\.gz, web-build\.txt, web-build\.txt\.sig, .*; `archives` makes these files/);
+    assert.match(stable.check.out, /^::error title=Release assets::\[release\] v1\.2\.3 is not published: it is missing web-build\.tar\.gz, web-build\.txt, web-build\.txt\.sig, .*; `archives` makes these files/m);
   });
 
   for (const [label, populate, why] of [
